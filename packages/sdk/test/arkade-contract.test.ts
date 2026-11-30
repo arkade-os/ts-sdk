@@ -1275,6 +1275,27 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             );
         });
 
+        it("lays out the 0.1.2 copies of all of `contracts` within one budget", () => {
+            // Each fits the budget alone; past it in all, SingleSig matches only as written.
+            const wide = {
+                ...SINGLE_SIG,
+                constructorInputs: [{ name: "user", type: "int[10000]" }],
+            };
+            const parent = {
+                ...HTLC,
+                contracts: {
+                    SingleSig:
+                        "sha256:e684b609650360ca00e2e2ef94a6f863fa1966694213cb93b30886f1c3294588",
+                },
+            };
+            expect(() =>
+                arkade.programFromArtifact(parent, { contracts: [SINGLE_SIG] }),
+            ).not.toThrow();
+            expect(() =>
+                arkade.programFromArtifact(parent, { contracts: [wide, wide, SINGLE_SIG] }),
+            ).toThrow(/does not have the code hash/);
+        });
+
         it("refuses a list whose shared children expand past the cap", () => {
             // Eight levels of two contracts, each instantiating both of the next: 510 paths.
             const all: arkade.ContractArtifact[] = [];

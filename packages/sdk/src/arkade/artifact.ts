@@ -259,8 +259,8 @@ function arrayParts(type: string): [string, number] {
     return Number.isSafeInteger(length) && length > 0 ? [base + inner, length] : [type, 0];
 }
 
-// One budget per artifact, charged per generated name and per array type parsed: nesting and
-// struct fan-out multiply.
+// One budget per artifact read, and one for the canonical copies of all of `contracts`, charged
+// per generated name and per array type parsed: nesting and struct fan-out multiply.
 const MAX_LAYOUT_CHARS = 1 << 18;
 
 function flatten(
@@ -364,13 +364,16 @@ const digest = (text: string) => `sha256:${hex.encode(sha256(new TextEncoder().e
  * {@link canonical} renames, 0.1.0 and 0.1.1 the fields as written.
  * ponytail: the as-written hash only reads parents compiled by 0.1.0 and 0.1.1; drop it with them.
  */
-function codeHashes(artifact: ContractArtifact): [string[], ContractArtifact] {
+function codeHashes(
+    artifact: ContractArtifact,
+    budget: { left: number },
+): [string[], ContractArtifact] {
     const { source, compiler, updatedAt, fingerprint, codeHash, ...scripts } =
         artifact as ContractArtifact & Record<string, unknown>;
     const text = JSON.stringify(scripts);
     const hashes = [digest(text)];
     try {
-        hashes.push(digest(JSON.stringify(canonical(JSON.parse(text)))));
+        hashes.push(digest(JSON.stringify(canonical(JSON.parse(text), budget))));
     } catch {
         // A copy that does not rename one-to-one matches only an as-written pin.
     }
@@ -383,7 +386,7 @@ function codeHashes(artifact: ContractArtifact): [string[], ContractArtifact] {
  * not an identifier, a constructor input named like an operator placeholder, or a placeholder that
  * names nothing; `readArtifact` refuses the duplicate names that would rename two alike.
  */
-function canonical(artifact: ContractArtifact): ContractArtifact {
+function canonical(artifact: ContractArtifact, budget: { left: number }): ContractArtifact {
     const at = (index: number) => `$${index}`;
     const structs = artifact.structs ?? [];
     const structNames = new Map(structs.map((struct, k) => [struct.name, at(k)] as const));
@@ -406,7 +409,6 @@ function canonical(artifact: ContractArtifact): ContractArtifact {
         name(item, i);
         item.type = retype(item.type);
     };
-    const budget = { left: MAX_LAYOUT_CHARS };
     const layout = () => {
         const byName = new Map(structs.map((struct) => [struct.name, struct] as const));
         return artifact.constructorInputs.flatMap((input) => flatten(input, byName, budget));
@@ -709,9 +711,13 @@ export function programFromArtifact(
     const { debug, contracts = [] }: ProgramFromArtifactOptions =
         options && "functions" in options ? { debug: options } : (options ?? {});
     const supplied = new Map<string, ContractArtifact>();
+    // ponytail: one budget for the whole list, so its layouts cost what one artifact's may. A list
+    // past it matches only as-written pins from there on; resolve placeholder paths without
+    // expanding layouts if legitimate lists outgrow it.
+    const layouts = { left: MAX_LAYOUT_CHARS };
     for (const child of contracts) {
         if (!isContractArtifact(child)) fail("each of `contracts` must be an arkadec artifact");
-        const [hashes, read] = codeHashes(child);
+        const [hashes, read] = codeHashes(child, layouts);
         for (const hash of hashes) supplied.set(hash, read);
     }
     return readArtifact(artifact, debug, supplied, [], {
