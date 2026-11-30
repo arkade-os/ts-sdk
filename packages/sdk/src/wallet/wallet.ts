@@ -887,9 +887,9 @@ export class ReadonlyWallet implements IReadonlyWallet {
 
     /**
      * Active operator signer (x-only); written only by
-     * {@link Wallet.setArkServerPublicKeyForRotation} when arkd rotates its signer mid-session.
+     * {@link Wallet.setOperatorPubkeyForRotation} when the operator rotates its signer mid-session.
      */
-    protected _arkServerPublicKey: Bytes;
+    protected _operatorPubkey: Bytes;
 
     /**
      * Whether the LATEST operator info resolution was live or fell back to the cached snapshot.
@@ -960,7 +960,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
         /** Narrowed so a readonly wallet can't grow a `submitTx` use; `Wallet` re-widens it. */
         protected readonly arkProvider: Pick<OperatorProvider, "getInfo">,
         readonly indexerProvider: IndexerProvider,
-        arkServerPublicKey: Bytes,
+        operatorPubkey: Bytes,
         offchainTapscript: DefaultVtxo.Script | DelegateVtxo.Script,
         boardingTapscript: DefaultVtxo.Script,
         readonly dustAmount: bigint,
@@ -986,7 +986,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
         }
         this._offchainTapscript = offchainTapscript;
         this._boardingTapscript = boardingTapscript;
-        this._arkServerPublicKey = arkServerPublicKey;
+        this._operatorPubkey = operatorPubkey;
         this.watcherConfig = watcherConfig;
         this._assetManager = new ReadonlyAssetManager(this.indexerProvider);
         // Defensive for direct-construction callers; setupWalletConfig already
@@ -1053,7 +1053,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
      * one rotation epoch.
      */
     protected recipientAddressContext(
-        serverPubKey: Bytes = this._arkServerPublicKey,
+        serverPubKey: Bytes = this._operatorPubkey,
     ): RecipientArkadeAddressContext {
         return {
             hrp: this.network.hrp,
@@ -1069,9 +1069,14 @@ export class ReadonlyWallet implements IReadonlyWallet {
         return this._offchainTapscript;
     }
 
-    /** Current active server signer (x-only, 32 bytes); changes only on server-signer rotation. */
+    /** The operator's active signer key (x-only, 32 bytes); changes only on signer rotation. */
+    get operatorPubkey(): Bytes {
+        return this._operatorPubkey;
+    }
+
+    /** @deprecated Use {@link operatorPubkey}. */
     get arkServerPublicKey(): Bytes {
-        return this._arkServerPublicKey;
+        return this.operatorPubkey;
     }
 
     /**
@@ -1080,7 +1085,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
      * `checkpointTapscript` and `fees` move on rotation, and a covenant built against a
      * superseded signer is unspendable.
      *
-     * @remarks Reading does NOT re-pin the wallet ({@link arkServerPublicKey}, {@link dustAmount},
+     * @remarks Reading does NOT re-pin the wallet ({@link operatorPubkey}, {@link dustAmount},
      * tapscripts), so inside a rotation window this can report epoch N+1 while the wallet spends
      * on N; the provider's `onServerInfoChanged` closes the window. Pass `{ requireLive: true }`
      * before binding the answer into a covenant to fail closed instead of getting the snapshot.
@@ -1389,7 +1394,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
     }
 
     get arkAddress(): ArkAddress {
-        return this.offchainTapscript.address(this.network.hrp, this.arkServerPublicKey);
+        return this.offchainTapscript.address(this.network.hrp, this.operatorPubkey);
     }
 
     /**
@@ -1426,7 +1431,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
      */
     private async delegatedBoardingAddress(): Promise<string | undefined> {
         if (!this.executorProvider) return undefined;
-        const server = toXOnlySignerHex(hex.encode(this._arkServerPublicKey));
+        const server = toXOnlySignerHex(hex.encode(this._operatorPubkey));
         const displayed = hex.encode(this._boardingTapscript.options.pubKey);
         const live = (await this.delegatedExecutorContracts("boarding")).find(
             (c) => c.live && c.signer === server && c.owner === displayed,
@@ -2841,7 +2846,7 @@ export class Wallet
         this.refreshDeprecatedSigners(info);
         try {
             const newActive = toXOnlySignerHex(info.signerPubkey);
-            const current = toXOnlySignerHex(hex.encode(this.arkServerPublicKey));
+            const current = toXOnlySignerHex(hex.encode(this.operatorPubkey));
             if (newActive !== current) {
                 // Thread the new epoch's checkpoint script through; a bad value throws and is
                 // caught below, leaving the wallet on its previous consistent epoch.
@@ -2990,11 +2995,11 @@ export class Wallet
     }
 
     /**
-     * @internal Sole write path for `arkServerPublicKey`; called by
+     * @internal Sole write path for `operatorPubkey`; called by
      * {@link Wallet.rotateServerSigner} after the rotated rows are persisted.
      */
-    setArkServerPublicKeyForRotation(serverPubKey: Bytes): void {
-        this._arkServerPublicKey = serverPubKey;
+    setOperatorPubkeyForRotation(serverPubKey: Bytes): void {
+        this._operatorPubkey = serverPubKey;
     }
 
     /**
@@ -3064,7 +3069,7 @@ export class Wallet
         // The minted index stays burned, and the next rotation mints under the new signer.
         if (
             toXOnlySignerHex(hex.encode(minted.tapscript.options.serverPubKey)) !==
-            toXOnlySignerHex(hex.encode(this.arkServerPublicKey))
+            toXOnlySignerHex(hex.encode(this.operatorPubkey))
         ) {
             return;
         }
@@ -3094,7 +3099,7 @@ export class Wallet
      */
     private async extendBoardingWatch(descriptor: string): Promise<void> {
         if (!this._executorManager) return;
-        const server = toXOnlySignerHex(hex.encode(this.arkServerPublicKey));
+        const server = toXOnlySignerHex(hex.encode(this.operatorPubkey));
         const watch = (await this.delegatedExecutorContracts("boarding")).find(
             (c) => c.live && c.signer === server,
         );
@@ -3431,7 +3436,7 @@ export class Wallet
                     csvTimelock: timelockToSequence(csvTimelock).toString(),
                 },
                 script: hex.encode(tapscript.pkScript),
-                address: tapscript.address(this.network.hrp, this.arkServerPublicKey).encode(),
+                address: tapscript.address(this.network.hrp, this.operatorPubkey).encode(),
                 state: "active",
                 metadata: {
                     ...(tagSource && { source: WALLET_RECEIVE_SOURCE }),
@@ -3557,7 +3562,7 @@ export class Wallet
         );
 
         // Fast path only; the authoritative re-check is inside `_doRotateServerSigner`.
-        if (equalBytes(xonly, this.arkServerPublicKey)) return;
+        if (equalBytes(xonly, this.operatorPubkey)) return;
 
         if (this._receiveRotator) {
             // Ride the rotator's chain so a concurrent receive rotation can't
@@ -3584,7 +3589,7 @@ export class Wallet
     ): Promise<void> {
         // Re-check under the serialization barrier: a prior queued rotation may
         // have already applied this signer.
-        if (equalBytes(xonly, this.arkServerPublicKey)) return;
+        if (equalBytes(xonly, this.operatorPubkey)) return;
 
         const manager = await this.getContractManager();
 
@@ -3664,7 +3669,7 @@ export class Wallet
 
         this.setOffchainTapscriptForRotation(newOffchain);
         this.setBoardingTapscriptForRotation(newBoarding);
-        this.setArkServerPublicKeyForRotation(xonly);
+        this.setOperatorPubkeyForRotation(xonly);
         // Decoded up front in `rotateServerSigner`, so this commit cannot fail mid-rotation.
         this.setServerUnrollScriptForRotation(newServerUnrollScript);
 
@@ -4121,7 +4126,7 @@ export class Wallet
         onchainProvider: OnchainProvider,
         arkProvider: OperatorProvider,
         indexerProvider: IndexerProvider,
-        arkServerPublicKey: Bytes,
+        operatorPubkey: Bytes,
         offchainTapscript: DefaultVtxo.Script | DelegateVtxo.Script,
         boardingTapscript: DefaultVtxo.Script,
         serverUnrollScript: CSVMultisigTapscript.Type,
@@ -4150,7 +4155,7 @@ export class Wallet
             onchainProvider,
             arkProvider,
             indexerProvider,
-            arkServerPublicKey,
+            operatorPubkey,
             offchainTapscript,
             boardingTapscript,
             dustAmount,
@@ -4535,7 +4540,7 @@ export class Wallet
             this.onchainProvider,
             this.arkProvider,
             this.indexerProvider,
-            this.arkServerPublicKey,
+            this.operatorPubkey,
             this.offchainTapscript,
             this.boardingTapscript,
             this.dustAmount,
@@ -5622,7 +5627,7 @@ export class Wallet
         // Includes deprecated keys past their cutoff, which arkd no longer signs with; the emulator
         // can't sign them either, so routing one to arkd only changes the refusal.
         const operated = operatorCosignedInputs(tx, [
-            this._arkServerPublicKey,
+            this._operatorPubkey,
             ...[...this._deprecatedSigners.keys()].map((k) => hex.decode(k)),
         ]);
         const viaOperator = emulated.size > 0 && operated.size === emulated.size;
@@ -6103,7 +6108,7 @@ export class Wallet
         const cashHrp = this.network.hrp.replace(/ark$/, "arkadecash");
 
         const cash = ArkadeCash.generate(
-            this.arkServerPublicKey,
+            this.operatorPubkey,
             this.offchainTapscript.options.csvTimelock,
             cashHrp,
         );
@@ -6746,7 +6751,7 @@ export class Wallet
         // swap the tapscript, operator key and unroll script without `_txLock`, so the change
         // output, its VTXO metadata and the checkpoints must all derive from one epoch.
         const offchainTapscript = this.offchainTapscript;
-        const serverPubKey = this.arkServerPublicKey;
+        const serverPubKey = this.operatorPubkey;
         const serverUnrollScript = this.serverUnrollScript;
 
         // validate recipients and populate undefined amount with dust amount
@@ -7243,7 +7248,7 @@ export class Wallet
         return this._withTxLock(async (release) => {
             // Snapshot the signer epoch synchronously before any `await` (see `_sendImpl`).
             const offchainTapscript = this.offchainTapscript;
-            const serverPubKey = this.arkServerPublicKey;
+            const serverPubKey = this.operatorPubkey;
             const serverUnrollScript = this.serverUnrollScript;
             const arkAddress = offchainTapscript.address(this.network.hrp, serverPubKey);
 
@@ -7476,7 +7481,7 @@ export class Wallet
                     // Deprecated keys too: a vtxo built before a rotation is still
                     // spent under the signer its leaf names.
                     verifyServerSignatures: {
-                        serverPubkey: this._arkServerPublicKey,
+                        serverPubkey: this._operatorPubkey,
                         deprecatedServerPubkeys: [...this._deprecatedSigners.keys()].map((h) =>
                             hex.decode(h),
                         ),

@@ -56,6 +56,8 @@ style and have not been backfilled.
 
 ### Features
 
+- **`ReadonlyWallet` and `Wallet` name the operator's signer key `operatorPubkey`.** The `arkServerPublicKey` getter stays as a deprecated alias. A subclass reads the protected field as `_operatorPubkey`, and the internal `setArkServerPublicKeyForRotation` is now `setOperatorPubkeyForRotation`.
+
 - **New covenants name the operator key only tweaked once it is the
   co-signer.** When the client's co-signer key is the operator's own
   `signerPubkey` (compared x-only), a covenant leaf that names `$server` and

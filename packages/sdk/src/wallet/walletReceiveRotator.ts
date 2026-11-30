@@ -166,7 +166,7 @@ export const ROTATION_MAX_BACKOFF_MS = 60_000;
 export interface RotatableWallet {
     readonly defaultContractScript: string;
     readonly network: { hrp: string };
-    readonly arkServerPublicKey: Uint8Array;
+    readonly operatorPubkey: Uint8Array;
     readonly offchainTapscript: DefaultVtxo.Script | DelegateVtxo.Script;
     /**
      * @internal Sole sanctioned write path for `offchainTapscript` after construction; called
