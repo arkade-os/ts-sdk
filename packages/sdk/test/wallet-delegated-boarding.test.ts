@@ -533,7 +533,7 @@ describe("delegated boarding address on an HD wallet", () => {
         expect(next).not.toBe(first);
         expect(await wallet.getBoardingAddress()).toBe(next);
         expect(warn).toHaveBeenCalledWith(
-            "Failed to register the Executor renewal watch paired with boarding",
+            "Failed to register the executor renewal watch paired with boarding",
             expect.anything(),
         );
         warn.mockRestore();
