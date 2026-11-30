@@ -1184,9 +1184,9 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             expect(covenant(child, "go")).toContain(key(build(SINGLE_SIG, { user: k })));
         });
 
-        it("matches arkadec 0.1.2's name-free code hash, so renamed children still link", async () => {
+        it("matches arkadec 0.2.0's name-free code hash, so renamed children still link", async () => {
             const ark = await client();
-            // What arkadec 0.1.2 pins for these builds, whose scripts it compiles unchanged.
+            // What arkadec 0.2.0 pins for these builds, whose scripts it compiles unchanged.
             const pins = {
                 SingleSig:
                     "sha256:e684b609650360ca00e2e2ef94a6f863fa1966694213cb93b30886f1c3294588",
@@ -1244,7 +1244,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
                     "relay",
                 ),
             );
-            // HTLC as 0.1.2 writes it: its hash names SingleSig by code hash, not by name.
+            // HTLC as 0.2.0 writes it: its hash names SingleSig by code hash, not by name.
             const htlc = {
                 ...HTLC,
                 contracts: { SingleSig: pins.SingleSig },
@@ -1276,7 +1276,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             );
         });
 
-        it("lays out the 0.1.2 copies of all of `contracts` within one budget", () => {
+        it("lays out the 0.2.0 copies of all of `contracts` within one budget", () => {
             // Each fits the budget alone; past it in all, SingleSig matches only as written.
             const wide = {
                 ...SINGLE_SIG,

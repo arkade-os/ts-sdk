@@ -360,7 +360,7 @@ const digest = (text: string) => `sha256:${hex.encode(sha256(new TextEncoder().e
 /**
  * The `codeHash` values a pin may hold, and the artifact parsed back from the JSON they hash, so
  * what is read is exactly what was hashed. Each is SHA-256 of the compact JSON of every field but
- * the five dropped here, in the artifact's own key order: arkadec 0.1.2 hashes the copy
+ * the five dropped here, in the artifact's own key order: arkadec 0.2.0 hashes the copy
  * {@link canonical} renames, 0.1.0 and 0.1.1 the fields as written.
  * ponytail: the as-written hash only reads parents compiled by 0.1.0 and 0.1.1; drop it with them.
  */
