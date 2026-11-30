@@ -14,7 +14,7 @@ style and have not been backfilled.
 
 ### Features
 
-- **`ServiceWorkerWallet` takes `operatorUrl`.** The `arkServer` option stays as a deprecated alias, and passing both throws. The worker's init config names the URL `operatorUrl` too. A worker still accepts `arkServer` from an older page, but a new page needs an updated worker. `ExpoWallet.setup` saves the background config under `operatorUrl`, and the background task still reads one that an older SDK saved under `arkServerUrl`. The `INIT_WALLET` message drops `arkServerUrl` and `arkServerPublicKey`, which no worker has read since 0.5.9.
+- **`ServiceWorkerWallet` takes `operatorUrl`.** The `arkServer` option stays as a deprecated alias, and passing both throws. The worker's init config names the URL `operatorUrl` too. A worker still accepts `arkServer` from an older page, but a new page needs an updated worker. `ExpoWallet.setup` saves the background config under `operatorUrl`, and the background task still reads one that an older SDK saved under `arkServerUrl`. A saved config with neither key fails the task instead of polling the mainnet operator. The `INIT_WALLET` message drops `arkServerUrl` and `arkServerPublicKey`, which no worker has read since 0.5.9.
 
 ### Bug Fixes
 

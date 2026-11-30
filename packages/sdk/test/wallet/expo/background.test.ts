@@ -169,6 +169,33 @@ describe("expo background task helpers", () => {
         expect(expoArkProviderCtorMock).toHaveBeenCalledWith("https://ark.example");
     });
 
+    it("returns Failed for a config with no operator URL instead of using the mainnet default", async () => {
+        const taskQueue = {
+            loadConfig: vi.fn().mockResolvedValue({
+                pubkeyHex: "01".repeat(32),
+                serverPubKeyHex: "02".repeat(32),
+                exitTimelockValue: "77",
+                exitTimelockType: "blocks",
+            }),
+        };
+        const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+        const { defineExpoBackgroundTask } = await loadBackground();
+
+        defineExpoBackgroundTask("ark-no-url-task", {
+            taskQueue: taskQueue as any,
+            walletRepository: {} as any,
+            contractRepository: {} as any,
+        });
+        const result = await defineTaskMock.mock.calls[0][1]();
+        consoleSpy.mockRestore();
+
+        expect(result).toBe(2); // BackgroundTaskResult.Failed
+        expect(expoIndexerProviderCtorMock).not.toHaveBeenCalled();
+        expect(expoArkProviderCtorMock).not.toHaveBeenCalled();
+        expect(runTasksMock).not.toHaveBeenCalled();
+    });
+
     it("returns Failed when the executor throws", async () => {
         const taskQueue = {
             loadConfig: vi.fn().mockResolvedValue({

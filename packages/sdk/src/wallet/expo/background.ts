@@ -34,13 +34,17 @@ import { getRandomId } from "../utils";
  */
 export interface PersistedBackgroundConfig {
     operatorUrl: string;
-    /** @deprecated The key older SDKs saved the operator URL under. */
-    arkServerUrl?: string;
     pubkeyHex: string;
     serverPubKeyHex: string;
     exitTimelockValue: string;
     exitTimelockType: "blocks" | "seconds";
 }
+
+/** A saved config: older SDKs saved the operator URL as `arkServerUrl`. */
+type StoredBackgroundConfig = Omit<PersistedBackgroundConfig, "operatorUrl"> & {
+    operatorUrl?: string;
+    arkServerUrl?: string;
+};
 
 // ── Public API ───────────────────────────────────────────────────
 
@@ -93,7 +97,7 @@ export function defineExpoBackgroundTask(
 
     TaskManager.defineTask(taskName, async () => {
         try {
-            const config = await taskQueue.loadConfig<PersistedBackgroundConfig>();
+            const config = await taskQueue.loadConfig<StoredBackgroundConfig>();
             if (!config) {
                 // ExpoWallet.setup() hasn't run yet.
                 return BackgroundTask.BackgroundTaskResult.Success;
@@ -101,6 +105,8 @@ export function defineExpoBackgroundTask(
 
             // The task can run after an app update, before setup() saves the new key.
             const operatorUrl = config.operatorUrl ?? config.arkServerUrl;
+            // Both providers would fall back to the mainnet operator in silence.
+            if (!operatorUrl) throw new Error("Background config needs an operatorUrl");
             const indexerProvider = new ExpoIndexerProvider(operatorUrl);
             const arkProvider = new ExpoOperatorProvider(operatorUrl);
 
