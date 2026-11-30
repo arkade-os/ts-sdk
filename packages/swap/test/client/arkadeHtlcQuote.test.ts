@@ -220,6 +220,19 @@ describe("ArkadeHTLC RFQ negotiation", () => {
         },
     );
 
+    it("refuses a lightning send whose solo refund opens before refund_locktime", async () => {
+        const { client } = await clientWith(async (payload) => {
+            const quote = await arkadeHtlcAnswer(payload);
+            return {
+                ...quote,
+                profile: { ...quote.profile, refund_without_receiver_delay: CLAIM_DELAY },
+            };
+        }, true);
+        await expect(client.quote(SEND)).rejects.toMatchObject({
+            actual: expect.stringMatching(/before refund_locktime/),
+        });
+    });
+
     it("refuses a quote with a non-taproot covenant destination", async () => {
         const { client } = await clientWith(async (payload) => {
             const quote = await arkadeHtlcAnswer(payload);

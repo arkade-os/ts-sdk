@@ -30,6 +30,7 @@ export function lockupTerms(script: SwapLockupScript) {
     const { preimageHash, refundLocktime, senderScript } = script.args;
     if (
         !(preimageHash instanceof Uint8Array) ||
+        preimageHash.length !== 20 ||
         typeof refundLocktime !== "bigint" ||
         !(senderScript instanceof Uint8Array) ||
         senderScript.length !== 32
@@ -115,8 +116,8 @@ export class LockupRegistrationFailed extends Error {
     /** The lockup address that was never registered — never fund it: nothing
      * is watching it. */
     readonly address: string;
-    /** The covenant the row would have been written from, so the write is retryable without a
-     * quote. */
+    /** The covenant to pass back to `registerLockupContract` when retrying the write.
+     * Use `instanceof VHTLC.ScriptV2` before accessing VHTLC-specific members such as `options`. */
     readonly script: SwapLockupScript;
     constructor(script: SwapLockupScript, address: string, cause: unknown) {
         super(`failed to register the lockup contract for ${address}`, { cause });

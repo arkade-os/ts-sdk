@@ -60,7 +60,8 @@ style and have not been backfilled.
   request as a fallback for solvers that do not serve the version. Onchain sends also verify
   that the quoted solo-refund delay covers the absolute refund locktime. The public
   `RfqAuctionPolicy.windowMs` field is optional, so clients can configure negotiation alone.
-  Open RFQ still uses the 3,000 ms window when omitted.
+  Open RFQ still uses the 3,000 ms window when omitted. Narrow
+  `LockupRegistrationFailed.script` to `VHTLC.ScriptV2` before calling a VHTLC-specific method.
 
 - **New covenants name the operator key only tweaked once it is the
   co-signer.** When the client's co-signer key is the operator's own

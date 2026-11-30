@@ -252,6 +252,8 @@ export class SwapRefusal extends Error {
     readonly reason: string;
     readonly rfqId: string | undefined;
     readonly errorCode: RfqRefusalErrorCode | undefined;
+    /** Whether the refusal carried an error code, including codes this client does not recognize.
+     * `errorCode` exposes only recognized codes. */
     readonly hasErrorCode: boolean;
     readonly field: string | undefined;
     readonly actual: number | undefined;
@@ -817,15 +819,13 @@ async function exchangeVersionedQuote(
             usedFallback: false,
         };
     } catch (error) {
-        if (
-            !fallback ||
-            !(error instanceof SwapRefusal) ||
-            error.reason !== "unsupported_payload" ||
+        const retryable =
+            error instanceof SwapRefusal &&
+            error.reason === "unsupported_payload" &&
             (fallbackOnUnsupportedVersion
-                ? error.hasErrorCode && error.errorCode !== RFQ_CONTRACT_VERSION_UNSUPPORTED
-                : error.errorCode !== undefined)
-        )
-            throw error;
+                ? !error.hasErrorCode || error.errorCode === RFQ_CONTRACT_VERSION_UNSUPPORTED
+                : error.errorCode === undefined);
+        if (!fallback || !retryable) throw error;
         const baseline = await fallback();
         return {
             quote: await transport.requestQuote(baseline),
