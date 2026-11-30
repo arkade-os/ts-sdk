@@ -18,6 +18,7 @@ style and have not been backfilled.
 
 ### Bug Fixes
 
+- **`getVirtualTxs` answers an empty txid list with no txs.** It sent the request anyway, and arkd refuses one without txids, so the call threw. `readLockupFate` asks with an empty list when every output of a receiver's lockup is swept or spent by an unnamed tx, and threw where it should answer `open` or `unknown`. The provider now returns `{ txs: [] }` without a request.
 - **A renewal pays the Executor renewal contract only if the Executor can renew every output.** The check used the amount before the output fee and before a `split` plan, so a small piece could land where the Executor cannot renew it, and the wallet renewed it again at its next pass. `renewVtxos` and the periodic settle now plan the outputs, judge the destination on the smallest, and plan again if that moves the renewal to the wallet's own address. A settle has one destination, so every piece follows the smallest.
 - **`restore()` no longer misses an Executor deposit boarded during the scan.** An index counted as used only while its boarding deposit was unspent or its boarded coin was already indexed, so a restore that read between the two skipped it. It now counts any transaction at the delegated boarding address.
 - **A rotated boarding address is shown as soon as its Executor watch exists.** The rotation also waited for the renewal watch paired with it, a second request of up to 30 seconds, while the address just paid stayed displayed. The pairing now runs after the swap, queued behind the other rotations, and `dispose()` waits for it. `getNewBoardingAddress()` resolves before the renewal watch exists; a failed pairing only logs a warning, as before. `registerBoarding` still pairs before it returns.
@@ -27,6 +28,7 @@ style and have not been backfilled.
 
 ### Internal
 
+- **`getVirtualTxs` calls `GET /v1/indexer/virtualTxs?txids=…`.** It called the comma-joined `GET /v1/indexer/virtualTx/{txids}` path, which arkd is phasing out. arkd first serves the query-param route in v0.9.27; on an older server it answers 404, and the provider then uses the legacy path for its lifetime, as `getUtxos` remembers a missing route. (#1211)
 - **`VtxoManager` tests a wallet for `renewalAddress` through a type guard.** It checked the method inline, where it checks every other optional wallet capability with a named guard such as `isMigrationCapable`. `isRenewalAddressCapable` names the check, next to `RenewalAddressWallet`. Behaviour is unchanged: the wallet still decides where a renewal pays, and a wallet without `renewalAddress` is paid at `getAddress()`.
 - **The delegator's wallet options are marked `@deprecated`.** `delegateProvider`, `getDelegateManager()`, `IDelegateManager`, `DelegateManagerImpl` and the service worker's `delegateUrl` configure the retired delegator; `executorProvider`, `getExecutorManager()` and `executorUrl` replace them. Nothing is removed.
 - **Messages write "executor" in lowercase.** Error and log messages said
