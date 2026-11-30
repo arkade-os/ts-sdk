@@ -5,11 +5,7 @@
  * @module arkade/service
  */
 
-import {
-    DEFAULT_ARKADE_EMULATOR_URL,
-    DEFAULT_ARKADE_SERVER_URL,
-    type NetworkName,
-} from "../networks";
+import { DEFAULT_ARKADE_EMULATOR_URL, DEFAULT_OPERATOR_URL, type NetworkName } from "../networks";
 import { type OperatorInfo, type OperatorProvider, RestOperatorProvider } from "../providers/ark";
 import { type EmulatorProvider, RestEmulatorProvider } from "../providers/emulator";
 import { type IndexerProvider, RestIndexerProvider } from "../providers/indexer";
@@ -39,7 +35,7 @@ export interface ResolvedArkadeService {
 
 /** The operator URL a service names. */
 export function arkadeServiceUrl(service: ArkadeService): string {
-    return "operatorUrl" in service ? service.operatorUrl : DEFAULT_ARKADE_SERVER_URL;
+    return "operatorUrl" in service ? service.operatorUrl : DEFAULT_OPERATOR_URL;
 }
 
 /**

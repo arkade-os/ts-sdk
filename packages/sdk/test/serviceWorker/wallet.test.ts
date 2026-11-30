@@ -27,7 +27,7 @@ import {
     DEFAULT_MESSAGE_TAG,
 } from "../../src/wallet/serviceWorker/wallet-message-handler";
 import { MESSAGE_BUS_NOT_INITIALIZED, ServiceWorkerTimeoutError } from "../../src/worker/errors";
-import { DEFAULT_ARKADE_SERVER_URL } from "../../src/networks";
+import { DEFAULT_OPERATOR_URL } from "../../src/networks";
 import { registerWalletRestoreHook } from "../../src/wallet/restoreHooks";
 import {
     bindTestWallet,
@@ -157,7 +157,7 @@ const createServiceWorkerHarness = (
         }),
     };
 
-    let operatorUrl = DEFAULT_ARKADE_SERVER_URL;
+    let operatorUrl = DEFAULT_OPERATOR_URL;
     const serviceWorker = {
         postMessage: vi.fn((wireMessage: any) => {
             if (wireMessage.tag === "INITIALIZE_MESSAGE_BUS") {
@@ -2235,7 +2235,7 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
         expect(getInitWalletMessage(serviceWorker).payload.lazyBoarding).toBe(true);
     });
 
-    it("ServiceWorkerWallet.create uses the default Arkade server URL when omitted", async () => {
+    it("ServiceWorkerWallet.create uses the default operator URL when omitted", async () => {
         const identity = SingleKey.fromHex(TEST_PRIVATE_KEY_HEX);
         const { serviceWorker } = await setup(identity);
 
@@ -2245,12 +2245,8 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
             storage: storage(),
         });
 
-        expect(getInitializeMessage(serviceWorker).config.arkServer.url).toBe(
-            DEFAULT_ARKADE_SERVER_URL,
-        );
-        expect(getInitWalletMessage(serviceWorker).payload.arkServerUrl).toBe(
-            DEFAULT_ARKADE_SERVER_URL,
-        );
+        expect(getInitializeMessage(serviceWorker).config.arkServer.url).toBe(DEFAULT_OPERATOR_URL);
+        expect(getInitWalletMessage(serviceWorker).payload.arkServerUrl).toBe(DEFAULT_OPERATOR_URL);
     });
 
     it("ServiceWorkerWallet.create forwards walletMode to the worker init config", async () => {
@@ -2307,7 +2303,7 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
         expect(config.minBatchExpirySeconds).toBeUndefined();
     });
 
-    it("ServiceWorkerReadonlyWallet.create uses the default Arkade server URL when omitted", async () => {
+    it("ServiceWorkerReadonlyWallet.create uses the default operator URL when omitted", async () => {
         const signing = SingleKey.fromHex(TEST_PRIVATE_KEY_HEX);
         const identity = await signing.toReadonly();
         const { serviceWorker } = await setup(identity);
@@ -2318,12 +2314,8 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
             storage: storage(),
         });
 
-        expect(getInitializeMessage(serviceWorker).config.arkServer.url).toBe(
-            DEFAULT_ARKADE_SERVER_URL,
-        );
-        expect(getInitWalletMessage(serviceWorker).payload.arkServerUrl).toBe(
-            DEFAULT_ARKADE_SERVER_URL,
-        );
+        expect(getInitializeMessage(serviceWorker).config.arkServer.url).toBe(DEFAULT_OPERATOR_URL);
+        expect(getInitWalletMessage(serviceWorker).payload.arkServerUrl).toBe(DEFAULT_OPERATOR_URL);
     });
 
     it("ReadonlySingleKey emits a tagged readonly-single-key envelope", async () => {

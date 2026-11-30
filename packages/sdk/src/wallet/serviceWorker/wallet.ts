@@ -220,7 +220,7 @@ import type { ContractWatcherConfig } from "../../contracts/contractWatcher";
 import type { DelegateInfo } from "../../providers/delegate";
 import { RestExecutorProvider } from "../../providers/executor";
 import { getRandomId } from "../utils";
-import { DEFAULT_ARKADE_SERVER_URL } from "../../networks";
+import { DEFAULT_OPERATOR_URL } from "../../networks";
 import type { ArkadeBroadcaster, ArkadeReader, GetOperatorInfoOptions, VirtualCoin } from "..";
 import {
     isMessageBusInitializingError,
@@ -782,7 +782,7 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
         serializedWallet: SerializedIdentity,
         busConfig: Omit<MessageBusInitConfig, "wallet" | "arkServer" | "messageTimeouts">,
     ): Promise<W> {
-        const arkServer = { ...(options.arkServer ?? { url: DEFAULT_ARKADE_SERVER_URL }) };
+        const arkServer = { ...(options.arkServer ?? { url: DEFAULT_OPERATOR_URL }) };
         wallet.expectedWalletScope = vtxoReservationScope(
             arkServer.url,
             await wallet.identity.xOnlyPublicKey(),

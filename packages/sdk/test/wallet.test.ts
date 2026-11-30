@@ -37,7 +37,7 @@ import { IndexedDBWalletRepository, IndexedDBContractRepository } from "../src/r
 import type { Coin, VirtualCoin } from "../src/wallet";
 import { MockEventSource } from "./mocks/eventSource";
 import { timelockToSequence } from "../src/utils/timelock";
-import { DEFAULT_ARKADE_SERVER_URL } from "../src/networks";
+import { DEFAULT_OPERATOR_URL } from "../src/networks";
 import { jsonResponse, textResponse } from "./helpers/response";
 import { OVERLAP_MS } from "../src/utils/syncCursors";
 
@@ -1835,7 +1835,7 @@ describe("ReadonlyWallet", () => {
         mockFetch.mockReset();
     });
 
-    it("should create ReadonlyWallet with the default Arkade server URL", async () => {
+    it("should create ReadonlyWallet with the default operator URL", async () => {
         const key = SingleKey.fromRandomBytes();
         const compressedPubKey = await key.compressedPublicKey();
         const readonlyIdentity = ReadonlySingleKey.fromPublicKey(compressedPubKey);
@@ -1854,7 +1854,7 @@ describe("ReadonlyWallet", () => {
         // the URL is the claim; the second argument carries the fetch's own
         // timeout budget (an AbortSignal where the runtime has one)
         expect(mockFetch).toHaveBeenCalledWith(
-            `${DEFAULT_ARKADE_SERVER_URL}/v1/info`,
+            `${DEFAULT_OPERATOR_URL}/v1/info`,
             expect.objectContaining({ signal: expect.any(AbortSignal) }),
         );
     });

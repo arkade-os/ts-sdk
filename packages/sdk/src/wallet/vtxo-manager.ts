@@ -1064,7 +1064,7 @@ function mergeSignerReports(...reportLists: DeprecatedSignerReport[][]): Depreca
  * Manages virtual output lifecycle: recovery of swept/expired outputs, renewal before expiry
  * (including subdust when economically viable), and expiry monitoring.
  *
- * Virtual outputs become recoverable when the Arkade server sweeps them (`isSwept`) while still
+ * Virtual outputs become recoverable when the operator sweeps them (`isSwept`) while still
  * spendable, or when they are preconfirmed subdust (consolidated without locking the liquidity of
  * settled outputs).
  *
@@ -2060,7 +2060,7 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
 
     /**
      * Sweep expired boarding inputs back to a fresh boarding address via the unilateral exit path:
-     * one pure onchain tx (no Arkade server) spending every expired input via the CSV exit script
+     * one pure onchain tx (no operator) spending every expired input via the CSV exit script
      * into a single boarding-address output, which restarts the timelock. Skipped if the output
      * after fees would be below dust. Covers boarding inputs under a deprecated signer too: the
      * exit leaf is the user's key plus a CSV, so it never needs the operator.

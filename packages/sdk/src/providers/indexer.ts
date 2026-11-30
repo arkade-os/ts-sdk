@@ -10,7 +10,7 @@ import {
     type EventSourceFactory,
 } from "./eventSource";
 import { MetadataList } from "../extension/asset";
-import { DEFAULT_ARKADE_SERVER_URL } from "../networks";
+import { DEFAULT_OPERATOR_URL } from "../networks";
 import { baseFetch } from "../utils/fetch";
 import { sdkVersionHeaders } from "../utils/sdkVersionHeaders";
 import { ProviderUnavailableError, throwIfHttpUnavailable, toProviderUnavailable } from "./errors";
@@ -291,10 +291,10 @@ export interface IndexerUtxo extends Outpoint {
     spendConfirmation?: { height: number; time: number };
 }
 
-/** The Arkade server predates `GetUtxos` (arkd v0.9.22). */
+/** The operator runs an arkd older than v0.9.22, which added `GetUtxos`. */
 export class IndexerUtxosUnsupportedError extends Error {
     constructor() {
-        super("Arkade server does not support GetUtxos");
+        super("The operator does not support GetUtxos");
         this.name = "IndexerUtxosUnsupportedError";
     }
 }
@@ -483,7 +483,7 @@ export class RestIndexerProvider implements IndexerProvider {
     >();
 
     constructor(
-        public serverUrl: string = DEFAULT_ARKADE_SERVER_URL,
+        public serverUrl: string = DEFAULT_OPERATOR_URL,
         options: EventSourceCapable = {},
     ) {
         this.eventSource = options.eventSource;

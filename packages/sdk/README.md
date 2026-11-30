@@ -400,7 +400,7 @@ const boardingTxId = await new Ramps(wallet).onboard();
 
 ### Onchain cosigning
 
-Boarding UTXOs and server-supported unrolled virtual outputs can be spent immediately with a server cosignature, without waiting for the exit timelock or joining a batch. This needs an Arkade server that exposes onchain cosigning (`POST /v1/tx/onchain/cosign`) and accepts the selected coin type; automatic flows fall back to the previous paths on an unsupported endpoint or a definite server rejection.
+Boarding outputs, and unrolled virtual outputs the operator supports, can be spent immediately with the operator's cosignature, without waiting for the exit timelock or joining a batch. This needs an operator that exposes onchain cosigning (`POST /v1/tx/onchain/cosign`) and accepts the selected coin type; automatic flows fall back to the previous paths on an unsupported endpoint or a definite rejection from the operator.
 
 ```typescript
 // Pay onchain from boarding / unrolled coins
@@ -464,7 +464,7 @@ const txid = await contract.functions
   .sendOnchain()          // or .buildOnchain() for the unsigned Transaction
 ```
 
-Covenant leaves spent onchain must not include the Arkade server key; the emulator's onchain endpoint refuses them.
+An onchain spend with Arkade Script must go through a function without the operator key; the emulator's onchain endpoint refuses one that contains it.
 
 ### Checking Balance
 

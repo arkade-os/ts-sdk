@@ -8,7 +8,7 @@ import { Bytes, equalBytes, sha256 } from "@scure/btc-signer/utils.js";
 import { ArkAddress } from "../script/address";
 import { DefaultVtxo } from "../script/default";
 import {
-    DEFAULT_ARKADE_SERVER_URL,
+    DEFAULT_OPERATOR_URL,
     Network,
     NetworkName,
     networkFromOperatorInfo,
@@ -1201,7 +1201,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
                     "indexerProvider is required when operatorProvider is provided without a discoverable serverUrl",
                 );
             }
-            indexerProvider = new RestIndexerProvider(derived ?? DEFAULT_ARKADE_SERVER_URL);
+            indexerProvider = new RestIndexerProvider(derived ?? DEFAULT_OPERATOR_URL);
         }
 
         // Repositories BEFORE the first operator info fetch, so boot can fall back to the cached
@@ -1246,14 +1246,14 @@ export class ReadonlyWallet implements IReadonlyWallet {
             if (identityIsMainnet && !serverIsMainnet) {
                 throw new Error(
                     `Network mismatch: identity uses mainnet derivation (coin type 0) ` +
-                        `but the Arkade server is on ${info.network}. ` +
+                        `but the operator is on ${info.network}. ` +
                         `Create identity with { isMainnet: false } to use testnet derivation.`,
                 );
             }
             if (!identityIsMainnet && serverIsMainnet) {
                 throw new Error(
                     `Network mismatch: identity uses testnet derivation (coin type 1) ` +
-                        `but the Arkade server is on mainnet. ` +
+                        `but the operator is on mainnet. ` +
                         `Create identity with { isMainnet: true } or omit isMainnet (defaults to mainnet).`,
                 );
             }

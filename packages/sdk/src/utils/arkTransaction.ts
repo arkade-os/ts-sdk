@@ -640,7 +640,7 @@ export function assertSubmittedArkTxid(
  * reports a bad response rather than preventing one.
  */
 export interface VerifyServerSignatures {
-    /** The Ark server's key; x-only or compressed, both accepted. */
+    /** The operator's key; x-only or compressed, both accepted. */
     serverPubkey: Uint8Array;
     /** Retired signer keys the server still advertises: a leaf built before a
      * rotation names one of these, and it is the leaf that decides. */
@@ -847,7 +847,7 @@ export function assertArkTxSignedOverCheckpoints(
 }
 
 /**
- * Submit a pre-built offchain transaction to the Ark server and finalize it.
+ * Submit a pre-built offchain transaction to the operator and finalize it.
  *
  * Owns the submit → checkpoint-sign → finalize sequence shared by every Ark
  * spend path (the wallet send/migration path and the single-key ArkadeCash
