@@ -81,6 +81,7 @@ import { ArkAddress } from "./script/address";
 import { VHTLC } from "./script/vhtlc";
 import { ArkadeHTLC } from "./script/contracts/arkadeHtlc";
 import { OnchainHTLC } from "./script/contracts/onchainHtlc";
+import { UnifiedHTLC } from "./script/contracts/unifiedHtlc";
 import { DefaultVtxo } from "./script/default";
 import { DelegateVtxo } from "./script/delegate";
 import { MessageHandler, RequestEnvelope, ResponseEnvelope, MessageBus } from "./worker/messageBus";
@@ -807,6 +808,7 @@ export {
     VHTLC,
     ArkadeHTLC,
     OnchainHTLC,
+    UnifiedHTLC,
     assembleBtcdTaprootTree,
     scriptFromTapLeafScript,
     // Enums

@@ -60,6 +60,12 @@ style and have not been backfilled.
 
 ### Features
 
+- **Unified HTLC for Arkade and Bitcoin.** `UnifiedHTLC` derives both lockups from one nine-leaf
+  artifact, with rail-specific exit delays and a claim fee cap. Set `policy.rfq.preferUnifiedHtlc`
+  to request `unified-htlc-v1` on Lightning quotes. On directed Arkade-to-Bitcoin quotes it
+  selects that version when `onchainHtlcMaxNetworkFeeSat` is set. Saved swaps restore the
+  contract version and addresses they agreed to before funding.
+
 - **Opt-in Arkade HTLC RFQs.** Swap clients can set `policy.rfq.preferArkadeHtlc` to negotiate
   `arkade-htlc-v1` on Lightning sends and receives. Set
   `policy.rfq.onchainHtlcMaxNetworkFeeSat` to negotiate the same version on directed

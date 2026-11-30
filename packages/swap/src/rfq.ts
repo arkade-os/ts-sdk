@@ -31,6 +31,7 @@ import { ripemd160 } from "@noble/hashes/legacy.js";
 import {
     ArkAddress,
     ArkadeHTLC,
+    UnifiedHTLC,
     assertTimerMs,
     VHTLC,
     asset,
@@ -90,6 +91,7 @@ import {
     RFQ_CONTRACT_VERSION_KEY,
     RFQ_CONTRACT_VERSION_UNSUPPORTED,
     RFQ_CONTRACT_VERSIONS_KEY,
+    UNIFIED_HTLC_V1,
     isArkadeHtlcVersion,
 } from "./rfq-contract";
 import { isArkadeHtlcRecordVersion } from "./rfqCorridor";
@@ -1155,12 +1157,28 @@ function matchVersionedLockup(
     if (quote.profile.asset !== undefined || quote.profile.emulator_pubkey !== undefined) {
         throw new Error("BTC ArkadeHTLC quote must omit asset and emulator_pubkey");
     }
-    const script = ArkadeHTLC.script({
-        ...baseLockupOptions(params, roles),
+    const terms = baseLockupOptions(params, roles);
+    const destinations = {
         senderScript: taprootProgram(roles.senderPkScript, "sender destination"),
         receiverScript: taprootProgram(roles.receiverPkScript, "receiver destination"),
-        amount,
-    });
+    };
+    const script =
+        contractVersion === UNIFIED_HTLC_V1
+            ? UnifiedHTLC.script({
+                  rail: "arkade",
+                  sender: terms.sender,
+                  receiver: terms.receiver,
+                  operatorKey: terms.server,
+                  preimageHash: terms.preimageHash,
+                  refundLocktime: terms.refundLocktime,
+                  claimDelay: terms.unilateralClaimDelay,
+                  jointRefundDelay: terms.unilateralRefundDelay,
+                  soloRefundDelay: terms.unilateralRefundWithoutReceiverDelay,
+                  ...destinations,
+                  minClaimSat: amount,
+                  claimFeeCapSat: 0n,
+              })
+            : ArkadeHTLC.script({ ...terms, ...destinations, amount });
     const address = script.address(hrp, params.operatorPubkey).encode();
     verifyLockupAddress(quote, address);
     return { address, script, legacy: undefined };

@@ -1,11 +1,11 @@
-import { ArkAddress, ArkadeHTLC, OnchainHTLC } from "@arkade-os/sdk";
+import { ArkAddress, ArkadeHTLC, OnchainHTLC, UnifiedHTLC } from "@arkade-os/sdk";
 import { ripemd160 } from "@noble/hashes/legacy.js";
 import { hex } from "@scure/base";
 import { Address } from "@scure/btc-signer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSwapClient } from "../../src/client/client";
 import type { QuoteInput } from "../../src/client/quote";
-import { ARKADE_HTLC_V1 } from "../../src/rfq-contract";
+import { ARKADE_HTLC_V1, UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
 import { LEGACY_ONCHAIN_HTLC_V1 } from "../../src/rfqCorridor";
 import { SwapRefusal, expectQuote, unilateralRefundWithoutReceiverDelay } from "../../src/rfq";
 import {
@@ -44,6 +44,11 @@ const lightningInputs = [
 const inputs = [...lightningInputs, ["arkade -> onchain", ONCHAIN]] as const;
 
 const baselineRequest = solverFor(CLOCK);
+const upgradedVersion = (payload: Record<string, unknown>) =>
+    Array.isArray(payload.contract_versions) && payload.contract_versions.includes(UNIFIED_HTLC_V1)
+        ? UNIFIED_HTLC_V1
+        : ARKADE_HTLC_V1;
+const seconds = (value: number) => ({ type: "seconds" as const, value: BigInt(value) });
 const arkadeHtlcAnswer: SolverAnswer = async (payload) => {
     const profile = payload.profile as Record<string, string>;
     const baseline = await baselineRequest({
@@ -57,25 +62,38 @@ const arkadeHtlcAnswer: SolverAnswer = async (payload) => {
     const soloRefundDelay = solverFunds
         ? unilateralRefundWithoutReceiverDelay(CLAIM_DELAY)
         : Math.ceil((CLOCK.refundLocktime - NOW) / 512) * 512;
-    const script = ArkadeHTLC.script({
+    const version = upgradedVersion(payload);
+    const terms = {
         sender: solverFunds ? SOLVER_PUBKEY : hex.decode(profile.client_refund_pubkey!),
         receiver: solverFunds ? hex.decode(profile.payout_pubkey!) : SOLVER_PUBKEY,
-        server: OPERATOR_PUBKEY,
         preimageHash: ripemd160(hex.decode(profile.payment_hash ?? PAYMENT_HASH)),
         refundLocktime: BigInt(CLOCK.refundLocktime),
-        unilateralClaimDelay: { type: "seconds", value: BigInt(CLAIM_DELAY) },
-        unilateralRefundDelay: { type: "seconds", value: BigInt(CLAIM_DELAY) },
-        unilateralRefundWithoutReceiverDelay: {
-            type: "seconds",
-            value: BigInt(soloRefundDelay),
-        },
         senderScript: solverFunds ? SOLVER_REFUND_PK_SCRIPT.slice(2) : clientProgram,
         receiverScript: solverFunds ? clientProgram : RECEIVER_PK_SCRIPT.slice(2),
-        amount,
-    });
+    };
+    const script =
+        version === UNIFIED_HTLC_V1
+            ? UnifiedHTLC.script({
+                  ...terms,
+                  rail: "arkade",
+                  operatorKey: OPERATOR_PUBKEY,
+                  claimDelay: seconds(CLAIM_DELAY),
+                  jointRefundDelay: seconds(CLAIM_DELAY),
+                  soloRefundDelay: seconds(soloRefundDelay),
+                  minClaimSat: amount,
+                  claimFeeCapSat: 0n,
+              })
+            : ArkadeHTLC.script({
+                  ...terms,
+                  server: OPERATOR_PUBKEY,
+                  unilateralClaimDelay: seconds(CLAIM_DELAY),
+                  unilateralRefundDelay: seconds(CLAIM_DELAY),
+                  unilateralRefundWithoutReceiverDelay: seconds(soloRefundDelay),
+                  amount,
+              });
     return {
         ...baseline,
-        contract_version: ARKADE_HTLC_V1,
+        contract_version: version,
         profile: {
             ...baseline.profile,
             ...(!solverFunds && { refund_without_receiver_delay: soloRefundDelay }),
@@ -85,7 +103,11 @@ const arkadeHtlcAnswer: SolverAnswer = async (payload) => {
     };
 };
 
-const clientWith = async (answer: SolverAnswer, preferArkadeHtlc = false) => {
+const clientWith = async (
+    answer: SolverAnswer,
+    preferArkadeHtlc = false,
+    preferUnifiedHtlc = false,
+) => {
     const transport = solverTransport(answer);
     const client = createSwapClient({
         wallet: await hdWallet(),
@@ -93,7 +115,7 @@ const clientWith = async (answer: SolverAnswer, preferArkadeHtlc = false) => {
         emulatorPubkey: EMULATOR_PUBKEY_HEX,
         transportFor: () => transport,
         fetchImpl: feedServing().fetch,
-        ...(preferArkadeHtlc ? { policy: { rfq: { preferArkadeHtlc } } } : {}),
+        policy: { rfq: { preferArkadeHtlc, preferUnifiedHtlc } },
     });
     return { client, transport };
 };
@@ -134,6 +156,18 @@ describe("ArkadeHTLC RFQ negotiation", () => {
         expect(transport.sent[0]?.profile).not.toHaveProperty("emulator_pubkey");
         expect(transport.sent[0]?.profile).not.toHaveProperty("amount");
         expect(transport.sent[0]?.profile).not.toHaveProperty("claim_packet");
+    });
+
+    it.each(lightningInputs)("derives the exact unified HTLC for %s", async (_, input) => {
+        const { client, transport } = await clientWith(arkadeHtlcAnswer, true, true);
+        const quote = await client.quote(input);
+        expect(transport.sent[0]?.contract_versions).toEqual([UNIFIED_HTLC_V1]);
+        expect(transport.sent[0]?.profile).not.toHaveProperty("emulator_pubkey");
+        expect(client.preparationOf(quote.id)).toMatchObject({
+            contractVersion: UNIFIED_HTLC_V1,
+            lockup: { script: { program: { name: "UnifiedHTLC" } } },
+        });
+        await client[Symbol.asyncDispose]();
     });
 
     it.each([undefined, "contract_version_unsupported"] as const)(
@@ -259,7 +293,11 @@ describe("OnchainHTLC RFQ negotiation", () => {
     });
     const input: QuoteInput = { to: destination, amount: 90_000n, amountOn: "take" };
 
-    async function compositeClient(answer: SolverAnswer, feeCap = maxNetworkFee) {
+    async function compositeClient(
+        answer: SolverAnswer,
+        feeCap = maxNetworkFee,
+        preferUnifiedHtlc = false,
+    ) {
         const transport = solverTransport(answer);
         const client = createSwapClient({
             wallet: await hdWallet({ info: { ...ARK_INFO, boardingExitDelay: 8192n } }),
@@ -267,7 +305,7 @@ describe("OnchainHTLC RFQ negotiation", () => {
             emulatorPubkey: EMULATOR_PUBKEY_HEX,
             transportFor: () => transport,
             fetchImpl: feedServing().fetch,
-            policy: { rfq: { onchainHtlcMaxNetworkFeeSat: feeCap } },
+            policy: { rfq: { onchainHtlcMaxNetworkFeeSat: feeCap, preferUnifiedHtlc } },
         });
         return { client, transport };
     }
@@ -276,22 +314,39 @@ describe("OnchainHTLC RFQ negotiation", () => {
         const profile = request.profile as Record<string, string>;
         const arkade = await arkadeHtlcAnswer(request);
         const fee = BigInt(profile.max_network_fee!);
-        const l1 = OnchainHTLC.script({
+        const version = upgradedVersion(request);
+        const terms = {
             sender: HTLC_REFUND_PUBKEY,
             receiver: hex.decode(profile.payout_pubkey!),
-            server: OPERATOR_PUBKEY,
             preimageHash: ripemd160(hex.decode(profile.payment_hash!)),
             refundLocktime: BigInt(CLOCK.htlcLocktime),
-            refundDelay: { type: "seconds", value: BigInt(refundDelay) },
-            claimDelay: { type: "seconds", value: BigInt(claimDelay) },
+            claimDelay: seconds(claimDelay),
             senderScript: SOLVER_REFUND_PK_SCRIPT.slice(2),
             receiverScript: hex.decode(profile.payout_pk_script!).slice(2),
-            amount: BigInt(arkade.to_amount) - fee,
-            fee,
-        });
+        };
+        const amount = BigInt(arkade.to_amount) - fee;
+        const l1 =
+            version === UNIFIED_HTLC_V1
+                ? UnifiedHTLC.script({
+                      ...terms,
+                      rail: "bitcoin",
+                      operatorKey: OPERATOR_PUBKEY,
+                      jointRefundDelay: seconds(refundDelay),
+                      soloRefundDelay: seconds(refundDelay),
+                      minExitDelay: seconds(8192),
+                      minClaimSat: amount,
+                      claimFeeCapSat: fee,
+                  })
+                : OnchainHTLC.script({
+                      ...terms,
+                      server: OPERATOR_PUBKEY,
+                      refundDelay: seconds(refundDelay),
+                      amount,
+                      fee,
+                  });
         return {
             ...arkade,
-            contract_version: ARKADE_HTLC_V1,
+            contract_version: version,
             profile: {
                 ...arkade.profile,
                 htlc_address: l1.onchainAddress(NETWORK),
@@ -322,6 +377,20 @@ describe("OnchainHTLC RFQ negotiation", () => {
             contractVersion: ARKADE_HTLC_V1,
             expectedAmount: 91_000n,
             onchainHtlc: { maxNetworkFee: "1000", refundDelay, claimDelay },
+        });
+        await client[Symbol.asyncDispose]();
+    });
+
+    it("binds unified HTLC trees on both legs with one version", async () => {
+        const { client, transport } = await compositeClient(compositeQuote, maxNetworkFee, true);
+        const quote = await client.quote(input);
+        expect(quote.take.amount).toBe(90_000n);
+        expect(transport.sent[0]?.contract_versions).toEqual([UNIFIED_HTLC_V1]);
+        expect(client.preparationOf(quote.id)).toMatchObject({
+            contractVersion: UNIFIED_HTLC_V1,
+            lockup: { script: { program: { name: "UnifiedHTLC" } } },
+            onchainHtlc: { boardingExitDelay: 8192, refundDelay, claimDelay },
+            htlc: { contractVersion: UNIFIED_HTLC_V1 },
         });
         await client[Symbol.asyncDispose]();
     });

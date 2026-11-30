@@ -3,6 +3,7 @@ import {
     type arkade,
     type OnchainHTLC,
     type ServiceWorkerWallet,
+    type UnifiedHTLC,
     type WalletUpdate,
 } from "@arkade-os/sdk";
 
@@ -34,6 +35,7 @@ export type ContractFunctions = arkade.ContractFunctions<arkade.Program>;
 export type ContractUnlockers = arkade.ContractUnlockers<arkade.Program>;
 export type ArkadeHTLCOptions = ArkadeHTLC.Options;
 export type OnchainHTLCOptions = OnchainHTLC.Options;
+export type UnifiedHTLCOptions = UnifiedHTLC.Options;
 
 declare const wallet: ServiceWorkerWallet;
 const unsubscribe: () => void = wallet.onWalletUpdate((update: WalletUpdate) => {

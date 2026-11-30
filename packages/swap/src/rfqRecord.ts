@@ -13,11 +13,12 @@
  * from are public; `preimageHex` appears only when the SDK says P cannot be re-derived at all.
  */
 import { ArkAddress, ArkadeContractHandler, VHTLCV2ContractHandler } from "@arkade-os/sdk";
-import { lockupTerms, type SwapLockupScript } from "./lockupContract";
+import { isUnifiedLockup, lockupTerms, type SwapLockupScript } from "./lockupContract";
 import { hex } from "@scure/base";
 import type { LightningReceiveSwap, LightningSendSwap, OnchainSendSwap } from "./swapManager";
 // Not from `swapManager`: the manager persists through this file, so that edge would be a cycle.
 import { isRfqSwapTerminal, type RfqSwapState } from "./rfqSwapState";
+import { UNIFIED_HTLC_V1 } from "./rfq-contract";
 import {
     LEGACY_ONCHAIN_HTLC_V1,
     isArkadeHtlcRecordVersion,
@@ -284,6 +285,9 @@ function lockupScript(
     const script = isArkadeHtlcRecordVersion(contractVersion)
         ? ArkadeContractHandler.createScript(params)
         : VHTLCV2ContractHandler.createScript(params);
+    if (isUnifiedLockup(script) !== (contractVersion === UNIFIED_HTLC_V1)) {
+        throw new Error(`unified HTLC contract version mismatch for ${lockupAddress}`);
+    }
     const funded = ArkAddress.decode(lockupAddress).pkScript;
     if (hex.encode(funded) !== hex.encode(script.pkScript)) {
         throw new Error(

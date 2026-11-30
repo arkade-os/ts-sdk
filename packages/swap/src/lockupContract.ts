@@ -14,12 +14,18 @@ import {
     type ArkTxInput,
     type VHTLC,
 } from "@arkade-os/sdk";
-import { ARKADE_HTLC_V1 } from "./rfq-contract";
+import { ARKADE_HTLC_V1, UNIFIED_HTLC_V1 } from "./rfq-contract";
 import { isArkadeHtlcRecordVersion } from "./rfqCorridor";
 
 export type SwapLockupScript =
     | InstanceType<typeof VHTLC.ScriptV2>
     | InstanceType<typeof arkade.ArkadeProgramScript>;
+
+export function isUnifiedLockup(script: SwapLockupScript): boolean {
+    return (
+        script instanceof arkade.ArkadeProgramScript && Object.hasOwn(script.args, "claimFeeCapSat")
+    );
+}
 
 export function lockupTerms(script: SwapLockupScript) {
     if (!(script instanceof arkade.ArkadeProgramScript)) {
@@ -168,7 +174,13 @@ export async function registerLockupContract(
                     metadata: {
                         genericallySpendable: false,
                         kind: SWAP_LOCKUP_CONTRACT_KIND,
-                        ...(program ? { contractVersion: ARKADE_HTLC_V1 } : {}),
+                        ...(program
+                            ? {
+                                  contractVersion: isUnifiedLockup(script)
+                                      ? UNIFIED_HTLC_V1
+                                      : ARKADE_HTLC_V1,
+                              }
+                            : {}),
                     },
                 }),
             options,
@@ -201,7 +213,8 @@ export async function lockupContractParams(
     if (row.type === ArkadeContractHandler.type) {
         if (
             !isArkadeHtlcRecordVersion(contractVersion) ||
-            row.metadata?.contractVersion !== ARKADE_HTLC_V1
+            row.metadata?.contractVersion !==
+                (contractVersion === UNIFIED_HTLC_V1 ? UNIFIED_HTLC_V1 : ARKADE_HTLC_V1)
         ) {
             throw new Error(`Arkade lockup contract version mismatch for ${lockupAddress}`);
         }

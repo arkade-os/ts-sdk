@@ -1,6 +1,7 @@
 import {
     OnchainHTLC,
     Transaction,
+    UnifiedHTLC,
     arkade,
     networkFromOperatorInfo,
     toXOnly,
@@ -11,6 +12,7 @@ import { ripemd160 } from "@noble/hashes/legacy.js";
 import { hex } from "@scure/base";
 import { TaprootControlBlock } from "@scure/btc-signer";
 import { decodeRfqAmount, toSafeNumber } from "./client/rfqAmount";
+import { UNIFIED_HTLC_V1 } from "./rfq-contract";
 import {
     L1_NETWORKS,
     LOCKTIME_THRESHOLD,
@@ -34,10 +36,12 @@ export interface OnchainHtlcTerms {
     refundDelay: number;
     claimDelay: number;
     maxNetworkFee: string;
+    boardingExitDelay?: number;
 }
 
 export type CovenantOnchainHtlc = WatchedOnchainHtlc & {
     covenant: OnchainHTLC.Options;
+    contractVersion?: typeof UNIFIED_HTLC_V1;
 };
 
 const seconds = (value: unknown, field: string) => {
@@ -58,6 +62,7 @@ export function readOnchainHtlcTerms(input: {
     maxNetworkFee: bigint;
     serverKey: Uint8Array;
     boardingExitDelay: bigint;
+    contractVersion?: string;
 }): OnchainHtlcTerms {
     const { profile } = input;
     if (
@@ -85,7 +90,33 @@ export function readOnchainHtlcTerms(input: {
         refundDelay: Number(refundDelay.value),
         claimDelay: Number(claimDelay.value),
         maxNetworkFee: input.maxNetworkFee.toString(),
+        ...(input.contractVersion === UNIFIED_HTLC_V1
+            ? { boardingExitDelay: Number(input.boardingExitDelay) }
+            : {}),
     };
+}
+
+function covenantScript(covenant: OnchainHTLC.Options, contractVersion?: string) {
+    if (contractVersion !== UNIFIED_HTLC_V1) return OnchainHTLC.script(covenant);
+    if (covenant.minExitDelay === undefined) {
+        throw new Error("unified HTLC requires the operator's Bitcoin boarding exit delay");
+    }
+    return UnifiedHTLC.script({
+        rail: "bitcoin",
+        sender: covenant.sender,
+        receiver: covenant.receiver,
+        operatorKey: covenant.server,
+        preimageHash: covenant.preimageHash,
+        refundLocktime: covenant.refundLocktime,
+        claimDelay: covenant.claimDelay,
+        jointRefundDelay: covenant.refundDelay,
+        soloRefundDelay: covenant.refundDelay,
+        senderScript: covenant.senderScript,
+        receiverScript: covenant.receiverScript,
+        minClaimSat: covenant.amount,
+        claimFeeCapSat: covenant.fee,
+        minExitDelay: covenant.minExitDelay,
+    });
 }
 
 export function covenantOnchainHtlc(
@@ -93,6 +124,7 @@ export function covenantOnchainHtlc(
     terms: OnchainHtlcTerms,
     expectedAmount: bigint,
     network: OnchainNetwork,
+    contractVersion?: string,
 ): CovenantOnchainHtlc {
     if (
         !Number.isInteger(params.refundLocktime) ||
@@ -121,14 +153,18 @@ export function covenantOnchainHtlc(
         senderScript: taprootProgram(hex.decode(terms.refundPkScript), "htlc_refund_pk_script"),
         amount,
         fee,
+        ...(contractVersion === UNIFIED_HTLC_V1
+            ? { minExitDelay: seconds(terms.boardingExitDelay, "boarding_exit_delay") }
+            : {}),
     };
-    const script = OnchainHTLC.script(covenant);
+    const script = covenantScript(covenant, contractVersion);
     return {
         address: script.onchainAddress(L1_NETWORKS[network]),
         pkScript: script.pkScript,
         paymentHash: params.paymentHash,
         refundLocktime: params.refundLocktime,
         covenant,
+        ...(contractVersion === UNIFIED_HTLC_V1 ? { contractVersion } : {}),
     };
 }
 
@@ -142,6 +178,7 @@ export function deriveCovenantOnchainSend(input: {
     paymentHash: string;
     l1Network: OnchainNetwork;
     takeAmount: bigint;
+    contractVersion?: string;
 }) {
     const { profile } = input;
     const { htlc_pubkey, htlc_locktime, min_confirmations } = profile;
@@ -160,7 +197,13 @@ export function deriveCovenantOnchainSend(input: {
         refundLocktime: htlc_locktime,
     };
     return {
-        htlc: covenantOnchainHtlc(htlcParams, onchainHtlc, input.takeAmount, input.l1Network),
+        htlc: covenantOnchainHtlc(
+            htlcParams,
+            onchainHtlc,
+            input.takeAmount,
+            input.l1Network,
+            input.contractVersion,
+        ),
         htlcParams,
         onchainHtlc,
         htlcLocktime: htlc_locktime,
@@ -221,14 +264,8 @@ async function buildCovenantOnchainClaim(
             },
         },
     });
-    const contract = new arkade.ArkadeContract(
-        runtime,
-        OnchainHTLC.program,
-        OnchainHTLC.args(covenant),
-        {
-            serverKey: covenant.server,
-        },
-    );
+    const script = covenantScript(covenant, htlc.contractVersion);
+    const contract = new arkade.ArkadeContract(runtime, script.program, script.args, script.keys);
     const tx = await contract.functions
         .nonInteractiveClaim({ tapscript: [preimage] })
         .from({ txid: utxo.txid, vout: utxo.vout, value: toSafeNumber(utxo.amount, "L1 funding") })
