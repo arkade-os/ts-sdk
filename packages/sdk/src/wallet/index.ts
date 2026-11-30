@@ -37,7 +37,7 @@ export {
 } from "./activity";
 import { DelegateProvider } from "../providers/delegate";
 import type { ExecutorProvider } from "../providers/executor";
-import type { ArkadeService } from "../arkade/service";
+import type { OperatorConfig } from "../arkade/service";
 import type { VtxoReservation } from "./wallet";
 
 /**
@@ -121,13 +121,13 @@ export interface BaseWalletConfig {
     /** Repository-backed storage configuration overrides. Defaults to IndexedDB if unset. */
     storage?: StorageConfig;
     /**
-     * The Arkade deployment, in place of `operatorProvider`/`indexerProvider`/`onchainProvider`
+     * Which operator to use, in place of `operatorProvider`/`indexerProvider`/`onchainProvider`
      * (combining them throws): `{ network: "bitcoin" }` or `{ operatorUrl }`. With
      * `{ network }`, an operator reporting another network throws.
      *
-     * @see ArkadeService
+     * @see OperatorConfig
      */
-    service?: ArkadeService;
+    service?: OperatorConfig;
     /** Optional operator provider instance. */
     operatorProvider?: OperatorProvider;
     /** @deprecated Use {@link operatorProvider}. */

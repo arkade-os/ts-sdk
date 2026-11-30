@@ -114,7 +114,7 @@ import {
 } from "../contracts/types";
 import type { ContractRepository } from "../repositories/contractRepository";
 import { InMemoryWalletRepository } from "../repositories/inMemory/walletRepository";
-import { resolveArkadeService, type ArkadeService, type ResolvedArkadeService } from "./service";
+import { resolveOperator, type OperatorConfig, type ResolvedOperator } from "./service";
 import { instantiatedContracts } from "./artifact";
 import {
     ArkadeProgramScript,
@@ -332,7 +332,7 @@ interface ArkadeConnectCommonOptions {
  * `{ network: "bitcoin" }`, the emulator).
  */
 export interface ArkadeConnectServiceOptions extends ArkadeConnectCommonOptions {
-    service: ArkadeService;
+    service: OperatorConfig;
     /**
      * Persist contracts here. The client builds and owns a contract manager over it (with an
      * in-memory VTXO store), enabling {@link ArkadeContract.register} and
@@ -482,9 +482,9 @@ export class Arkade {
         let emulator: EmulatorProvider | undefined;
         let indexer: Pick<IndexerProvider, "getVtxos" | "getVirtualTxs"> | undefined;
         let info: ArkadeInfo;
-        let resolved: ResolvedArkadeService | undefined;
+        let resolved: ResolvedOperator | undefined;
         if (opts.service) {
-            resolved = await resolveArkadeService(opts.service);
+            resolved = await resolveOperator(opts.service);
             ({ arkProvider, emulator, info } = resolved);
             indexer = resolved.indexerProvider;
         } else {
