@@ -127,6 +127,9 @@ jobs:
           - package: sdk
             group: onchain-htlc
             test_files: test/e2e/onchain-htlc.test.ts
+          - package: sdk
+            group: unified-htlc
+            test_files: test/e2e/unified-htlc.test.ts
           - package: swap
             group: all
             test_files: ""
@@ -160,7 +163,7 @@ jobs:
         run: chmod +x scripts/regtest.sh
 
       - name: Use signer-enabled arkd images
-        if: matrix.package == 'sdk' && contains(fromJSON('["arkade-assets", "arkade-htlc", "onchain-cosign", "onchain-htlc"]'), matrix.group)
+        if: matrix.package == 'sdk' && contains(fromJSON('["arkade-assets", "arkade-htlc", "onchain-cosign", "onchain-htlc", "unified-htlc"]'), matrix.group)
         run: |
           {
             echo "ARKD_IMAGE=ghcr.io/arkade-os/arkd:v0.9.27@sha256:34ffd4d7e12bb870b2f71cf79af9769b4999e8afe2197e9d00d251210aa93a13"
