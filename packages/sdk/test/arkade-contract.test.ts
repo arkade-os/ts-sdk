@@ -1130,12 +1130,6 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
                 [SINGLE_SIG],
                 /SingleSig takes 1 constructor argument\(s\); HTLC passes 2/,
             ],
-            [
-                "a loop",
-                { ...HTLC, contractName: "SingleSig" },
-                [SINGLE_SIG],
-                /instantiation loop SingleSig → SingleSig/,
-            ],
         ])("refuses %s", (_, parent, contracts, error) => {
             expect(() => arkade.programFromArtifact(parent, { contracts })).toThrow(error);
         });
@@ -1261,6 +1255,13 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             ]);
             expect(() =>
                 arkade.programFromArtifact(top, { contracts: [htlc, solo] }),
+            ).not.toThrow();
+            // Only code hashes identify a child, so a parent may share its name.
+            expect(() =>
+                arkade.programFromArtifact(
+                    { ...HTLC, contractName: "SingleSig" },
+                    { contracts: [SINGLE_SIG] },
+                ),
             ).not.toThrow();
             // Leaves named like array indexes would reorder HTLC's tree under the same copy.
             const reordered = {

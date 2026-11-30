@@ -501,21 +501,21 @@ function instantiationArg(
 const MAX_INSTANTIATIONS = 256;
 const MAX_INSTANTIATED_CHARS = 1 << 20;
 
-/** Resolve `<CONTRACT:body>` in `parent` to the supplied artifact its pin names, read in turn. */
+/**
+ * Resolve `<CONTRACT:body>` in `parent` to the supplied artifact its pin names, read in turn. Pins
+ * cannot loop, since each hashes its children's pins, and names identify nothing.
+ */
 function link(
     parent: ContractArtifact,
     params: ReadonlySet<string>,
     body: string,
     supplied: Map<string, ContractArtifact>,
-    stack: string[],
     tree: { links: number; chars: number },
 ): Instantiation {
     const [, name, list] = body.match(/^([A-Za-z]\w*)\((.*)\)$/) ?? fail(`malformed '${body}'`);
     if (--tree.links < 0) {
         fail(`more than ${MAX_INSTANTIATIONS} instantiated contracts, counted once per path`);
     }
-    const chain = [...stack, parent.contractName];
-    if (chain.includes(name)) fail(`instantiation loop ${[...chain, name].join(" → ")}`);
     const pins = parent.contracts;
     const pin = isRecord(pins) && Object.hasOwn(pins, name) ? pins[name] : undefined;
     if (typeof pin !== "string") {
@@ -531,7 +531,7 @@ function link(
                 : `${parent.contractName} instantiates ${name}; pass its artifact in \`contracts\``,
         );
     }
-    const program = readArtifact(child, undefined, supplied, chain, tree);
+    const program = readArtifact(child, undefined, supplied, tree);
     if ((tree.chars -= stringifyArtifact(program).length) < 0) {
         fail(
             `instantiated programs exceed ${MAX_INSTANTIATED_CHARS} characters, counted once per path`,
@@ -720,7 +720,7 @@ export function programFromArtifact(
         const [hashes, read] = codeHashes(child, layouts);
         for (const hash of hashes) supplied.set(hash, read);
     }
-    return readArtifact(artifact, debug, supplied, [], {
+    return readArtifact(artifact, debug, supplied, {
         links: MAX_INSTANTIATIONS,
         chars: MAX_INSTANTIATED_CHARS,
     });
@@ -730,7 +730,6 @@ function readArtifact(
     artifact: ContractArtifact,
     debug: ContractDebugInfo | undefined,
     supplied: Map<string, ContractArtifact>,
-    stack: string[],
     tree: { links: number; chars: number },
 ): Program {
     if (!isContractArtifact(artifact)) {
@@ -878,7 +877,7 @@ function readArtifact(
     for (const param of params) claim(paramNames, param.name, "program parameter");
     const linked: Record<string, Instantiation> = Object.create(null);
     for (const [name, body] of instantiations) {
-        linked[name] = link(artifact, paramNames, body, supplied, stack, tree);
+        linked[name] = link(artifact, paramNames, body, supplied, tree);
     }
 
     return {
