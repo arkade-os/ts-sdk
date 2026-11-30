@@ -20,15 +20,15 @@ export class Transaction extends BtcSignerTransaction {
     }
 
     /**
-     * Decode a PSBT. PSBTs carrying a legacy `PSBT_OUT_TAP_TREE` (see
-     * {@link repairLegacyOutputTapTrees}) are repaired and decoded again
-     * instead of being rejected.
+     * Decode a PSBT. A PSBT scure >= 2.4 rejects for a legacy
+     * `PSBT_OUT_TAP_TREE` or a `PSBT_IN_WITNESS_SCRIPT` on a P2TR input is
+     * repaired and decoded again instead of being rejected.
      */
     static fromPSBT(psbt_: Bytes, opts?: TxOpts): Transaction {
         try {
             return BtcSignerTransaction.fromPSBT(psbt_, withArkOpts(opts));
         } catch (err) {
-            const repaired = repairLegacyOutputTapTrees(psbt_);
+            const repaired = repairPsbt(psbt_);
             if (!repaired) throw err;
             return BtcSignerTransaction.fromPSBT(repaired, withArkOpts(opts));
         }
@@ -46,24 +46,19 @@ function withArkOpts(opts?: TxOpts): TxOpts {
 const PSBT_MAGIC = new Uint8Array([0x70, 0x73, 0x62, 0x74, 0xff]);
 const PSBT_GLOBAL_UNSIGNED_TX = 0x00;
 const PSBT_GLOBAL_INPUT_COUNT = 0x04;
+const PSBT_IN_WITNESS_UTXO = 0x01;
+const PSBT_IN_WITNESS_SCRIPT = 0x05;
 const PSBT_OUT_TAP_TREE = 0x06;
 
 type PsbtKeyValue = { key: Uint8Array; value: Uint8Array };
 
 /**
- * Rewrite every `PSBT_OUT_TAP_TREE` written in the legacy
- * `VtxoScript.encode()` form (every leaf at depth 1) into a BIP-371 tree.
+ * Repair PSBT fields that scure >= 2.4 rejects but arkd accepts and indexers
+ * serve. Only PSBT fields change: the txid and every signature are unaffected.
  *
- * SDK releases before the scure 2.4 upgrade put `VtxoScript.encode()` bytes
- * straight into this field. For any leaf count other than 2 those depths do
- * not describe a binary tree, which scure >= 2.4 rejects on decode
- * ("tapTree: tuples must be in DFS order"). Such transactions are already
- * stored by indexers, so they must stay decodable. Only the PSBT field
- * changes: the txid and every signature are unaffected.
- *
- * @returns The repaired PSBT, or `undefined` if no output needed repair.
+ * @returns The repaired PSBT, or `undefined` if nothing needed repair.
  */
-export function repairLegacyOutputTapTrees(psbt: Bytes): Uint8Array | undefined {
+function repairPsbt(psbt: Bytes): Uint8Array | undefined {
     let maps: PsbtKeyValue[][];
     let inputsCount: number;
     try {
@@ -73,17 +68,76 @@ export function repairLegacyOutputTapTrees(psbt: Bytes): Uint8Array | undefined 
         return undefined;
     }
 
+    const inputs = maps.slice(1, 1 + inputsCount);
+    const outputs = maps.slice(1 + inputsCount);
+    // Both passes must run: a PSBT can need both.
+    const droppedScripts = dropTaprootWitnessScripts(inputs);
+    const repairedTrees = repairLegacyOutputTapTrees(outputs);
+    return droppedScripts || repairedTrees ? writePsbtMaps(maps) : undefined;
+}
+
+/**
+ * Drop `PSBT_IN_WITNESS_SCRIPT` from every input spending a P2TR output.
+ *
+ * Some wallets write the spent tapleaf there. The field only applies to P2WSH
+ * and scure >= 2.4 rejects it ("witnessScript without P2WSH"). On any other
+ * input it is left, so a wrong witness script still fails to decode.
+ */
+function dropTaprootWitnessScripts(inputs: PsbtKeyValue[][]): boolean {
+    let dropped = false;
+    for (const input of inputs) {
+        const at = input.findIndex((kv) => isPsbtKey(kv, PSBT_IN_WITNESS_SCRIPT));
+        if (at === -1) continue;
+        const utxo = input.find((kv) => isPsbtKey(kv, PSBT_IN_WITNESS_UTXO));
+        if (!utxo || !isP2TRWitnessUtxo(utxo.value)) continue;
+        input.splice(at, 1);
+        dropped = true;
+    }
+    return dropped;
+}
+
+/** A `PSBT_IN_WITNESS_UTXO` value is an 8-byte amount, then the script with its length. */
+function isP2TRWitnessUtxo(value: Uint8Array): boolean {
+    try {
+        const [length, start] = readCompactSize(value, 8);
+        // OP_1 <32 bytes>
+        return (
+            length === 34 &&
+            start + length === value.length &&
+            value[start] === 0x51 &&
+            value[start + 1] === 0x20
+        );
+    } catch {
+        return false;
+    }
+}
+
+function isPsbtKey(kv: PsbtKeyValue, type: number): boolean {
+    return kv.key.length === 1 && kv.key[0] === type;
+}
+
+/**
+ * Rewrite every `PSBT_OUT_TAP_TREE` written in the legacy
+ * `VtxoScript.encode()` form (every leaf at depth 1) into a BIP-371 tree.
+ *
+ * SDK releases before the scure 2.4 upgrade put `VtxoScript.encode()` bytes
+ * straight into this field. For any leaf count other than 2 those depths do
+ * not describe a binary tree, which scure >= 2.4 rejects on decode
+ * ("tapTree: tuples must be in DFS order"). Such transactions are already
+ * stored by indexers, so they must stay decodable.
+ */
+function repairLegacyOutputTapTrees(outputs: PsbtKeyValue[][]): boolean {
     let repaired = false;
-    for (const output of maps.slice(1 + inputsCount)) {
+    for (const output of outputs) {
         for (const kv of output) {
-            if (kv.key.length !== 1 || kv.key[0] !== PSBT_OUT_TAP_TREE) continue;
+            if (!isPsbtKey(kv, PSBT_OUT_TAP_TREE)) continue;
             const value = legacyTapTreeToBIP371(kv.value);
             if (!value) continue;
             kv.value = value;
             repaired = true;
         }
     }
-    return repaired ? writePsbtMaps(maps) : undefined;
+    return repaired;
 }
 
 function legacyTapTreeToBIP371(value: Uint8Array): Uint8Array | undefined {
