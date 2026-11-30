@@ -30,6 +30,7 @@ import { retireNeverSent, retireUnsubmittedFunding } from "./fundingNotSubmitted
 import { hex } from "@scure/base";
 import { finalizePendingClaim, findPendingClaims, pushClaim } from "../claim";
 import { claimOnchainFill, nextClaimFeeRate } from "../onchainHtlc";
+import { claimCovenantOnchainFill } from "../onchainHtlcV1";
 import { RETIRABLE, retireSettledOfferContracts } from "../coverage";
 import { migrateV0OfferRows } from "../migrateOfferRows";
 import { restoreOfferCoverage } from "../offer";
@@ -535,6 +536,21 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
             if (!secret) throw new Error(`rfq swap ${swap.rfqId} carries no claim secret`);
             const preimage = await preimageForSwapRecord(wallet, secret);
 
+            const htlc = swap.htlc;
+            if ("covenant" in htlc) {
+                return track(
+                    claimCovenantOnchainFill({
+                        wallet,
+                        chain,
+                        htlc,
+                        utxo,
+                        preimage,
+                        feeRateSatVb: Math.max(feeRateSatVb, (await liveFeeRate(chain)) ?? 0),
+                        ...(swap.claimTxid ? { republish: true } : {}),
+                    }),
+                );
+            }
+
             // The record stores the payout pubkey but not its descriptor; the equality check turns
             // a drift from identity-key provisioning into a loud refusal, not a rejected signature.
             const signer = await contractSigner(wallet, await identityDescriptor(wallet.identity));
@@ -569,7 +585,7 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
             // Tracked so `idle()`/`dispose()` drain this money-moving broadcast.
             const { txid } = await track(
                 claimOnchainFill(chain, {
-                    htlc: swap.htlc,
+                    htlc,
                     utxo,
                     preimage,
                     payoutPkScript: swap.payoutPkScript,

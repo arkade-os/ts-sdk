@@ -64,6 +64,7 @@ export interface RfqCorridorHandler<P extends Record<string, unknown> = Record<s
  * a corridor that has none would have had to be handed a fake. */
 interface RfqCorridorContext {
     lockup: SwapLockupScript;
+    contractVersion?: string;
 }
 
 /**

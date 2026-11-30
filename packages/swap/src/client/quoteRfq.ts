@@ -35,16 +35,29 @@ import {
 } from "../offer";
 import { ASSET_SWAP_CONTRACT_VERSIONS, assetRfqNonce } from "../program";
 import { BTC_ASSET_ID } from "../store";
-import { l1ScriptForAddress } from "../onchainHtlc";
+import { l1ScriptForAddress, taprootProgram } from "../onchainHtlc";
 import {
     ONCHAIN_DUST_SATS,
     type OnchainHtlc,
     type OnchainHtlcParams,
     type OnchainNetwork,
 } from "../onchainHtlc";
-import { claimFeeSats } from "../payment/onchainSwap";
-import { ARKADE_HTLC_V1, ASSET_SWAP_DIRECTED, ASSET_SWAP_DIRECTED_NONCE } from "../rfq-contract";
 import {
+    deriveCovenantOnchainSend,
+    verifyCovenantClaimFee,
+    verifyCovenantOnchainWindow,
+    type CovenantOnchainHtlc,
+    type OnchainHtlcTerms,
+} from "../onchainHtlcV1";
+import { claimFeeSats } from "../payment/onchainSwap";
+import {
+    ARKADE_HTLC_V1,
+    ASSET_SWAP_DIRECTED,
+    ASSET_SWAP_DIRECTED_NONCE,
+    ONCHAIN_HTLC_V1,
+} from "../rfq-contract";
+import {
+    AddressMismatch,
     arkadeSwapRequest,
     deriveLightningReceive,
     deriveLightningSend,
@@ -73,7 +86,7 @@ import {
 import type { DiscoveryLeg } from "./aliases";
 import type { LightningCorridorDeps } from "./corridors/deps";
 import type { CorridorSet } from "./corridors/registry";
-import { AmountEncodingUnsupported, UnsupportedRoute } from "./errors";
+import { AmountEncodingUnsupported, QuoteVerificationFailed, UnsupportedRoute } from "./errors";
 import { SolverResponseInvalid } from "../transportErrors";
 import { feedSpread, quoteAdvertisedPlan, verifyPlanLegs, type FeedFetch } from "./quoteOffer";
 import type { CardMarketRef, PinnedAmount, Quote, QuoteId, ResolvedEndpoint } from "./quote";
@@ -184,8 +197,9 @@ export type CorridorRfqPreparation =
           /** Where the claim PAYS — the take endpoint's address, encoded. Distinct from
            * {@link payoutKey}, which only AUTHORISES the claim. */
           readonly payoutPkScript: Uint8Array;
-          readonly htlc: OnchainHtlc;
+          readonly htlc: OnchainHtlc | CovenantOnchainHtlc;
           readonly htlcParams: OnchainHtlcParams;
+          readonly onchainHtlc?: OnchainHtlcTerms;
           readonly l1Network: OnchainNetwork;
           readonly minConfirmations: number;
       });
@@ -221,6 +235,7 @@ export interface RfqQuoteInput {
      */
     readonly feed: FeedFetch;
     readonly policy?: SwapPolicy;
+    readonly auction?: true;
     /** Unix seconds. */
     readonly now: number;
 }
@@ -880,7 +895,32 @@ const quoteOnchainSend = async (
     const payoutPkScript = l1ScriptForAddress(destination.address, l1Network);
     const pair = rfqPairFor(input.legs.give, input.legs.take);
 
-    const { quoted, claimFee } = solverFacingAmount(input.route, pinned, input.corridors);
+    const maxNetworkFee = input.auction
+        ? undefined
+        : input.policy?.rfq?.onchainHtlcMaxNetworkFeeSat;
+    if (maxNetworkFee !== undefined) {
+        if (
+            typeof maxNetworkFee !== "bigint" ||
+            maxNetworkFee <= 0n ||
+            maxNetworkFee > BigInt(Number.MAX_SAFE_INTEGER)
+        ) {
+            throw new RangeError(
+                "onchainHtlcMaxNetworkFeeSat must be a positive safe satoshi amount",
+            );
+        }
+        taprootProgram(payoutPkScript, "payout_pk_script (payout_not_taproot)");
+    }
+    const baseline = solverFacingAmount(input.route, pinned, input.corridors);
+    const versioned =
+        maxNetworkFee === undefined
+            ? baseline
+            : {
+                  quoted:
+                      pinned.on === "give"
+                          ? pinned
+                          : { ...pinned, value: pinned.value + maxNetworkFee },
+                  claimFee: maxNetworkFee,
+              };
 
     // Two wallet keys: the claim secret (P, covenant sender role) and the L1 HTLC claim key.
     // Asking twice keeps them distinct; minting one here is what key provisioning forbids.
@@ -897,21 +937,32 @@ const quoteOnchainSend = async (
         quote: wire,
         rfqId,
         contractVersion,
-    } = await requestHtlcQuote(input, async (rfqId, version) =>
-        withCanonicalAmount(
-            onchainSendRequest({
-                rfqId,
-                paymentHash,
-                payoutPubkey: payoutKey.pubkey,
-                refundAddress: payoutKey.address,
-                senderPubkey: secrets.pubkey,
-                amount: 0,
-                amountSide: toRfqAmountSide(pinned.on),
-                emulatorPubkey: version === undefined ? covenant.emulatorPubkey : undefined,
-            }),
-            quoted.value,
-        ),
+    } = await requestHtlcQuote(
+        input,
+        async (rfqId, version) => {
+            const composite = version === ONCHAIN_HTLC_V1;
+            return withCanonicalAmount(
+                onchainSendRequest({
+                    rfqId,
+                    paymentHash,
+                    payoutPubkey: payoutKey.pubkey,
+                    refundAddress: payoutKey.address,
+                    senderPubkey: secrets.pubkey,
+                    amount: 0,
+                    amountSide: toRfqAmountSide(pinned.on),
+                    emulatorPubkey: version === undefined ? covenant.emulatorPubkey : undefined,
+                    ...(composite && maxNetworkFee !== undefined
+                        ? {
+                              l1Covenant: { payoutPkScript, maxNetworkFee },
+                          }
+                        : {}),
+                }),
+                (composite ? versioned : baseline).quoted.value,
+            );
+        },
+        maxNetworkFee === undefined ? undefined : ONCHAIN_HTLC_V1,
     );
+    const { quoted, claimFee } = contractVersion === ONCHAIN_HTLC_V1 ? versioned : baseline;
     verifyPair(wire.pair, pair);
     const parsed = parseRfqQuote(wire, input.policy);
     // Against the pin the solver was SHOWN (grossed when a claim fee is active).
@@ -930,21 +981,50 @@ const quoteOnchainSend = async (
         }
     }
 
-    const derived = verifyingDerivation(() =>
-        deriveOnchainSend(
+    const bind = {
+        quote: wire,
+        paymentHash,
+        payoutPubkey: payoutKey.pubkey,
+        ...covenant,
+        l1Network,
+        refundAddress: payoutKey.address,
+        senderPubkey: secrets.pubkey,
+        now: input.now,
+    };
+    const derived = verifyingDerivation(() => {
+        if (contractVersion !== ONCHAIN_HTLC_V1 || maxNetworkFee === undefined) {
+            return deriveOnchainSend(bind, contractVersion);
+        }
+
+        const lockup = deriveLightningSend(
             {
-                quote: wire,
-                paymentHash,
-                payoutPubkey: payoutKey.pubkey,
-                ...covenant,
-                now: input.now,
-                l1Network,
-                refundAddress: payoutKey.address,
-                senderPubkey: secrets.pubkey,
+                ...bind,
+                refundPkScript: ArkAddress.decode(payoutKey.address).pkScript,
             },
             contractVersion,
-        ),
-    );
+        );
+        const l1 = deriveCovenantOnchainSend({
+            ...bind,
+            profile: parsed.profile,
+            payoutPkScript,
+            maxNetworkFee,
+            serverKey: covenant.operatorPubkey,
+            boardingExitDelay: input.info.boardingExitDelay,
+            takeAmount: parsed.take,
+        });
+        const quotedAddress = parsed.profile.htlc_address;
+        if (l1.htlc.address !== quotedAddress) {
+            throw new AddressMismatch(
+                l1.htlc.address,
+                typeof quotedAddress === "string" ? quotedAddress : undefined,
+            );
+        }
+        return {
+            ...lockup,
+            ...l1,
+            refundWithoutReceiverDelay: lockup.contractParams.refundWithoutReceiverDelay,
+        };
+    });
     verifySendWindow({
         quote: wire,
         quoteId: input.quoteId,
@@ -954,6 +1034,25 @@ const quoteOnchainSend = async (
             minConfirmations: derived.minConfirmations,
         },
     });
+    if ("onchainHtlc" in derived) {
+        const { claim, claimFeeRateSatVb } = input.corridors.get("onchain").deps;
+        if (!claim && claimFeeRateSatVb !== undefined) {
+            await verifyCovenantClaimFee(input.info, derived.htlc, parsed.take, claimFeeRateSatVb);
+        }
+        try {
+            verifyCovenantOnchainWindow({
+                now: input.now,
+                validUntil: parsed.validUntil,
+                arkadeRefundLocktime: derived.refundLocktime,
+                arkadeRefundDelay: derived.refundWithoutReceiverDelay,
+                minConfirmations: derived.minConfirmations,
+                htlc: derived.htlc,
+            });
+        } catch (cause) {
+            if (!(cause instanceof Error)) throw cause;
+            throw new QuoteVerificationFailed("refund_window", undefined, cause.message, { cause });
+        }
+    }
     verifyRefundWindow({
         refundLocktime: derived.refundLocktime,
         refundWithoutReceiverDelay: derived.refundWithoutReceiverDelay,
@@ -1006,6 +1105,7 @@ const quoteOnchainSend = async (
             payoutPkScript,
             htlc: derived.htlc,
             htlcParams: derived.htlcParams,
+            ...("onchainHtlc" in derived ? { onchainHtlc: derived.onchainHtlc } : {}),
             l1Network: derived.l1Network,
             minConfirmations: derived.minConfirmations,
         },

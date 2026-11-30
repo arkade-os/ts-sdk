@@ -1789,6 +1789,7 @@ describe("RfqSwapManager — an onchain-send payout that has not confirmed", () 
                         lastSatVb: swap.claimFeeRateSatVb,
                         bump: options?.bump,
                     });
+                    if ("covenant" in swap.htlc) throw new Error("expected the baseline L1 HTLC");
                     bumped = await buildHtlcClaim({
                         htlc: swap.htlc,
                         utxo,

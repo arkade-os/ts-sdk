@@ -1,15 +1,18 @@
-import { ArkAddress, ArkadeHTLC } from "@arkade-os/sdk";
+import { ArkAddress, ArkadeHTLC, OnchainHTLC } from "@arkade-os/sdk";
 import { ripemd160 } from "@noble/hashes/legacy.js";
 import { hex } from "@scure/base";
+import { Address } from "@scure/btc-signer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSwapClient } from "../../src/client/client";
 import type { QuoteInput } from "../../src/client/quote";
-import { ARKADE_HTLC_V1 } from "../../src/rfq-contract";
+import { ARKADE_HTLC_V1, ONCHAIN_HTLC_V1 } from "../../src/rfq-contract";
 import { SwapRefusal, expectQuote, unilateralRefundWithoutReceiverDelay } from "../../src/rfq";
 import {
+    ARK_INFO,
     BOARDING_ADDRESS,
     CLAIM_DELAY,
     EMULATOR_PUBKEY_HEX,
+    HTLC_REFUND_PUBKEY,
     NETWORK,
     OPERATOR_PUBKEY,
     PAYMENT_HASH,
@@ -244,5 +247,124 @@ describe("ArkadeHTLC RFQ negotiation", () => {
         await expect(client.quote(SEND)).rejects.toMatchObject({
             actual: expect.stringMatching(/v1 P2TR/),
         });
+    });
+});
+
+describe("OnchainHTLC RFQ negotiation", () => {
+    const refundDelay = 360_448;
+    const claimDelay = refundDelay + 512;
+    const maxNetworkFee = 1000n;
+    const destination = Address(NETWORK).encode({
+        type: "tr",
+        pubkey: RECEIVER_PK_SCRIPT.slice(2),
+    });
+    const input: QuoteInput = { to: destination, amount: 90_000n, amountOn: "take" };
+
+    async function compositeClient(answer: SolverAnswer, feeCap = maxNetworkFee) {
+        const transport = solverTransport(answer);
+        const client = createSwapClient({
+            wallet: await hdWallet({ info: { ...ARK_INFO, boardingExitDelay: 8192n } }),
+            discovery: { snapshot: [onchainCard] },
+            emulatorPubkey: EMULATOR_PUBKEY_HEX,
+            transportFor: () => transport,
+            fetchImpl: feedServing().fetch,
+            policy: { rfq: { onchainHtlcMaxNetworkFeeSat: feeCap } },
+        });
+        return { client, transport };
+    }
+
+    const compositeQuote: SolverAnswer = async (request) => {
+        const profile = request.profile as Record<string, string>;
+        const arkade = await arkadeHtlcAnswer(request);
+        const fee = BigInt(profile.max_network_fee!);
+        const l1 = OnchainHTLC.script({
+            sender: HTLC_REFUND_PUBKEY,
+            receiver: hex.decode(profile.payout_pubkey!),
+            server: OPERATOR_PUBKEY,
+            preimageHash: ripemd160(hex.decode(profile.payment_hash!)),
+            refundLocktime: BigInt(CLOCK.htlcLocktime),
+            refundDelay: { type: "seconds", value: BigInt(refundDelay) },
+            claimDelay: { type: "seconds", value: BigInt(claimDelay) },
+            senderScript: SOLVER_REFUND_PK_SCRIPT.slice(2),
+            receiverScript: hex.decode(profile.payout_pk_script!).slice(2),
+            amount: BigInt(arkade.to_amount) - fee,
+            fee,
+        });
+        return {
+            ...arkade,
+            contract_version: ONCHAIN_HTLC_V1,
+            profile: {
+                ...arkade.profile,
+                htlc_address: l1.onchainAddress(NETWORK),
+                htlc_refund_pk_script: hex.encode(SOLVER_REFUND_PK_SCRIPT),
+                htlc_refund_delay: refundDelay,
+                htlc_claim_delay: claimDelay,
+                max_network_fee: profile.max_network_fee,
+            },
+        };
+    };
+
+    it("quotes the gross L1 fill and reports the exact net recipient amount", async () => {
+        const { client, transport } = await compositeClient(compositeQuote);
+        const quote = await client.quote(input);
+
+        expect(quote.take.amount).toBe(90_000n);
+        expect(quote.fee?.amount).toBe(10_000n);
+        expect(transport.sent[0]).toMatchObject({
+            amount: "91000",
+            contract_versions: [ONCHAIN_HTLC_V1],
+            profile: {
+                payout_pk_script: hex.encode(RECEIVER_PK_SCRIPT),
+                max_network_fee: "1000",
+            },
+        });
+        expect(transport.sent[0]?.profile).not.toHaveProperty("emulator_pubkey");
+        expect(client.preparationOf(quote.id)).toMatchObject({
+            contractVersion: ONCHAIN_HTLC_V1,
+            expectedAmount: 91_000n,
+            onchainHtlc: { maxNetworkFee: "1000", refundDelay, claimDelay },
+        });
+        await client[Symbol.asyncDispose]();
+    });
+
+    it("drops the composite fields and re-prices the baseline fee after an unsupported version", async () => {
+        const { client, transport } = await compositeClient((request) => {
+            if (request.contract_versions) throw new SwapRefusal("unsupported_payload");
+            return baselineRequest(request);
+        });
+        const quote = await client.quote(input);
+
+        expect(quote.take.amount).toBe(90_000n);
+        expect(transport.sent).toHaveLength(2);
+        expect(transport.sent[1]?.rfq_id).not.toBe(transport.sent[0]?.rfq_id);
+        expect(transport.sent[1]?.amount).toBe("90152");
+        expect(transport.sent[1]).not.toHaveProperty("contract_versions");
+        expect(transport.sent[1]?.profile).not.toHaveProperty("payout_pk_script");
+        expect(transport.sent[1]?.profile).not.toHaveProperty("max_network_fee");
+        await client[Symbol.asyncDispose]();
+    });
+
+    it("refuses a fee cap that can relay the baseline claim but cannot relay the covenant claim", async () => {
+        const { client } = await compositeClient(compositeQuote, 200n);
+        await expect(client.quote(input)).rejects.toThrow(/below the minimum claim budget/);
+        await client[Symbol.asyncDispose]();
+    });
+
+    it("refuses an L1 address that does not match the negotiated script", async () => {
+        const { client } = await compositeClient(async (request) => {
+            const quote = await compositeQuote(request);
+            return { ...quote, profile: { ...quote.profile, htlc_address: destination } };
+        });
+
+        await expect(client.quote(input)).rejects.toMatchObject({ actual: destination });
+        await client[Symbol.asyncDispose]();
+    });
+
+    it("refuses a non-taproot destination before making the opted-in request", async () => {
+        const { client, transport } = await compositeClient(compositeQuote);
+
+        await expect(client.quote(ONCHAIN)).rejects.toThrow(/payout_not_taproot/);
+        expect(transport.sent).toHaveLength(0);
+        await client[Symbol.asyncDispose]();
     });
 });

@@ -319,7 +319,12 @@ export function rebuildRfqSwap(record: RfqSwapRecord, params: LockupParams): Per
     return {
         ...common,
         kind: stored.kind,
-        ...handler.hydrate(stored.profile, { lockup: script }),
+        ...handler.hydrate(stored.profile, {
+            lockup: script,
+            ...(stored.contractVersion === undefined
+                ? {}
+                : { contractVersion: stored.contractVersion }),
+        }),
     } as PersistableRfqSwap;
 }
 

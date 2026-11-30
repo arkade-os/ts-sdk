@@ -378,6 +378,7 @@ const profileOf = (
                 ...onchainSendProfile({
                     htlc: preparation.htlc,
                     htlcParams: preparation.htlcParams,
+                    ...(preparation.onchainHtlc ? { onchainHtlc: preparation.onchainHtlc } : {}),
                     l1Network: preparation.l1Network,
                     minConfirmations: preparation.minConfirmations,
                     expectedAmount: toSafeNumber(preparation.expectedAmount, "expectedAmount"),

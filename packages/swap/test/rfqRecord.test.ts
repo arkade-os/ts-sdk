@@ -13,7 +13,9 @@ import { hex } from "@scure/base";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { ArkadeContractHandler, ArkadeHTLC, VHTLCV2ContractHandler, arkade } from "@arkade-os/sdk";
 import { ripemd160 } from "@noble/hashes/legacy.js";
-import { ARKADE_HTLC_V1 } from "../src/rfq-contract";
+import { ARKADE_HTLC_V1, ONCHAIN_HTLC_V1 } from "../src/rfq-contract";
+import { covenantOnchainHtlc } from "../src/onchainHtlcV1";
+import { onchainSendProfile } from "../src/rfqCorridors";
 import {
     lockupContractParams,
     registerLockupContract,
@@ -330,6 +332,69 @@ describe("an onchain-send record carries its L1 half", () => {
         // the contract the request derived, not merely a well-formed one
         expect(onchain.htlc.address).toBe(L1_HTLC.address);
         expect(onchain.minConfirmations).toBe(2);
+    });
+
+    it("restores a composite quote with the stored L1 constructor terms", () => {
+        const script = ArkadeHTLC.script({
+            sender: key(7),
+            receiver: key(1),
+            server: OPERATOR_PUBKEY,
+            preimageHash: ripemd160(hex.decode(PAYMENT_HASH)),
+            refundLocktime: BigInt(REFUND_LOCKTIME),
+            unilateralClaimDelay: { type: "seconds", value: 4096n },
+            unilateralRefundDelay: { type: "seconds", value: 4096n },
+            unilateralRefundWithoutReceiverDelay: { type: "seconds", value: 8192n },
+            receiverScript: key(1),
+            senderScript: key(21),
+            amount: 100_000n,
+        });
+        const payoutPkScript = p2tr(key(15));
+        const onchainHtlc = {
+            serverKey: hex.encode(OPERATOR_PUBKEY),
+            payoutPkScript: hex.encode(payoutPkScript),
+            refundPkScript: hex.encode(p2tr(key(11))),
+            refundDelay: 8192,
+            claimDelay: 8704,
+            maxNetworkFee: "1000",
+        };
+        const htlcParams = {
+            paymentHash: PAYMENT_HASH,
+            claimKey: key(15),
+            refundKey: key(11),
+            refundLocktime: HTLC_LOCKTIME,
+        };
+        const htlc = covenantOnchainHtlc(htlcParams, onchainHtlc, 100_000n, "regtest");
+        const record = createRfqSwapRecord(
+            {
+                ...onchainOrigin,
+                contractVersion: ONCHAIN_HTLC_V1,
+                lockupAddress: script.address("tark", OPERATOR_PUBKEY).encode(),
+                profile: {
+                    ...onchainOrigin.profile,
+                    ...onchainSendProfile({
+                        htlc,
+                        htlcParams,
+                        onchainHtlc,
+                        l1Network: "regtest",
+                        minConfirmations: 2,
+                        expectedAmount: 100_000,
+                        payoutPkScript,
+                    }),
+                },
+            },
+            onchainSwap({ lockupPkScript: script.pkScript }),
+        );
+        const params = ArkadeContractHandler.serializeParams({
+            program: script.program,
+            args: script.args,
+            ...script.keys,
+        });
+
+        expect(rebuildRfqSwap(record, params)).toMatchObject({ htlc });
+        const { onchainHtlc: _terms, ...incomplete } = record.profile;
+        expect(() => rebuildRfqSwap({ ...record, profile: incomplete }, params)).toThrow(
+            /L1 terms/,
+        );
     });
 
     it("refuses L1 inputs that derive some other HTLC", () => {

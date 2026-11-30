@@ -20,6 +20,8 @@ export interface RfqAuctionPolicy {
     readonly relays?: readonly string[];
     /** Request the single-operator ArkadeHTLC first on BTC corridor quotes. */
     readonly preferArkadeHtlc?: boolean;
+    /** Opt into the composite L1 covenant on directed BTC onchain sends with this miner fee cap. */
+    readonly onchainHtlcMaxNetworkFeeSat?: bigint;
 }
 
 /**
@@ -89,7 +91,7 @@ export interface SwapPolicy {
     readonly maxRefundWindowSeconds?: number;
 
     /**
-     * Defaults for explicit openRfq calls; never makes quote() public.
+     * RFQ preferences and defaults for explicit openRfq calls.
      */
     readonly rfq?: RfqAuctionPolicy;
 }

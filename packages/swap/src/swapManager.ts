@@ -166,7 +166,7 @@ export interface OnchainSendSwap extends RfqSwapCommon {
     kind: "onchain_send";
     /** The locally derived HTLC from `requestOnchainSend` — the manager reads
      * `pkScript`, `paymentHash` and `refundLocktime` off it to classify. */
-    htlc: OnchainHtlc;
+    htlc: OnchainHtlc | import("./onchainHtlcV1").CovenantOnchainHtlc;
     /** `profile.min_confirmations` from the quote. */
     minConfirmations: number;
     /** The quote's `to_amount`, captured at REQUEST time: read at claim time it
@@ -1758,6 +1758,8 @@ export class RfqSwapManager {
      * refund leaf. Needs `getTxStatus`: blind, it would replace claims that already landed. */
     private async bumpOnchainClaim(swap: OnchainSendSwap): Promise<void> {
         if ((await this.readClaimConfirmed(swap)) !== false) return;
+        // Arkd refuses to co-sign an input it sees as spent, including in the mempool.
+        if ("covenant" in swap.htlc) return;
         const funding = swap.funding;
         if (!funding || funding.amount === undefined || !Number.isSafeInteger(funding.amount))
             return;

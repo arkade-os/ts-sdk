@@ -511,6 +511,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                 transport,
                 feed,
                 ...(config.policy === undefined ? {} : { policy: config.policy }),
+                ...(auction === undefined ? {} : { auction: true }),
                 now,
             });
             ensureLive("quote");

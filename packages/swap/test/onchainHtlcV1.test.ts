@@ -1,0 +1,171 @@
+import { describe, expect, it, vi } from "vitest";
+import { CSVMultisigTapscript, SingleKey, Transaction, type IWallet } from "@arkade-os/sdk";
+import { hex } from "@scure/base";
+import {
+    claimCovenantOnchainFill,
+    covenantOnchainHtlc,
+    deriveCovenantOnchainSend,
+    verifyCovenantOnchainWindow,
+} from "../src/onchainHtlcV1";
+import { paymentHashOf, type ChainSource } from "../src/onchainHtlc";
+
+const now = 1_800_000_000;
+const preimage = new Uint8Array(32).fill(4);
+const pubkey = (value: number) =>
+    SingleKey.fromHex(value.toString(16).padStart(64, "0")).xOnlyPublicKey();
+
+async function quoteTerms() {
+    const [sender, receiver, server] = await Promise.all([pubkey(1), pubkey(2), pubkey(3)]);
+    const payoutPkScript = hex.decode("5120" + hex.encode(receiver));
+    return {
+        profile: {
+            htlc_pubkey: hex.encode(sender),
+            htlc_locktime: now + 7200,
+            htlc_refund_pk_script: "5120" + hex.encode(sender),
+            htlc_refund_delay: 16384,
+            htlc_claim_delay: 16896,
+            min_confirmations: 1,
+            max_network_fee: "1000",
+        },
+        payoutPubkey: receiver,
+        payoutPkScript,
+        maxNetworkFee: 1000n,
+        boardingExitDelay: 8192n,
+        serverKey: server,
+        paymentHash: paymentHashOf(preimage),
+        l1Network: "regtest" as const,
+        takeAmount: 12_000n,
+    };
+}
+
+describe("onchain-htlc-v1", () => {
+    it("pins the net payout, fee, and exact six-leaf L1 address across restoration", async () => {
+        const quote = await quoteTerms();
+        const { htlc, htlcParams, onchainHtlc, l1Network } = deriveCovenantOnchainSend(quote);
+
+        expect(htlc.covenant).toMatchObject({ amount: 11_000n, fee: 1_000n });
+        expect(htlc.address).toBe(
+            "bcrt1p620zfrq55n0pwqg2fxxsez0vtspacd7er2ckx4sluq8mdc8c85as2drfpa",
+        );
+        expect(covenantOnchainHtlc(htlcParams, onchainHtlc, quote.takeAmount, l1Network)).toEqual(
+            htlc,
+        );
+        const repriced = deriveCovenantOnchainSend({
+            ...quote,
+            maxNetworkFee: 1_001n,
+            profile: { ...quote.profile, max_network_fee: "1001" },
+        });
+        expect(repriced.htlc.address).not.toBe(htlc.address);
+    });
+
+    it.each([
+        ["fee echo", { max_network_fee: "999" }, /match the request/],
+        ["CLTV unit", { htlc_locktime: 600_000 }, /uint32 timestamp/],
+        ["refund delay", { htlc_refund_delay: 7680 }, /invalid refund or claim delay/],
+        ["claim delay", { htlc_claim_delay: 16384 }, /invalid refund or claim delay/],
+        ["CSV encoding", { htlc_claim_delay: 16897 }, /BIP68/],
+        ["refund output", { htlc_refund_pk_script: "0014" + "00".repeat(20) }, /P2TR/],
+        ["assets", { asset: { id: "xyz", amount: "1" } }, /requires BTC/],
+    ])("refuses a mismatched %s", async (_field, patch, message) => {
+        const quote = await quoteTerms();
+        expect(() =>
+            deriveCovenantOnchainSend({
+                ...quote,
+                profile: { ...quote.profile, ...patch },
+            }),
+        ).toThrow(message);
+    });
+
+    it("requires both Arkade refund paths to leave enough L1 solo-refund recourse", async () => {
+        const { htlc } = deriveCovenantOnchainSend(await quoteTerms());
+        const terms = {
+            now,
+            validUntil: now + 90,
+            arkadeRefundLocktime: now + 32_000,
+            arkadeRefundDelay: 32_256,
+            minConfirmations: 1,
+            htlc,
+        };
+        expect(() => verifyCovenantOnchainWindow(terms)).not.toThrow();
+        expect(() => verifyCovenantOnchainWindow({ ...terms, validUntil: now + 1800 })).toThrow(
+            /accepted too late/,
+        );
+        expect(() =>
+            verifyCovenantOnchainWindow({
+                ...terms,
+                arkadeRefundDelay: 8192,
+            }),
+        ).toThrow(/solo refund/);
+        expect(() =>
+            verifyCovenantOnchainWindow({
+                ...terms,
+                arkadeRefundLocktime: now + 18_000,
+            }),
+        ).toThrow(/solo refund/);
+        expect(() =>
+            verifyCovenantOnchainWindow({
+                ...terms,
+                htlc: { ...htlc, refundLocktime: now + 16_000 },
+            }),
+        ).toThrow(/co-sign window/);
+    });
+
+    it("builds the negotiated L1 covenant spend and checks fees before handing over P", async () => {
+        const quote = await quoteTerms();
+        const { htlc } = deriveCovenantOnchainSend(quote);
+        const fund = new Transaction();
+        fund.addInput({ txid: new Uint8Array(32), index: 0 });
+        fund.addOutput({ script: htlc.pkScript, amount: quote.takeAmount });
+        fund.updateInput(0, { finalScriptWitness: [new Uint8Array(64)] });
+        const cosignOnchainTx = vi.fn(async (_tx: Transaction) => "claim-txid");
+        const wallet = {
+            getOperatorInfo: vi.fn(async () => ({
+                network: "regtest",
+                signerPubkey: "02" + hex.encode(quote.serverKey),
+                unilateralExitDelay: 8192n,
+                forfeitPubkey: "02" + hex.encode(quote.serverKey),
+                checkpointTapscript: hex.encode(
+                    CSVMultisigTapscript.encode({
+                        timelock: { type: "blocks", value: 10n },
+                        pubkeys: [quote.serverKey],
+                    }).script,
+                ),
+            })),
+            cosignOnchainTx,
+        } as unknown as IWallet;
+        const chain = {
+            getRawTransaction: vi.fn(async () => fund.toBytes(true, true)),
+            broadcast: vi.fn(),
+        } as unknown as ChainSource;
+        const args = {
+            chain,
+            wallet,
+            htlc,
+            utxo: { txid: fund.id, vout: 0, amount: quote.takeAmount },
+            preimage,
+            feeRateSatVb: 1,
+            now,
+        };
+
+        await expect(claimCovenantOnchainFill({ ...args, feeRateSatVb: 1000 })).rejects.toThrow(
+            /feerate/,
+        );
+        await expect(
+            claimCovenantOnchainFill({ ...args, preimage: new Uint8Array(32) }),
+        ).rejects.toThrow(/preimage/);
+        await expect(
+            claimCovenantOnchainFill({
+                ...args,
+                utxo: { ...args.utxo, amount: args.utxo.amount + 1n },
+            }),
+        ).rejects.toThrow(/funding does not match/);
+        expect(cosignOnchainTx).not.toHaveBeenCalled();
+
+        await expect(claimCovenantOnchainFill(args)).resolves.toMatchObject({ txid: "claim-txid" });
+        expect(cosignOnchainTx).toHaveBeenCalledOnce();
+        expect(cosignOnchainTx.mock.calls[0]?.[0].getOutput(0)).toMatchObject({
+            script: quote.payoutPkScript,
+            amount: 11_000n,
+        });
+    });
+});

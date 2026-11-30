@@ -47,6 +47,7 @@ import {
     ONCHAIN_SECONDS_PER_BLOCK,
     gateError,
     onchainHtlcScript,
+    taprootProgram,
     paymentHashOf,
     type OnchainHtlc,
     type OnchainHtlcParams,
@@ -1128,13 +1129,6 @@ const suiteVhtlc = (
         },
     });
 
-const taprootProgram = (script: Uint8Array, field: string): Uint8Array => {
-    if (script.length !== 34 || script[0] !== 0x51 || script[1] !== 0x20) {
-        throw new Error(`${field} must be a v1 P2TR script`);
-    }
-    return script.slice(2);
-};
-
 function matchVersionedLockup(
     quote: RfqQuote,
     hrp: string,
@@ -1795,6 +1789,7 @@ export const onchainSendRequest = (input: {
     amount: number;
     amountSide: "from" | "to";
     emulatorPubkey?: Uint8Array;
+    l1Covenant?: { payoutPkScript: Uint8Array; maxNetworkFee: bigint };
 }): Record<string, unknown> => ({
     v: 1,
     type: "rfq_request",
@@ -1807,6 +1802,12 @@ export const onchainSendRequest = (input: {
         payout_pubkey: hex.encode(input.payoutPubkey),
         refund_address: input.refundAddress,
         client_refund_pubkey: hex.encode(input.senderPubkey),
+        ...(input.l1Covenant
+            ? {
+                  payout_pk_script: hex.encode(input.l1Covenant.payoutPkScript),
+                  max_network_fee: input.l1Covenant.maxNetworkFee.toString(),
+              }
+            : {}),
         ...namedCosigner(input.emulatorPubkey),
     },
 });

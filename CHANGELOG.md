@@ -14,6 +14,10 @@ style and have not been backfilled.
 
 ### Breaking Changes
 
+- **Custom RFQ onchain claim callbacks receive two HTLC shapes.** Check
+  `"covenant" in swap.htlc` before using the legacy `leaves` or `controlBlocks`.
+  The default client claim implementation handles both.
+
 - **Arkade covenants commit to arkd's signer key.** The operator now runs
   Arkade Script inside arkd, so `Arkade.connect` builds new covenants on
   arkd's current `signerPubkey`, or on an explicit `emulatorPubkey`, which no
@@ -53,6 +57,11 @@ style and have not been backfilled.
 - **`programFromArtifact` derives the key of each contract an artifact instantiates.** `new SingleSig(receiver)` compiles to a `<CONTRACT:SingleSig(<receiver>)>` placeholder that the caller had to fill with the child's key by hand, unchecked, so a wrong key made the covenant pay someone else. Pass the child artifacts instead, as `programFromArtifact(htlc, { contracts: [singleSig] })` or the same option to `compile()`: each must match the code hash its parent pins, and building the contract derives the child's key. An artifact with a placeholder now throws when a child is missing, does not match or is not pinned. To migrate, recompile the parent with arkadec 0.1.0 or later, pass its children in `contracts`, and stop passing the key. Saved contracts store only the resolved key and restore without the children.
 
 ### Features
+
+- **Opt-in onchain HTLC for RFQ payouts.** A directed BTC payout can request
+  `onchain-htlc-v1` with an explicit L1 fee cap. The client checks the exact
+  Bitcoin covenant and refund windows, saves its terms before funding, and
+  claims through the operator's onchain co-sign endpoint.
 
 - **Opt-in Arkade HTLC RFQs.** Swap clients can set `policy.rfq.preferArkadeHtlc` to negotiate
   the single-operator Arkade lockup on Lightning sends, Lightning receives, and onchain sends.
