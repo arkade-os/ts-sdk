@@ -4,10 +4,13 @@ import { base64, hex } from "@scure/base";
 import { hash160 } from "@scure/btc-signer/utils.js";
 import {
     arkade,
+    asset as assetExt,
     EsploraProvider,
+    getArkPsbtFields,
     InMemoryContractRepository,
     InMemoryWalletRepository,
     networks,
+    OperatorKeyTweak,
     RestIndexerProvider,
     RestOperatorProvider,
     SingleKey,
@@ -83,37 +86,214 @@ it("co-signs a covenant claim on both rails with each rail's fee cap", {
 it("co-signs a receiver-authorized Arkade refund to the pinned sender", {
     timeout: 120_000,
 }, async () => {
-    const ark = await lockup("arkade");
+    const ark = await lockup("arkade", { minClaimSat: AMOUNT + 1n });
     const [vtxo] = await fundArkade(ark.contract);
-    const { txid } = await ark.contract.functions
-        .nonInteractiveRefund()
-        .from(vtxo)
-        .to(ark.senderPkScript, AMOUNT)
-        .send();
+    await expect(
+        ark.contract.functions
+            .nonInteractiveClaim({ tapscript: [ark.preimage] })
+            .from(vtxo)
+            .to(ark.receiverPkScript, AMOUNT)
+            .send(),
+    ).rejects.toMatchObject({
+        name: "INVALID_ARK_PSBT",
+        message: expect.stringContaining("OP_VERIFY"),
+    });
+
+    const refund = () => ark.contract.functions.nonInteractiveRefund().from(vtxo);
+    await expect(refund().to(randomP2TR(), AMOUNT).send()).rejects.toMatchObject({
+        name: "INVALID_ARK_PSBT",
+        message: expect.stringContaining("OP_EQUALVERIFY"),
+    });
+    await expect(
+        refund()
+            .to(ark.senderPkScript, AMOUNT - FEE)
+            .change(randomP2TR())
+            .send(),
+    ).rejects.toMatchObject({
+        name: "INVALID_ARK_PSBT",
+        message: expect.stringContaining("OP_VERIFY"),
+    });
+    const { txid } = await refund().to(ark.senderPkScript, AMOUNT).send();
     expect(await vtxosAt(ark.senderPkScript)).toContainEqual(
         expect.objectContaining({ txid, value: Number(AMOUNT) }),
     );
+});
+
+it("reveals both operator tweaks when spending the Arkade signature claim", {
+    timeout: 120_000,
+}, async () => {
+    const htlc = await lockup("arkade");
+    const [coin] = await fundArkade(htlc.contract);
+    const claim = () =>
+        htlc.contract.functions
+            .claim({ tapscript: [htlc.preimage] })
+            .from(coin)
+            .to(htlc.receiverPkScript, AMOUNT);
+
+    const { arkTx, checkpoints } = await claim().build();
+    const expected = ["nonInteractiveClaim", "nonInteractiveRefund"].map((name) =>
+        hex.encode(
+            arkade.arkadeScriptHash(htlc.contract.vtxoScript.functionByName(name)!.arkadeScript!),
+        ),
+    );
+    const revealed = getArkPsbtFields(arkTx, 0, OperatorKeyTweak);
+    expect(revealed.map((hashes) => hashes.map(hex.encode).sort())).toEqual([expected.sort()]);
+
+    const unknown = arkTx.getInput(0).unknown!;
+    arkTx.updateInput(0, { unknown: undefined }, true);
+    arkTx.updateInput(0, {
+        unknown: unknown.filter((field) => OperatorKeyTweak.decode(field) === null),
+    });
+    const signed = await htlc.receiver.sign(arkTx, [0]);
+    await expect(
+        operator.submitTx(
+            base64.encode(signed.toPSBT()),
+            checkpoints.map((checkpoint) => base64.encode(checkpoint.toPSBT())),
+        ),
+    ).rejects.toMatchObject({
+        name: "INVALID_VTXO_SCRIPT",
+        message: expect.stringContaining("signer pubkey not found"),
+    });
+
+    const { txid } = await claim().send();
+    expect(await vtxosAt(htlc.receiverPkScript)).toContainEqual(
+        expect.objectContaining({ txid, value: Number(AMOUNT) }),
+    );
+});
+
+it("enforces the Arkade timestamp refund against median time past", {
+    timeout: 180_000,
+}, async () => {
+    const locked = await lockup("arkade");
+    const [lockedCoin] = await fundArkade(locked.contract);
+    await expect(
+        locked.contract.functions
+            .nonInteractiveRefundWithoutReceiver()
+            .from(lockedCoin)
+            .to(locked.senderPkScript, AMOUNT)
+            .send(),
+    ).rejects.toMatchObject({
+        name: "FORFEIT_CLOSURE_LOCKED",
+        message: expect.stringMatching(/closure is CLTV locked, 2000000000 > \d+ \(block time\)/),
+    });
+
+    const { mediantime } = JSON.parse(
+        execCommand("node regtest/regtest.mjs rpc getblockchaininfo"),
+    );
+    const refundTime = mediantime - 1;
+    const mature = await lockup("arkade", { refundLocktime: BigInt(refundTime) });
+    const [coin] = await fundArkade(mature.contract);
+    const refund = () =>
+        mature.contract.functions
+            .nonInteractiveRefundWithoutReceiver()
+            .from(coin)
+            .to(mature.senderPkScript, AMOUNT);
+    const { arkTx, checkpoints } = await refund().build();
+    for (const tx of [arkTx, ...checkpoints]) expect(tx.lockTime).toBe(refundTime);
+    const { txid } = await refund().send();
+    expect(await vtxosAt(mature.senderPkScript)).toContainEqual(
+        expect.objectContaining({ txid, value: Number(AMOUNT) }),
+    );
+});
+
+it("carries Arkade assets across either payout and enforces the minimum on claims", {
+    timeout: 180_000,
+}, async () => {
+    const minimum = 500n;
+    const short = 200n;
+    const wallet = await freshWallet();
+    try {
+        fundArkadeAddress(await wallet.getAddress(), 50_000n);
+        await waitFor(async () => (await wallet.getBalance()).total >= 50_000);
+        const { assetId } = await wallet.assetManager.issue({ amount: minimum + short });
+        const balance = async () =>
+            BigInt(
+                (await wallet.getBalance()).assets?.find((asset) => asset.assetId === assetId)
+                    ?.amount ?? 0,
+            );
+        await waitFor(async () => (await balance()) === minimum + short);
+
+        const { txid, groupIndex } = assetExt.AssetId.fromString(assetId);
+        const htlc = await lockup("arkade", { asset: { txid, groupIndex, amount: minimum } });
+        const fund = (units: bigint) =>
+            wallet.send({
+                address: htlc.contract.address,
+                amount: Number(AMOUNT),
+                assets: [{ assetId, amount: units }],
+            });
+        await fund(minimum);
+        await waitFor(async () => (await balance()) === short);
+        await fund(short);
+        const coins = await vtxosAt(htlc.contract.pkScript, 2);
+        const holding = (units: bigint) =>
+            coins.find((coin) =>
+                coin.assets?.some(
+                    (asset) => asset.assetId === assetId && BigInt(asset.amount) === units,
+                ),
+            )!;
+        const fullCoin = holding(minimum);
+        const shortCoin = holding(short);
+        const transfer = (units: bigint, keep: boolean) => ({
+            assetId,
+            inputs: [{ vin: 0, amount: units }],
+            outputs: keep ? [{ vout: 0, amount: units }] : [],
+        });
+        const claim = (coin: VirtualCoin, units: bigint, keep = true) =>
+            htlc.contract.functions
+                .nonInteractiveClaim({ tapscript: [htlc.preimage] })
+                .from(coin)
+                .withAsset(transfer(units, keep))
+                .to(htlc.receiverPkScript, AMOUNT)
+                .send();
+        const refund = (coin: VirtualCoin, units: bigint, keep = true) =>
+            htlc.contract.functions
+                .nonInteractiveRefund()
+                .from(coin)
+                .withAsset(transfer(units, keep))
+                .to(htlc.senderPkScript, AMOUNT)
+                .send();
+
+        for (const spend of [claim, refund]) {
+            await expect(spend(fullCoin, minimum, false)).rejects.toMatchObject({
+                name: "INVALID_ARK_PSBT",
+                message: expect.stringContaining("OP_TUNNEL"),
+            });
+        }
+        await expect(refund(fullCoin, short)).rejects.toMatchObject({
+            name: "ASSET_INPUT_INVALID",
+            message: expect.stringContaining("amount mismatch"),
+        });
+        await expect(claim(shortCoin, short)).rejects.toMatchObject({
+            name: "INVALID_ARK_PSBT",
+            message: expect.stringContaining("OP_VERIFY"),
+        });
+
+        const claimed = await claim(fullCoin, minimum);
+        const refunded = await refund(shortCoin, short);
+        expect(await vtxosAt(htlc.receiverPkScript)).toContainEqual(
+            expect.objectContaining({
+                txid: claimed.txid,
+                assets: [{ assetId, amount: minimum }],
+            }),
+        );
+        expect(await vtxosAt(htlc.senderPkScript)).toContainEqual(
+            expect.objectContaining({
+                txid: refunded.txid,
+                assets: [{ assetId, amount: short }],
+            }),
+        );
+    } finally {
+        await wallet.dispose();
+    }
 });
 
 it("returns the full Bitcoin lockup to its sender before the timeout with receiver consent", {
     timeout: 120_000,
 }, async () => {
     const refundHeight = coreBlockCount() + 10;
-    const btc = await lockup("bitcoin", BigInt(refundHeight));
+    const btc = await lockup("bitcoin", { refundLocktime: BigInt(refundHeight) });
     const utxo = await fundOnchain(btc.contract.vtxoScript.onchainAddress(networks.regtest));
-    const pusher = await Wallet.create({
-        identity: SingleKey.fromRandomBytes(),
-        arkProvider: operator,
-        indexerProvider: indexer,
-        onchainProvider: explorer,
-        storage: {
-            walletRepository: new InMemoryWalletRepository(),
-            contractRepository: new InMemoryContractRepository(),
-        },
-        settlementConfig: false,
-    });
-    const pusherCoin = await fundOnchain(await pusher.getBoardingAddress(), 100_000n);
-    const change = randomP2TR();
+    const pusher = await fundedPusher();
     const submit = async (payout: Uint8Array) => {
         const tx = await btc.contract.functions
             .nonInteractiveRefund()
@@ -121,14 +301,8 @@ it("returns the full Bitcoin lockup to its sender before the timeout with receiv
             .to(payout, AMOUNT)
             .onchainFee(0n)
             .buildOnchain();
-        const pusherAmount = BigInt(pusherCoin.value);
-        tx.addInput({
-            txid: hex.decode(pusherCoin.txid),
-            index: pusherCoin.vout,
-            witnessUtxo: { amount: pusherAmount, script: pusher.boardingTapscript.pkScript },
-        });
-        tx.addOutput({ script: change, amount: pusherAmount - FEE });
-        return pusher.cosignOnchainTx(await btc.receiver.sign(tx, [0]));
+        pusher.addFee(tx);
+        return pusher.wallet.cosignOnchainTx(await btc.receiver.sign(tx, [0]));
     };
 
     const cosign = vi.spyOn(operator, "cosignOnchainTx");
@@ -148,12 +322,60 @@ it("returns the full Bitcoin lockup to its sender before the timeout with receiv
         expect(unsignedByOperator.getInput(1).tapScriptSig).toHaveLength(1);
         expect(tx.getOutput(0)).toMatchObject({ script: btc.senderPkScript, amount: AMOUNT });
         expect(tx.getOutput(tx.outputsLength - 1)).toMatchObject({
-            script: change,
-            amount: BigInt(pusherCoin.value) - FEE,
+            script: pusher.change,
+            amount: BigInt(pusher.coin.value) - FEE,
         });
     } finally {
         cosign.mockRestore();
-        await pusher.dispose();
+        await pusher.wallet.dispose();
+    }
+});
+
+it("accepts the same Bitcoin CLTV refund after maturity", {
+    timeout: 180_000,
+}, async () => {
+    const refundHeight = coreBlockCount() + 6;
+    const btc = await lockup("bitcoin", { refundLocktime: BigInt(refundHeight) });
+    const coin = await fundOnchain(btc.contract.vtxoScript.onchainAddress(networks.regtest));
+    const refund = () => btc.contract.functions.nonInteractiveRefundWithoutReceiver().from(coin);
+    const pusher = await fundedPusher();
+    const submitted = vi.spyOn(operator, "cosignOnchainTx");
+    try {
+        const tx = await refund().to(btc.senderPkScript, AMOUNT).onchainFee(0n).buildOnchain();
+        pusher.addFee(tx);
+        const height = coreBlockCount();
+        expect(height).toBeLessThan(refundHeight);
+        await expect(pusher.wallet.cosignOnchainTx(tx)).rejects.toMatchObject({
+            name: "OnchainCosignAmbiguousError",
+            detail: expect.stringContaining("something went wrong"),
+        });
+        expect(submitted).toHaveBeenCalledTimes(1);
+        const [[signedRefund]] = submitted.mock.calls;
+        expect(
+            JSON.parse(
+                execCommand(`node regtest/regtest.mjs rpc gettxout ${coin.txid} ${coin.vout}`),
+            ),
+        ).toMatchObject({ confirmations: expect.any(Number) });
+
+        mineBlocks(refundHeight - height);
+        await expect(
+            refund()
+                .to(btc.senderPkScript, AMOUNT - FEE)
+                .onchainFee(FEE)
+                .sendOnchain(),
+        ).rejects.toMatchObject({
+            name: "OnchainCosignRejectedError",
+            arkErrorName: "INVALID_ARK_PSBT",
+            serverMessage: expect.stringContaining("OP_VERIFY"),
+        });
+        const confirmed = await confirmedTransaction(await operator.cosignOnchainTx(signedRefund));
+        expect(confirmed.getOutput(0)).toMatchObject({
+            script: btc.senderPkScript,
+            amount: AMOUNT,
+        });
+    } finally {
+        submitted.mockRestore();
+        await pusher.wallet.dispose();
     }
 });
 
@@ -175,8 +397,11 @@ it("accepts a joint Bitcoin refund both with the operator and after CSV without 
         });
         expect(cosign).toHaveBeenCalledTimes(1);
 
-        const unilateral = await fundOnchain(address);
-        const signedUnilateral = await signJointRefund(btc, unilateral, "unilateralRefund");
+        const delayed = await lockup("bitcoin");
+        const unilateral = await fundOnchain(
+            delayed.contract.vtxoScript.onchainAddress(networks.regtest),
+        );
+        const signedUnilateral = await signJointRefund(delayed, unilateral, "unilateralRefund");
         signedUnilateral.finalize();
         const rawRefund = hex.encode(signedUnilateral.extract());
         const beforeDelay = execFileSync(
@@ -192,7 +417,7 @@ it("accepts a joint Bitcoin refund both with the operator and after CSV without 
             await explorer.broadcastTransaction(rawRefund),
         );
         expect(afterDelay.getOutput(0)).toMatchObject({
-            script: btc.senderPkScript,
+            script: delayed.senderPkScript,
             amount: AMOUNT - FEE,
         });
         expect(cosign).toHaveBeenCalledTimes(1);
@@ -201,7 +426,68 @@ it("accepts a joint Bitcoin refund both with the operator and after CSV without 
     }
 });
 
-async function lockup(rail: "arkade" | "bitcoin", refundLocktime = 2_000_000_000n) {
+it("opens the Bitcoin solo refund before the solo claim and ends co-signing at the exit", {
+    timeout: 180_000,
+}, async () => {
+    const refundable = await lockup("bitcoin");
+    const claimable = await lockup("bitcoin");
+    const refundCoin = await fundOnchain(
+        refundable.contract.vtxoScript.onchainAddress(networks.regtest),
+    );
+    const claimCoin = await fundOnchain(
+        claimable.contract.vtxoScript.onchainAddress(networks.regtest),
+    );
+    mineBlocks(Number(exitDelay));
+
+    const refund = await refundable.contract.functions
+        .unilateralRefundWithoutReceiver()
+        .from(refundCoin)
+        .to(refundable.senderPkScript, AMOUNT - FEE)
+        .onchainFee(FEE)
+        .buildOnchain();
+    const signed = await refundable.sender.sign(refund, [0]);
+    signed.finalize();
+    const refunded = await confirmedTransaction(
+        await explorer.broadcastTransaction(hex.encode(signed.extract())),
+    );
+    expect(refunded.getOutput(0)).toMatchObject({
+        script: refundable.senderPkScript,
+        amount: AMOUNT - FEE,
+    });
+    await expect(
+        claimable.contract.functions
+            .nonInteractiveClaim({ tapscript: [claimable.preimage] })
+            .from(claimCoin)
+            .to(claimable.receiverPkScript, AMOUNT - FEE)
+            .onchainFee(FEE)
+            .sendOnchain(),
+    ).rejects.toMatchObject({
+        name: "OnchainCosignRejectedError",
+        arkErrorName: "INVALID_ARK_PSBT",
+        serverMessage: expect.stringMatching(/: input 0 has an available exit closure$/),
+    });
+
+    mineBlocks(10);
+    const claimTxid = await claimable.contract.functions
+        .unilateralClaim({ tapscript: [claimable.preimage] })
+        .from(claimCoin)
+        .to(claimable.receiverPkScript, AMOUNT - FEE)
+        .onchainFee(FEE)
+        .sendOnchain();
+    expect((await confirmedTransaction(claimTxid)).getOutput(0)).toMatchObject({
+        script: claimable.receiverPkScript,
+        amount: AMOUNT - FEE,
+    });
+});
+
+async function lockup(
+    rail: "arkade" | "bitcoin",
+    {
+        refundLocktime = 2_000_000_000n,
+        minClaimSat = AMOUNT - 2n * FEE,
+        asset,
+    }: Partial<Pick<UnifiedHTLC.Options, "refundLocktime" | "minClaimSat" | "asset">> = {},
+) {
     const preimage = crypto.getRandomValues(new Uint8Array(32));
     const sender = SingleKey.fromRandomBytes();
     const receiver = SingleKey.fromRandomBytes();
@@ -226,7 +512,8 @@ async function lockup(rail: "arkade" | "bitcoin", refundLocktime = 2_000_000_000
         claimDelay: { type: "blocks", value: exitDelay + (bitcoin ? 10n : 0n) },
         jointRefundDelay: { type: "blocks", value: exitDelay },
         soloRefundDelay: { type: "blocks", value: exitDelay + (bitcoin ? 0n : 10n) },
-        minClaimSat: AMOUNT - 2n * FEE,
+        minClaimSat,
+        ...(asset ? { asset } : {}),
         ...(bitcoin
             ? {
                   rail: "bitcoin" as const,
@@ -241,7 +528,7 @@ async function lockup(rail: "arkade" | "bitcoin", refundLocktime = 2_000_000_000
     return { contract, preimage, sender, receiver, senderPkScript, receiverPkScript };
 }
 
-async function vtxosAt(script: Uint8Array) {
+async function vtxosAt(script: Uint8Array, count = 1) {
     let vtxos: VirtualCoin[] = [];
     await waitFor(
         async () => {
@@ -249,20 +536,54 @@ async function vtxosAt(script: Uint8Array) {
                 scripts: [hex.encode(script)],
                 spendableOnly: true,
             }));
-            return vtxos.length > 0;
+            return vtxos.length >= count;
         },
         { timeout: 30_000 },
     );
     return vtxos;
 }
 
-async function fundArkade(contract: arkade.ArkadeContract) {
+function fundArkadeAddress(address: string, sats = AMOUNT) {
     const note = execCommand("node regtest/regtest.mjs arkd note --amount 200000");
     execCommand(`node regtest/regtest.mjs ark redeem-notes -n ${note} --password secret`, 30_000);
     execCommand(
-        `node regtest/regtest.mjs ark send --to ${contract.address} --amount ${AMOUNT} --password secret`,
+        `node regtest/regtest.mjs ark send --to ${address} --amount ${sats} --password secret`,
     );
+}
+
+async function fundArkade(contract: arkade.ArkadeContract) {
+    fundArkadeAddress(contract.address);
     return vtxosAt(contract.pkScript);
+}
+
+function freshWallet() {
+    return Wallet.create({
+        identity: SingleKey.fromRandomBytes(),
+        arkProvider: operator,
+        indexerProvider: indexer,
+        onchainProvider: explorer,
+        storage: {
+            walletRepository: new InMemoryWalletRepository(),
+            contractRepository: new InMemoryContractRepository(),
+        },
+        settlementConfig: false,
+    });
+}
+
+async function fundedPusher() {
+    const wallet = await freshWallet();
+    const coin = await fundOnchain(await wallet.getBoardingAddress(), 100_000n);
+    const change = randomP2TR();
+    const addFee = (tx: Transaction) => {
+        const amount = BigInt(coin.value);
+        tx.addInput({
+            txid: hex.decode(coin.txid),
+            index: coin.vout,
+            witnessUtxo: { amount, script: wallet.boardingTapscript.pkScript },
+        });
+        tx.addOutput({ script: change, amount: amount - FEE });
+    };
+    return { wallet, coin, change, addFee };
 }
 
 async function fundOnchain(address: string, sats = AMOUNT) {

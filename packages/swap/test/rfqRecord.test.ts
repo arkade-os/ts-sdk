@@ -11,17 +11,10 @@
 import { describe, expect, it } from "vitest";
 import { hex } from "@scure/base";
 import { schnorr } from "@noble/curves/secp256k1.js";
-import {
-    ArkadeContractHandler,
-    ArkadeHTLC,
-    UnifiedHTLC,
-    VHTLCV2ContractHandler,
-    arkade,
-} from "@arkade-os/sdk";
+import { ArkadeContractHandler, UnifiedHTLC, VHTLCV2ContractHandler, arkade } from "@arkade-os/sdk";
 import { ripemd160 } from "@noble/hashes/legacy.js";
-import { ARKADE_HTLC_V1, UNIFIED_HTLC_V1 } from "../src/rfq-contract";
-import { LEGACY_ONCHAIN_HTLC_V1 } from "../src/rfqCorridor";
-import { covenantOnchainHtlc } from "../src/onchainHtlcV1";
+import { UNIFIED_HTLC_V1 } from "../src/rfq-contract";
+import { covenantOnchainHtlc } from "../src/unifiedOnchainHtlc";
 import { onchainSendProfile } from "../src/rfqCorridors";
 import {
     lockupContractParams,
@@ -152,41 +145,27 @@ const swapOf = (
           } as LightningReceiveSwap);
 };
 
-function versionedArkadeLockup(version: string, amount: bigint) {
-    const terms = {
+function unifiedArkadeLockup(amount: bigint) {
+    return UnifiedHTLC.script({
+        rail: "arkade",
+        operatorKey: OPERATOR_PUBKEY,
         sender: key(7),
         receiver: key(1),
         preimageHash: ripemd160(hex.decode(PAYMENT_HASH)),
         refundLocktime: BigInt(REFUND_LOCKTIME),
+        claimDelay: { type: "seconds", value: 4096n },
+        jointRefundDelay: { type: "seconds", value: 4096n },
+        soloRefundDelay: { type: "seconds", value: 8192n },
         receiverScript: key(1),
         senderScript: key(21),
-    };
-    const claimDelay = { type: "seconds" as const, value: 4096n };
-    const soloRefundDelay = { type: "seconds" as const, value: 8192n };
-    return version === UNIFIED_HTLC_V1
-        ? UnifiedHTLC.script({
-              ...terms,
-              rail: "arkade",
-              operatorKey: OPERATOR_PUBKEY,
-              claimDelay,
-              jointRefundDelay: claimDelay,
-              soloRefundDelay,
-              minClaimSat: amount,
-              claimFeeCapSat: 0n,
-          })
-        : ArkadeHTLC.script({
-              ...terms,
-              server: OPERATOR_PUBKEY,
-              unilateralClaimDelay: claimDelay,
-              unilateralRefundDelay: claimDelay,
-              unilateralRefundWithoutReceiverDelay: soloRefundDelay,
-              amount,
-          });
+        minClaimSat: amount,
+        claimFeeCapSat: 0n,
+    });
 }
 
 describe("rebuildRfqSwap", () => {
-    it.each([ARKADE_HTLC_V1, UNIFIED_HTLC_V1])("registers and restores %s", async (version) => {
-        const script = versionedArkadeLockup(version, 25_000n);
+    it("registers and restores unified HTLC lockups", async () => {
+        const script = unifiedArkadeLockup(25_000n);
         const address = script.address("tark", OPERATOR_PUBKEY).encode();
         const rows: Awaited<ReturnType<LockupContractWriter["createContract"]>>[] = [];
         const manager = {
@@ -201,9 +180,9 @@ describe("rebuildRfqSwap", () => {
         };
         await registerLockupContract(manager, script, address);
         expect(rows[0]?.type).toBe(ArkadeContractHandler.type);
-        expect(rows[0]?.metadata?.contractVersion).toBe(version);
+        expect(rows[0]?.metadata?.contractVersion).toBe(UNIFIED_HTLC_V1);
 
-        const origin = { ...sendOrigin, lockupAddress: address, contractVersion: version };
+        const origin = { ...sendOrigin, lockupAddress: address, contractVersion: UNIFIED_HTLC_V1 };
         const stored = createRfqSwapRecord(origin, {
             ...swapOf(sendOrigin),
             lockupPkScript: script.pkScript,
@@ -213,17 +192,13 @@ describe("rebuildRfqSwap", () => {
         expect(rebuilt.lockup?.script).toBeInstanceOf(arkade.ArkadeProgramScript);
         expect(rebuilt.lockup?.script.pkScript).toEqual(script.pkScript);
         expect(rebuilt.refundLocktime).toBe(REFUND_LOCKTIME);
-        expect(() =>
-            rebuildRfqSwap({ ...stored, contractVersion: LEGACY_ONCHAIN_HTLC_V1 }, params),
-        ).toThrow(/only applies to onchain sends/);
         await expect(lockupContractParams(manager, address)).rejects.toThrow(/version mismatch/);
-        const other = version === UNIFIED_HTLC_V1 ? ARKADE_HTLC_V1 : UNIFIED_HTLC_V1;
-        await expect(lockupContractParams(manager, address, other)).rejects.toThrow(
-            /version mismatch/,
+        await expect(lockupContractParams(manager, address, "unknown-htlc")).rejects.toThrow(
+            /unsupported HTLC contract version/,
         );
-        expect(() => rebuildRfqSwap({ ...stored, contractVersion: other }, params)).toThrow(
-            /version mismatch/,
-        );
+        expect(() =>
+            rebuildRfqSwap({ ...stored, contractVersion: "unknown-htlc" }, params),
+        ).toThrow(/contract version/);
     });
 
     it.each([
@@ -371,8 +346,8 @@ describe("an onchain-send record carries its L1 half", () => {
         expect(onchain.minConfirmations).toBe(2);
     });
 
-    it.each([ARKADE_HTLC_V1, UNIFIED_HTLC_V1])("restores both legs of a %s quote", (version) => {
-        const script = versionedArkadeLockup(version, 100_000n);
+    it("restores both legs of a unified HTLC quote", () => {
+        const script = unifiedArkadeLockup(100_000n);
         const payoutPkScript = p2tr(key(15));
         const onchainHtlc = {
             serverKey: hex.encode(OPERATOR_PUBKEY),
@@ -381,7 +356,7 @@ describe("an onchain-send record carries its L1 half", () => {
             refundDelay: 8192,
             claimDelay: 8704,
             maxNetworkFee: "1000",
-            ...(version === UNIFIED_HTLC_V1 ? { boardingExitDelay: 4096 } : {}),
+            boardingExitDelay: 4096,
         };
         const htlcParams = {
             paymentHash: PAYMENT_HASH,
@@ -389,11 +364,11 @@ describe("an onchain-send record carries its L1 half", () => {
             refundKey: key(11),
             refundLocktime: HTLC_LOCKTIME,
         };
-        const htlc = covenantOnchainHtlc(htlcParams, onchainHtlc, 100_000n, "regtest", version);
+        const htlc = covenantOnchainHtlc(htlcParams, onchainHtlc, 100_000n, "regtest");
         const record = createRfqSwapRecord(
             {
                 ...onchainOrigin,
-                contractVersion: version,
+                contractVersion: UNIFIED_HTLC_V1,
                 lockupAddress: script.address("tark", OPERATOR_PUBKEY).encode(),
                 profile: {
                     ...onchainOrigin.profile,
@@ -417,30 +392,8 @@ describe("an onchain-send record carries its L1 half", () => {
         });
 
         expect(rebuildRfqSwap(record, params)).toMatchObject({ htlc });
-        if (version === UNIFIED_HTLC_V1) {
-            const { onchainHtlc: _terms, ...incomplete } = record.profile;
-            expect(() => rebuildRfqSwap({ ...record, profile: incomplete }, params)).toThrow(
-                /L1 terms/,
-            );
-            return;
-        }
-        const oldComposite = { ...record, contractVersion: LEGACY_ONCHAIN_HTLC_V1 };
-        expect(rebuildRfqSwap(oldComposite, params)).toMatchObject({ htlc });
-        expect(
-            rebuildRfqSwap(
-                {
-                    ...record,
-                    profile: { ...onchainOrigin.profile },
-                },
-                params,
-            ),
-        ).toMatchObject({ htlc: L1_HTLC });
-
         const { onchainHtlc: _terms, ...incomplete } = record.profile;
         expect(() => rebuildRfqSwap({ ...record, profile: incomplete }, params)).toThrow(
-            /not this swap's/,
-        );
-        expect(() => rebuildRfqSwap({ ...oldComposite, profile: incomplete }, params)).toThrow(
             /L1 terms/,
         );
     });

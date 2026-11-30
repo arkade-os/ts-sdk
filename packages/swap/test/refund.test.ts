@@ -13,7 +13,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { ripemd160 } from "@noble/hashes/legacy.js";
 import { TaprootControlBlock } from "@scure/btc-signer";
 import {
-    ArkadeHTLC,
+    UnifiedHTLC,
     OperatorKeyTweak,
     CSVMultisigTapscript,
     ConditionWitness,
@@ -218,19 +218,21 @@ const spentLeafOf = (psbt: string): string => {
 };
 
 describe("pushRefundWithoutReceiver", () => {
-    it("uses ArkadeHTLC's timed refund leaf and reveals the co-signer tweaks", async () => {
-        const contract = ArkadeHTLC.script({
+    it("uses the unified HTLC timed refund leaf and reveals the co-signer tweaks", async () => {
+        const contract = UnifiedHTLC.script({
+            rail: "arkade",
             sender: key(13),
             receiver: key(1),
-            server: key(3),
+            operatorKey: key(3),
             preimageHash: ripemd160(hex.decode(SWAP_PAYMENT_HASH)),
             refundLocktime: BigInt(REFUND_LOCKTIME),
-            unilateralClaimDelay: { type: "seconds", value: 4096n },
-            unilateralRefundDelay: { type: "seconds", value: 4096n },
-            unilateralRefundWithoutReceiverDelay: { type: "seconds", value: 8192n },
+            claimDelay: { type: "seconds", value: 4096n },
+            jointRefundDelay: { type: "seconds", value: 4096n },
+            soloRefundDelay: { type: "seconds", value: 8192n },
             receiverScript: key(1),
             senderScript: REFUND_PK_SCRIPT.slice(2),
-            amount: 100_000n,
+            minClaimSat: 100_000n,
+            claimFeeCapSat: 0n,
         });
         const operator = fakeOperator();
         const result = await pushRefundWithoutReceiver(operator, {

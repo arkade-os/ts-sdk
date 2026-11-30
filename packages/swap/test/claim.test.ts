@@ -14,7 +14,7 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { ripemd160 } from "@noble/hashes/legacy.js";
 import {
-    ArkadeHTLC,
+    UnifiedHTLC,
     OperatorKeyTweak,
     CSVMultisigTapscript,
     ConditionWitness,
@@ -148,19 +148,21 @@ const spentLeafOf = (psbt: string): string => {
 };
 
 describe("pushClaim", () => {
-    it("uses ArkadeHTLC's claim leaf and reveals the co-signer tweaks", async () => {
-        const contract = ArkadeHTLC.script({
+    it("uses the unified HTLC claim leaf and reveals the co-signer tweaks", async () => {
+        const contract = UnifiedHTLC.script({
+            rail: "arkade",
             sender: key(1),
             receiver: key(13),
-            server: key(3),
+            operatorKey: key(3),
             preimageHash: ripemd160(sha256(PREIMAGE)),
             refundLocktime: BigInt(REFUND_LOCKTIME),
-            unilateralClaimDelay: { type: "seconds", value: 4096n },
-            unilateralRefundDelay: { type: "seconds", value: 4096n },
-            unilateralRefundWithoutReceiverDelay: { type: "seconds", value: 8192n },
+            claimDelay: { type: "seconds", value: 4096n },
+            jointRefundDelay: { type: "seconds", value: 4096n },
+            soloRefundDelay: { type: "seconds", value: 8192n },
             receiverScript: DESTINATION_PK_SCRIPT.slice(2),
             senderScript: key(21),
-            amount: BigInt(EXPECTED_AMOUNT),
+            minClaimSat: BigInt(EXPECTED_AMOUNT),
+            claimFeeCapSat: 0n,
         });
         const operator = fakeOperator();
         const result = await pushClaim(operator, {

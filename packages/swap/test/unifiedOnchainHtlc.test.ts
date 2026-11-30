@@ -1,12 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
-import { CSVMultisigTapscript, SingleKey, Transaction, type IWallet } from "@arkade-os/sdk";
+import {
+    CSVMultisigTapscript,
+    SingleKey,
+    Transaction,
+    UnifiedHTLC,
+    type IWallet,
+} from "@arkade-os/sdk";
 import { hex } from "@scure/base";
 import {
     claimCovenantOnchainFill,
     covenantOnchainHtlc,
     deriveCovenantOnchainSend,
     verifyCovenantOnchainWindow,
-} from "../src/onchainHtlcV1";
+} from "../src/unifiedOnchainHtlc";
 import { paymentHashOf, type ChainSource } from "../src/onchainHtlc";
 
 const now = 1_800_000_000;
@@ -38,14 +44,15 @@ async function quoteTerms() {
     };
 }
 
-describe("OnchainHTLC Bitcoin leg", () => {
-    it("pins the net payout, fee, and exact six-leaf L1 address across restoration", async () => {
+describe("unified HTLC Bitcoin leg", () => {
+    it("pins the net payout, fee, and exact nine-leaf L1 address across restoration", async () => {
         const quote = await quoteTerms();
         const { htlc, htlcParams, onchainHtlc, l1Network } = deriveCovenantOnchainSend(quote);
 
-        expect(htlc.covenant).toMatchObject({ amount: 11_000n, fee: 1_000n });
+        expect(htlc.covenant).toMatchObject({ minClaimSat: 11_000n, claimFeeCapSat: 1_000n });
+        expect(UnifiedHTLC.script(htlc.covenant).leaves).toHaveLength(9);
         expect(htlc.address).toBe(
-            "bcrt1p620zfrq55n0pwqg2fxxsez0vtspacd7er2ckx4sluq8mdc8c85as2drfpa",
+            "bcrt1plg8f67qnavkrp4t2gfashjqwgv9pykfclsd23rh7xw8zh64kpumsqj5a6r",
         );
         expect(covenantOnchainHtlc(htlcParams, onchainHtlc, quote.takeAmount, l1Network)).toEqual(
             htlc,
