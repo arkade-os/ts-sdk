@@ -11,7 +11,14 @@
 import { describe, expect, it } from "vitest";
 import { hex } from "@scure/base";
 import { schnorr } from "@noble/curves/secp256k1.js";
-import { VHTLCV2ContractHandler } from "@arkade-os/sdk";
+import { ArkadeContractHandler, ArkadeHTLC, VHTLCV2ContractHandler, arkade } from "@arkade-os/sdk";
+import { ripemd160 } from "@noble/hashes/legacy.js";
+import { ARKADE_HTLC_V1 } from "../src/rfq-contract";
+import {
+    lockupContractParams,
+    registerLockupContract,
+    type LockupContractWriter,
+} from "../src/lockupContract";
 import {
     RFQ_SWAP_RETENTION_SECONDS,
     createRfqSwapRecord,
@@ -137,6 +144,49 @@ const swapOf = (
 };
 
 describe("rebuildRfqSwap", () => {
+    it("registers and restores an ArkadeHTLC through the generic handler", async () => {
+        const script = ArkadeHTLC.script({
+            sender: key(7),
+            receiver: key(1),
+            server: OPERATOR_PUBKEY,
+            preimageHash: ripemd160(hex.decode(PAYMENT_HASH)),
+            refundLocktime: BigInt(REFUND_LOCKTIME),
+            unilateralClaimDelay: { type: "seconds", value: 4096n },
+            unilateralRefundDelay: { type: "seconds", value: 4096n },
+            unilateralRefundWithoutReceiverDelay: { type: "seconds", value: 8192n },
+            receiverScript: key(1),
+            senderScript: key(21),
+            amount: 25_000n,
+        });
+        const address = script.address("tark", OPERATOR_PUBKEY).encode();
+        const rows: Awaited<ReturnType<LockupContractWriter["createContract"]>>[] = [];
+        const manager = {
+            createContract: async (
+                params: Parameters<LockupContractWriter["createContract"]>[0],
+            ) => {
+                const row = { ...params, state: "active" as const, createdAt: 1000 };
+                rows.push(row);
+                return row;
+            },
+            getContracts: async () => rows,
+        };
+        await registerLockupContract(manager, script, address);
+        expect(rows[0]?.type).toBe(ArkadeContractHandler.type);
+        expect(rows[0]?.metadata?.contractVersion).toBe(ARKADE_HTLC_V1);
+
+        const origin = { ...sendOrigin, lockupAddress: address, contractVersion: ARKADE_HTLC_V1 };
+        const stored = createRfqSwapRecord(origin, {
+            ...swapOf(sendOrigin),
+            lockupPkScript: script.pkScript,
+        });
+        const params = await lockupContractParams(manager, address, stored.contractVersion);
+        const rebuilt = rebuildRfqSwap(stored, params);
+        expect(rebuilt.lockup?.script).toBeInstanceOf(arkade.ArkadeProgramScript);
+        expect(rebuilt.lockup?.script.pkScript).toEqual(script.pkScript);
+        expect(rebuilt.refundLocktime).toBe(REFUND_LOCKTIME);
+        await expect(lockupContractParams(manager, address)).rejects.toThrow(/version mismatch/);
+    });
+
     it.each([
         ["lightning_send", sendOrigin],
         ["lightning_receive", receiveOrigin],

@@ -15,9 +15,11 @@ import type { SolverRoutingPolicy } from "./solverRouting";
  */
 export interface RfqAuctionPolicy {
     /** How long to hold the bid window open, in ms. */
-    readonly windowMs: number;
+    readonly windowMs?: number;
     /** Default relays for explicit openRfq calls; absent means the current cards or public defaults. */
     readonly relays?: readonly string[];
+    /** Request the single-operator ArkadeHTLC first on BTC corridor quotes. */
+    readonly preferArkadeHtlc?: boolean;
 }
 
 /**

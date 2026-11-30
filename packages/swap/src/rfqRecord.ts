@@ -12,7 +12,9 @@
  * **No record written here carries a private key.** The descriptor and the per-swap salt P derives
  * from are public; `preimageHex` appears only when the SDK says P cannot be re-derived at all.
  */
-import { ArkAddress, VHTLCV2ContractHandler, type VHTLC } from "@arkade-os/sdk";
+import { ArkAddress, ArkadeContractHandler, VHTLCV2ContractHandler } from "@arkade-os/sdk";
+import { lockupTerms, type SwapLockupScript } from "./lockupContract";
+import { isArkadeHtlcVersion } from "./rfq-contract";
 import { hex } from "@scure/base";
 import type { LightningReceiveSwap, LightningSendSwap, OnchainSendSwap } from "./swapManager";
 // Not from `swapManager`: the manager persists through this file, so that edge would be a cycle.
@@ -58,6 +60,8 @@ export interface RfqSwapOrigin {
      * by, and, being taken from the entry point, the check that supplied params are THIS swap's.
      */
     lockupAddress: string;
+
+    contractVersion?: string;
 
     /**
      * The corridor's own half, as plain JSON — written by the caller from the
@@ -253,6 +257,9 @@ export function rfqSwapOriginOf(record: RfqSwapRecord): RfqSwapOrigin {
     return {
         kind: stored.kind,
         lockupAddress: stored.lockupAddress,
+        ...(stored.contractVersion === undefined
+            ? {}
+            : { contractVersion: stored.contractVersion }),
         profile: { ...stored.profile },
         ...(stored.amount !== undefined ? { amount: stored.amount } : {}),
         ...(stored.fundingTxid ? { fundingTxid: stored.fundingTxid } : {}),
@@ -269,8 +276,11 @@ export function rfqSwapOriginOf(record: RfqSwapRecord): RfqSwapOrigin {
 function lockupScript(
     params: LockupParams,
     lockupAddress: string,
-): InstanceType<typeof VHTLC.ScriptV2> {
-    const script = VHTLCV2ContractHandler.createScript(params);
+    contractVersion: string | undefined,
+): SwapLockupScript {
+    const script = isArkadeHtlcVersion(contractVersion)
+        ? ArkadeContractHandler.createScript(params)
+        : VHTLCV2ContractHandler.createScript(params);
     const funded = ArkAddress.decode(lockupAddress).pkScript;
     if (hex.encode(funded) !== hex.encode(script.pkScript)) {
         throw new Error(
@@ -288,7 +298,7 @@ function lockupScript(
  */
 export function rebuildRfqSwap(record: RfqSwapRecord, params: LockupParams): PersistableRfqSwap {
     const stored = normalizeRfqSwapRecord(record);
-    const script = lockupScript(params, stored.lockupAddress);
+    const script = lockupScript(params, stored.lockupAddress, stored.contractVersion);
 
     const common = {
         rfqId: stored.rfqId,
@@ -297,7 +307,7 @@ export function rebuildRfqSwap(record: RfqSwapRecord, params: LockupParams): Per
         lockup: { script, address: stored.lockupAddress },
         // From the covenant, which binds it: the record's own copy would be a
         // second source for the deadline the refund is gated on.
-        refundLocktime: Number(script.options.refundLocktime),
+        refundLocktime: Number(lockupTerms(script).refundLocktime),
         createdAt: stored.createdAt,
         updatedAt: stored.updatedAt,
         ...mutableFields(stored),

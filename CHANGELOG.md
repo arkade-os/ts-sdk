@@ -54,6 +54,11 @@ style and have not been backfilled.
 
 ### Features
 
+- **Opt-in Arkade HTLC RFQs.** Swap clients can set `policy.rfq.preferArkadeHtlc` to negotiate
+  the single-operator Arkade lockup on Lightning sends, Lightning receives, and onchain sends.
+  The client verifies the quoted amount and script before accepting, with the existing VHTLC
+  request as a fallback for solvers that do not serve the version.
+
 - **New covenants name the operator key only tweaked once it is the
   co-signer.** When the client's co-signer key is the operator's own
   `signerPubkey` (compared x-only), a covenant leaf that names `$server` and

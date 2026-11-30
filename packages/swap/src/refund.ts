@@ -1,3 +1,4 @@
+import { lockupSpendPath, lockupTerms, type SwapLockupScript } from "./lockupContract";
 /**
  * Tracking a funded RFQ swap to its end, and taking the lockup back when the
  * solver never resolves it.
@@ -32,7 +33,6 @@ import {
     type Network,
     RestIndexerProvider,
     Transaction,
-    VHTLC,
     assertValidServerUnrollScript,
     createAssetPacket,
     decodeTapscript,
@@ -433,15 +433,12 @@ export async function readLockupFate(
 }
 
 /** Refuse a spend over any swept output — see {@link pushRefundWithoutReceiver}. */
-export const assertNoneSwept = (
-    vtxos: readonly LockupVtxo[],
-    contract: InstanceType<typeof VHTLC.ScriptV2>,
-): void => {
+export const assertNoneSwept = (vtxos: readonly LockupVtxo[], contract: SwapLockupScript): void => {
     const swept = vtxos.filter((vtxo) => vtxo.recoverable);
     if (swept.length > 0) {
         throw new LockupNeedsRecoveryError(
             swept.map((vtxo) => `${vtxo.txid}:${vtxo.vout}`),
-            contract.options.refundLocktime,
+            lockupTerms(contract).refundLocktime,
         );
     }
 };
@@ -500,15 +497,15 @@ export const lockupAssetOutputs = (vtxos: readonly LockupVtxo[]) => {
 /** Every lockup output as an offchain input spending `leaf`. */
 export const lockupInputs = (
     vtxos: readonly LockupVtxo[],
-    contract: InstanceType<typeof VHTLC.ScriptV2>,
-    leaf: ArkTxInput["tapLeafScript"],
+    contract: SwapLockupScript,
+    path: Pick<ArkTxInput, "tapLeafScript" | "arkadeTweaks">,
 ): ArkTxInput[] => {
     const tapTree = contract.encode();
     return vtxos.map((vtxo) => ({
         txid: vtxo.txid,
         vout: vtxo.vout,
         value: vtxo.value,
-        tapLeafScript: leaf,
+        ...path,
         tapTree,
     }));
 };
@@ -533,7 +530,7 @@ export const lockupInputs = (
 export async function pushRefundWithoutReceiver(
     operator: SwapOperator,
     input: {
-        contract: InstanceType<typeof VHTLC.ScriptV2>;
+        contract: SwapLockupScript;
         /** The `sender` signer. Build it with {@link senderIdentityForSwapRecord}, so every
          * inability to produce it is a typed, permanent {@link RefundNotLocallyPossibleError}. */
         sender: Identity;
@@ -549,8 +546,7 @@ export async function pushRefundWithoutReceiver(
 
     assertNoneSwept(input.vtxos, input.contract);
 
-    const refundPkScript =
-        input.refundPkScript ?? input.contract.options.nonInteractiveParameters?.senderPkScript;
+    const refundPkScript = input.refundPkScript ?? lockupTerms(input.contract).senderPkScript;
     if (!refundPkScript) {
         throw new Error(
             "no refund destination: the contract carries no emulator covenant suite, so pass refundPkScript explicitly",
@@ -559,7 +555,7 @@ export async function pushRefundWithoutReceiver(
 
     const serverUnrollScript = await operatorUnrollScript(operator, input.network);
 
-    const leaf = input.contract.refundWithoutReceiver();
+    const path = lockupSpendPath(input.contract, "refundWithoutReceiver");
     const vtxos = boundedLockupSpend(input.vtxos);
     const amount = vtxos.reduce((sum, vtxo) => sum + vtxo.value, 0);
 
@@ -567,7 +563,7 @@ export async function pushRefundWithoutReceiver(
     const txid = await signAndSubmitOffchainTx({
         identity: input.sender,
         provider: operator,
-        inputs: lockupInputs(vtxos, input.contract, leaf),
+        inputs: lockupInputs(vtxos, input.contract, path),
         outputs: [{ script: refundPkScript, amount: BigInt(amount) }, ...lockupAssetOutputs(vtxos)],
         serverUnrollScript,
         oneShot: input.oneShot,

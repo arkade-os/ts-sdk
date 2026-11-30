@@ -7,10 +7,55 @@ import { registerContractCoverage, type CoverageRegistrationOptions } from "./co
 import { hex } from "@scure/base";
 import {
     ArkAddress,
+    ArkadeContractHandler,
     VHTLCV2ContractHandler,
+    arkade,
     type IContractManager,
+    type ArkTxInput,
     type VHTLC,
 } from "@arkade-os/sdk";
+import { ARKADE_HTLC_V1, isArkadeHtlcVersion } from "./rfq-contract";
+
+export type SwapLockupScript =
+    | InstanceType<typeof VHTLC.ScriptV2>
+    | InstanceType<typeof arkade.ArkadeProgramScript>;
+
+export function lockupTerms(script: SwapLockupScript) {
+    if (!(script instanceof arkade.ArkadeProgramScript)) {
+        return {
+            ...script.options,
+            senderPkScript: script.options.nonInteractiveParameters?.senderPkScript,
+        };
+    }
+    const { preimageHash, refundLocktime, senderScript } = script.args;
+    if (
+        !(preimageHash instanceof Uint8Array) ||
+        typeof refundLocktime !== "bigint" ||
+        !(senderScript instanceof Uint8Array) ||
+        senderScript.length !== 32
+    )
+        throw new Error("invalid ArkadeHTLC arguments");
+    const senderPkScript = new Uint8Array(34);
+    senderPkScript.set([0x51, 0x20]);
+    senderPkScript.set(senderScript, 2);
+    return { preimageHash, refundLocktime, senderPkScript, server: script.keys.serverKey };
+}
+
+export function lockupSpendPath(
+    script: SwapLockupScript,
+    name: "claim" | "refundWithoutReceiver",
+): Pick<ArkTxInput, "tapLeafScript" | "arkadeTweaks"> {
+    if (!(script instanceof arkade.ArkadeProgramScript)) return { tapLeafScript: script[name]() };
+    const fn = script.functionByName(name);
+    if (!fn) throw new Error(`ArkadeHTLC missing ${name} leaf`);
+    return { tapLeafScript: fn.tapLeafScript, arkadeTweaks: script.arkadeTweaks(fn) };
+}
+
+export function lockupEarlyRefundLeaf(script: SwapLockupScript): string | undefined {
+    if (!(script instanceof arkade.ArkadeProgramScript)) return script.nonInteractiveRefundScript;
+    const leaf = script.functionByName("nonInteractiveRefund");
+    return leaf === undefined ? undefined : hex.encode(leaf.leafScript);
+}
 
 /** The contract type a swap lockup registers under: the SDK's handler for `VHTLC.ScriptV2`.
  *
@@ -72,8 +117,8 @@ export class LockupRegistrationFailed extends Error {
     readonly address: string;
     /** The covenant the row would have been written from, so the write is retryable without a
      * quote. */
-    readonly script: InstanceType<typeof VHTLC.ScriptV2>;
-    constructor(script: InstanceType<typeof VHTLC.ScriptV2>, address: string, cause: unknown) {
+    readonly script: SwapLockupScript;
+    constructor(script: SwapLockupScript, address: string, cause: unknown) {
         super(`failed to register the lockup contract for ${address}`, { cause });
         this.name = "LockupRegistrationFailed";
         this.address = address;
@@ -95,21 +140,34 @@ export class LockupRegistrationFailed extends Error {
  */
 export async function registerLockupContract(
     contracts: LockupContractWriter,
-    script: InstanceType<typeof VHTLC.ScriptV2>,
+    script: SwapLockupScript,
     address: string,
     options: CoverageRegistrationOptions = {},
 ): Promise<void> {
     try {
+        const program = script instanceof arkade.ArkadeProgramScript;
+        const type = program ? ArkadeContractHandler.type : SWAP_LOCKUP_CONTRACT_TYPE;
+        const params = program
+            ? ArkadeContractHandler.serializeParams({
+                  program: script.program,
+                  args: script.args,
+                  ...script.keys,
+              })
+            : VHTLCV2ContractHandler.serializeParams(script.options);
         await registerContractCoverage(
             hex.encode(script.pkScript),
             () =>
                 contracts.createContract({
-                    type: SWAP_LOCKUP_CONTRACT_TYPE,
-                    params: VHTLCV2ContractHandler.serializeParams(script.options),
+                    type,
+                    params,
                     script: hex.encode(script.pkScript),
                     address,
                     label: SWAP_LOCKUP_CONTRACT_LABEL,
-                    metadata: { genericallySpendable: false, kind: SWAP_LOCKUP_CONTRACT_KIND },
+                    metadata: {
+                        genericallySpendable: false,
+                        kind: SWAP_LOCKUP_CONTRACT_KIND,
+                        ...(program ? { contractVersion: ARKADE_HTLC_V1 } : {}),
+                    },
                 }),
             options,
         );
@@ -133,9 +191,20 @@ export async function registerLockupContract(
 export async function lockupContractParams(
     contracts: LockupContractReader,
     lockupAddress: string,
+    contractVersion?: string,
 ): Promise<Record<string, string>> {
     const script = hex.encode(ArkAddress.decode(lockupAddress).pkScript);
     const [row] = await contracts.getContracts({ script });
     if (!row) throw new LockupContractMissing(lockupAddress, script);
+    if (row.type === ArkadeContractHandler.type) {
+        if (
+            !isArkadeHtlcVersion(contractVersion) ||
+            row.metadata?.contractVersion !== ARKADE_HTLC_V1
+        ) {
+            throw new Error(`Arkade lockup contract version mismatch for ${lockupAddress}`);
+        }
+    } else if (isArkadeHtlcVersion(contractVersion)) {
+        throw new Error(`expected an ArkadeHTLC lockup contract for ${lockupAddress}`);
+    }
     return row.params;
 }

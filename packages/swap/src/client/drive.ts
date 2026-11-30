@@ -873,7 +873,11 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
         }
         const contracts = await contractsOf();
         const stored = rfqRecordOf(record);
-        const params = await lockupContractParams(contracts, record.lockupAddress);
+        const params = await lockupContractParams(
+            contracts,
+            record.lockupAddress,
+            record.contractVersion,
+        );
         const swap = rebuildRfqSwap(stored, params);
         live.set(record.id, swap);
         // Idempotent; its immediate poll matters for a resumed swap already past a deadline.

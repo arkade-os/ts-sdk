@@ -1,0 +1,235 @@
+import { ArkAddress, ArkadeHTLC } from "@arkade-os/sdk";
+import { ripemd160 } from "@noble/hashes/legacy.js";
+import { hex } from "@scure/base";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createSwapClient } from "../../src/client/client";
+import type { QuoteInput } from "../../src/client/quote";
+import { ARKADE_HTLC_V1 } from "../../src/rfq-contract";
+import { SwapRefusal, expectQuote, unilateralRefundWithoutReceiverDelay } from "../../src/rfq";
+import {
+    BOARDING_ADDRESS,
+    CLAIM_DELAY,
+    EMULATOR_PUBKEY_HEX,
+    NETWORK,
+    OPERATOR_PUBKEY,
+    PAYMENT_HASH,
+    RECEIVER_PK_SCRIPT,
+    SOLVER_PUBKEY,
+    SOLVER_REFUND_PK_SCRIPT,
+    clockAt,
+    feedServing,
+    hdWallet,
+    invoiceFor,
+    lightningCard,
+    onchainCard,
+    solverFor,
+    solverTransport,
+    spotCard,
+    type SolverAnswer,
+} from "./fixtures";
+
+const NOW = 1_700_000_000;
+const CLOCK = clockAt(NOW);
+const SEND: QuoteInput = { to: invoiceFor(PAYMENT_HASH, CLOCK) };
+const RECEIVE: QuoteInput = { via: "lightning", amount: 5_000n, amountOn: "give" };
+const ONCHAIN: QuoteInput = { to: BOARDING_ADDRESS, amount: 100_000n, amountOn: "give" };
+const inputs = [
+    ["arkade -> lightning", SEND],
+    ["lightning -> arkade", RECEIVE],
+    ["arkade -> onchain", ONCHAIN],
+] as const;
+
+const baselineRequest = solverFor(CLOCK);
+const arkadeHtlcAnswer: SolverAnswer = async (payload) => {
+    const profile = payload.profile as Record<string, string>;
+    const baseline = await baselineRequest({
+        ...payload,
+        profile: { ...profile, emulator_pubkey: EMULATOR_PUBKEY_HEX.slice(2) },
+    });
+    const solverFunds = payload.pair === "lightning:BTC->arkade:BTC";
+    const clientAddress = solverFunds ? profile.payout_address : profile.refund_address;
+    const clientProgram = ArkAddress.decode(clientAddress!).pkScript.slice(2);
+    const amount = BigInt(solverFunds ? baseline.to_amount : baseline.from_amount);
+    const soloRefundDelay = solverFunds
+        ? unilateralRefundWithoutReceiverDelay(CLAIM_DELAY)
+        : Math.ceil((CLOCK.refundLocktime - NOW) / 512) * 512;
+    const script = ArkadeHTLC.script({
+        sender: solverFunds ? SOLVER_PUBKEY : hex.decode(profile.client_refund_pubkey!),
+        receiver: solverFunds ? hex.decode(profile.payout_pubkey!) : SOLVER_PUBKEY,
+        server: OPERATOR_PUBKEY,
+        preimageHash: ripemd160(hex.decode(profile.payment_hash ?? PAYMENT_HASH)),
+        refundLocktime: BigInt(CLOCK.refundLocktime),
+        unilateralClaimDelay: { type: "seconds", value: BigInt(CLAIM_DELAY) },
+        unilateralRefundDelay: { type: "seconds", value: BigInt(CLAIM_DELAY) },
+        unilateralRefundWithoutReceiverDelay: {
+            type: "seconds",
+            value: BigInt(soloRefundDelay),
+        },
+        senderScript: solverFunds ? SOLVER_REFUND_PK_SCRIPT.slice(2) : clientProgram,
+        receiverScript: solverFunds ? clientProgram : RECEIVER_PK_SCRIPT.slice(2),
+        amount,
+    });
+    return {
+        ...baseline,
+        contract_version: ARKADE_HTLC_V1,
+        profile: {
+            ...baseline.profile,
+            ...(!solverFunds && { refund_without_receiver_delay: soloRefundDelay }),
+            lockup_address: script.address(NETWORK.hrp, OPERATOR_PUBKEY).encode(),
+            amount: amount.toString(),
+        },
+    };
+};
+
+const clientWith = async (answer: SolverAnswer, preferArkadeHtlc = false) => {
+    const transport = solverTransport(answer);
+    const client = createSwapClient({
+        wallet: await hdWallet(),
+        discovery: { snapshot: [lightningCard, onchainCard, spotCard] },
+        emulatorPubkey: EMULATOR_PUBKEY_HEX,
+        transportFor: () => transport,
+        fetchImpl: feedServing().fetch,
+        ...(preferArkadeHtlc ? { policy: { rfq: { preferArkadeHtlc } } } : {}),
+    });
+    return { client, transport };
+};
+
+const normalizedRequest = (payload: Record<string, unknown> | undefined) =>
+    JSON.stringify({ ...payload, rfq_id: "<rfq>" });
+
+beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW * 1000);
+});
+
+afterEach(() => {
+    vi.useRealTimers();
+});
+
+const golden = [
+    '{"v":1,"type":"rfq_request","rfq_id":"<rfq>","pair":"arkade:BTC->lightning:BTC","amount_side":"to","profile":{"invoice":"lnbcrt50u1pj48uxypp5fwcxlrjw8fm3t5sp64eap2jzxa3w2hdt6cdzcq3837jke3kjjnsqdq8w3jhxaqxqrrssqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsw60xy","refund_address":"tark1qpf3lesxsy69q0f8yvfnyf7gv7kglfkg83fhaxjyc0zmm0wtrl3n04unvvd002swwz2rnh28lsqp4ngtqunkwzmxwr499zkg8jcpyl6207w25m","client_refund_pubkey":"55355ca83c973f1d97ce0e3843c85d78905af16b4dc531bc488e57212d230116","emulator_pubkey":"56b328b30c8bf5839e24058747879408bdb36241dc9c2e7c619faa12b2920967"}}',
+    '{"v":1,"type":"rfq_request","rfq_id":"<rfq>","pair":"lightning:BTC->arkade:BTC","amount_side":"from","amount":"5000","profile":{"payment_hash":"0c3b75057ec6dcf23e5bb3ad0a6f348501f4533532d73414910107270196b867","payout_address":"tark1qpf3lesxsy69q0f8yvfnyf7gv7kglfkg83fhaxjyc0zmm0wtrl3n04unvvd002swwz2rnh28lsqp4ngtqunkwzmxwr499zkg8jcpyl6207w25m","payout_pubkey":"55355ca83c973f1d97ce0e3843c85d78905af16b4dc531bc488e57212d230116","emulator_pubkey":"56b328b30c8bf5839e24058747879408bdb36241dc9c2e7c619faa12b2920967"}}',
+    '{"v":1,"type":"rfq_request","rfq_id":"<rfq>","pair":"arkade:BTC->onchain:BTC","amount_side":"from","amount":"100000","profile":{"payment_hash":"0c3b75057ec6dcf23e5bb3ad0a6f348501f4533532d73414910107270196b867","payout_pubkey":"55355ca83c973f1d97ce0e3843c85d78905af16b4dc531bc488e57212d230116","refund_address":"tark1qpf3lesxsy69q0f8yvfnyf7gv7kglfkg83fhaxjyc0zmm0wtrl3n04unvvd002swwz2rnh28lsqp4ngtqunkwzmxwr499zkg8jcpyl6207w25m","client_refund_pubkey":"55355ca83c973f1d97ce0e3843c85d78905af16b4dc531bc488e57212d230116","emulator_pubkey":"56b328b30c8bf5839e24058747879408bdb36241dc9c2e7c619faa12b2920967"}}',
+];
+
+describe("ArkadeHTLC RFQ negotiation", () => {
+    it.each(inputs.map(([name, input], i) => [name, input, golden[i]] as const))(
+        "keeps the default %s request byte for byte",
+        async (_, input, expected) => {
+            const { client, transport } = await clientWith(baselineRequest);
+            await client.quote(input);
+            expect(normalizedRequest(transport.sent[0])).toBe(expected);
+        },
+    );
+
+    it.each(inputs)("derives the exact ArkadeHTLC for %s", async (_, input) => {
+        const { client, transport } = await clientWith(arkadeHtlcAnswer, true);
+        await expect(client.quote(input)).resolves.toBeDefined();
+        expect(transport.sent).toHaveLength(1);
+        expect(transport.sent[0]?.contract_versions).toEqual([ARKADE_HTLC_V1]);
+        expect(transport.sent[0]?.profile).not.toHaveProperty("emulator_pubkey");
+        expect(transport.sent[0]?.profile).not.toHaveProperty("amount");
+        expect(transport.sent[0]?.profile).not.toHaveProperty("claim_packet");
+    });
+
+    it.each([undefined, "contract_version_unsupported"] as const)(
+        "retries the original request under a fresh id after %s",
+        async (errorCode) => {
+            const { client, transport } = await clientWith((payload) => {
+                if (payload.contract_versions) {
+                    throw new SwapRefusal("unsupported_payload", undefined, { errorCode });
+                }
+                return baselineRequest(payload);
+            }, true);
+            await expect(client.quote(SEND)).resolves.toBeDefined();
+            expect(transport.sent).toHaveLength(2);
+            expect(transport.sent[1]?.rfq_id).not.toBe(transport.sent[0]?.rfq_id);
+            expect(normalizedRequest(transport.sent[1])).toBe(golden[0]);
+        },
+    );
+
+    it("does not fall back after an unrelated refusal", async () => {
+        const { client, transport } = await clientWith(() => {
+            throw new SwapRefusal("unsupported_payload", undefined, {
+                errorCode: "unsupported_emulator_pubkey",
+            });
+        }, true);
+        await expect(client.quote(SEND)).rejects.toMatchObject({
+            errorCode: "unsupported_emulator_pubkey",
+        });
+        expect(transport.sent).toHaveLength(1);
+    });
+
+    it("does not fall back after an unknown coded refusal", async () => {
+        const { client, transport } = await clientWith(
+            (payload) =>
+                expectQuote(
+                    {
+                        type: "rfq_refusal",
+                        reason: "unsupported_payload",
+                        error_code: "new_solver_error",
+                    },
+                    String(payload.rfq_id),
+                ),
+            true,
+        );
+        await expect(client.quote(SEND)).rejects.toBeInstanceOf(SwapRefusal);
+        expect(transport.sent).toHaveLength(1);
+    });
+
+    it.each(inputs)("refuses when profile.amount for %s binds the wrong side", async (_, input) => {
+        const { client } = await clientWith(async (payload) => {
+            const quote = await arkadeHtlcAnswer(payload);
+            return {
+                ...quote,
+                profile: {
+                    ...quote.profile,
+                    amount: String(input === RECEIVE ? quote.from_amount : quote.to_amount),
+                },
+            };
+        }, true);
+        await expect(client.quote(input)).rejects.toMatchObject({
+            actual: expect.stringMatching(/profile.amount/),
+        });
+    });
+
+    it("refuses a solver that silently ignores a requested contract version", async () => {
+        const { client, transport } = await clientWith(async (payload) => {
+            const { contract_version: _, ...quote } = await arkadeHtlcAnswer(payload);
+            return quote as Awaited<ReturnType<SolverAnswer>>;
+        }, true);
+        await expect(client.quote(SEND)).rejects.toThrow(/expected arkade-htlc-v1/);
+        expect(transport.sent).toHaveLength(1);
+    });
+
+    it.each([undefined, CLAIM_DELAY])(
+        "refuses an onchain send with solo-refund delay %s",
+        async (delay) => {
+            const { client } = await clientWith(async (payload) => {
+                const quote = await arkadeHtlcAnswer(payload);
+                return {
+                    ...quote,
+                    profile: { ...quote.profile, refund_without_receiver_delay: delay },
+                };
+            }, true);
+            await expect(client.quote(ONCHAIN)).rejects.toMatchObject({
+                actual: expect.stringMatching(
+                    /refund_without_receiver_delay|before refund_locktime/,
+                ),
+            });
+        },
+    );
+
+    it("refuses a quote with a non-taproot covenant destination", async () => {
+        const { client } = await clientWith(async (payload) => {
+            const quote = await arkadeHtlcAnswer(payload);
+            return {
+                ...quote,
+                profile: { ...quote.profile, receiver_pk_script: "0014" + "01".repeat(20) },
+            };
+        }, true);
+        await expect(client.quote(SEND)).rejects.toMatchObject({
+            actual: expect.stringMatching(/v1 P2TR/),
+        });
+    });
+});

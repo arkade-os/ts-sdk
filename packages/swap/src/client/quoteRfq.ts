@@ -19,10 +19,10 @@ import {
     type IWallet,
     type ProvisionedClaimSecret,
     type ProvisionedKey,
-    type VHTLC,
 } from "@arkade-os/sdk";
 import { type DiscoveredMarket } from "@arkade-os/solver-discovery";
 import { deepFreeze } from "../jointGraph";
+import type { SwapLockupScript } from "../lockupContract";
 import { bindsClaimAmount } from "../claimAmountGate";
 import { sealClaimPacket } from "../claimPacket";
 import { QUOTE_OPTIONS } from "../markets";
@@ -43,7 +43,7 @@ import {
     type OnchainNetwork,
 } from "../onchainHtlc";
 import { claimFeeSats } from "../payment/onchainSwap";
-import { ASSET_SWAP_DIRECTED, ASSET_SWAP_DIRECTED_NONCE } from "../rfq-contract";
+import { ARKADE_HTLC_V1, ASSET_SWAP_DIRECTED, ASSET_SWAP_DIRECTED_NONCE } from "../rfq-contract";
 import {
     arkadeSwapRequest,
     deriveLightningReceive,
@@ -56,6 +56,7 @@ import {
     offerTermsFromQuote,
     onchainSendRequest,
     requestVersionedQuote,
+    requestHtlcVersionedQuote,
     unilateralClaimDelay,
     verifyOfferAddress,
     type LightningReceiveContractParams,
@@ -115,9 +116,10 @@ interface NegotiatedPreparation {
 /** The covenant and the keys behind one quoted corridor swap. */
 interface CommonPreparation extends NegotiatedPreparation {
     /** The trader's OWN derivation of the Arkade lockup. */
+    readonly contractVersion?: string;
     readonly lockup: {
         readonly address: string;
-        readonly script: InstanceType<typeof VHTLC.ScriptV2>;
+        readonly script: SwapLockupScript;
         readonly pkScript: Uint8Array;
     };
 }
@@ -608,6 +610,12 @@ const makerPosition = async (
     return { pkScript: ArkAddress.decode(address).pkScript, publicKey };
 };
 
+const requestHtlcQuote = (
+    input: RfqQuoteInput,
+    makeRequest: (rfqId: string, version?: string) => Promise<Record<string, unknown>>,
+    preferredVersion = input.policy?.rfq?.preferArkadeHtlc ? ARKADE_HTLC_V1 : undefined,
+) => requestHtlcVersionedQuote(input.transport, makeRequest, preferredVersion);
+
 const quoteLightningSend = async (
     input: RfqQuoteInput,
 ): Promise<{ quote: Quote; preparation: RfqPreparation }> => {
@@ -617,20 +625,23 @@ const quoteLightningSend = async (
         throw new Error("a lightning send is quoted against the amountful invoice it pays");
     }
     const pair = rfqPairFor(input.legs.give, input.legs.take);
-    const rfqId = newRfqId();
 
     // A leg we fund needs only the refund key (P belongs to the payee). One address read, so
     // the refund address and refund script cannot come from two different rotations.
     const secrets = await provisionRefundKey(input.wallet);
     const covenant = covenantInputs(input);
 
-    const wire = await input.transport.requestQuote(
+    const {
+        quote: wire,
+        rfqId,
+        contractVersion,
+    } = await requestHtlcQuote(input, async (rfqId, version) =>
         lightningSendRequest({
             rfqId,
             invoice: invoice.bolt11,
             refundAddress: secrets.address,
             senderPubkey: secrets.pubkey,
-            emulatorPubkey: covenant.emulatorPubkey,
+            emulatorPubkey: version === undefined ? covenant.emulatorPubkey : undefined,
         }),
     );
     verifyPair(wire.pair, pair);
@@ -639,14 +650,17 @@ const quoteLightningSend = async (
     verifySendInvoice({ invoiced: invoice.amount, give: parsed.give, take: parsed.take });
 
     const derived = verifyingDerivation(() =>
-        deriveLightningSend({
-            quote: wire,
-            paymentHash: invoice.paymentHash,
-            senderPubkey: secrets.pubkey,
-            refundPkScript: secrets.pkScript,
-            now: input.now,
-            ...covenant,
-        }),
+        deriveLightningSend(
+            {
+                quote: wire,
+                paymentHash: invoice.paymentHash,
+                senderPubkey: secrets.pubkey,
+                refundPkScript: secrets.pkScript,
+                now: input.now,
+                ...covenant,
+            },
+            contractVersion,
+        ),
     );
     verifySendWindow({
         quote: wire,
@@ -690,6 +704,7 @@ const quoteLightningSend = async (
             rfqId,
             wire: parsed,
             lockup: lockupOf(derived),
+            ...(contractVersion === undefined ? {} : { contractVersion }),
             contractParams: derived.contractParams,
             secrets,
             refundAddress: secrets.address,
@@ -703,7 +718,6 @@ const quoteLightningReceive = async (
 ): Promise<{ quote: Quote; preparation: RfqPreparation }> => {
     const pinned = pinnedFor(input);
     const pair = rfqPairFor(input.legs.give, input.legs.take);
-    const rfqId = newRfqId();
 
     // A leg we claim: the key that receives it, and the P that unlocks it.
     const [secrets, payoutAddress] = await Promise.all([
@@ -712,49 +726,53 @@ const quoteLightningReceive = async (
     ]);
     const paymentHash = hex.encode(secrets.paymentHash);
     const lightning = input.corridors.get("lightning").deps;
-    const sealTo = sealingKey(lightning);
-    // Only an exact-out BTC take names, in the sats covclaimd compares, what the lockup must carry.
-    // Anything else would go unbound, and covclaimd would claim dust and hand the solver `P`.
-    const sealsAmount = pinned.on === "take" && input.legs.take.assetId === BTC_ASSET_ID;
-    const binds = bindsClaimAmount();
-    const claimPacket =
-        sealTo !== undefined && (!binds || sealsAmount)
-            ? await sealClaimPacket({
-                  preimage: secrets.preimage,
-                  covclaimdPubkey: sealTo,
-                  minAmount: binds ? pinned.value : undefined,
-              })
-            : undefined;
     const covenant = covenantInputs(input);
 
-    const wire = await input.transport.requestQuote(
-        withCanonicalAmount(
+    const {
+        quote: wire,
+        rfqId,
+        contractVersion,
+    } = await requestHtlcQuote(input, async (rfqId, version) => {
+        const sealTo = version === undefined ? sealingKey(lightning) : undefined;
+        const sealsAmount = pinned.on === "take" && input.legs.take.assetId === BTC_ASSET_ID;
+        const binds = bindsClaimAmount();
+        const claimPacket =
+            sealTo !== undefined && (!binds || sealsAmount)
+                ? await sealClaimPacket({
+                      preimage: secrets.preimage,
+                      covclaimdPubkey: sealTo,
+                      minAmount: binds ? pinned.value : undefined,
+                  })
+                : undefined;
+        return withCanonicalAmount(
             lightningReceiveRequest({
                 rfqId,
                 paymentHash,
                 payoutAddress,
                 payoutPubkey: secrets.pubkey,
                 claimPacket: claimPacket?.packet,
-                // Placeholder: `withCanonicalAmount` writes the canonical decimal string.
                 amount: 0,
                 amountSide: toRfqAmountSide(pinned.on),
-                emulatorPubkey: covenant.emulatorPubkey,
+                emulatorPubkey: version === undefined ? covenant.emulatorPubkey : undefined,
             }),
             pinned.value,
-        ),
-    );
+        );
+    });
     verifyPair(wire.pair, pair);
     const parsed = parseRfqQuote(wire, input.policy);
     verifyQuotedAmount({ pair, pinned, give: parsed.give, take: parsed.take });
 
     const derived = verifyingDerivation(() =>
-        deriveLightningReceive({
-            quote: wire,
-            paymentHash,
-            payoutPubkey: secrets.pubkey,
-            payoutAddress,
-            ...covenant,
-        }),
+        deriveLightningReceive(
+            {
+                quote: wire,
+                paymentHash,
+                payoutPubkey: secrets.pubkey,
+                payoutAddress,
+                ...covenant,
+            },
+            contractVersion,
+        ),
     );
     // The invoice is handed to a third party: the only attack here with no on-chain trace.
     const { payDeadline } = verifyReceiveInvoiceFacts({
@@ -813,6 +831,7 @@ const quoteLightningReceive = async (
             rfqId,
             wire: parsed,
             lockup: lockupOf(derived),
+            ...(contractVersion === undefined ? {} : { contractVersion }),
             contractParams: derived.contractParams,
             secrets,
             payoutAddress,
@@ -860,7 +879,6 @@ const quoteOnchainSend = async (
     // Refuse an unpayable destination before negotiating, not at claim time with funds locked.
     const payoutPkScript = l1ScriptForAddress(destination.address, l1Network);
     const pair = rfqPairFor(input.legs.give, input.legs.take);
-    const rfqId = newRfqId();
 
     const { quoted, claimFee } = solverFacingAmount(input.route, pinned, input.corridors);
 
@@ -875,7 +893,11 @@ const quoteOnchainSend = async (
     const paymentHash = hex.encode(secrets.paymentHash);
     const covenant = covenantInputs(input);
 
-    const wire = await input.transport.requestQuote(
+    const {
+        quote: wire,
+        rfqId,
+        contractVersion,
+    } = await requestHtlcQuote(input, async (rfqId, version) =>
         withCanonicalAmount(
             onchainSendRequest({
                 rfqId,
@@ -885,7 +907,7 @@ const quoteOnchainSend = async (
                 senderPubkey: secrets.pubkey,
                 amount: 0,
                 amountSide: toRfqAmountSide(pinned.on),
-                emulatorPubkey: covenant.emulatorPubkey,
+                emulatorPubkey: version === undefined ? covenant.emulatorPubkey : undefined,
             }),
             quoted.value,
         ),
@@ -909,15 +931,19 @@ const quoteOnchainSend = async (
     }
 
     const derived = verifyingDerivation(() =>
-        deriveOnchainSend({
-            quote: wire,
-            paymentHash,
-            payoutPubkey: payoutKey.pubkey,
-            ...covenant,
-            l1Network,
-            refundAddress: payoutKey.address,
-            senderPubkey: secrets.pubkey,
-        }),
+        deriveOnchainSend(
+            {
+                quote: wire,
+                paymentHash,
+                payoutPubkey: payoutKey.pubkey,
+                ...covenant,
+                now: input.now,
+                l1Network,
+                refundAddress: payoutKey.address,
+                senderPubkey: secrets.pubkey,
+            },
+            contractVersion,
+        ),
     );
     verifySendWindow({
         quote: wire,
@@ -970,6 +996,7 @@ const quoteOnchainSend = async (
             rfqId,
             wire: parsed,
             lockup: lockupOf(derived),
+            ...(contractVersion === undefined ? {} : { contractVersion }),
             secrets,
             refundAddress: payoutKey.address,
             fundAmount: parsed.give,

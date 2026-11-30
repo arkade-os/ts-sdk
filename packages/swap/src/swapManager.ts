@@ -28,7 +28,6 @@ import {
     maybeArkError,
     type ContractEvent,
     type IContractManager,
-    type VHTLC,
 } from "@arkade-os/sdk";
 
 import {
@@ -50,7 +49,12 @@ import {
     type LockupSpendIndexer,
     type LockupVtxo,
 } from "./refund";
-import { lockupContractParams, registerLockupContract } from "./lockupContract";
+import {
+    lockupContractParams,
+    lockupEarlyRefundLeaf,
+    registerLockupContract,
+    type SwapLockupScript,
+} from "./lockupContract";
 import { collectRfqSwaps, type AssetSwapRepository } from "./repository";
 import {
     assertSameSwap,
@@ -94,7 +98,7 @@ export {
  */
 export interface RfqSwapLockup {
     /** The covenant. Its `pkScript` MUST equal the record's `lockupPkScript`. */
-    script: InstanceType<typeof VHTLC.ScriptV2>;
+    script: SwapLockupScript;
     /** The Arkade address that was funded. */
     address: string;
 }
@@ -848,7 +852,8 @@ export class RfqSwapManager {
                     "pass options.params",
             );
         }
-        return (record) => lockupContractParams(contracts, record.lockupAddress);
+        return (record) =>
+            lockupContractParams(contracts, record.lockupAddress, record.contractVersion);
     }
 
     /**
@@ -1252,7 +1257,9 @@ export class RfqSwapManager {
             fate.fate === "returned" &&
             this.config.now() < swap.refundLocktime &&
             !fate.leafScripts.every(
-                (script) => script === swap.lockup?.script.nonInteractiveRefundScript,
+                (script) =>
+                    swap.lockup !== undefined &&
+                    script === lockupEarlyRefundLeaf(swap.lockup.script),
             )
         ) {
             fate = { fate: "unknown" };
