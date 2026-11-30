@@ -192,7 +192,7 @@ describe("the directed contracts (asset-swap-directed)", () => {
         };
         expect(() => ASSET_SWAP_CONTRACTS[ASSET_SWAP_V2].args(inputs)).toThrow(/binds no taker/);
         const nonce = assetRfqNonce(RFQ_ID);
-        for (const version of [ASSET_SWAP_DIRECTED_NONCE, ASSET_SWAP_DIRECTED_NONCE_V2]) {
+        for (const version of [ASSET_SWAP_DIRECTED_NONCE, ASSET_SWAP_DIRECTED_NONCE_V2] as const) {
             expect(() =>
                 ASSET_SWAP_CONTRACTS[version].args({ ...inputs, taker: undefined, nonce }),
             ).toThrow(`${version} needs a taker key`);
