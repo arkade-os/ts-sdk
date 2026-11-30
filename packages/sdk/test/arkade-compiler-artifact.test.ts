@@ -15,7 +15,7 @@ import {
     deserializeArkadeContractParams,
     serializeArkadeContractParams,
     stringifyArtifact,
-    tweakServerSigners,
+    rewriteToTweakedOperatorKey,
     type ArkadeParamValue,
     type Program,
 } from "../src/arkade/program";
@@ -1296,10 +1296,10 @@ describe("reading a debug file", () => {
     );
 });
 
-describe("tweakServerSigners", () => {
+describe("rewriteToTweakedOperatorKey", () => {
     const pub = (byte: number) => schnorr.getPublicKey(new Uint8Array(32).fill(byte));
     const server = pub(0x11);
-    const asServer = { serverKey: server, emulatorKey: hex.decode(`03${hex.encode(server)}`) };
+    const asOperator = { serverKey: server, emulatorKey: hex.decode(`03${hex.encode(server)}`) };
     const leafKeys = (script: ArkadeProgramScript, name: string) =>
         MultisigTapscript.decode(script.functionByName(name)!.leafScript).params.pubkeys.map(
             hex.encode,
@@ -1309,9 +1309,9 @@ describe("tweakServerSigners", () => {
         last ? "OP_CHECKSIG" : "OP_CHECKSIGVERIFY",
     ];
 
-    it("names the server only as its covenant tweak, in the server's place", () => {
+    it("names the operator key only tweaked by its Arkade Script, in the operator key's place", () => {
         const escrow = programFromArtifact(artifact);
-        const rewritten = tweakServerSigners(escrow, asServer);
+        const rewritten = rewriteToTweakedOperatorKey(escrow, asOperator);
         const { emulatorIndex: _, ...complete } = escrow.functions.complete.tapscript;
         expect(rewritten.functions.complete.tapscript).toEqual({
             ...complete,
@@ -1319,11 +1319,11 @@ describe("tweakServerSigners", () => {
             emulator: null,
         });
         expect(rewritten.functions.unilateral).toBe(escrow.functions.unilateral);
-        expect(tweakServerSigners(rewritten, asServer)).toEqual(rewritten);
+        expect(rewriteToTweakedOperatorKey(rewritten, asOperator)).toEqual(rewritten);
 
         const args = { ...ARGS, server };
-        const before = new ArkadeProgramScript(escrow, args, asServer);
-        const after = new ArkadeProgramScript(rewritten, args, asServer);
+        const before = new ArkadeProgramScript(escrow, args, asOperator);
+        const after = new ArkadeProgramScript(rewritten, args, asOperator);
         for (const name of ["complete", "cancel"]) {
             const script = after.functionByName(name)!.arkadeScript!;
             const tweaked = hex.encode(computeArkadeScriptPublicKey(server, script));
@@ -1335,7 +1335,7 @@ describe("tweakServerSigners", () => {
         );
     });
 
-    it("keeps every other key in order, across the leaves of one group", () => {
+    it("keeps every other key in order, across the functions of one group", () => {
         const [user, owner] = [pub(0x12), pub(0x13)];
         const program = programFromArtifact(
             demo({
@@ -1366,7 +1366,7 @@ describe("tweakServerSigners", () => {
                 ],
             }),
         );
-        const rewritten = tweakServerSigners(program, asServer);
+        const rewritten = rewriteToTweakedOperatorKey(program, asOperator);
         expect(rewritten.functions.a.tapscript.signers).toEqual([
             "$user",
             { tweak: "$server", fn: "g" },
@@ -1374,8 +1374,8 @@ describe("tweakServerSigners", () => {
         ]);
 
         const args = { user, owner, server };
-        const before = new ArkadeProgramScript(program, args, asServer);
-        const after = new ArkadeProgramScript(rewritten, args, asServer);
+        const before = new ArkadeProgramScript(program, args, asOperator);
+        const after = new ArkadeProgramScript(rewritten, args, asOperator);
         const [u, x, o] = [user, server, owner].map(hex.encode);
         const t = leafKeys(before, "a")[2];
         expect(leafKeys(before, "a")).toEqual([u, x, t, o]);
@@ -1384,15 +1384,15 @@ describe("tweakServerSigners", () => {
         expect(leafKeys(after, "b")).toEqual([t]);
     });
 
-    it("leaves the program alone when the co-signer is not the server", () => {
+    it("leaves the program alone when the emulator key is not the operator's", () => {
         const escrow = programFromArtifact(artifact);
-        expect(tweakServerSigners(escrow, { serverKey: server, emulatorKey: EMULATOR_KEY })).toBe(
-            escrow,
-        );
-        expect(tweakServerSigners(escrow, { serverKey: server })).toBe(escrow);
+        expect(
+            rewriteToTweakedOperatorKey(escrow, { serverKey: server, emulatorKey: EMULATOR_KEY }),
+        ).toBe(escrow);
+        expect(rewriteToTweakedOperatorKey(escrow, { serverKey: server })).toBe(escrow);
     });
 
-    it("keeps a splice that names another covenant, which compiling still refuses", () => {
+    it("keeps a splice that names another function's Arkade Script, which compiling still refuses", () => {
         const program = {
             version: 1,
             params: [{ name: "server", type: "pubkey" }],
@@ -1405,10 +1405,10 @@ describe("tweakServerSigners", () => {
                 b: { tapscript: { signers: ["$server"] }, arkadeScript: { asm: [2] } },
             },
         } satisfies Program;
-        const rewritten = tweakServerSigners(program, asServer);
+        const rewritten = rewriteToTweakedOperatorKey(program, asOperator);
         expect(rewritten.functions.a).toBe(program.functions.a);
         expect(rewritten.functions.b.tapscript.signers).toEqual([{ tweak: "$server", fn: "b" }]);
-        expect(() => new ArkadeProgramScript(rewritten, { server }, asServer)).toThrow(
+        expect(() => new ArkadeProgramScript(rewritten, { server }, asOperator)).toThrow(
             /invalid emulator covenant 'b'/,
         );
     });
@@ -1446,8 +1446,20 @@ describe("singleOperatorKey", () => {
     ])("reads an operator key %s as the program the server tweak rewrite gives", (_label, keys) => {
         const art = claimLeaf(keys);
         expect(programFromArtifact(art, { singleOperatorKey: true })).toEqual(
-            tweakServerSigners(programFromArtifact(art), asServer),
+            rewriteToTweakedOperatorKey(programFromArtifact(art), asServer),
         );
+    });
+
+    it("keeps a plain operator key where it stands, which the server tweak rewrite merges away", () => {
+        const art = claimLeaf(["<OPERATOR_KEY>", "<owner>", "<OPERATOR_KEY:claim>"]);
+        const tweak = { tweak: "$server", fn: "claim" };
+        expect(
+            programFromArtifact(art, { singleOperatorKey: true }).functions.claim.tapscript.signers,
+        ).toEqual(["$server", "$owner", tweak]);
+        expect(
+            rewriteToTweakedOperatorKey(programFromArtifact(art), asServer).functions.claim
+                .tapscript.signers,
+        ).toEqual([tweak, "$owner"]);
     });
 
     it("reads an operator key in a CSV leaf as the server tweaked by its function", () => {
@@ -1473,6 +1485,20 @@ describe("singleOperatorKey", () => {
         expect(() => programFromArtifact(art, { singleOperatorKey: true })).toThrow(
             /needs a covenant/,
         );
+    });
+
+    it.each([
+        ["names another function's covenant", ["<OPERATOR_KEY:other>"], /must match group 'claim'/],
+        ["names no function", ["<OPERATOR_KEY:nope>"], /must match group 'claim'/],
+        [
+            "repeats a covenant",
+            ["<OPERATOR_KEY:claim>", "<OPERATOR_KEY:claim>"],
+            /duplicate emulator signer/,
+        ],
+    ])("refuses an operator key that %s, as the default read does", (_label, keys, error) => {
+        const art = claimLeaf(keys);
+        expect(() => programFromArtifact(art)).toThrow(error);
+        expect(() => programFromArtifact(art, { singleOperatorKey: true })).toThrow(error);
     });
 
     it("reads a linked child contract's operator keys the same way", () => {

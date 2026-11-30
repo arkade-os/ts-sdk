@@ -1,6 +1,5 @@
-// Needs an arkd with ArkLabsHQ/arkd#127, which CI's public images lack: with no emulator, arkd
-// alone co-signs each covenant leaf onchain, on its key tweaked by that covenant.
-import { beforeAll, describe, it, expect } from "vitest";
+// Exercises Arkade Script in the signer without a standalone emulator.
+import { beforeAll, describe, it, expect, vi } from "vitest";
 import { hex } from "@scure/base";
 import { hash160 } from "@scure/btc-signer/utils.js";
 import {
@@ -19,6 +18,7 @@ import {
 } from "../../src";
 import type { Identity } from "../../src/identity";
 import {
+    coreBlockCount,
     ESPLORA_API_URL,
     OPERATOR_URL,
     execCommand,
@@ -111,10 +111,12 @@ describe("OnchainHTLC co-signed by arkd alone", () => {
         });
     }
 
-    async function boardingWallet(): Promise<{ wallet: Wallet; coin: ExtendedCoin }> {
+    async function boardingWallet(
+        provider: RestOperatorProvider,
+    ): Promise<{ wallet: Wallet; coin: ExtendedCoin }> {
         const wallet = await Wallet.create({
             identity: SingleKey.fromRandomBytes(),
-            arkProvider: new RestOperatorProvider(OPERATOR_URL),
+            arkProvider: provider,
             indexerProvider: new RestIndexerProvider(OPERATOR_URL),
             onchainProvider: new EsploraProvider(ESPLORA_API_URL, {
                 forcePolling: true,
@@ -178,26 +180,17 @@ describe("OnchainHTLC co-signed by arkd alone", () => {
         });
     });
 
-    it("co-signs a nonInteractiveRefundWithoutReceiver after refundLocktime, its fee from the pusher", {
+    it("rejects a refund before refundLocktime and accepts it after maturity with a pusher fee", {
         timeout: 180_000,
     }, async () => {
-        const { mediantime } = JSON.parse(
-            execCommand("node regtest/regtest.mjs rpc getblockchaininfo"),
-        );
-        const htlc = await lockup(await connect(), { refundLocktime: BigInt(mediantime - 1) });
+        const refundHeight = coreBlockCount() + 4;
+        const htlc = await lockup(await connect(), { refundLocktime: BigInt(refundHeight) });
         const coin = await htlc.fund(AMOUNT);
         const refund = () =>
             htlc.contract.functions.nonInteractiveRefundWithoutReceiver().from(coin);
 
-        await refusedAt(
-            refund()
-                .to(htlc.senderPkScript, AMOUNT - FEE)
-                .onchainFee(FEE)
-                .sendOnchain(),
-            "OP_VERIFY",
-        );
-
-        const pusher = await boardingWallet();
+        const pusherProvider = new RestOperatorProvider(OPERATOR_URL);
+        const pusher = await boardingWallet(pusherProvider);
         const tx = await refund().to(htlc.senderPkScript, AMOUNT).onchainFee(0n).buildOnchain();
         tx.addInput({
             txid: hex.decode(pusher.coin.txid),
@@ -209,7 +202,32 @@ describe("OnchainHTLC co-signed by arkd alone", () => {
         });
         tx.addOutput({ script: randomP2TR(), amount: BigInt(pusher.coin.value) - FEE });
 
-        const txid = await pusher.wallet.cosignOnchainTx(tx);
+        const immatureHeight = coreBlockCount();
+        expect(immatureHeight).toBeLessThan(refundHeight);
+        const submitted = vi.spyOn(pusherProvider, "cosignOnchainTx");
+        // arkd reports the failed broadcast as INTERNAL_ERROR.
+        await expect(pusher.wallet.cosignOnchainTx(tx)).rejects.toMatchObject({
+            name: "OnchainCosignAmbiguousError",
+            detail: expect.stringContaining("something went wrong"),
+        });
+        expect(submitted).toHaveBeenCalledTimes(1);
+        const [[signedRefund]] = submitted.mock.calls;
+        expect(
+            JSON.parse(
+                execCommand(`node regtest/regtest.mjs rpc gettxout ${coin.txid} ${coin.vout}`),
+            ),
+        ).toMatchObject({ confirmations: expect.any(Number) });
+
+        mineBlocks(refundHeight - immatureHeight);
+        await refusedAt(
+            refund()
+                .to(htlc.senderPkScript, AMOUNT - FEE)
+                .onchainFee(FEE)
+                .sendOnchain(),
+            "OP_VERIFY",
+        );
+
+        const txid = await arkProvider.cosignOnchainTx(signedRefund);
         expect(await confirmedOutput(txid)).toMatchObject({
             script: htlc.senderPkScript,
             amount: AMOUNT,

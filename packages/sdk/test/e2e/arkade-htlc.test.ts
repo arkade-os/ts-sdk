@@ -1,12 +1,11 @@
-// Needs an arkd with ArkLabsHQ/arkd#127, which CI's public images lack: the client has no
-// emulator, so arkd alone co-signs each covenant leaf, on its key tweaked by that covenant.
+// Exercises Arkade Script in the signer without a standalone emulator.
 import { describe, it, expect, beforeEach } from "vitest";
 import { base64, hex } from "@scure/base";
 import { hash160 } from "@scure/btc-signer/utils.js";
 import {
     arkade,
     ArkadeHTLC,
-    ArkadeTweak,
+    OperatorKeyTweak,
     asset as assetExt,
     getArkPsbtFields,
     networks,
@@ -21,11 +20,11 @@ import {
     createTestArkWallet,
     execCommand,
     faucetOffchain,
+    OPERATOR_URL,
     randomP2TR,
     waitFor,
 } from "./utils";
 
-const OPERATOR_URL = "http://localhost:7070";
 const AMOUNT = 10_000n;
 const ASSET_LOCKED = 500n;
 const ASSET_SHORT = 200n;
@@ -234,13 +233,15 @@ describe("ArkadeHTLC co-signed by arkd alone", () => {
                 ),
             ),
         );
-        const revealed = getArkPsbtFields(arkTx, 0, ArkadeTweak);
+        const revealed = getArkPsbtFields(arkTx, 0, OperatorKeyTweak);
         expect(revealed.map((hashes) => hashes.map(hex.encode).sort())).toEqual([covenants.sort()]);
 
         // Without the reveal, the covenant leaves name no key arkd knows as its own.
         const unknown = arkTx.getInput(0).unknown!;
         arkTx.updateInput(0, { unknown: undefined }, true);
-        arkTx.updateInput(0, { unknown: unknown.filter((u) => ArkadeTweak.decode(u) === null) });
+        arkTx.updateInput(0, {
+            unknown: unknown.filter((u) => OperatorKeyTweak.decode(u) === null),
+        });
         const signed = await receiver.sign(arkTx, [0]);
         await expect(
             arkProvider.submitTx(
