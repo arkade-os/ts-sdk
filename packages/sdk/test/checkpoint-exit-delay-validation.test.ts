@@ -135,7 +135,7 @@ describe("assertValidServerUnrollScript", () => {
     });
 });
 
-describe("hosted Arkade Services", () => {
+describe("hosted operators", () => {
     const ADVERTISED = {
         bitcoin: {
             tapscript:

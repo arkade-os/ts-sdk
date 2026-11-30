@@ -56,6 +56,7 @@ style and have not been backfilled.
 
 ### Features
 
+- **`OperatorConfig`, `ResolvedOperator` and `resolveOperator` replace `ArkadeService`, `ResolvedArkadeService` and `resolveArkadeService`.** They name the operator that `Arkade.connect` and `Wallet.create` connect to. The old names stay as deprecated aliases. The resolver's two errors now name the operator too: `Operator network mismatch: …` and `No default Esplora URL for the operator's network …`.
 - **New contracts name the operator key only tweaked when it is the emulator
   key.** A function with Arkade Script can name `$server` and also splice in
   the emulator key. When the client's emulator key is the operator's own

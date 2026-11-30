@@ -240,7 +240,7 @@ export interface OfferBinding {
     readonly offerAsset?: asset.AssetId;
     /** The funder's x-only key: `cancel`'s and `exit`'s signer. */
     readonly userPublicKey: Uint8Array;
-    /** x-only Arkade Service key the covenant was funded under. */
+    /** The operator's x-only key that the contract was funded under. */
     readonly serverPublicKey: Uint8Array;
     readonly emulatorPublicKey: Uint8Array;
     /** Omitted removes the exit leaf, which changes the address. */

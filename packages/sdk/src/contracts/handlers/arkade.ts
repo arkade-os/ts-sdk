@@ -44,20 +44,19 @@ function tweaksOf(
 }
 
 /**
- * Enumerate the spending paths of a compiled program for the given context.
+ * List the functions of a compiled program that a wallet can spend through in the given context.
  *
- * Covenant (`arkadeScript`) functions are excluded: they require the
- * co-signing service round-trip and call arguments, so they are spent through
- * `ArkadeContract.functions.<name>(...)`, never through generic wallet path
- * selection. Pure-tapscript functions follow the same conventions as the
+ * Functions with Arkade Script are left out: they need call arguments and the operator to run
+ * their script, so they are spent through `ArkadeContract.functions.<name>(...)`, never through
+ * the wallet's generic selection. The other functions follow the same conventions as the
  * built-in handlers:
  *
- * - collaborative context → non-timelocked paths (CLTV paths once satisfied);
- * - unilateral context → only paths that do not require the Arkade Service
- *   signer, with CSV/CLTV gates applied (`checkTimelocks: false` skips the
- *   gates, for `getAllSpendingPaths`).
- * - when the context identifies the wallet key and a path has non-server
- *   signers, the wallet must be one of them.
+ * - In a `collaborative` context: functions without a CSV delay, and CLTV functions once
+ *   satisfied.
+ * - Otherwise: only functions that don't need the operator's signature, with their CSV and
+ *   CLTV gates applied (`checkTimelocks: false` skips the gates, for `getAllSpendingPaths`).
+ * - When the context identifies the wallet key and a function needs signers besides the
+ *   operator, the wallet must be one of them.
  */
 function pathsFor(
     script: ArkadeProgramScript,
@@ -106,7 +105,7 @@ function pathsFor(
             continue;
         }
 
-        // Unilateral: the Arkade Service will not co-sign.
+        // Outside a collaborative context, the operator won't cosign.
         if (requiresServer) continue;
         const sequence = csv ? Number(timelockToSequence(csv)) : undefined;
         if (opts.checkTimelocks && csv && !isCsvSpendable(context, sequence)) continue;
@@ -194,12 +193,10 @@ export const ArkadeContractHandler: ContractHandler<ArkadeContractParams, Arkade
     },
 
     /**
-     * Annotation tapscripts for VTXOs locked to this contract: prefer the
-     * collaborative tapscript path (the multisig the Arkade Service co-signs,
-     * mirroring `forfeit()` on the built-in script shapes); covenant-only
-     * programs fall back to their first covenant leaf (its forfeit is
-     * co-signed by the emulator during batch settlement); otherwise the first
-     * declared leaf.
+     * The tapscripts to annotate this contract's virtual outputs with. The first choice is the
+     * first function a `collaborative` context offers, like `forfeit()` on the built-in scripts.
+     * Without one, it is the first function with Arkade Script, whose forfeit transaction the
+     * operator cosigns during a batch swap. Failing both, it is the first declared function.
      */
     deriveTapscripts(script: ArkadeProgramScript, _contract: Contract): DerivedContractTapscripts {
         let [selection] = pathsFor(

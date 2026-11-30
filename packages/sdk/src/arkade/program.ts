@@ -453,7 +453,10 @@ export function validateProgram(program: Program, args: Record<string, ArkadePar
 
 /** The signer keys a program is compiled against. */
 export interface ProgramKeys {
-    /** The Arkade Service signer key (x-only) — used for address derivation and collaborative-path detection, not for `$param` resolution. */
+    /**
+     * The operator's signer key (x-only), used to derive addresses and to find the functions that
+     * need the operator's signature. `$param` references don't resolve to it.
+     */
     serverKey: Uint8Array;
     /** The wallet's x-only key — identifies which inputs the wallet signs. */
     userKey?: Uint8Array;

@@ -190,7 +190,7 @@ import { IndexedDBContractRepository, IndexedDBWalletRepository } from "../repos
 import { ContractManager } from "../contracts/contractManager";
 import { DefaultContractHandler } from "../contracts/handlers/default";
 import { delegateDiscoveryKeys } from "../contracts/handlers/delegate";
-import { arkadeServiceUrl, resolveArkadeService } from "../arkade/service";
+import { resolveOperator, resolveOperatorUrl } from "../arkade/service";
 import type {
     ContractManagerConfig,
     ContractSyncState,
@@ -1184,7 +1184,9 @@ export class ReadonlyWallet implements IReadonlyWallet {
         }
         const arkProvider =
             callerProvider ||
-            new RestOperatorProvider(config.service ? arkadeServiceUrl(config.service) : undefined);
+            new RestOperatorProvider(
+                config.service ? resolveOperatorUrl(config.service) : undefined,
+            );
         let indexerProvider = config.indexerProvider;
         if (!indexerProvider && !config.service) {
             const derived = extractOperatorProviderUrl(arkProvider);
@@ -1224,7 +1226,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
         // `info` reused, so `getInfo` is fetched once and the network gate also applies to a cached
         // snapshot (the operator's last answer). The emulator it resolves is unused here.
         const resolvedService = config.service
-            ? await resolveArkadeService(config.service, { arkProvider, info })
+            ? await resolveOperator(config.service, { arkProvider, info })
             : undefined;
         if (!indexerProvider) {
             if (!resolvedService) throw new Error("indexerProvider is unresolved");
