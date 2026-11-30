@@ -12,6 +12,10 @@ style and have not been backfilled.
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- **`getVirtualTxs` needs arkd v0.9.27 or newer.** It called the comma-joined `GET /v1/indexer/virtualTx/{txids}` path, which arkd is phasing out. It now calls `GET /v1/indexer/virtualTxs?txids=…`, which arkd first serves in v0.9.27, so an older server answers 404. The public API is unchanged. (#1211)
+
 ### Bug Fixes
 
 - **A renewal pays the Executor renewal contract only if the Executor can renew every output.** The check used the amount before the output fee and before a `split` plan, so a small piece could land where the Executor cannot renew it, and the wallet renewed it again at its next pass. `renewVtxos` and the periodic settle now plan the outputs, judge the destination on the smallest, and plan again if that moves the renewal to the wallet's own address. A settle has one destination, so every piece follows the smallest.
@@ -1216,10 +1220,6 @@ style and have not been backfilled.
   the callers already do.
   In Node, streams no longer need the `eventsource` package or
   `--experimental-eventsource`.
-- **`getVirtualTxs` calls `GET /v1/indexer/virtualTxs?txids=…`.** It used the
-  comma-joined `/v1/indexer/virtualTx/{txids}` path, which arkd is phasing out.
-  The query-param route exists from arkd v0.9.27, so this release needs that
-  server or newer. (#1211)
 
 ### Bug Fixes
 
