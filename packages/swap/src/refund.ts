@@ -498,7 +498,7 @@ export const lockupAssetOutputs = (vtxos: readonly LockupVtxo[]) => {
 export const lockupInputs = (
     vtxos: readonly LockupVtxo[],
     contract: SwapLockupScript,
-    path: Pick<ArkTxInput, "tapLeafScript" | "arkadeTweaks">,
+    path: Pick<ArkTxInput, "tapLeafScript" | "operatorKeyTweaks">,
 ): ArkTxInput[] => {
     const tapTree = contract.encode();
     return vtxos.map((vtxo) => ({

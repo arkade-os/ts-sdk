@@ -46,11 +46,11 @@ export function lockupTerms(script: SwapLockupScript) {
 export function lockupSpendPath(
     script: SwapLockupScript,
     name: "claim" | "refundWithoutReceiver",
-): Pick<ArkTxInput, "tapLeafScript" | "arkadeTweaks"> {
+): Pick<ArkTxInput, "tapLeafScript" | "operatorKeyTweaks"> {
     if (!(script instanceof arkade.ArkadeProgramScript)) return { tapLeafScript: script[name]() };
     const fn = script.functionByName(name);
     if (!fn) throw new Error(`ArkadeHTLC missing ${name} leaf`);
-    return { tapLeafScript: fn.tapLeafScript, arkadeTweaks: script.arkadeTweaks(fn) };
+    return { tapLeafScript: fn.tapLeafScript, operatorKeyTweaks: script.operatorKeyTweaks(fn) };
 }
 
 export function lockupEarlyRefundLeaf(script: SwapLockupScript): string | undefined {

@@ -15,7 +15,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { ripemd160 } from "@noble/hashes/legacy.js";
 import {
     ArkadeHTLC,
-    ArkadeTweak,
+    OperatorKeyTweak,
     CSVMultisigTapscript,
     ConditionWitness,
     SingleKey,
@@ -176,9 +176,9 @@ describe("pushClaim", () => {
         const fn = contract.functionByName("claim")!;
         expect(spentLeafOf(operator.submitted[0]!.tx)).toBe(hex.encode(fn.leafScript));
         const tx = Transaction.fromPSBT(base64.decode(operator.submitted[0]!.tx));
-        const tweaks = contract.arkadeTweaks(fn);
+        const tweaks = contract.operatorKeyTweaks(fn);
         expect(tweaks).toHaveLength(2);
-        expect(getArkPsbtFields(tx, 0, ArkadeTweak)).toEqual([tweaks]);
+        expect(getArkPsbtFields(tx, 0, OperatorKeyTweak)).toEqual([tweaks]);
     });
 
     it("spends the claim leaf, signed by the trader's receiver key, preimage attached", async () => {

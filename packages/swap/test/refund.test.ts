@@ -14,7 +14,7 @@ import { ripemd160 } from "@noble/hashes/legacy.js";
 import { TaprootControlBlock } from "@scure/btc-signer";
 import {
     ArkadeHTLC,
-    ArkadeTweak,
+    OperatorKeyTweak,
     CSVMultisigTapscript,
     ConditionWitness,
     SingleKey,
@@ -245,9 +245,9 @@ describe("pushRefundWithoutReceiver", () => {
         expect(tx.lockTime).toBe(REFUND_LOCKTIME);
         expect(tx.getOutput(0).script).toEqual(REFUND_PK_SCRIPT);
         expect(scriptFromTapLeafScript(tx.getInput(0).tapLeafScript![0]!)).toEqual(fn.leafScript);
-        const tweaks = contract.arkadeTweaks(fn);
+        const tweaks = contract.operatorKeyTweaks(fn);
         expect(tweaks).toHaveLength(2);
-        expect(getArkPsbtFields(tx, 0, ArkadeTweak)).toEqual([tweaks]);
+        expect(getArkPsbtFields(tx, 0, OperatorKeyTweak)).toEqual([tweaks]);
     });
 
     it("spends the refundWithoutReceiver leaf, signed by the trader's own sender key", async () => {
