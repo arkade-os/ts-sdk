@@ -151,6 +151,23 @@ jobs:
       - name: Make regtest controller executable
         run: chmod +x scripts/regtest.sh
 
+      # The published solver image still predates RFQ co-signer negotiation.
+      - name: Check out compatible RFQ solver
+        if: matrix.package == 'swap-rfq'
+        uses: actions/checkout@v6
+        with:
+          repository: arkade-os/intent-solver
+          ref: b9bb0e0033654bb0ffa8fc77ab14eb4467659b24
+          path: .ci/intent-solver
+          persist-credentials: false
+
+      - name: Build RFQ solver image
+        if: matrix.package == 'swap-rfq'
+        working-directory: .ci/intent-solver
+        run: |
+          docker build --build-arg NODE_VERSION=24 -f packages/solver-app/Dockerfile -t local/intent-solver:regtest-rfq .
+          echo "INTENT_SOLVER_IMAGE=local/intent-solver:regtest-rfq" >> "$GITHUB_ENV"
+
       - name: Start regtest environment
         run: pnpm run regtest:up:${{ matrix.package }}
 
