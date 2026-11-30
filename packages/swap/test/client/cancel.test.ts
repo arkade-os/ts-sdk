@@ -148,7 +148,7 @@ const build = async (
     const wallet = {
         ...(base.wallet as unknown as Record<string, unknown>),
         getArkadeInfo: async () => ({}),
-        getArkadeBroadcaster: async () => ({
+        getSubmitProvider: async () => ({
             submitTx: async () => ({}),
             finalizeTx: async () => {},
         }),
@@ -479,7 +479,7 @@ describe("the drive cancels a directed deposit its quote let lapse", () => {
         const wallet = {
             ...(fakeWallet({ contracts, identity: {} }).wallet as unknown as object),
             getArkadeInfo: async () => ({}),
-            getArkadeBroadcaster: async () => ({
+            getSubmitProvider: async () => ({
                 submitTx: async () => ({}),
                 finalizeTx: async () => {},
             }),

@@ -476,8 +476,8 @@ export const restoredCorridorRecord = (
  * takes it as an input so unit tests can double it.
  */
 export const walletLockupIndexer = (wallet: IWallet): LockupSpendIndexer => {
-    let reader: Promise<Awaited<ReturnType<IWallet["getArkadeReader"]>>> | undefined;
-    const reading = () => (reader ??= wallet.getArkadeReader());
+    let reader: Promise<Awaited<ReturnType<IWallet["getOutputIndexer"]>>> | undefined;
+    const reading = () => (reader ??= wallet.getOutputIndexer());
     return {
         getVtxos: async (opts) => {
             if (!opts) {

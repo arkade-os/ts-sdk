@@ -489,7 +489,7 @@ describe("ServiceWorkerReadonlyWallet", () => {
         expect("payload" in last).toBe(false);
     });
 
-    it("proxies getArkadeReader over its own INDEXER_* messages", async () => {
+    it("proxies getOutputIndexer over its own INDEXER_* messages", async () => {
         // The page holds no provider, so the reader has to be an RPC proxy.
         // `INDEXER_GET_VTXOS`, not `GET_VTXOS`: the latter answers the wallet's
         // own outputs from repositories, and answering an arbitrary-script
@@ -518,7 +518,7 @@ describe("ServiceWorkerReadonlyWallet", () => {
         vi.stubGlobal("navigator", { serviceWorker: navigatorServiceWorker } as any);
 
         const wallet = createWallet(serviceWorker as any, messageTag);
-        const reader = await wallet.getArkadeReader();
+        const reader = await wallet.getOutputIndexer();
 
         // Normalized page-side, not passed through: the worker normalizes too,
         // but a page can run against an older installed worker, so the seam's
@@ -956,7 +956,7 @@ describe("ServiceWorkerWallet", () => {
         vi.unstubAllGlobals();
     });
 
-    it("proxies getArkadeBroadcaster over SUBMIT_TX and FINALIZE_TX", async () => {
+    it("proxies getSubmitProvider over SUBMIT_TX and FINALIZE_TX", async () => {
         // The broadcast leg of the seam, end to end from the page. Worth its own
         // round-trip test rather than leaning on the worker-side handler cases:
         // this is the only money-moving path the page can reach, and the client
@@ -985,7 +985,7 @@ describe("ServiceWorkerWallet", () => {
         vi.stubGlobal("navigator", { serviceWorker: navigatorServiceWorker } as any);
 
         const wallet = createSWWallet(serviceWorker as any, messageTag, false);
-        const broadcaster = await wallet.getArkadeBroadcaster();
+        const broadcaster = await wallet.getSubmitProvider();
 
         await expect(broadcaster.submitTx("70736274ff", ["aa"])).resolves.toEqual(submitted);
         expect(serviceWorker.postMessage).toHaveBeenCalledWith(

@@ -156,7 +156,7 @@ describe("the v2 cancel (regtest)", () => {
         // spend it.
         const funded = (await repository.getSwapRecord(quoteId)) as OfferSwapRecord;
         await waitFor(async () => {
-            const reader = await wallet.getArkadeReader();
+            const reader = await wallet.getOutputIndexer();
             const { vtxos } = await reader.getVtxos({ scripts: [funded.swapPkScript] });
             return vtxos.some((v) => v.txid === funded.fundingTxid);
         });
@@ -211,7 +211,7 @@ describe("the v2 cancel (regtest)", () => {
         const record = (await store.getSwapRecord(quoteId)) as OfferSwapRecord;
         // As in the first test: a cancel that outruns the indexer finds no deposit.
         await waitFor(async () => {
-            const reader = await wallet.getArkadeReader();
+            const reader = await wallet.getOutputIndexer();
             const { vtxos } = await reader.getVtxos({ scripts: [record.swapPkScript] });
             return vtxos.some((v) => v.txid === record.fundingTxid);
         });
@@ -263,7 +263,7 @@ describe("the v2 cancel (regtest)", () => {
         const swap = await client.accept(quote);
         const record = (await store.getSwapRecord(quoteIdOfSwapId(swap.id))) as OfferSwapRecord;
         await waitFor(async () => {
-            const reader = await wallet.getArkadeReader();
+            const reader = await wallet.getOutputIndexer();
             const { vtxos } = await reader.getVtxos({ scripts: [record.swapPkScript] });
             return vtxos.some((v) => v.txid === record.fundingTxid && v.value === available);
         });
@@ -297,7 +297,7 @@ describe("the v2 cancel (regtest)", () => {
         const swap = await client.accept(quote);
         const record = (await store.getSwapRecord(quoteIdOfSwapId(swap.id))) as OfferSwapRecord;
         await waitFor(async () => {
-            const reader = await wallet.getArkadeReader();
+            const reader = await wallet.getOutputIndexer();
             const { vtxos } = await reader.getVtxos({ scripts: [record.swapPkScript] });
             return vtxos.some((v) => v.txid === record.fundingTxid);
         });
@@ -344,7 +344,7 @@ describe("the v2 cancel (regtest)", () => {
         });
         expect(cancelTxid).toBeTruthy();
         await waitFor(async () => {
-            const reader = await wallet.getArkadeReader();
+            const reader = await wallet.getOutputIndexer();
             const { vtxos } = await reader.getVtxos({ scripts: [record.swapPkScript] });
             return vtxos.some((v) => v.txid === record.fundingTxid && v.isSpent);
         });

@@ -82,7 +82,7 @@ const makeWallet = (getVirtualTxs: (txids: string[]) => Promise<{ txs: string[] 
         // the watcher reads spending txs through this seam, so the fetcher
         // rides the stub wallet — no prototype spy on `RestIndexerProvider`,
         // which is exactly the indirection the seam removes
-        getArkadeReader: async () => ({ getVirtualTxs }),
+        getOutputIndexer: async () => ({ getVirtualTxs }),
     } as any;
     return {
         wallet,

@@ -68,7 +68,7 @@ import type { EmulatorProvider } from "../providers/emulator";
 import type { IndexerProvider } from "../providers/indexer";
 import type { OnchainProvider } from "../providers/onchain";
 import type { Identity } from "../identity";
-import type { ArkadeBroadcaster, Asset, VirtualCoin } from "../wallet";
+import type { Asset, SubmitProvider, VirtualCoin } from "../wallet";
 import { getNormalizedVtxos, isVtxoSpent } from "../wallet";
 import {
     CLTVMultisigTapscript,
@@ -292,8 +292,11 @@ export type CallableFunctions = Record<string, (args?: LooseCallArgs) => ArkadeT
 // --- Arkade client ---------------------------------------------------------
 
 /** What {@link Arkade} needs from the operator; see {@link ArkadeConnectOptions.arkade}. */
-export type ArkadeServerProvider = Pick<OperatorProvider, "getInfo"> &
-    Partial<ArkadeBroadcaster & Pick<OperatorProvider, "cosignOnchainTx">>;
+export type PartialOperatorProvider = Pick<OperatorProvider, "getInfo"> &
+    Partial<SubmitProvider & Pick<OperatorProvider, "cosignOnchainTx">>;
+
+/** @deprecated Use {@link PartialOperatorProvider}. */
+export type ArkadeServerProvider = PartialOperatorProvider;
 
 /** Fields shared by both forms of {@link ArkadeConnectOptions}. */
 interface ArkadeConnectCommonOptions {
@@ -352,7 +355,7 @@ export interface ArkadeConnectProviderOptions extends ArkadeConnectCommonOptions
      * inspect contracts); without `submitTx`/`finalizeTx`, `.send()` throws. So a caller already
      * holding `wallet.getOperatorInfo()` can connect without a second `/v1/info` round-trip.
      */
-    arkade: ArkadeServerProvider;
+    arkade: PartialOperatorProvider;
     /**
      * The co-signing (introspector/emulator) service. Required only for functions with an
      * `arkadeScript` (covenant paths).
@@ -396,7 +399,7 @@ type EventHandle = {
  * co-signer key, checkpoint closure), so creating contracts is synchronous.
  */
 export class Arkade {
-    readonly arkProvider: ArkadeServerProvider;
+    readonly arkProvider: PartialOperatorProvider;
     readonly onchain?: Pick<OnchainProvider, "getRawTransaction" | "broadcastTransaction">;
     /** The co-signing service, or undefined for emulator-less (pure tapscript) usage. */
     readonly emulator: EmulatorProvider | undefined;
@@ -428,7 +431,7 @@ export class Arkade {
     private disposed = false;
 
     private constructor(fields: {
-        arkProvider: ArkadeServerProvider;
+        arkProvider: PartialOperatorProvider;
         onchain?: Pick<OnchainProvider, "getRawTransaction" | "broadcastTransaction">;
         emulator: EmulatorProvider | undefined;
         network: Network;
@@ -478,7 +481,7 @@ export class Arkade {
             );
         }
 
-        let arkProvider: ArkadeServerProvider;
+        let arkProvider: PartialOperatorProvider;
         let emulator: EmulatorProvider | undefined;
         let indexer: Pick<IndexerProvider, "getVtxos" | "getVirtualTxs"> | undefined;
         let info: ArkadeInfo;
@@ -1330,7 +1333,7 @@ export class ArkadeTransactionBuilder {
         );
         return {
             txid: res.arkTxid,
-            // Required by ArkadeBroadcaster; RestOperatorProvider.submitTx rejects a response without it.
+            // Required by SubmitProvider; RestOperatorProvider.submitTx rejects a response without it.
             signedArkTx: res.finalArkTx!,
             signedCheckpointTxs: res.signedCheckpointTxs,
         };

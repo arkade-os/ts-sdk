@@ -58,8 +58,8 @@ import {
 } from "./vtxo";
 import {
     ArkTransaction,
-    ArkadeBroadcaster,
-    ArkadeReader,
+    OutputIndexer,
+    SubmitProvider,
     GetOperatorInfoOptions,
     Asset,
     Coin,
@@ -1120,12 +1120,17 @@ export class ReadonlyWallet implements IReadonlyWallet {
      * {@link getNormalizedVtxos}. A bound object, not the provider, so an `IReadonlyWallet`
      * holder gets these two reads and nothing else.
      */
-    async getArkadeReader(): Promise<ArkadeReader> {
+    async getOutputIndexer(): Promise<OutputIndexer> {
         const indexer = this.indexerProvider;
         return {
             getVtxos: (opts) => getNormalizedVtxos(indexer, opts),
             getVirtualTxs: (txids, opts) => indexer.getVirtualTxs(txids, opts),
         };
+    }
+
+    /** @deprecated Use {@link getOutputIndexer}. */
+    getArkadeReader(): Promise<OutputIndexer> {
+        return this.getOutputIndexer();
     }
 
     /**
@@ -4281,10 +4286,10 @@ export class Wallet
     declare readonly arkProvider: OperatorProvider;
 
     /**
-     * Broadcast access bound to this wallet's operator, so a plugin needs only the wallet. Not on
+     * Submits to this wallet's operator, so a plugin needs only the wallet. Not on
      * {@link ReadonlyWallet}: a readonly wallet or `toReadonly()` view must not be able to submit.
      */
-    async getArkadeBroadcaster(): Promise<ArkadeBroadcaster> {
+    async getSubmitProvider(): Promise<SubmitProvider> {
         const ark = this.arkProvider;
         return {
             submitTx: async (signedArkTx, checkpointTxs) => {
@@ -4294,6 +4299,11 @@ export class Wallet
             finalizeTx: (arkTxid, finalCheckpointTxs) =>
                 ark.finalizeTx(arkTxid, finalCheckpointTxs),
         };
+    }
+
+    /** @deprecated Use {@link getSubmitProvider}. */
+    getArkadeBroadcaster(): Promise<SubmitProvider> {
+        return this.getSubmitProvider();
     }
 
     private assertNoDeferredPendingTxRecovery(): void {

@@ -20,8 +20,8 @@ import type {
     GetSpendablePathsOptions,
 } from "../../contracts/contractManager";
 import {
-    ArkadeBroadcaster,
-    ArkadeReader,
+    OutputIndexer,
+    SubmitProvider,
     GetOperatorInfoOptions,
     ArkTransaction,
     AssetDetails,
@@ -270,7 +270,7 @@ export type ResponseGetOperatorInfo = ResponseEnvelope & {
     payload: { info: OperatorInfo };
 };
 
-// `getArkadeReader()`/`getArkadeBroadcaster()` proxied to the worker, which
+// `getOutputIndexer()`/`getSubmitProvider()` proxied to the worker, which
 // owns the providers. Named `INDEXER_*` rather than reusing `GET_VTXOS`: that
 // one answers the *wallet's own* outputs from repositories, while this is an
 // arbitrary-script query that reaches the operator. Same verb, different
@@ -292,7 +292,7 @@ export type RequestIndexerGetVirtualTxs = RequestEnvelope & {
 };
 export type ResponseIndexerGetVirtualTxs = ResponseEnvelope & {
     type: "INDEXER_VIRTUAL_TXS";
-    payload: Awaited<ReturnType<ArkadeReader["getVirtualTxs"]>>;
+    payload: Awaited<ReturnType<OutputIndexer["getVirtualTxs"]>>;
 };
 
 export type RequestSubmitTx = RequestEnvelope & {
@@ -301,7 +301,7 @@ export type RequestSubmitTx = RequestEnvelope & {
 };
 export type ResponseSubmitTx = ResponseEnvelope & {
     type: "SUBMIT_TX_SUCCESS";
-    payload: Awaited<ReturnType<ArkadeBroadcaster["submitTx"]>>;
+    payload: Awaited<ReturnType<SubmitProvider["submitTx"]>>;
 };
 
 export type RequestFinalizeTx = RequestEnvelope & {
@@ -1741,7 +1741,7 @@ export class WalletMessageHandler
                 }
                 case "INDEXER_GET_VTXOS": {
                     const { opts } = (message as RequestIndexerGetVtxos).payload;
-                    const reader = await readonlyWallet.getArkadeReader();
+                    const reader = await readonlyWallet.getOutputIndexer();
                     return this.tagged({
                         id,
                         type: "INDEXER_VTXOS",
@@ -1750,7 +1750,7 @@ export class WalletMessageHandler
                 }
                 case "INDEXER_GET_VIRTUAL_TXS": {
                     const { txids, opts } = (message as RequestIndexerGetVirtualTxs).payload;
-                    const reader = await readonlyWallet.getArkadeReader();
+                    const reader = await readonlyWallet.getOutputIndexer();
                     return this.tagged({
                         id,
                         type: "INDEXER_VIRTUAL_TXS",
@@ -1762,8 +1762,8 @@ export class WalletMessageHandler
                     // requireWallet, not readonlyWallet: a readonly worker must
                     // refuse to broadcast rather than answer with someone
                     // else's provider.
-                    const broadcaster = await this.requireWallet(context).getArkadeBroadcaster();
-                    const result = await broadcaster.submitTx(signedArkTx, checkpointTxs);
+                    const submitter = await this.requireWallet(context).getSubmitProvider();
+                    const result = await submitter.submitTx(signedArkTx, checkpointTxs);
                     return this.tagged({
                         id,
                         type: "SUBMIT_TX_SUCCESS",
@@ -1772,8 +1772,8 @@ export class WalletMessageHandler
                 }
                 case "FINALIZE_TX": {
                     const { arkTxid, finalCheckpointTxs } = (message as RequestFinalizeTx).payload;
-                    const broadcaster = await this.requireWallet(context).getArkadeBroadcaster();
-                    await broadcaster.finalizeTx(arkTxid, finalCheckpointTxs);
+                    const submitter = await this.requireWallet(context).getSubmitProvider();
+                    await submitter.finalizeTx(arkTxid, finalCheckpointTxs);
                     return this.tagged({ id, type: "FINALIZE_TX_SUCCESS" });
                 }
                 case "GET_BALANCE": {

@@ -741,7 +741,7 @@ export const acceptWallet = async (
             },
             onContractEvent: () => () => {},
         }),
-        getArkadeReader: async () => ({
+        getOutputIndexer: async () => ({
             getVtxos: async ({ scripts }: { scripts?: string[] }) => ({
                 vtxos: (scripts ?? []).flatMap((s) =>
                     (deposits.get(s) ?? []).map((d) => ({
