@@ -27,6 +27,7 @@ import type {
     CompiledProgramFunction as ProgramCompiledFunction,
     InputDef as ProgramInputDef,
     InputRef as ProgramInputRef,
+    LegacyProgramKeys as ProgramLegacyKeys,
     Program as ProgramDefinition,
     ProgramKeys as ProgramKeySet,
     SignerRef as ProgramSignerRef,
@@ -59,6 +60,8 @@ export type AsmToken = ProgramAsmToken;
 export type CompiledProgramFunction = ProgramCompiledFunction;
 export type InputDef = ProgramInputDef;
 export type InputRef = ProgramInputRef;
+/** @deprecated Use {@link ProgramKeys}, which names the operator key `operatorKey`. */
+export type LegacyProgramKeys = ProgramLegacyKeys;
 export type Program = ProgramDefinition;
 export type ProgramKeys = ProgramKeySet;
 export type SignerRef = ProgramSignerRef;

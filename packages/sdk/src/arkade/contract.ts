@@ -127,6 +127,7 @@ import {
     deserializeArkadeContractParams,
     serializeArkadeContractParams,
     isOperatorKey,
+    toProgramKeys,
     witnessRefToBytes,
     validateParamValue,
     type ArkadeArgValue,
@@ -135,6 +136,7 @@ import {
     type ArkadeValueType,
     type CompiledProgramFunction,
     type InputDef,
+    type LegacyProgramKeys,
     type Program,
     type ProgramKeys,
     type WitnessRef,
@@ -414,9 +416,10 @@ export class Arkade {
     /** Needed only to spend contracts whose `emulatorKey` the operator does not hold. */
     readonly emulator: EmulatorProvider | undefined;
     readonly network: Network;
-    readonly serverKey: Uint8Array;
+    /** The operator's signer key (x-only), from the operator's info. */
+    readonly operatorKey: Uint8Array;
     /** Bare protocol delay (blocks below 512, seconds otherwise), resolved only when needed. */
-    readonly serverExitDelay?: bigint;
+    readonly operatorExitDelay?: bigint;
     /**
      * Emulator key for new contracts' Arkade Script: `emulatorPubkey`, else the operator's
      * `signerPubkey`. Never read from the emulator's own report.
@@ -445,8 +448,8 @@ export class Arkade {
         onchain?: Pick<OnchainProvider, "getRawTransaction" | "broadcastTransaction">;
         emulator: EmulatorProvider | undefined;
         network: Network;
-        serverKey: Uint8Array;
-        serverExitDelay?: bigint;
+        operatorKey: Uint8Array;
+        operatorExitDelay?: bigint;
         emulatorKey: Uint8Array;
         operatorKeys: ReadonlySet<string>;
         checkpoint: CSVMultisigTapscript.Type;
@@ -461,8 +464,8 @@ export class Arkade {
         this.onchain = fields.onchain;
         this.emulator = fields.emulator;
         this.network = fields.network;
-        this.serverKey = fields.serverKey;
-        this.serverExitDelay = fields.serverExitDelay;
+        this.operatorKey = fields.operatorKey;
+        this.operatorExitDelay = fields.operatorExitDelay;
         this.emulatorKey = fields.emulatorKey;
         this.operatorKeys = fields.operatorKeys;
         this.checkpoint = fields.checkpoint;
@@ -472,6 +475,16 @@ export class Arkade {
         this.contractManager = fields.contractManager;
         this.oneShotSubmit = fields.oneShotSubmit;
         this.ownsContractManager = fields.ownsContractManager ?? false;
+    }
+
+    /** @deprecated Use {@link Arkade.operatorKey}. */
+    get serverKey(): Uint8Array {
+        return this.operatorKey;
+    }
+
+    /** @deprecated Use {@link Arkade.operatorExitDelay}. */
+    get serverExitDelay(): bigint | undefined {
+        return this.operatorExitDelay;
     }
 
     /** Whether the operator itself runs Arkade Script for contracts built on `emulatorKey`. */
@@ -489,7 +502,7 @@ export class Arkade {
      * emulator.
      */
     operatorCosignsFunction(
-        contract: { keys: { serverKey: Uint8Array; emulatorKey?: Uint8Array } },
+        contract: { keys: { operatorKey: Uint8Array; emulatorKey?: Uint8Array } },
         fn: Pick<CompiledProgramFunction, "def" | "arkadeScript" | "signerKeys"> | undefined,
     ): boolean {
         if (fn?.def.tapscript.emulator !== null) {
@@ -498,7 +511,7 @@ export class Arkade {
         return fn.def.tapscript.signers.every(
             (signer, i) =>
                 !(typeof signer === "object" && "tweak" in signer) ||
-                isOperatorKey(fn, contract.keys.serverKey, fn.signerKeys[i]),
+                isOperatorKey(fn, contract.keys.operatorKey, fn.signerKeys[i]),
         );
     }
 
@@ -537,7 +550,7 @@ export class Arkade {
             info = await opts.arkade.getInfo();
         }
 
-        const serverKey = toXOnly(hex.decode(info.signerPubkey), "ark signer key");
+        const operatorKey = toXOnly(hex.decode(info.signerPubkey), "ark signer key");
         // The network the operator reports, so a test network doesn't yield mainnet addresses.
         const network =
             opts.network ??
@@ -594,8 +607,8 @@ export class Arkade {
             onchain: opts.onchain ?? resolved?.onchainProvider,
             emulator,
             network,
-            serverKey,
-            serverExitDelay: info.unilateralExitDelay,
+            operatorKey,
+            operatorExitDelay: info.unilateralExitDelay,
             emulatorKey,
             operatorKeys,
             checkpoint,
@@ -691,13 +704,13 @@ export class Arkade {
     ): ArkadeContract<P> {
         const declared = (program.params ?? []).map((p) => p.name);
         if (declared.includes("server") && args.server === undefined) {
-            args = { ...args, server: this.serverKey };
+            args = { ...args, server: this.operatorKey };
         }
         if (declared.includes("user") && args.user === undefined && this.userKey) {
             args = { ...args, user: this.userKey };
         }
         if (declared.includes("SERVER_EXIT_DELAY")) {
-            const sequence = exitDelaySequence(this.serverExitDelay);
+            const sequence = exitDelaySequence(this.operatorExitDelay);
             if (
                 args.SERVER_EXIT_DELAY !== undefined &&
                 args.SERVER_EXIT_DELAY !== sequence &&
@@ -709,7 +722,7 @@ export class Arkade {
             }
             args = { ...args, SERVER_EXIT_DELAY: sequence };
         }
-        const keys = { serverKey: this.serverKey, emulatorKey: this.emulatorKey };
+        const keys = { operatorKey: this.operatorKey, emulatorKey: this.emulatorKey };
         // Only creation rewrites; a restore compiles the stored program, keeping its address.
         const contract = new ArkadeContract(
             this,
@@ -761,16 +774,18 @@ export class ArkadeContract<P extends Program = Program> {
         readonly client: Arkade,
         readonly program: P,
         args: Record<string, ArkadeNestedValue> = {},
-        keys?: ProgramKeys,
+        keys?: ProgramKeys | LegacyProgramKeys,
     ) {
         this.args = Object.create(null);
         for (const [name, value] of Object.entries(args)) flattenValue(name, value, this.args);
-        this.keys = keys ?? {
-            serverKey: client.serverKey,
-            userKey: client.userKey,
-            emulatorKey: client.emulatorKey,
-        };
-        instantiate(program, this.args, this.keys, client.serverExitDelay);
+        this.keys = toProgramKeys(
+            keys ?? {
+                operatorKey: client.operatorKey,
+                userKey: client.userKey,
+                emulatorKey: client.emulatorKey,
+            },
+        );
+        instantiate(program, this.args, this.keys, client.operatorExitDelay);
         this.vtxoScript = new ArkadeProgramScript(program, this.args, this.keys);
         this.tapTree = this.vtxoScript.encode();
         this.compiled = this.vtxoScript.compiled;
@@ -788,7 +803,7 @@ export class ArkadeContract<P extends Program = Program> {
         }
         const typed = deserializeArkadeContractParams(contract.params);
         return new ArkadeContract(client, typed.program, typed.args, {
-            serverKey: typed.serverKey,
+            operatorKey: typed.operatorKey,
             userKey: typed.userKey,
             emulatorKey: typed.emulatorKey,
         });
@@ -803,7 +818,7 @@ export class ArkadeContract<P extends Program = Program> {
 
     /** Arkade funding address. */
     get address(): string {
-        return this.vtxoScript.address(this.client.network.hrp, this.keys.serverKey).encode();
+        return this.vtxoScript.address(this.client.network.hrp, this.keys.operatorKey).encode();
     }
 
     /** Taproot output script. */
@@ -856,7 +871,7 @@ export class ArkadeContract<P extends Program = Program> {
             params: serializeArkadeContractParams({
                 program: this.program,
                 args: this.args,
-                serverKey: this.keys.serverKey,
+                operatorKey: this.keys.operatorKey,
                 userKey: this.keys.userKey,
                 emulatorKey: this.keys.emulatorKey,
             }),
@@ -1234,7 +1249,7 @@ export class ArkadeTransactionBuilder {
         }
         const { coin, unlocker } = this.inputs[0];
         const { contract, fn } = unlocker;
-        if (fn.arkadeScript && this.serverSigns(unlocker)) {
+        if (fn.arkadeScript && this.operatorSigns(unlocker)) {
             throw new Error(
                 "covenant onchain spends require a leaf without the Arkade server key (the emulator's onchain endpoint refuses leaves containing it)",
             );
@@ -1296,7 +1311,7 @@ export class ArkadeTransactionBuilder {
         const client = this.client;
         const unlocker = this.inputs[0].unlocker;
         const signed = await this.signArk(tx, this.userInputIndexes(this.inputs));
-        return submitOnchainSpend(signed, this.serverSigns(unlocker) ? new Set([0]) : new Set(), {
+        return submitOnchainSpend(signed, this.operatorSigns(unlocker) ? new Set([0]) : new Set(), {
             arkProvider: client.arkProvider,
             emulator: client.emulator,
             viaOperator:
@@ -1306,9 +1321,9 @@ export class ArkadeTransactionBuilder {
         });
     }
 
-    private serverSigns({ fn }: ArkadeUnlocker): boolean {
-        const { serverKey } = this.client;
-        return fn.signerKeys.some((k) => equalBytes(k, serverKey));
+    private operatorSigns({ fn }: ArkadeUnlocker): boolean {
+        const { operatorKey } = this.client;
+        return fn.signerKeys.some((k) => equalBytes(k, operatorKey));
     }
 
     private leafTimelocks(fn: ArkadeUnlocker["fn"]): { sequence?: number; lockTime: number } {
@@ -1330,13 +1345,13 @@ export class ArkadeTransactionBuilder {
         const client = this.client;
         const userKey = client.userKey;
         for (const { contract, fn } of this.unlockers()) {
-            const { serverKey } = contract.keys;
+            const { operatorKey } = contract.keys;
             if (
                 fn.def.tapscript.signers.some(
                     (signer, i) =>
                         typeof signer === "object" &&
                         "tweak" in signer &&
-                        !isOperatorKey(fn, serverKey, fn.signerKeys[i]),
+                        !isOperatorKey(fn, operatorKey, fn.signerKeys[i]),
                 )
             ) {
                 throw new Error(
@@ -1346,7 +1361,7 @@ export class ArkadeTransactionBuilder {
             if (
                 fn.signerKeys.some(
                     (key) =>
-                        !isOperatorKey(fn, serverKey, key) &&
+                        !isOperatorKey(fn, operatorKey, key) &&
                         (!userKey || !equalBytes(key, userKey)),
                 )
             ) {
@@ -1558,18 +1573,18 @@ function exitDelaySequence(delay: bigint | undefined): bigint {
 
 /**
  * Bind each contract `program` instantiates, in the flat `args`, to its witness program: the child
- * compiled with `keys` and the server exit delay, from only the values its placeholder passes. A
- * value passed by hand must equal it. `programFromArtifact` caps how many children this compiles.
+ * compiled with `keys` and the operator's exit delay, from only the values its placeholder passes.
+ * A value passed by hand must equal it. `programFromArtifact` caps how many children this compiles.
  */
 function instantiate(
     program: Program,
     args: Record<string, ArkadeParamValue>,
-    keys: Pick<ProgramKeys, "serverKey" | "emulatorKey">,
+    keys: Pick<ProgramKeys, "operatorKey" | "emulatorKey">,
     exitDelay: bigint | undefined,
 ): void {
     const defs = new Map((program.params ?? []).map((def) => [def.name, def]));
     for (const [param, child] of Object.entries(instantiatedContracts(program))) {
-        const childArgs: Record<string, ArkadeParamValue> = { server: keys.serverKey };
+        const childArgs: Record<string, ArkadeParamValue> = { server: keys.operatorKey };
         for (const [name, from] of Object.entries(child.args)) {
             if (typeof from !== "string") {
                 childArgs[name] = from;

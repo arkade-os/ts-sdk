@@ -951,7 +951,7 @@ describe("ArkadeContract — extended features", () => {
             h: new Uint8Array(20),
         });
         const viaOperator = new arkade.ArkadeContract(ark, claimProgram(), viaEmulator.args, {
-            serverKey: server,
+            operatorKey: server,
             emulatorKey: server,
         });
         const preimage = new Uint8Array(32).fill(0x42);

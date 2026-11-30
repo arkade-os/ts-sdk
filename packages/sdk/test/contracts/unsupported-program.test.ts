@@ -46,7 +46,7 @@ function v1Params(exitBlocks?: bigint): Record<string, string> {
     return ArkadeContractHandler.serializeParams({
         program: multisigProgram(exitBlocks),
         args: { server: TEST_SERVER_PUB_KEY, user: TEST_PUB_KEY },
-        serverKey: TEST_SERVER_PUB_KEY,
+        operatorKey: TEST_SERVER_PUB_KEY,
         userKey: TEST_PUB_KEY,
     });
 }

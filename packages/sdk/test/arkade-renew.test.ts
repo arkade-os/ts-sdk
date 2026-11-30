@@ -146,7 +146,7 @@ describe("renewProgramContractOutputs", () => {
         expect(deleteIntent).toHaveBeenCalledTimes(1);
     });
 
-    it("refuses a covenant leaf that needs a key besides the server's", async () => {
+    it("refuses a function with Arkade Script that needs a key besides the operator's", async () => {
         const { ark, registerIntent } = await keeper(() => {
             throw new Error("no stream expected");
         });
@@ -171,7 +171,7 @@ describe("renewProgramContractOutputs", () => {
         } as unknown as VirtualCoin;
 
         await expect(arkade.renewProgramContractOutputs(ark, [{ contract, coin }])).rejects.toThrow(
-            /needs a signature besides the server's/,
+            /needs a signature besides the operator's/,
         );
         expect(registerIntent).not.toHaveBeenCalled();
     });
@@ -343,8 +343,8 @@ describe("renewProgramContractOutputs", () => {
     ])("rejects mixed operator and emulator targets with second function %s", async (fn, error) => {
         const { ark, target, registerIntent } = await keeper(() => (async function* () {})());
         const viaOperator = new arkade.ArkadeContract(ark, renewable, target.contract.args, {
-            serverKey: ark.serverKey,
-            emulatorKey: ark.serverKey,
+            operatorKey: ark.operatorKey,
+            emulatorKey: ark.operatorKey,
         });
         const coin = {
             ...mintCoin(6000),

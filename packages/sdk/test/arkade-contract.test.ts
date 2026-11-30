@@ -342,7 +342,7 @@ describe("arkade.Arkade / ArkadeContract", () => {
         const storedUser = xOnly();
         const args = { server, user: storedUser };
         const contract = new arkade.ArkadeContract(ark, exitProgram(), args, {
-            serverKey: server,
+            operatorKey: server,
             userKey: storedUser,
         });
         expect({ ...contract.args }).toEqual(args);
@@ -380,7 +380,7 @@ describe("arkade.Arkade / ArkadeContract", () => {
                     },
                 },
                 { server, user: receiver },
-                { serverKey: server, userKey: storedUser, emulatorKey },
+                { operatorKey: server, userKey: storedUser, emulatorKey },
             );
             const restored = arkade.ArkadeContract.fromContract(
                 ark,
@@ -431,6 +431,13 @@ describe("arkade.Arkade / ArkadeContract", () => {
         });
     }
 
+    it("keeps serverKey and serverExitDelay as deprecated aliases", async () => {
+        const ark = await compilerClient(144n);
+        expect(ark.serverKey).toBe(ark.operatorKey);
+        expect(ark.serverExitDelay).toBe(144n);
+        expect(ark.operatorExitDelay).toBe(144n);
+    });
+
     it.each([undefined, -1n, 0n])("rejects unusable server exit delay %s", async (delay) => {
         const ark = await compilerClient(delay);
         expect(() => ark.contract(compilerExit())).toThrow(/positive unilateral exit delay/);
@@ -453,7 +460,7 @@ describe("arkade.Arkade / ArkadeContract", () => {
         const stored = arkade.serializeArkadeContractParams({
             program,
             args: contract.args,
-            serverKey: server,
+            operatorKey: server,
             userKey: receiver,
         });
         const changed = await compilerClient(86_400n);
@@ -920,7 +927,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
                     ark,
                     program({ signers: [] }),
                     { receiver, amount: AMOUNT, server, user },
-                    { serverKey: server, emulatorKey: emulator },
+                    { operatorKey: server, emulatorKey: emulator },
                 );
                 return vtxoScript.operatorKeyTweaks(vtxoScript.functionByName("collab")!);
             };
@@ -971,7 +978,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             const lean = await connectInfoOnly();
 
             expect(lean.contract(exitProgram()).address).toBe(full.contract(exitProgram()).address);
-            expect(hex.encode(lean.serverKey)).toBe(hex.encode(full.serverKey));
+            expect(hex.encode(lean.operatorKey)).toBe(hex.encode(full.operatorKey));
         });
 
         it("registers through the contract manager without touching the network", async () => {
@@ -1017,17 +1024,17 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
         } satisfies arkade.Program;
 
         function arkProviderReporting(
-            serverKey: Uint8Array,
+            operatorKey: Uint8Array,
             network?: string,
             timelock: RelativeTimelock = { type: "seconds", value: 86_016n },
         ) {
             const checkpointTapscript = hex.encode(
-                CSVMultisigTapscript.encode({ timelock, pubkeys: [serverKey] }).script,
+                CSVMultisigTapscript.encode({ timelock, pubkeys: [operatorKey] }).script,
             );
             return {
                 async getInfo() {
                     return {
-                        signerPubkey: "02" + hex.encode(serverKey),
+                        signerPubkey: "02" + hex.encode(operatorKey),
                         checkpointTapscript,
                         network,
                     } as any;
@@ -1158,7 +1165,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             const params = arkade.serializeArkadeContractParams({
                 program: escrow,
                 args: { ...escrowArgs, server: operator },
-                serverKey: operator,
+                operatorKey: operator,
                 emulatorKey: hex.decode("02" + hex.encode(operator)),
             });
             const restored = arkade.ArkadeContract.fromContract(ark, {
@@ -1292,8 +1299,8 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
 
         it("derives the key with the keys the contract is built against", async () => {
             const ark = await client();
-            const keys = { serverKey: xOnly(), emulatorKey: ark.emulatorKey };
-            const reserved = { server: keys.serverKey, SERVER_EXIT_DELAY: 144n };
+            const keys = { operatorKey: xOnly(), emulatorKey: ark.emulatorKey };
+            const reserved = { server: keys.operatorKey, SERVER_EXIT_DELAY: 144n };
             const parent = new arkade.ArkadeContract(
                 ark,
                 linked(),
