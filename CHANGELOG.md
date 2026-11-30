@@ -35,8 +35,8 @@ style and have not been backfilled.
   else arkd's `signerPubkey`), so `testnet` and `signet` no longer need an
   override.
 
-- **`@arkade-os/swap` names the covenant's co-signer key on every RFQ
-  request.** Each `rfq_request` whose quote builds a covenant (Lightning and
+- **`@arkade-os/swap` names the covenant's co-signer key on baseline RFQ
+  requests.** Each baseline `rfq_request` whose quote builds a covenant (Lightning and
   onchain sends and receives, and arkade-to-arkade swaps) carries it as
   `profile.emulator_pubkey`, in x-only hex, and the solver's address is
   verified against that key. A solver whose strict schema predates the field
@@ -57,7 +57,10 @@ style and have not been backfilled.
 - **Opt-in Arkade HTLC RFQs.** Swap clients can set `policy.rfq.preferArkadeHtlc` to negotiate
   the single-operator Arkade lockup on Lightning sends, Lightning receives, and onchain sends.
   The client verifies the quoted amount and script before accepting, with the existing VHTLC
-  request as a fallback for solvers that do not serve the version.
+  request as a fallback for solvers that do not serve the version. Onchain sends also verify
+  that the quoted solo-refund delay covers the absolute refund locktime. The public
+  `RfqAuctionPolicy.windowMs` field is optional, so clients can configure negotiation alone.
+  Open RFQ still uses the 3,000 ms window when omitted.
 
 - **New covenants name the operator key only tweaked once it is the
   co-signer.** When the client's co-signer key is the operator's own
