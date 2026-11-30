@@ -37,6 +37,7 @@ style and have not been backfilled.
   `is not the owner's default script plus a function with Arkade Script`, where
   it said `is not forfeit, exit and an emulator-enforced leaf`. Code that
   matches these messages case-sensitively must match the new text.
+- **`@arkade-os/swap`: the operator's info comes from `getOperatorInfo`.** Swap still called the deprecated `getArkadeInfo` alias, and the SDK's own code still used the old names in three files. `IReadonlyWallet` has required `getOperatorInfo` since 0.5.13, so only an untyped test double that stubs `getArkadeInfo` alone must add it. Both old names stay as deprecated aliases.
 
 ## [0.5.15] - 2026-11-26
 
