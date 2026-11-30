@@ -12,6 +12,10 @@ style and have not been backfilled.
 
 ## [Unreleased]
 
+### Features
+
+- **`ServiceWorkerWallet` takes `operatorUrl`.** The `arkServer` option stays as a deprecated alias, and passing both throws. The worker's init config names the URL `operatorUrl` too. A worker still accepts `arkServer` from an older page, but a new page needs an updated worker. `ExpoWallet.setup` saves the background config under `operatorUrl`, and the background task still reads one that an older SDK saved under `arkServerUrl`. A saved config with neither key fails the task instead of polling the mainnet operator. The `INIT_WALLET` message drops `arkServerUrl` and `arkServerPublicKey`, which no worker has read since 0.5.9.
+
 ### Bug Fixes
 
 - **A renewal pays the Executor renewal contract only if the Executor can renew every output.** The check used the amount before the output fee and before a `split` plan, so a small piece could land where the Executor cannot renew it, and the wallet renewed it again at its next pass. `renewVtxos` and the periodic settle now plan the outputs, judge the destination on the smallest, and plan again if that moves the renewal to the wallet's own address. A settle has one destination, so every piece follows the smallest.
