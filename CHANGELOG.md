@@ -157,12 +157,26 @@ style and have not been backfilled.
   cosign, such as an exit path, carries none. More than 16 is refused, by
   `Arkade.contract()` already when a spend through any function that needs the
   operator's signature would need more. Contracts without such a function,
-  swap offers included, build the same PSBTs as before, and `arkd` releases
+  including legacy swap offers, build the same PSBTs as before, and `arkd` releases
   that predate the field ignore it. `OperatorKeyTweak` and
   `ArkadeProgramScript.operatorKeyTweaks()` are exported.
 
 - **`@arkade-os/swap` negotiates swaps between two Arkade assets.** `quote()`, `exchange()` and open RFQ bids use a configured pair and require the solver to support `asset-swap-directed-nonce`. The quote must publish the operator's minimum output value for the deposit's sats carrier. The quoted spread is reported in the receive asset's units.
 - **Two-asset RFQ swaps can pay a specified recipient.** Set `assetPayment.receiveAddress` on a directed quote or an exact-payout open RFQ. Explicit carrier modes require a BTC deposit.
+
+- **`@arkade-os/swap` adds contract version `asset-swap-directed-nonce-v2`.**
+  It is the nonce covenant on arkd's single co-signer: `fulfill` needs `taker`
+  and the operator key tweaked by `fulfill`, with no emulator key, so its
+  address does not depend on the co-signer key. `ASSET_SWAP_DIRECTED_NONCE_V2`
+  names it in `@arkade-os/swap/rfq-contract` and `/protocol`. RFQ requests
+  list it last, after `asset-swap-directed-nonce` (and `asset-swap-directed`,
+  except for two-asset swaps), so a solver that picks the first version it
+  serves keeps choosing the existing ones. Both nonce versions carry the same
+  offer fields, so a deposit's version is the one whose script it was funded
+  to: deposits under `asset-swap-directed-nonce` still restore, cancel and
+  fill as before, and a binding records which version it is. A spend of a v2
+  deposit through another operator-co-signed leaf carries the `fulfill` script
+  hash in `OperatorKeyTweak`.
 
 ### Bug Fixes
 
@@ -204,6 +218,12 @@ style and have not been backfilled.
 - **`Ramps.offboardExact` documents what a cosign that failed after signing leaves open.** The error is rethrown and the boarding coins stay held, but an operator that kept the signed transaction can still complete it. A batch offboard cannot spend those coins to conflict with it: arkd refuses an intent with onchain inputs and onchain outputs (`INVALID_INTENT_PROOF`). The README and the method's doc now describe the options, so the caller picks the strategy. The hold's 6-block release is named, and `isCosignFallback`'s doc says `offboardExact` rethrows regardless.
 
 ### Internal
+
+- **The nonce swap pair compiles with `arkadec` 0.1.1.** `fulfill` names
+  `taker` and the operator key tweaked by `fulfill`, `cancel` names `user`
+  and the operator key, and the asset lookup takes an `AssetId`. The default
+  read of these artifacts is the program the 0.1.0-rc.1 ones gave, so no
+  deposit moves; a test pins both addresses.
 
 - **The legacy delegator provider is marked `@deprecated`.** `DelegateProvider`, `RestDelegateProvider`, `DelegateInfo` and `DelegateOptions` talk to the retired delegator; `ExecutorProvider` and `RestExecutorProvider` replace them. Nothing is removed.
 
