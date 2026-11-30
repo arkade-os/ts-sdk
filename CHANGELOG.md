@@ -12,6 +12,10 @@ style and have not been backfilled.
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- **`ProgramKeys`, `ArkadeContractParams` and the `Arkade` client name the operator key `operatorKey`, not `serverKey`.** The client's `serverExitDelay` becomes `operatorExitDelay` too. Code that reads the key from the `keys` of an `ArkadeContract` or `ArkadeProgramScript`, or from what `deserializeArkadeContractParams` returns, must read `operatorKey`. Elsewhere the old names still work: the `ArkadeContract` and `ArkadeProgramScript` constructors and `serializeArkadeContractParams` accept keys under `serverKey`, and `Arkade.serverKey` and `Arkade.serverExitDelay` stay as deprecated aliases. Stored rows don't change: they keep the key under `serverKey`, so SDK 0.5.15 and earlier still load rows this release writes. `renewProgramContractOutputs` now refuses a function that needs another key with `needs a signature besides the operator's`, where it said `besides the server's`.
+
 ### Features
 
 - **`OperatorConfig`, `ResolvedOperator` and `resolveOperator` replace `ArkadeService`, `ResolvedArkadeService` and `resolveArkadeService`.** They name the operator that `Arkade.connect` and `Wallet.create` connect to. The old names stay as deprecated aliases. The resolver's two errors now name the operator too: `Operator network mismatch: …` and `No default Esplora URL for the operator's network …`.

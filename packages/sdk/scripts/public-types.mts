@@ -14,6 +14,7 @@ export interface ProgramTypes {
     operatorConfig: arkade.OperatorConfig;
     program: arkade.Program;
     keys: arkade.ProgramKeys;
+    legacyKeys: arkade.LegacyProgramKeys;
     resolvedOperator: arkade.ResolvedOperator;
     script: arkade.ScriptType;
     signerRef: arkade.SignerRef;

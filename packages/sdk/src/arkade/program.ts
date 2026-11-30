@@ -455,11 +455,24 @@ export interface ProgramKeys {
      * The operator's signer key (x-only), used to derive addresses and to find the functions that
      * need the operator's signature. `$param` references don't resolve to it.
      */
-    serverKey: Uint8Array;
+    operatorKey: Uint8Array;
     /** The wallet's x-only key — identifies which inputs the wallet signs. */
     userKey?: Uint8Array;
     /** The co-signer (emulator) key — required only for covenant (`arkadeScript`) functions. */
     emulatorKey?: Uint8Array;
+}
+
+/** {@link ProgramKeys} that name the operator key `serverKey`, as SDK 0.5.15 and earlier did. */
+export type LegacyProgramKeys = Omit<ProgramKeys, "operatorKey"> & {
+    /** @deprecated Use {@link ProgramKeys.operatorKey}. */
+    serverKey: Uint8Array;
+};
+
+/** Read keys that may name the operator key `serverKey`, its deprecated name. */
+export function toProgramKeys(keys: ProgramKeys | LegacyProgramKeys): ProgramKeys {
+    if ("operatorKey" in keys) return keys;
+    const { serverKey, ...rest } = keys;
+    return { ...rest, operatorKey: serverKey };
 }
 
 /**
@@ -550,7 +563,7 @@ function compileFunctions(
     validateProgram(program, args);
     if (
         args.server !== undefined &&
-        (!(args.server instanceof Uint8Array) || !equalBytes(args.server, keys.serverKey))
+        (!(args.server instanceof Uint8Array) || !equalBytes(args.server, keys.operatorKey))
     ) {
         throw new Error(
             "ArkadeContract: reserved server parameter must match the contract server key",
@@ -638,14 +651,18 @@ function compileFunctions(
 export class ArkadeProgramScript extends VtxoScript {
     /** Spending paths in declaration order. */
     readonly compiled: CompiledProgramFunction[];
+    /** The signer keys the program is compiled against. */
+    readonly keys: ProgramKeys;
 
     constructor(
         readonly program: Program,
         readonly args: Record<string, ArkadeParamValue>,
-        readonly keys: ProgramKeys,
+        keys: ProgramKeys | LegacyProgramKeys,
     ) {
-        const partial = compileFunctions(program, args, keys);
+        const programKeys = toProgramKeys(keys);
+        const partial = compileFunctions(program, args, programKeys);
         super(partial.map((p) => p.leafScript));
+        this.keys = programKeys;
         this.compiled = partial.map((p) => ({
             ...p,
             tapLeafScript: this.findLeaf(hex.encode(p.leafScript)),
@@ -849,7 +866,7 @@ export function stringifyArtifact(program: Program): string {
 export interface ArkadeContractParams {
     program: Program;
     args: Record<string, ArkadeParamValue>;
-    serverKey: Uint8Array;
+    operatorKey: Uint8Array;
     userKey?: Uint8Array;
     emulatorKey?: Uint8Array;
 }
@@ -879,7 +896,10 @@ function parseTypedArgValue(name: string, type: ArkadeArgType, v: unknown): Arka
 }
 
 /** Serialize {@link ArkadeContractParams} to the string map `Contract.params` requires. */
-export function serializeArkadeContractParams(typed: ArkadeContractParams): Record<string, string> {
+export function serializeArkadeContractParams(
+    typed: ArkadeContractParams | (Omit<ArkadeContractParams, "operatorKey"> & LegacyProgramKeys),
+): Record<string, string> {
+    const { operatorKey, userKey, emulatorKey } = toProgramKeys(typed);
     const args: Record<string, string | number> = Object.create(null);
     for (const [k, v] of Object.entries(typed.args)) {
         args[k] = serializeArgValue(v);
@@ -887,9 +907,10 @@ export function serializeArkadeContractParams(typed: ArkadeContractParams): Reco
     return {
         program: stringifyArtifact(typed.program),
         args: JSON.stringify(args),
-        serverKey: hex.encode(typed.serverKey),
-        ...(typed.userKey ? { userKey: hex.encode(typed.userKey) } : {}),
-        ...(typed.emulatorKey ? { emulatorKey: hex.encode(typed.emulatorKey) } : {}),
+        // The row keeps the name `serverKey`, which SDK 0.5.15 and earlier require.
+        serverKey: hex.encode(operatorKey),
+        ...(userKey ? { userKey: hex.encode(userKey) } : {}),
+        ...(emulatorKey ? { emulatorKey: hex.encode(emulatorKey) } : {}),
     };
 }
 
@@ -916,7 +937,7 @@ export function deserializeArkadeContractParams(
     return {
         program,
         args,
-        serverKey: hex.decode(params.serverKey),
+        operatorKey: hex.decode(params.serverKey),
         ...(params.userKey ? { userKey: hex.decode(params.userKey) } : {}),
         ...(params.emulatorKey ? { emulatorKey: hex.decode(params.emulatorKey) } : {}),
     };

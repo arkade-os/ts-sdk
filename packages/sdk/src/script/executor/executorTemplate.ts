@@ -152,7 +152,7 @@ export function instantiate(
         if (field.type === "pubkey") args[field.name] = (value as Uint8Array).subarray(1);
     }
     return new ArkadeProgramScript(programFromArtifact(def), args, {
-        serverKey: operatorKey,
+        operatorKey,
         emulatorKey: hex.decode(keys.emulatorPubkey),
     });
 }

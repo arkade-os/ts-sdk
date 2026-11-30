@@ -120,6 +120,7 @@ import {
     ArkadeProgramScript,
     deserializeArkadeContractParams,
     serializeArkadeContractParams,
+    toProgramKeys,
     witnessRefToBytes,
     validateParamValue,
     type ArkadeArgValue,
@@ -128,6 +129,7 @@ import {
     type ArkadeValueType,
     type CompiledProgramFunction,
     type InputDef,
+    type LegacyProgramKeys,
     type Program,
     type ProgramKeys,
     type WitnessRef,
@@ -401,9 +403,10 @@ export class Arkade {
     /** The co-signing service, or undefined for emulator-less (pure tapscript) usage. */
     readonly emulator: EmulatorProvider | undefined;
     readonly network: Network;
-    readonly serverKey: Uint8Array;
+    /** The operator's signer key (x-only), from the operator's info. */
+    readonly operatorKey: Uint8Array;
     /** Bare protocol delay (blocks below 512, seconds otherwise), resolved only when needed. */
-    readonly serverExitDelay?: bigint;
+    readonly operatorExitDelay?: bigint;
     /**
      * The co-signer key covenants are built against (33-byte compressed), present only when an
      * emulator is configured. Resolved from the network or `emulatorPubkey`, never the emulator's
@@ -432,8 +435,8 @@ export class Arkade {
         onchain?: Pick<OnchainProvider, "getRawTransaction" | "broadcastTransaction">;
         emulator: EmulatorProvider | undefined;
         network: Network;
-        serverKey: Uint8Array;
-        serverExitDelay?: bigint;
+        operatorKey: Uint8Array;
+        operatorExitDelay?: bigint;
         emulatorKey: Uint8Array | undefined;
         checkpoint: CSVMultisigTapscript.Type;
         indexer?: Pick<IndexerProvider, "getVtxos" | "getVirtualTxs">;
@@ -447,8 +450,8 @@ export class Arkade {
         this.onchain = fields.onchain;
         this.emulator = fields.emulator;
         this.network = fields.network;
-        this.serverKey = fields.serverKey;
-        this.serverExitDelay = fields.serverExitDelay;
+        this.operatorKey = fields.operatorKey;
+        this.operatorExitDelay = fields.operatorExitDelay;
         this.emulatorKey = fields.emulatorKey;
         this.checkpoint = fields.checkpoint;
         this.indexer = fields.indexer;
@@ -457,6 +460,16 @@ export class Arkade {
         this.contractManager = fields.contractManager;
         this.oneShotSubmit = fields.oneShotSubmit;
         this.ownsContractManager = fields.ownsContractManager ?? false;
+    }
+
+    /** @deprecated Use {@link Arkade.operatorKey}. */
+    get serverKey(): Uint8Array {
+        return this.operatorKey;
+    }
+
+    /** @deprecated Use {@link Arkade.operatorExitDelay}. */
+    get serverExitDelay(): bigint | undefined {
+        return this.operatorExitDelay;
     }
 
     /**
@@ -494,7 +507,7 @@ export class Arkade {
             info = await opts.arkade.getInfo();
         }
 
-        const serverKey = toXOnly(hex.decode(info.signerPubkey), "ark signer key");
+        const operatorKey = toXOnly(hex.decode(info.signerPubkey), "ark signer key");
         // The network the operator reports, so a test network doesn't yield mainnet addresses.
         const network =
             opts.network ??
@@ -545,8 +558,8 @@ export class Arkade {
             onchain: opts.onchain ?? resolved?.onchainProvider,
             emulator,
             network,
-            serverKey,
-            serverExitDelay: info.unilateralExitDelay,
+            operatorKey,
+            operatorExitDelay: info.unilateralExitDelay,
             emulatorKey,
             checkpoint,
             indexer,
@@ -638,13 +651,13 @@ export class Arkade {
     ): ArkadeContract<P> {
         const declared = (program.params ?? []).map((p) => p.name);
         if (declared.includes("server") && args.server === undefined) {
-            args = { ...args, server: this.serverKey };
+            args = { ...args, server: this.operatorKey };
         }
         if (declared.includes("user") && args.user === undefined && this.userKey) {
             args = { ...args, user: this.userKey };
         }
         if (declared.includes("SERVER_EXIT_DELAY")) {
-            const sequence = exitDelaySequence(this.serverExitDelay);
+            const sequence = exitDelaySequence(this.operatorExitDelay);
             if (
                 args.SERVER_EXIT_DELAY !== undefined &&
                 args.SERVER_EXIT_DELAY !== sequence &&
@@ -692,16 +705,18 @@ export class ArkadeContract<P extends Program = Program> {
         readonly client: Arkade,
         readonly program: P,
         args: Record<string, ArkadeNestedValue> = {},
-        keys?: ProgramKeys,
+        keys?: ProgramKeys | LegacyProgramKeys,
     ) {
         this.args = Object.create(null);
         for (const [name, value] of Object.entries(args)) flattenValue(name, value, this.args);
-        this.keys = keys ?? {
-            serverKey: client.serverKey,
-            userKey: client.userKey,
-            emulatorKey: client.emulatorKey,
-        };
-        instantiate(program, this.args, this.keys, client.serverExitDelay);
+        this.keys = toProgramKeys(
+            keys ?? {
+                operatorKey: client.operatorKey,
+                userKey: client.userKey,
+                emulatorKey: client.emulatorKey,
+            },
+        );
+        instantiate(program, this.args, this.keys, client.operatorExitDelay);
         this.vtxoScript = new ArkadeProgramScript(program, this.args, this.keys);
         this.tapTree = this.vtxoScript.encode();
         this.compiled = this.vtxoScript.compiled;
@@ -719,7 +734,7 @@ export class ArkadeContract<P extends Program = Program> {
         }
         const typed = deserializeArkadeContractParams(contract.params);
         return new ArkadeContract(client, typed.program, typed.args, {
-            serverKey: typed.serverKey,
+            operatorKey: typed.operatorKey,
             userKey: typed.userKey,
             emulatorKey: typed.emulatorKey,
         });
@@ -734,7 +749,7 @@ export class ArkadeContract<P extends Program = Program> {
 
     /** Arkade funding address. */
     get address(): string {
-        return this.vtxoScript.address(this.client.network.hrp, this.keys.serverKey).encode();
+        return this.vtxoScript.address(this.client.network.hrp, this.keys.operatorKey).encode();
     }
 
     /** Taproot output script. */
@@ -787,7 +802,7 @@ export class ArkadeContract<P extends Program = Program> {
             params: serializeArkadeContractParams({
                 program: this.program,
                 args: this.args,
-                serverKey: this.keys.serverKey,
+                operatorKey: this.keys.operatorKey,
                 userKey: this.keys.userKey,
                 emulatorKey: this.keys.emulatorKey,
             }),
@@ -1164,7 +1179,7 @@ export class ArkadeTransactionBuilder {
         }
         const { coin, unlocker } = this.inputs[0];
         const { contract, fn } = unlocker;
-        if (fn.arkadeScript && this.serverSigns(unlocker)) {
+        if (fn.arkadeScript && this.operatorSigns(unlocker)) {
             throw new Error(
                 "covenant onchain spends require a leaf without the Arkade server key (the emulator's onchain endpoint refuses leaves containing it)",
             );
@@ -1222,16 +1237,16 @@ export class ArkadeTransactionBuilder {
         const client = this.client;
         const unlocker = this.inputs[0].unlocker;
         const signed = await this.signArk(tx, this.userInputIndexes(this.inputs));
-        return submitOnchainSpend(signed, this.serverSigns(unlocker) ? new Set([0]) : new Set(), {
+        return submitOnchainSpend(signed, this.operatorSigns(unlocker) ? new Set([0]) : new Set(), {
             arkProvider: client.arkProvider,
             emulator: client.emulator,
             onchainProvider: client.onchain!,
         });
     }
 
-    private serverSigns({ fn }: ArkadeUnlocker): boolean {
-        const { serverKey } = this.client;
-        return fn.signerKeys.some((k) => equalBytes(k, serverKey));
+    private operatorSigns({ fn }: ArkadeUnlocker): boolean {
+        const { operatorKey } = this.client;
+        return fn.signerKeys.some((k) => equalBytes(k, operatorKey));
     }
 
     private leafTimelocks(fn: ArkadeUnlocker["fn"]): { sequence?: number; lockTime: number } {
@@ -1262,10 +1277,11 @@ export class ArkadeTransactionBuilder {
                     `${fn.name}: covenant-tweaked leaf signing is not supported by Identity; use a signer that supports the covenant tweak with build()`,
                 );
             }
-            const { serverKey } = contract.keys;
+            const { operatorKey } = contract.keys;
             if (
                 fn.signerKeys.some(
-                    (key) => !equalBytes(key, serverKey) && (!userKey || !equalBytes(key, userKey)),
+                    (key) =>
+                        !equalBytes(key, operatorKey) && (!userKey || !equalBytes(key, userKey)),
                 )
             ) {
                 throw new Error(
@@ -1446,18 +1462,18 @@ function exitDelaySequence(delay: bigint | undefined): bigint {
 
 /**
  * Bind each contract `program` instantiates, in the flat `args`, to its witness program: the child
- * compiled with `keys` and the server exit delay, from only the values its placeholder passes. A
- * value passed by hand must equal it. `programFromArtifact` caps how many children this compiles.
+ * compiled with `keys` and the operator's exit delay, from only the values its placeholder passes.
+ * A value passed by hand must equal it. `programFromArtifact` caps how many children this compiles.
  */
 function instantiate(
     program: Program,
     args: Record<string, ArkadeParamValue>,
-    keys: Pick<ProgramKeys, "serverKey" | "emulatorKey">,
+    keys: Pick<ProgramKeys, "operatorKey" | "emulatorKey">,
     exitDelay: bigint | undefined,
 ): void {
     const defs = new Map((program.params ?? []).map((def) => [def.name, def]));
     for (const [param, child] of Object.entries(instantiatedContracts(program))) {
-        const childArgs: Record<string, ArkadeParamValue> = { server: keys.serverKey };
+        const childArgs: Record<string, ArkadeParamValue> = { server: keys.operatorKey };
         for (const [name, from] of Object.entries(child.args)) {
             if (typeof from !== "string") {
                 childArgs[name] = from;

@@ -88,10 +88,11 @@ export async function renewProgramContractOutputs(
         if (!compiled?.arkadeScript) {
             throw new Error(`renewProgramContractOutputs: ${fn} is not a covenant function`);
         }
-        // No owner signs a renewal: a leaf naming any key but the server's could never complete.
-        if (compiled.signerKeys.some((key) => !equalBytes(key, contract.keys.serverKey))) {
+        // No owner signs a renewal, so a function that needs a key besides the operator's
+        // could never complete.
+        if (compiled.signerKeys.some((key) => !equalBytes(key, contract.keys.operatorKey))) {
             throw new Error(
-                `renewProgramContractOutputs: ${fn} needs a signature besides the server's`,
+                `renewProgramContractOutputs: ${fn} needs a signature besides the operator's`,
             );
         }
         // arkd accepts no CSV leaf as a forfeit path.
