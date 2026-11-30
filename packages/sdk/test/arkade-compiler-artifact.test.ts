@@ -1446,7 +1446,7 @@ describe("singleOperatorKey", () => {
     ])("reads an operator key %s as the program the server tweak rewrite gives", (_label, keys) => {
         const art = claimLeaf(keys);
         expect(programFromArtifact(art, { singleOperatorKey: true })).toEqual(
-            tweakServerSigners(programFromArtifact(art), asServer),
+            rewriteToTweakedOperatorKey(programFromArtifact(art), asServer),
         );
     });
 
@@ -1457,8 +1457,8 @@ describe("singleOperatorKey", () => {
             programFromArtifact(art, { singleOperatorKey: true }).functions.claim.tapscript.signers,
         ).toEqual(["$server", "$owner", tweak]);
         expect(
-            tweakServerSigners(programFromArtifact(art), asServer).functions.claim.tapscript
-                .signers,
+            rewriteToTweakedOperatorKey(programFromArtifact(art), asServer).functions.claim
+                .tapscript.signers,
         ).toEqual([tweak, "$owner"]);
     });
 
