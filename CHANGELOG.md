@@ -14,7 +14,7 @@ style and have not been backfilled.
 
 ### Features
 
-- **`getOutputIndexer` and `getSubmitProvider` replace `getArkadeReader` and `getArkadeBroadcaster`.** They return an `OutputIndexer` and a `SubmitProvider`, which were `ArkadeReader` and `ArkadeBroadcaster`. `ArkadeServerProvider`, what `Arkade` needs from the operator, is now `PartialOperatorProvider`. The old names stay as deprecated aliases. A custom `IReadonlyWallet` must add `getOutputIndexer`, and a custom `IWallet` must add `getSubmitProvider`. The worker messages are unchanged.
+- **`getOutputIndexer` and `getSubmitProvider` replace `getArkadeReader` and `getArkadeBroadcaster`.** They return an `OutputIndexer` and a `SubmitProvider`, which were `ArkadeReader` and `ArkadeBroadcaster`. `ArkadeServerProvider`, what `Arkade` needs from the operator, is now `PartialOperatorProvider`. The old names stay as deprecated aliases. A custom `IReadonlyWallet` must add `getOutputIndexer`, and a custom `IWallet` must add `getSubmitProvider`. `@arkade-os/swap` calls the new methods, so a wallet passed to it must come from this SDK release or a later one. The worker messages are unchanged.
 
 ### Bug Fixes
 
