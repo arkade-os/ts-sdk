@@ -358,10 +358,10 @@ function asmToken(token: string, instantiations: Map<string, string>): AsmToken 
 const digest = (text: string) => `sha256:${hex.encode(sha256(new TextEncoder().encode(text)))}`;
 
 /**
- * The `codeHash` values a pin may hold, and the artifact parsed back from the JSON they hash, so
- * what is read is exactly what was hashed. Each is SHA-256 of the compact JSON of every field but
- * the five dropped here, in the artifact's own key order: arkadec 0.2.0 hashes the copy
- * {@link canonical} renames, 0.1.0 and 0.1.1 the fields as written.
+ * The `codeHash` arkadec writes: SHA-256 of the compact JSON of every field but the five dropped
+ * here, in the artifact's own key order, and the artifact parsed back from that JSON, so what is
+ * read is exactly what was hashed. 0.1.0 and 0.1.1 hash the fields as written, 0.2.0 the copy
+ * {@link canonical} renames.
  * ponytail: the as-written hash only reads parents compiled by 0.1.0 and 0.1.1; drop it with them.
  */
 function codeHashes(
@@ -382,17 +382,14 @@ function codeHashes(
 
 /**
  * arkadec's canonical copy, renamed in place: every identifier becomes `$` and its position, each
- * `<CONTRACT:Name(…)>` names its child by `codeHash`, and `contracts` goes. Throws on a name that is
- * not an identifier, a constructor input named like an operator placeholder, or a placeholder that
- * names nothing; `readArtifact` refuses the duplicate names that would rename two alike.
+ * `<CONTRACT:Name(…)>` names its child by `codeHash`, and `contracts` goes. `readArtifact` refuses
+ * the duplicate names that would rename two alike.
  */
 function canonical(artifact: ContractArtifact, budget: { left: number }): ContractArtifact {
-    const at = (index: number) => `$${index}`;
     const structs = artifact.structs ?? [];
-    const structNames = new Map(structs.map((struct, k) => [struct.name, at(k)] as const));
-    const groups = new Map(artifact.functions.map((group, g) => [group.name, at(g)] as const));
+    const structNames = new Map(structs.map((struct, k) => [struct.name, `$${k}`] as const));
+    const groups = new Map(artifact.functions.map((group, g) => [group.name, `$${g}`] as const));
     const pins = artifact.contracts ?? {};
-    // `Policy[2]` → `$0[2]`.
     const retype = (type: string) => {
         const base = type.split("[", 1)[0];
         return (structNames.get(base) ?? base) + type.slice(base.length);
@@ -403,7 +400,7 @@ function canonical(artifact: ContractArtifact, budget: { left: number }): Contra
         if (typeof item.name !== "string" || !/^[A-Za-z]\w*$/.test(item.name)) {
             fail(`codeHash: '${item.name}' is not an identifier`);
         }
-        item.name = at(index);
+        item.name = `$${index}`;
     };
     const rename = (item: ArtifactParameter, i: number) => {
         name(item, i);
@@ -501,10 +498,7 @@ function instantiationArg(
 const MAX_INSTANTIATIONS = 256;
 const MAX_INSTANTIATED_CHARS = 1 << 20;
 
-/**
- * Resolve `<CONTRACT:body>` in `parent` to the supplied artifact its pin names, read in turn. Pins
- * cannot loop, since each hashes its children's pins, and names identify nothing.
- */
+/** Resolve `<CONTRACT:body>` in `parent` to the supplied artifact its pin names, read in turn. */
 function link(
     parent: ContractArtifact,
     params: ReadonlySet<string>,

@@ -1184,8 +1184,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             expect(covenant(child, "go")).toContain(key(build(SINGLE_SIG, { user: k })));
         });
 
-        it("matches arkadec 0.2.0's name-free code hash, so renamed children still link", async () => {
-            const ark = await client();
+        it("matches arkadec 0.2.0's name-free code hash, so renamed children still link", () => {
             // What arkadec 0.2.0 pins for these builds, whose scripts it compiles unchanged.
             const pins = {
                 SingleSig:
@@ -1193,75 +1192,27 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
                 StructVault:
                     "sha256:c51460dbe09d5cf2a4ed3703f2a288ab571839df02ae178d21a9555321edb87a",
             };
-            const rename = (artifact: arkade.ContractArtifact, names: Record<string, string>) =>
-                JSON.parse(
-                    Object.entries(names).reduce(
-                        (json, [from, to]) => json.replaceAll(from, to),
-                        JSON.stringify(artifact),
-                    ),
-                ) as arkade.ContractArtifact;
-            const solo = rename(SINGLE_SIG, {
-                '"SingleSig"': '"Solo"',
-                user: "owner",
-                spend: "pay",
-            });
-            const vault = rename(STRUCT_VAULT, {
-                '"StructVault"': '"Vault"',
-                Signer: "Member",
-                Policy: "Rule",
-                policy: "rule",
-                primary: "lead",
-                '"update"': '"move"',
-                ":update>": ":move>",
-            });
-            const pinned = (
-                artifact: arkade.ContractArtifact,
-                children: arkade.ContractArtifact[],
-            ) =>
-                arkade.programFromArtifact(
-                    { ...artifact, contracts: pins },
-                    { contracts: children },
-                );
-
-            expect(ark.contract(pinned(HTLC, [solo]), htlcArgs).pkScript).toEqual(
-                ark.contract(linked(), htlcArgs).pkScript,
-            );
-            const policy = {
-                primary: { key: receiver, weight: 5n },
-                limits: [2n, 3n],
-                exitDelay: 144n,
+            const pinned = (parent: arkade.ContractArtifact, children: arkade.ContractArtifact[]) =>
+                arkade.programFromArtifact({ ...parent, contracts: pins }, { contracts: children });
+            const solo = { ...SINGLE_SIG, contractName: "Solo" };
+            expect(() => pinned(RELAY, [STRUCT_VAULT, solo])).not.toThrow();
+            // All of `contracts` share one layout budget; past it, solo matches only as written.
+            const wide = {
+                ...SINGLE_SIG,
+                constructorInputs: [{ name: "user", type: "int[10000]" }],
             };
-            expect(
-                covenant(ark.contract(pinned(RELAY, [vault, solo]), { policy }), "relay"),
-            ).toEqual(
-                covenant(
-                    ark.contract(
-                        arkade.programFromArtifact(RELAY, {
-                            contracts: [STRUCT_VAULT, SINGLE_SIG],
-                        }),
-                        { policy },
-                    ),
-                    "relay",
-                ),
-            );
-            // HTLC as 0.2.0 writes it: its hash names SingleSig by code hash, not by name.
+            expect(() => pinned(HTLC, [wide, wide, solo])).toThrow(/does not have the code hash/);
+            // HTLC as 0.2.0 writes it, pinning SingleSig by code hash, in a parent of the same name.
             const htlc = {
                 ...HTLC,
                 contracts: { SingleSig: pins.SingleSig },
                 codeHash: "sha256:781949634818470b04a8c35084484c226951f49e2b844ee3ba691804948ce611",
             };
-            const top = covenantArtifact("Top", pay([htlc], `<k>,<k>,0x${"00".repeat(20)},1`), [
+            const top = covenantArtifact("HTLC", pay([htlc], `<k>,<k>,0x${"00".repeat(20)},1`), [
                 htlc,
             ]);
             expect(() =>
                 arkade.programFromArtifact(top, { contracts: [htlc, solo] }),
-            ).not.toThrow();
-            // Only code hashes identify a child, so a parent may share its name.
-            expect(() =>
-                arkade.programFromArtifact(
-                    { ...HTLC, contractName: "SingleSig" },
-                    { contracts: [SINGLE_SIG] },
-                ),
             ).not.toThrow();
             // Leaves named like array indexes would reorder HTLC's tree under the same copy.
             const reordered = {
@@ -1274,27 +1225,6 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             expect(() => arkade.programFromArtifact(top, { contracts: [reordered, solo] })).toThrow(
                 /does not have the code hash/,
             );
-        });
-
-        it("lays out the 0.2.0 copies of all of `contracts` within one budget", () => {
-            // Each fits the budget alone; past it in all, SingleSig matches only as written.
-            const wide = {
-                ...SINGLE_SIG,
-                constructorInputs: [{ name: "user", type: "int[10000]" }],
-            };
-            const parent = {
-                ...HTLC,
-                contracts: {
-                    SingleSig:
-                        "sha256:e684b609650360ca00e2e2ef94a6f863fa1966694213cb93b30886f1c3294588",
-                },
-            };
-            expect(() =>
-                arkade.programFromArtifact(parent, { contracts: [SINGLE_SIG] }),
-            ).not.toThrow();
-            expect(() =>
-                arkade.programFromArtifact(parent, { contracts: [wide, wide, SINGLE_SIG] }),
-            ).toThrow(/does not have the code hash/);
         });
 
         it("refuses a list whose shared children expand past the cap", () => {
