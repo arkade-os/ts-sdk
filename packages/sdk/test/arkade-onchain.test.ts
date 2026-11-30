@@ -247,6 +247,38 @@ describe("ArkadeTransactionBuilder onchain mode", () => {
         expect(cosignOnchainTx).toHaveBeenCalledTimes(1);
     });
 
+    it("routes a splice-free leaf to arkd only when it tweaks the server key", async () => {
+        const { ark, submitOnchainTx, cosignOnchainTx } = await setup();
+        const contract = ark.contract(
+            {
+                ...program,
+                functions: {
+                    ...program.functions,
+                    sweep: {
+                        tapscript: { signers: [{ tweak: "$server", fn: "sweep" }], emulator: null },
+                        arkadeScript: { asm: payTo },
+                    },
+                    insured: {
+                        tapscript: { signers: [{ tweak: "$user", fn: "insured" }], emulator: null },
+                        arkadeScript: { asm: payTo },
+                    },
+                },
+            },
+            { receiver, amount: AMOUNT },
+        );
+        const spend = (fn: "sweep" | "insured") =>
+            contract.functions[fn]().from(COIN).to(out, AMOUNT).onchainFee(FEE).sendOnchain();
+
+        expect(await spend("sweep")).toBe("arkd-txid");
+        expect(cosignOnchainTx).toHaveBeenCalledTimes(1);
+        expect(submitOnchainTx).not.toHaveBeenCalled();
+
+        // A constructor-key tweak has no splice either, but arkd holds no tweak of `$user`.
+        expect(await spend("insured")).toBe("broadcast-txid");
+        expect(submitOnchainTx).toHaveBeenCalledTimes(1);
+        expect(cosignOnchainTx).toHaveBeenCalledTimes(1);
+    });
+
     it("rejects a covenant leaf containing the server key", async () => {
         const { contract } = await setup();
         await expect(
@@ -257,6 +289,58 @@ describe("ArkadeTransactionBuilder onchain mode", () => {
                 .onchainFee(FEE)
                 .buildOnchain(),
         ).rejects.toThrow(/without the Arkade server key/);
+    });
+
+    it("sends a covenant leaf with the server key to arkd once arkd holds the co-signer key", async () => {
+        const { contract, submitOnchainTx, cosignOnchainTx } = await setup(true);
+        const txid = await contract.functions
+            .covenantServer()
+            .from(COIN)
+            .to(out, AMOUNT)
+            .onchainFee(FEE)
+            .sendOnchain();
+        expect(txid).toBe("arkd-txid");
+        expect(submitOnchainTx).not.toHaveBeenCalled();
+        expect(cosignOnchainTx).toHaveBeenCalledTimes(1);
+    });
+
+    it("routes a leaf to arkd only when it names an operator key tweaked by its covenant", async () => {
+        const { ark, contract } = await setup();
+        const check = ["INSPECTVERSION", 2, "NUMEQUAL"] as arkade.AsmToken[];
+        const withLegacy = ark.contract(
+            {
+                ...program,
+                functions: {
+                    ...program.functions,
+                    legacy: {
+                        tapscript: {
+                            signers: [{ tweak: "$user", fn: "legacy" }, "$server"],
+                            emulator: null,
+                        },
+                        arkadeScript: { asm: check },
+                    },
+                    operatorOnly: {
+                        tapscript: {
+                            signers: [{ tweak: "$server", fn: "operatorOnly" }],
+                            emulator: null,
+                        },
+                        arkadeScript: { asm: check.concat(["VERIFY", 1]) },
+                    },
+                },
+            },
+            { receiver, amount: AMOUNT },
+        );
+        const fn = (name: string) => withLegacy.vtxoScript.functionByName(name);
+        // No emulator splice, but nothing arkd holds is tweaked by the covenant: not arkd's.
+        expect(ark.operatorCosignsLeaf(fn("legacy"))).toBe(false);
+        expect(ark.operatorCosignsLeaf(fn("operatorOnly"))).toBe(true);
+        expect(ark.operatorCosignsLeaf(contract.vtxoScript.functionByName("covenant"))).toBe(false);
+        expect(ark.operatorCosignsLeaf(fn("collab"))).toBe(false);
+
+        const { ark: operated, contract: spliced } = await setup(true);
+        expect(operated.operatorCosignsLeaf(spliced.vtxoScript.functionByName("covenant"))).toBe(
+            true,
+        );
     });
 
     it("user-only leaf is finalized and broadcast without arkd", async () => {
