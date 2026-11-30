@@ -355,16 +355,102 @@ function asmToken(token: string, instantiations: Map<string, string>): AsmToken 
     }
 }
 
+const digest = (text: string) => `sha256:${hex.encode(sha256(new TextEncoder().encode(text)))}`;
+
 /**
- * The `codeHash` arkadec writes: SHA-256 of the compact JSON of every field but the five dropped
- * here, in the artifact's own key order, and the artifact parsed back from that JSON, so what is
- * read is exactly what was hashed.
+ * The `codeHash` values a pin may hold, and the artifact parsed back from the JSON they hash, so
+ * what is read is exactly what was hashed. Each is SHA-256 of the compact JSON of every field but
+ * the five dropped here, in the artifact's own key order: arkadec 0.1.2 hashes the copy
+ * {@link canonical} renames, 0.1.0 and 0.1.1 the fields as written.
+ * ponytail: the as-written hash only reads parents compiled by 0.1.0 and 0.1.1; drop it with them.
  */
-function codeHash(artifact: ContractArtifact): [string, ContractArtifact] {
+function codeHashes(artifact: ContractArtifact): [string[], ContractArtifact] {
     const { source, compiler, updatedAt, fingerprint, codeHash, ...scripts } =
         artifact as ContractArtifact & Record<string, unknown>;
     const text = JSON.stringify(scripts);
-    return [`sha256:${hex.encode(sha256(new TextEncoder().encode(text)))}`, JSON.parse(text)];
+    const hashes = [digest(text)];
+    try {
+        hashes.push(digest(JSON.stringify(canonical(JSON.parse(text)))));
+    } catch {
+        // A copy that does not rename one-to-one matches only an as-written pin.
+    }
+    return [hashes, JSON.parse(text)];
+}
+
+/**
+ * arkadec's canonical copy, renamed in place: every identifier becomes `$` and its position, each
+ * `<CONTRACT:Name(…)>` names its child by `codeHash`, and `contracts` goes. Throws on a placeholder
+ * that names nothing; `readArtifact` refuses the duplicate names that would rename two alike.
+ */
+function canonical(artifact: ContractArtifact): ContractArtifact {
+    const at = (index: number) => `$${index}`;
+    const structs = artifact.structs ?? [];
+    const structNames = new Map(structs.map((struct, k) => [struct.name, at(k)] as const));
+    const groups = new Map(artifact.functions.map((group, g) => [group.name, at(g)] as const));
+    const pins = artifact.contracts ?? {};
+    // `Policy[2]` → `$0[2]`.
+    const retype = (type: string) => {
+        const base = type.split("[", 1)[0];
+        return (structNames.get(base) ?? base) + type.slice(base.length);
+    };
+    const rename = (item: ArtifactParameter, i: number) => {
+        item.name = at(i);
+        item.type = retype(item.type);
+    };
+    const budget = { left: MAX_LAYOUT_CHARS };
+    const layout = () => {
+        const byName = new Map(structs.map((struct) => [struct.name, struct] as const));
+        return artifact.constructorInputs.flatMap((input) => flatten(input, byName, budget));
+    };
+    const before = layout();
+    structs.forEach((struct, k) => {
+        struct.name = at(k);
+        struct.fields.forEach(rename);
+    });
+    artifact.constructorInputs.forEach(rename);
+    const after = layout();
+    const paths = new Map(before.map((input, i) => [input.name, after[i].name] as const));
+
+    const known = (names: Map<string, string>, name: string) =>
+        names.get(name) ?? fail(`codeHash: unknown name '${name}'`);
+    const placeholder = (token: string) =>
+        token.startsWith("<") && token.endsWith(">")
+            ? `<${known(paths, token.slice(1, -1))}>`
+            : token;
+    const token = (token: string): string => {
+        if (!token.startsWith("<") || !token.endsWith(">")) return token;
+        const inner = token.slice(1, -1);
+        if (inner === "OPERATOR_KEY" || inner === "OPERATOR_EXIT_DELAY") return token;
+        if (inner.startsWith("OPERATOR_KEY:")) {
+            return `<OPERATOR_KEY:${known(groups, inner.slice("OPERATOR_KEY:".length))}>`;
+        }
+        const tweak = /^TWEAK:([^:]*):(.*)$/s.exec(inner);
+        if (tweak) return `<TWEAK:${known(paths, tweak[1])}:${known(groups, tweak[2])}>`;
+        const child = /^CONTRACT:([^(]*)\((.*)\)$/s.exec(inner);
+        if (child) {
+            const [, name, args] = child;
+            const hash = Object.hasOwn(pins, name) ? pins[name] : fail(`unpinned ${name}`);
+            const renamed = args.split(",").map((arg) => arg.split(" ").map(placeholder).join(" "));
+            return `<CONTRACT:${hash}(${renamed.join(",")})>`;
+        }
+        return placeholder(token);
+    };
+
+    artifact.contractName = "";
+    delete artifact.contracts;
+    artifact.functions.forEach((group, g) => {
+        group.name = at(g);
+        if (group.arkade) {
+            group.arkade.inputs.forEach(rename);
+            group.arkade.asm = group.arkade.asm.map(token);
+        }
+        group.leaves.forEach((leaf, l) => {
+            leaf.name = at(l);
+            leaf.witness?.forEach(rename);
+            leaf.asm = leaf.asm.map(token);
+        });
+    });
+    return artifact;
 }
 
 /** A `<CONTRACT:…>` argument: a parent param, by name, or a literal of the child param's type. */
@@ -422,7 +508,7 @@ function link(
         );
     }
     const child = supplied.get(pin);
-    if (child?.contractName !== name) {
+    if (child === undefined) {
         fail(
             [...supplied.values()].some((other) => other.contractName === name)
                 ? `the ${name} artifact in \`contracts\` does not have the code hash ${parent.contractName} pins (${pin}); pass the build it was compiled against, unedited and in arkadec's field order`
@@ -611,7 +697,8 @@ export function programFromArtifact(
     const supplied = new Map<string, ContractArtifact>();
     for (const child of contracts) {
         if (!isContractArtifact(child)) fail("each of `contracts` must be an arkadec artifact");
-        supplied.set(...codeHash(child));
+        const [hashes, read] = codeHashes(child);
+        for (const hash of hashes) supplied.set(hash, read);
     }
     return readArtifact(artifact, debug, supplied, [], {
         links: MAX_INSTANTIATIONS,
