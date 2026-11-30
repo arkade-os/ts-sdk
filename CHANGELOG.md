@@ -12,6 +12,10 @@ style and have not been backfilled.
 
 ## [Unreleased]
 
+### Features
+
+- **`parseArtifact` is renamed `parseProgram`, and `stringifyArtifact` is renamed `stringifyProgram`.** "Artifact" now means only the JSON `arkadec` writes, which `programFromArtifact` reads. These two functions read and write the SDK's own Program JSON instead, the format a saved contract stores. The compiler artifact's type and check follow: `ContractArtifact` is renamed `CompilerArtifact`, the name `@arkade-os/compiler` uses, and `isContractArtifact` is renamed `isCompilerArtifact`. Every old name stays as a deprecated alias, so existing code keeps working. Errors from `parseProgram` now start with `parseProgram:`.
+
 ### Bug Fixes
 
 - **A renewal pays the Executor renewal contract only if the Executor can renew every output.** The check used the amount before the output fee and before a `split` plan, so a small piece could land where the Executor cannot renew it, and the wallet renewed it again at its next pass. `renewVtxos` and the periodic settle now plan the outputs, judge the destination on the smallest, and plan again if that moves the renewal to the wallet's own address. A settle has one destination, so every piece follows the smallest.

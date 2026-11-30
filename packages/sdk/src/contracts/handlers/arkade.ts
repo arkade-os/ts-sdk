@@ -115,7 +115,7 @@ function pathsFor(
 /**
  * Generic handler for artifact/program-based Arkade contracts.
  *
- * Persists the full {@link ArkadeContractParams} (program artifact JSON, args,
+ * Persists the full {@link ArkadeContractParams} (Program JSON, args,
  * signer keys) as string params, so any contract created via
  * `arkade.contract(program, args)` participates in the standard contract
  * pipeline: ContractManager persistence and validation, watcher events,
@@ -169,7 +169,7 @@ export const ArkadeContractHandler: ContractHandler<ArkadeContractParams, Arkade
     },
 
     /**
-     * Opt-in, never opt-out. A program artifact cannot say whether its funds are
+     * Opt-in, never opt-out. A program cannot say whether its funds are
      * escrowed — an escrow's collaborative cancel leaf is indistinguishable from
      * an ordinary spend — so the answer is read from the row the registering code
      * wrote. Anything but an explicit `true` (absent, malformed, or a row written

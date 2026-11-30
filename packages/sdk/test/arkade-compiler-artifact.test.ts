@@ -5,15 +5,15 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 
 import {
     programFromArtifact,
-    type ContractArtifact,
+    type CompilerArtifact,
     type ContractDebugInfo,
 } from "../src/arkade/artifact";
 import {
     ArkadeProgramScript,
-    parseArtifact,
+    parseProgram,
     deserializeArkadeContractParams,
     serializeArkadeContractParams,
-    stringifyArtifact,
+    stringifyProgram,
     type ArkadeParamValue,
 } from "../src/arkade/program";
 import { ArkadeScript } from "../src/arkade/script";
@@ -22,7 +22,7 @@ import { VtxoScript } from "../src/script/base";
 import { CSVMultisigTapscript, MultisigTapscript } from "../src/script/tapscript";
 import { networks } from "../src/networks";
 
-const artifact: ContractArtifact = JSON.parse(
+const artifact: CompilerArtifact = JSON.parse(
     readFileSync(new URL("./fixtures/arkadec/escrow.artifact.json", import.meta.url), "utf8"),
 );
 
@@ -64,7 +64,7 @@ function assemble(tokens: string[], extra: Record<string, Uint8Array> = {}): Uin
     );
 }
 
-const demo = (extra: Record<string, unknown> = {}): ContractArtifact =>
+const demo = (extra: Record<string, unknown> = {}): CompilerArtifact =>
     ({
         contractName: "T",
         constructorInputs: [],
@@ -72,7 +72,7 @@ const demo = (extra: Record<string, unknown> = {}): ContractArtifact =>
             { name: "spend", leaves: [{ name: "spend", asm: ["<SERVER_KEY>", "OP_CHECKSIG"] }] },
         ],
         ...extra,
-    }) as ContractArtifact;
+    }) as CompilerArtifact;
 
 describe("reading an arkadec artifact", () => {
     it.each([
@@ -117,8 +117,8 @@ describe("reading an arkadec artifact", () => {
         },
     );
 
-    it("parseArtifact points at the reader for the array shape", () => {
-        expect(() => parseArtifact(artifact as never)).toThrow(/programFromArtifact/);
+    it("parseProgram points at the reader for the array shape", () => {
+        expect(() => parseProgram(artifact as never)).toThrow(/programFromArtifact/);
     });
 
     it("reads the escrow artifact into the same program and the same bytes", () => {
@@ -161,7 +161,7 @@ describe("reading an arkadec artifact", () => {
     });
 
     it("reads 0.1.0 default leaves into the same escrow program", () => {
-        const operator: ContractArtifact = {
+        const operator: CompilerArtifact = {
             ...artifact,
             functions: artifact.functions.map((group) =>
                 group.arkade
@@ -799,7 +799,7 @@ describe("reading an arkadec artifact", () => {
             /name characters/,
         ],
     ])("validates artifact boundaries %#", (artifact, error) => {
-        expect(() => programFromArtifact(artifact as ContractArtifact)).toThrow(error as RegExp);
+        expect(() => programFromArtifact(artifact as CompilerArtifact)).toThrow(error as RegExp);
     });
 
     it("tweaks a constructor pubkey by the named covenant", () => {
@@ -919,7 +919,7 @@ describe("reading an arkadec artifact", () => {
             hex.encode(MultisigTapscript.encode({ pubkeys: [SERVER_KEY, emulator] }).script),
         );
 
-        const roundTrip = parseArtifact(JSON.parse(stringifyArtifact(program)));
+        const roundTrip = parseProgram(JSON.parse(stringifyProgram(program)));
         expect(roundTrip.functions.race.tapscript.emulator).toBeNull();
         expect(
             hex.encode(
@@ -967,7 +967,7 @@ describe("reading an arkadec artifact", () => {
             }),
         );
         const restored = new ArkadeProgramScript(
-            parseArtifact(JSON.parse(stringifyArtifact(program))),
+            parseProgram(JSON.parse(stringifyProgram(program))),
             args,
             keys,
         );
@@ -980,7 +980,7 @@ describe("reading an arkadec artifact", () => {
             { name: "late", asm: ["<TWEAK:insurer:claim>", "OP_CHECKSIG"] },
             collab("claim"),
         ];
-        const convert = (leaves: ContractArtifact["functions"][number]["leaves"]) =>
+        const convert = (leaves: CompilerArtifact["functions"][number]["leaves"]) =>
             programFromArtifact(
                 demo({
                     constructorInputs: [{ name: "insurer", type: "pubkey" }],
@@ -1070,7 +1070,7 @@ describe("reading an arkadec artifact", () => {
         expect(program.functions.spend.tapscript.signatures).toEqual([
             { name: "userSig", type: "signature" },
         ]);
-        expect(parseArtifact(JSON.parse(stringifyArtifact(program)))).toEqual(program);
+        expect(parseProgram(JSON.parse(stringifyProgram(program)))).toEqual(program);
     });
 
     it.each([
@@ -1285,7 +1285,7 @@ describe("reading a debug file", () => {
             }),
             /range/,
         ],
-    ] as [string, ContractArtifact, ContractDebugInfo, RegExp][])(
+    ] as [string, CompilerArtifact, ContractDebugInfo, RegExp][])(
         "refuses %s",
         (_label, art, debug, pattern) => {
             expect(() => programFromArtifact(art, debug)).toThrow(pattern);

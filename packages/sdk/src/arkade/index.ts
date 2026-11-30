@@ -40,7 +40,7 @@ import type {
     ResolvedArkadeService as ResolvedService,
 } from "./service";
 import type {
-    ContractArtifact as ArtifactDefinition,
+    CompilerArtifact as ArtifactDefinition,
     ContractDebugInfo as ArtifactDebugInfo,
     ProgramFromArtifactOptions as ArtifactProgramOptions,
 } from "./artifact";
@@ -68,6 +68,8 @@ export type TweakedSigner = ProgramTweakedSigner;
 export type WitnessRef = ProgramWitnessRef;
 export type ArkadeService = ServiceDefinition;
 export type ResolvedArkadeService = ResolvedService;
+export type CompilerArtifact = ArtifactDefinition;
+/** @deprecated Use {@link CompilerArtifact}. */
 export type ContractArtifact = ArtifactDefinition;
 export type ContractDebugInfo = ArtifactDebugInfo;
 export type ProgramFromArtifactOptions = ArtifactProgramOptions;
@@ -96,9 +98,10 @@ export {
     type ArkadeExtendedVirtualCoin,
 } from "./batch";
 export { renewProgramContractOutputs, type ProgramContractRenewTarget } from "./renew";
-export { programFromArtifact, isContractArtifact } from "./artifact";
+export { programFromArtifact, isCompilerArtifact, isContractArtifact } from "./artifact";
 export {
     ArkadeProgramScript,
+    stringifyProgram,
     stringifyArtifact,
     serializeArkadeContractParams,
     deserializeArkadeContractParams,
@@ -110,6 +113,7 @@ export {
     ArkadeContract,
     ArkadeTransactionBuilder,
     resolveAsm,
+    parseProgram,
     parseArtifact,
     validateProgram,
     SUPPORTED_PROGRAM_VERSION,
