@@ -14,12 +14,15 @@
  */
 import { ArkAddress, ArkadeContractHandler, VHTLCV2ContractHandler } from "@arkade-os/sdk";
 import { lockupTerms, type SwapLockupScript } from "./lockupContract";
-import { isArkadeHtlcVersion } from "./rfq-contract";
 import { hex } from "@scure/base";
 import type { LightningReceiveSwap, LightningSendSwap, OnchainSendSwap } from "./swapManager";
 // Not from `swapManager`: the manager persists through this file, so that edge would be a cycle.
 import { isRfqSwapTerminal, type RfqSwapState } from "./rfqSwapState";
-import { rfqCorridorHandlers } from "./rfqCorridor";
+import {
+    LEGACY_ONCHAIN_HTLC_V1,
+    isArkadeHtlcRecordVersion,
+    rfqCorridorHandlers,
+} from "./rfqCorridor";
 import "./rfqCorridors";
 
 /**
@@ -278,7 +281,7 @@ function lockupScript(
     lockupAddress: string,
     contractVersion: string | undefined,
 ): SwapLockupScript {
-    const script = isArkadeHtlcVersion(contractVersion)
+    const script = isArkadeHtlcRecordVersion(contractVersion)
         ? ArkadeContractHandler.createScript(params)
         : VHTLCV2ContractHandler.createScript(params);
     const funded = ArkAddress.decode(lockupAddress).pkScript;
@@ -298,6 +301,9 @@ function lockupScript(
  */
 export function rebuildRfqSwap(record: RfqSwapRecord, params: LockupParams): PersistableRfqSwap {
     const stored = normalizeRfqSwapRecord(record);
+    if (stored.contractVersion === LEGACY_ONCHAIN_HTLC_V1 && stored.kind !== "onchain_send") {
+        throw new Error("the legacy OnchainHTLC version only applies to onchain sends");
+    }
     const script = lockupScript(params, stored.lockupAddress, stored.contractVersion);
 
     const common = {

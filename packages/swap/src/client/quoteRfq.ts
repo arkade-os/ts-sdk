@@ -50,12 +50,7 @@ import {
     type OnchainHtlcTerms,
 } from "../onchainHtlcV1";
 import { claimFeeSats } from "../payment/onchainSwap";
-import {
-    ARKADE_HTLC_V1,
-    ASSET_SWAP_DIRECTED,
-    ASSET_SWAP_DIRECTED_NONCE,
-    ONCHAIN_HTLC_V1,
-} from "../rfq-contract";
+import { ARKADE_HTLC_V1, ASSET_SWAP_DIRECTED, ASSET_SWAP_DIRECTED_NONCE } from "../rfq-contract";
 import {
     AddressMismatch,
     arkadeSwapRequest,
@@ -628,8 +623,12 @@ const makerPosition = async (
 const requestHtlcQuote = (
     input: RfqQuoteInput,
     makeRequest: (rfqId: string, version?: string) => Promise<Record<string, unknown>>,
-    preferredVersion = input.policy?.rfq?.preferArkadeHtlc ? ARKADE_HTLC_V1 : undefined,
-) => requestHtlcVersionedQuote(input.transport, makeRequest, preferredVersion);
+) =>
+    requestHtlcVersionedQuote(
+        input.transport,
+        makeRequest,
+        input.policy?.rfq?.preferArkadeHtlc ? ARKADE_HTLC_V1 : undefined,
+    );
 
 const quoteLightningSend = async (
     input: RfqQuoteInput,
@@ -937,10 +936,10 @@ const quoteOnchainSend = async (
         quote: wire,
         rfqId,
         contractVersion,
-    } = await requestHtlcQuote(
-        input,
+    } = await requestHtlcVersionedQuote(
+        input.transport,
         async (rfqId, version) => {
-            const composite = version === ONCHAIN_HTLC_V1;
+            const upgraded = version === ARKADE_HTLC_V1;
             return withCanonicalAmount(
                 onchainSendRequest({
                     rfqId,
@@ -951,18 +950,18 @@ const quoteOnchainSend = async (
                     amount: 0,
                     amountSide: toRfqAmountSide(pinned.on),
                     emulatorPubkey: version === undefined ? covenant.emulatorPubkey : undefined,
-                    ...(composite && maxNetworkFee !== undefined
+                    ...(upgraded && maxNetworkFee !== undefined
                         ? {
                               l1Covenant: { payoutPkScript, maxNetworkFee },
                           }
                         : {}),
                 }),
-                (composite ? versioned : baseline).quoted.value,
+                (upgraded ? versioned : baseline).quoted.value,
             );
         },
-        maxNetworkFee === undefined ? undefined : ONCHAIN_HTLC_V1,
+        maxNetworkFee === undefined ? undefined : ARKADE_HTLC_V1,
     );
-    const { quoted, claimFee } = contractVersion === ONCHAIN_HTLC_V1 ? versioned : baseline;
+    const { quoted, claimFee } = contractVersion === ARKADE_HTLC_V1 ? versioned : baseline;
     verifyPair(wire.pair, pair);
     const parsed = parseRfqQuote(wire, input.policy);
     // Against the pin the solver was SHOWN (grossed when a claim fee is active).
@@ -992,8 +991,9 @@ const quoteOnchainSend = async (
         now: input.now,
     };
     const derived = verifyingDerivation(() => {
-        if (contractVersion !== ONCHAIN_HTLC_V1 || maxNetworkFee === undefined) {
-            return deriveOnchainSend(bind, contractVersion);
+        if (contractVersion === undefined) return deriveOnchainSend(bind);
+        if (maxNetworkFee === undefined) {
+            throw new Error("versioned onchain quotes require an L1 fee cap");
         }
 
         const lockup = deriveLightningSend(

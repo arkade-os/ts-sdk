@@ -5,7 +5,8 @@ import { Address } from "@scure/btc-signer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSwapClient } from "../../src/client/client";
 import type { QuoteInput } from "../../src/client/quote";
-import { ARKADE_HTLC_V1, ONCHAIN_HTLC_V1 } from "../../src/rfq-contract";
+import { ARKADE_HTLC_V1 } from "../../src/rfq-contract";
+import { LEGACY_ONCHAIN_HTLC_V1 } from "../../src/rfqCorridor";
 import { SwapRefusal, expectQuote, unilateralRefundWithoutReceiverDelay } from "../../src/rfq";
 import {
     ARK_INFO,
@@ -36,11 +37,11 @@ const CLOCK = clockAt(NOW);
 const SEND: QuoteInput = { to: invoiceFor(PAYMENT_HASH, CLOCK) };
 const RECEIVE: QuoteInput = { via: "lightning", amount: 5_000n, amountOn: "give" };
 const ONCHAIN: QuoteInput = { to: BOARDING_ADDRESS, amount: 100_000n, amountOn: "give" };
-const inputs = [
+const lightningInputs = [
     ["arkade -> lightning", SEND],
     ["lightning -> arkade", RECEIVE],
-    ["arkade -> onchain", ONCHAIN],
 ] as const;
+const inputs = [...lightningInputs, ["arkade -> onchain", ONCHAIN]] as const;
 
 const baselineRequest = solverFor(CLOCK);
 const arkadeHtlcAnswer: SolverAnswer = async (payload) => {
@@ -125,7 +126,7 @@ describe("ArkadeHTLC RFQ negotiation", () => {
         },
     );
 
-    it.each(inputs)("derives the exact ArkadeHTLC for %s", async (_, input) => {
+    it.each(lightningInputs)("derives the exact ArkadeHTLC for %s", async (_, input) => {
         const { client, transport } = await clientWith(arkadeHtlcAnswer, true);
         await expect(client.quote(input)).resolves.toBeDefined();
         expect(transport.sent).toHaveLength(1);
@@ -180,21 +181,24 @@ describe("ArkadeHTLC RFQ negotiation", () => {
         expect(transport.sent).toHaveLength(1);
     });
 
-    it.each(inputs)("refuses when profile.amount for %s binds the wrong side", async (_, input) => {
-        const { client } = await clientWith(async (payload) => {
-            const quote = await arkadeHtlcAnswer(payload);
-            return {
-                ...quote,
-                profile: {
-                    ...quote.profile,
-                    amount: String(input === RECEIVE ? quote.from_amount : quote.to_amount),
-                },
-            };
-        }, true);
-        await expect(client.quote(input)).rejects.toMatchObject({
-            actual: expect.stringMatching(/profile.amount/),
-        });
-    });
+    it.each(lightningInputs)(
+        "refuses when profile.amount for %s binds the wrong side",
+        async (_, input) => {
+            const { client } = await clientWith(async (payload) => {
+                const quote = await arkadeHtlcAnswer(payload);
+                return {
+                    ...quote,
+                    profile: {
+                        ...quote.profile,
+                        amount: String(input === RECEIVE ? quote.from_amount : quote.to_amount),
+                    },
+                };
+            }, true);
+            await expect(client.quote(input)).rejects.toMatchObject({
+                actual: expect.stringMatching(/profile.amount/),
+            });
+        },
+    );
 
     it("refuses a solver that silently ignores a requested contract version", async () => {
         const { client, transport } = await clientWith(async (payload) => {
@@ -205,23 +209,18 @@ describe("ArkadeHTLC RFQ negotiation", () => {
         expect(transport.sent).toHaveLength(1);
     });
 
-    it.each([undefined, CLAIM_DELAY])(
-        "refuses an onchain send with solo-refund delay %s",
-        async (delay) => {
-            const { client } = await clientWith(async (payload) => {
-                const quote = await arkadeHtlcAnswer(payload);
-                return {
-                    ...quote,
-                    profile: { ...quote.profile, refund_without_receiver_delay: delay },
-                };
-            }, true);
-            await expect(client.quote(ONCHAIN)).rejects.toMatchObject({
-                actual: expect.stringMatching(
-                    /refund_without_receiver_delay|before refund_locktime/,
-                ),
-            });
-        },
-    );
+    it("keeps the baseline onchain request when the Lightning upgrade is opted in", async () => {
+        const { client, transport } = await clientWith(baselineRequest, true);
+        await client.quote(ONCHAIN);
+        expect(transport.sent).toHaveLength(1);
+        expect(normalizedRequest(transport.sent[0])).toBe(golden[2]);
+    });
+
+    it("refuses an unsolicited ArkadeHTLC version on onchain sends", async () => {
+        const { client, transport } = await clientWith(arkadeHtlcAnswer, true);
+        await expect(client.quote(ONCHAIN)).rejects.toThrow(/expected the baseline/);
+        expect(transport.sent).toHaveLength(1);
+    });
 
     it("refuses a lightning send whose solo refund opens before refund_locktime", async () => {
         const { client } = await clientWith(async (payload) => {
@@ -292,7 +291,7 @@ describe("OnchainHTLC RFQ negotiation", () => {
         });
         return {
             ...arkade,
-            contract_version: ONCHAIN_HTLC_V1,
+            contract_version: ARKADE_HTLC_V1,
             profile: {
                 ...arkade.profile,
                 htlc_address: l1.onchainAddress(NETWORK),
@@ -312,7 +311,7 @@ describe("OnchainHTLC RFQ negotiation", () => {
         expect(quote.fee?.amount).toBe(10_000n);
         expect(transport.sent[0]).toMatchObject({
             amount: "91000",
-            contract_versions: [ONCHAIN_HTLC_V1],
+            contract_versions: [ARKADE_HTLC_V1],
             profile: {
                 payout_pk_script: hex.encode(RECEIVER_PK_SCRIPT),
                 max_network_fee: "1000",
@@ -320,7 +319,7 @@ describe("OnchainHTLC RFQ negotiation", () => {
         });
         expect(transport.sent[0]?.profile).not.toHaveProperty("emulator_pubkey");
         expect(client.preparationOf(quote.id)).toMatchObject({
-            contractVersion: ONCHAIN_HTLC_V1,
+            contractVersion: ARKADE_HTLC_V1,
             expectedAmount: 91_000n,
             onchainHtlc: { maxNetworkFee: "1000", refundDelay, claimDelay },
         });
@@ -343,6 +342,44 @@ describe("OnchainHTLC RFQ negotiation", () => {
         expect(transport.sent[1]?.profile).not.toHaveProperty("max_network_fee");
         await client[Symbol.asyncDispose]();
     });
+
+    it("refuses a shared-version quote that still uses the two-leaf Bitcoin HTLC", async () => {
+        const { client, transport } = await compositeClient(arkadeHtlcAnswer);
+        await expect(client.quote(input)).rejects.toMatchObject({
+            actual: expect.stringMatching(/quoted max_network_fee/),
+        });
+        expect(transport.sent).toHaveLength(1);
+        await client[Symbol.asyncDispose]();
+    });
+
+    it("refuses the old draft version on a new quote", async () => {
+        const { client, transport } = await compositeClient(async (request) => ({
+            ...(await compositeQuote(request)),
+            contract_version: LEGACY_ONCHAIN_HTLC_V1,
+        }));
+        await expect(client.quote(input)).rejects.toThrow(/expected arkade-htlc-v1/);
+        expect(transport.sent).toHaveLength(1);
+        await client[Symbol.asyncDispose]();
+    });
+
+    it.each([undefined, CLAIM_DELAY])(
+        "refuses a combined HTLC quote with Arkade solo-refund delay %s",
+        async (delay) => {
+            const { client } = await compositeClient(async (request) => {
+                const quote = await compositeQuote(request);
+                return {
+                    ...quote,
+                    profile: { ...quote.profile, refund_without_receiver_delay: delay },
+                };
+            });
+            await expect(client.quote(input)).rejects.toMatchObject({
+                actual: expect.stringMatching(
+                    /refund_without_receiver_delay|before refund_locktime/,
+                ),
+            });
+            await client[Symbol.asyncDispose]();
+        },
+    );
 
     it("refuses a fee cap that can relay the baseline claim but cannot relay the covenant claim", async () => {
         const { client } = await compositeClient(compositeQuote, 200n);

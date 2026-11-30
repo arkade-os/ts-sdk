@@ -38,7 +38,7 @@ async function quoteTerms() {
     };
 }
 
-describe("onchain-htlc-v1", () => {
+describe("OnchainHTLC Bitcoin leg", () => {
     it("pins the net payout, fee, and exact six-leaf L1 address across restoration", async () => {
         const quote = await quoteTerms();
         const { htlc, htlcParams, onchainHtlc, l1Network } = deriveCovenantOnchainSend(quote);

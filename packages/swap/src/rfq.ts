@@ -87,6 +87,7 @@ import {
     RFQ_CONTRACT_VERSIONS_KEY,
     isArkadeHtlcVersion,
 } from "./rfq-contract";
+import { isArkadeHtlcRecordVersion } from "./rfqCorridor";
 import type { AttestingRfqTransport } from "./client/transport";
 
 /** Decode a solver-supplied hex field, blaming the solver on malformed input. */
@@ -1852,7 +1853,7 @@ export const lightningReceiveRequest = (input: {
  * `htlc_locktime`, `min_confirmations`, `refund_without_receiver_delay` when
  * present; `lockup_address` and `htlc_address` are compare-only.
  */
-interface DeriveOnchainSendInput {
+export function deriveOnchainSend(input: {
     quote: RfqQuote;
     paymentHash: string;
     payoutPubkey: Uint8Array;
@@ -1860,20 +1861,17 @@ interface DeriveOnchainSendInput {
     emulatorPubkey: Uint8Array;
     claimDelay: number;
     hrp: string;
-    now?: number;
     l1Network: OnchainNetwork;
     refundAddress: string;
     /** The user's own key for the VHTLC's sender-side leaves — same role as
      * in {@link requestLightningSend}. */
     senderPubkey: Uint8Array;
-}
-
-interface DerivedOnchainSend {
+}): {
     address: string;
     swapPkScript: Uint8Array;
     /** The lockup covenant itself — what the contract row is registered from,
      * so the row can never key on a script other than the derived one. */
-    script: SwapLockupScript;
+    script: InstanceType<typeof VHTLC.ScriptV2>;
     htlc: OnchainHtlc;
     /** The inputs {@link htlc} was built from; nothing else gives them back (L1 has no contract
      * row, and `OnchainHtlc` exposes only derived values). */
@@ -1887,19 +1885,11 @@ interface DerivedOnchainSend {
     htlcLocktime: number;
     minConfirmations: number;
     expectedAmount: number;
-}
-export function deriveOnchainSend(
-    input: DeriveOnchainSendInput,
-): DerivedOnchainSend & { script: InstanceType<typeof VHTLC.ScriptV2> };
-export function deriveOnchainSend(
-    input: DeriveOnchainSendInput,
-    contractVersion: string | undefined,
-): DerivedOnchainSend;
-export function deriveOnchainSend(
-    input: DeriveOnchainSendInput,
-    contractVersion?: string,
-): DerivedOnchainSend {
+} {
     const { quote } = input;
+    if (isArkadeHtlcRecordVersion(quote.contract_version)) {
+        throw new Error("onchain-send ArkadeHTLC quotes require a covenant Bitcoin HTLC");
+    }
     const profile = quote.profile ?? {};
     const refundLocktime = quote.refund_locktime ?? (profile.refund_locktime as number | undefined);
     const htlcPubkey = profile.htlc_pubkey as string | undefined;
@@ -1916,22 +1906,12 @@ export function deriveOnchainSend(
     ) {
         throw new Error("onchain-send quote is missing a binding field");
     }
+    // Absent from a solver that still builds the base ladder.
     const refundWithoutReceiverDelay = quotedSoloRefundDelay(
         quote,
         input.claimDelay,
         "onchain-send",
     );
-    if (isArkadeHtlcVersion(contractVersion)) {
-        if (quote.refund_locktime === undefined || refundWithoutReceiverDelay === undefined) {
-            throw new Error(
-                "onchain-send ArkadeHTLC quote is missing refund_locktime or refund_without_receiver_delay",
-            );
-        }
-        const now = input.now ?? Math.floor(Date.now() / 1000);
-        if (refundWithoutReceiverDelay < refundLocktime - now) {
-            throw new Error("onchain-send quote lets the solo refund open before refund_locktime");
-        }
-    }
 
     const contractParams = {
         solverPubkey: toXOnly(hex.decode(quote.solver_pubkey), "solver key"),
@@ -1945,19 +1925,12 @@ export function deriveOnchainSend(
         receiverPkScript: solverHex(receiverPkScriptHex, "profile.receiver_pk_script"),
         refundPkScript: ArkAddress.decode(input.refundAddress).pkScript,
     };
-    const { script, address } = matchVersionedLockup(
+    const { script, address } = matchQuotedLockup(
         quote,
         input.hrp,
-        contractParams,
-        {
-            sender: contractParams.senderPubkey,
-            receiver: contractParams.solverPubkey,
-            senderPkScript: contractParams.refundPkScript,
-            receiverPkScript: contractParams.receiverPkScript,
-            refundWithoutReceiverDelay: contractParams.refundWithoutReceiverDelay,
-        },
-        "from_amount",
-        contractVersion,
+        input.operatorPubkey,
+        (legacy) =>
+            lightningSendContract({ ...contractParams, ...(legacy !== undefined && { legacy }) }),
     );
 
     const htlcParams = {

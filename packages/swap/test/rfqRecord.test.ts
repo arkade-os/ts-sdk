@@ -13,7 +13,8 @@ import { hex } from "@scure/base";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { ArkadeContractHandler, ArkadeHTLC, VHTLCV2ContractHandler, arkade } from "@arkade-os/sdk";
 import { ripemd160 } from "@noble/hashes/legacy.js";
-import { ARKADE_HTLC_V1, ONCHAIN_HTLC_V1 } from "../src/rfq-contract";
+import { ARKADE_HTLC_V1 } from "../src/rfq-contract";
+import { LEGACY_ONCHAIN_HTLC_V1 } from "../src/rfqCorridor";
 import { covenantOnchainHtlc } from "../src/onchainHtlcV1";
 import { onchainSendProfile } from "../src/rfqCorridors";
 import {
@@ -186,6 +187,9 @@ describe("rebuildRfqSwap", () => {
         expect(rebuilt.lockup?.script).toBeInstanceOf(arkade.ArkadeProgramScript);
         expect(rebuilt.lockup?.script.pkScript).toEqual(script.pkScript);
         expect(rebuilt.refundLocktime).toBe(REFUND_LOCKTIME);
+        expect(() =>
+            rebuildRfqSwap({ ...stored, contractVersion: LEGACY_ONCHAIN_HTLC_V1 }, params),
+        ).toThrow(/only applies to onchain sends/);
         await expect(lockupContractParams(manager, address)).rejects.toThrow(/version mismatch/);
     });
 
@@ -367,7 +371,7 @@ describe("an onchain-send record carries its L1 half", () => {
         const record = createRfqSwapRecord(
             {
                 ...onchainOrigin,
-                contractVersion: ONCHAIN_HTLC_V1,
+                contractVersion: ARKADE_HTLC_V1,
                 lockupAddress: script.address("tark", OPERATOR_PUBKEY).encode(),
                 profile: {
                     ...onchainOrigin.profile,
@@ -391,8 +395,23 @@ describe("an onchain-send record carries its L1 half", () => {
         });
 
         expect(rebuildRfqSwap(record, params)).toMatchObject({ htlc });
+        const oldComposite = { ...record, contractVersion: LEGACY_ONCHAIN_HTLC_V1 };
+        expect(rebuildRfqSwap(oldComposite, params)).toMatchObject({ htlc });
+        expect(
+            rebuildRfqSwap(
+                {
+                    ...record,
+                    profile: { ...onchainOrigin.profile },
+                },
+                params,
+            ),
+        ).toMatchObject({ htlc: L1_HTLC });
+
         const { onchainHtlc: _terms, ...incomplete } = record.profile;
         expect(() => rebuildRfqSwap({ ...record, profile: incomplete }, params)).toThrow(
+            /not this swap's/,
+        );
+        expect(() => rebuildRfqSwap({ ...oldComposite, profile: incomplete }, params)).toThrow(
             /L1 terms/,
         );
     });

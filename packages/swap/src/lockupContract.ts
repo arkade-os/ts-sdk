@@ -14,7 +14,8 @@ import {
     type ArkTxInput,
     type VHTLC,
 } from "@arkade-os/sdk";
-import { ARKADE_HTLC_V1, isArkadeHtlcVersion } from "./rfq-contract";
+import { ARKADE_HTLC_V1 } from "./rfq-contract";
+import { isArkadeHtlcRecordVersion } from "./rfqCorridor";
 
 export type SwapLockupScript =
     | InstanceType<typeof VHTLC.ScriptV2>
@@ -199,12 +200,12 @@ export async function lockupContractParams(
     if (!row) throw new LockupContractMissing(lockupAddress, script);
     if (row.type === ArkadeContractHandler.type) {
         if (
-            !isArkadeHtlcVersion(contractVersion) ||
+            !isArkadeHtlcRecordVersion(contractVersion) ||
             row.metadata?.contractVersion !== ARKADE_HTLC_V1
         ) {
             throw new Error(`Arkade lockup contract version mismatch for ${lockupAddress}`);
         }
-    } else if (isArkadeHtlcVersion(contractVersion)) {
+    } else if (isArkadeHtlcRecordVersion(contractVersion)) {
         throw new Error(`expected an ArkadeHTLC lockup contract for ${lockupAddress}`);
     }
     return row.params;

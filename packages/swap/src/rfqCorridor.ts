@@ -11,6 +11,13 @@
 import type { SwapLockupScript } from "./lockupContract";
 import type { RfqSwap } from "./swapManager";
 import type { RfqClaimSecretProjection } from "./rfqProfileParts";
+import { isArkadeHtlcVersion } from "./rfq-contract";
+
+/** Older draft records used a separate ID for the same composite lockup. */
+export const LEGACY_ONCHAIN_HTLC_V1 = "onchain-htlc-v1";
+
+export const isArkadeHtlcRecordVersion = (version: string | undefined): boolean =>
+    isArkadeHtlcVersion(version) || version === LEGACY_ONCHAIN_HTLC_V1;
 
 /**
  * How one corridor persists and restores its own half. Both `project` and `hydrate` are pure: no

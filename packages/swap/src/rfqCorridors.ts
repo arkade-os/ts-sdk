@@ -5,7 +5,12 @@
  * corridor. See `rfqCorridor.ts` for the shape.
  */
 import { hex } from "@scure/base";
-import { rfqCorridorHandlers, type RfqCorridorHandler } from "./rfqCorridor";
+import {
+    LEGACY_ONCHAIN_HTLC_V1,
+    isArkadeHtlcRecordVersion,
+    rfqCorridorHandlers,
+    type RfqCorridorHandler,
+} from "./rfqCorridor";
 import {
     hydrateHashlock,
     type RfqHashlockProjection,
@@ -18,7 +23,6 @@ import {
     type OnchainNetwork,
 } from "./onchainHtlc";
 import { covenantOnchainHtlc, type OnchainHtlcTerms } from "./onchainHtlcV1";
-import { ONCHAIN_HTLC_V1 } from "./rfq-contract";
 import type { LightningReceiveSwap, OnchainSendSwap, RfqSwap } from "./swapManager";
 
 /**
@@ -185,7 +189,13 @@ const OnchainSendCorridor: RfqCorridorHandler<OnchainSendProfile> = {
     },
 
     hydrate(profile, { contractVersion }) {
-        if ((contractVersion === ONCHAIN_HTLC_V1) !== (profile.onchainHtlc !== undefined)) {
+        // Earlier ArkadeHTLC-only records retain their two-leaf Bitcoin HTLC if it
+        // reproduces their stored address. Composite records restore their saved L1 terms.
+        const hasCovenant = profile.onchainHtlc !== undefined;
+        if (
+            (hasCovenant && !isArkadeHtlcRecordVersion(contractVersion)) ||
+            (!hasCovenant && contractVersion === LEGACY_ONCHAIN_HTLC_V1)
+        ) {
             throw new Error("onchain_send record's L1 terms do not match its contract version");
         }
         const { paymentHash } = hydrateHashlock(profile);

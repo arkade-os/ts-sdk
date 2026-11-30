@@ -65,20 +65,18 @@ export function readOnchainHtlcTerms(input: {
         typeof input.boardingExitDelay !== "bigint" ||
         input.boardingExitDelay < 512n
     ) {
-        throw new Error(
-            "onchain-htlc-v1 requires BTC and an operator using second-based exit delays",
-        );
+        throw new Error("OnchainHTLC requires BTC and an operator using second-based exit delays");
     }
     if (profile.max_network_fee !== input.maxNetworkFee.toString()) {
         throw new Error("the quoted max_network_fee must match the request");
     }
     if (typeof profile.htlc_refund_pk_script !== "string") {
-        throw new Error("onchain-htlc-v1 quote is missing htlc_refund_pk_script");
+        throw new Error("OnchainHTLC quote is missing htlc_refund_pk_script");
     }
     const refundDelay = seconds(profile.htlc_refund_delay, "htlc_refund_delay");
     const claimDelay = seconds(profile.htlc_claim_delay, "htlc_claim_delay");
     if (refundDelay.value < input.boardingExitDelay || claimDelay.value <= refundDelay.value) {
-        throw new Error("onchain-htlc-v1 quote has an invalid refund or claim delay");
+        throw new Error("OnchainHTLC quote has an invalid refund or claim delay");
     }
     return {
         serverKey: hex.encode(input.serverKey),
@@ -101,13 +99,13 @@ export function covenantOnchainHtlc(
         params.refundLocktime < LOCKTIME_THRESHOLD ||
         params.refundLocktime > 0xffffffff
     ) {
-        throw new Error("onchain-htlc-v1 refund locktime must be a uint32 timestamp");
+        throw new Error("OnchainHTLC refund locktime must be a uint32 timestamp");
     }
     if (!Object.hasOwn(L1_NETWORKS, network)) throw new Error("unknown L1 network " + network);
     const fee = decodeRfqAmount(terms.maxNetworkFee, "max_network_fee");
     const amount = expectedAmount - fee;
     if (fee <= 0n || amount < ONCHAIN_DUST_SATS) {
-        throw new Error("onchain-htlc-v1 fee must be positive and leave a relayable payout");
+        throw new Error("OnchainHTLC fee must be positive and leave a relayable payout");
     }
     const paymentHash = hex.decode(params.paymentHash);
     if (paymentHash.length !== 32) throw new Error("payment_hash must be 32 bytes");
@@ -152,7 +150,7 @@ export function deriveCovenantOnchainSend(input: {
         typeof htlc_locktime !== "number" ||
         typeof min_confirmations !== "number"
     ) {
-        throw new Error("onchain-htlc-v1 quote is missing a binding field");
+        throw new Error("OnchainHTLC quote is missing a binding field");
     }
     const onchainHtlc = readOnchainHtlcTerms(input);
     const htlcParams: OnchainHtlcParams = {

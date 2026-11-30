@@ -58,16 +58,15 @@ style and have not been backfilled.
 
 ### Features
 
-- **Opt-in onchain HTLC for RFQ payouts.** A directed BTC payout can request
-  `onchain-htlc-v1` with an explicit L1 fee cap. The client checks the exact
-  Bitcoin covenant and refund windows, saves its terms before funding, and
-  claims through the operator's onchain co-sign endpoint.
-
 - **Opt-in Arkade HTLC RFQs.** Swap clients can set `policy.rfq.preferArkadeHtlc` to negotiate
-  the single-operator Arkade lockup on Lightning sends, Lightning receives, and onchain sends.
+  `arkade-htlc-v1` on Lightning sends and receives. Set
+  `policy.rfq.onchainHtlcMaxNetworkFeeSat` to negotiate the same version on directed
+  BTC onchain sends, which use the Arkade and Bitcoin covenants together.
+  The client checks the exact Bitcoin covenant and refund windows, saves its terms
+  before funding, and claims through the operator's onchain co-sign endpoint.
   The client verifies the quoted amount and script before accepting, with the existing VHTLC
-  request as a fallback for solvers that do not serve the version. Onchain sends also verify
-  that the quoted solo-refund delay covers the absolute refund locktime. The public
+  request as a fallback for solvers that do not serve the version. Saved swaps from
+  earlier drafts recover against the HTLC addresses they originally derived. The public
   `RfqAuctionPolicy.windowMs` field is optional, so clients can configure negotiation alone.
   Open RFQ still uses the 3,000 ms window when omitted. Narrow
   `LockupRegistrationFailed.script` to `VHTLC.ScriptV2` before calling a VHTLC-specific method.
