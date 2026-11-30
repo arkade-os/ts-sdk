@@ -1262,6 +1262,17 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             expect(() =>
                 arkade.programFromArtifact(top, { contracts: [htlc, solo] }),
             ).not.toThrow();
+            // Leaves named like array indexes would reorder HTLC's tree under the same copy.
+            const reordered = {
+                ...htlc,
+                functions: htlc.functions.map((group, g) => ({
+                    ...group,
+                    leaves: group.leaves.map((leaf) => ({ ...leaf, name: `${2 - g}` })),
+                })),
+            };
+            expect(() => arkade.programFromArtifact(top, { contracts: [reordered, solo] })).toThrow(
+                /does not have the code hash/,
+            );
         });
 
         it("refuses a list whose shared children expand past the cap", () => {

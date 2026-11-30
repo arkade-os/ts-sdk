@@ -379,8 +379,9 @@ function codeHashes(artifact: ContractArtifact): [string[], ContractArtifact] {
 
 /**
  * arkadec's canonical copy, renamed in place: every identifier becomes `$` and its position, each
- * `<CONTRACT:Name(…)>` names its child by `codeHash`, and `contracts` goes. Throws on a placeholder
- * that names nothing; `readArtifact` refuses the duplicate names that would rename two alike.
+ * `<CONTRACT:Name(…)>` names its child by `codeHash`, and `contracts` goes. Throws on a name that is
+ * not an identifier, a constructor input named like an operator placeholder, or a placeholder that
+ * names nothing; `readArtifact` refuses the duplicate names that would rename two alike.
  */
 function canonical(artifact: ContractArtifact): ContractArtifact {
     const at = (index: number) => `$${index}`;
@@ -393,8 +394,16 @@ function canonical(artifact: ContractArtifact): ContractArtifact {
         const base = type.split("[", 1)[0];
         return (structNames.get(base) ?? base) + type.slice(base.length);
     };
+    // Only identifiers: another name could read as something else under the same copy, such as
+    // `EMULATOR_KEY:f` as the emulator, or a leaf named `0` ahead of the others in the tree.
+    const name = (item: { name: string }, index: number) => {
+        if (typeof item.name !== "string" || !/^[A-Za-z]\w*$/.test(item.name)) {
+            fail(`codeHash: '${item.name}' is not an identifier`);
+        }
+        item.name = at(index);
+    };
     const rename = (item: ArtifactParameter, i: number) => {
-        item.name = at(i);
+        name(item, i);
         item.type = retype(item.type);
     };
     const budget = { left: MAX_LAYOUT_CHARS };
@@ -404,10 +413,15 @@ function canonical(artifact: ContractArtifact): ContractArtifact {
     };
     const before = layout();
     structs.forEach((struct, k) => {
-        struct.name = at(k);
+        name(struct, k);
         struct.fields.forEach(rename);
     });
-    artifact.constructorInputs.forEach(rename);
+    artifact.constructorInputs.forEach((input, i) => {
+        if (input.name === "OPERATOR_KEY" || input.name === "OPERATOR_EXIT_DELAY") {
+            fail(`codeHash: constructor input '${input.name}' is reserved`);
+        }
+        rename(input, i);
+    });
     const after = layout();
     const paths = new Map(before.map((input, i) => [input.name, after[i].name] as const));
 
@@ -439,13 +453,13 @@ function canonical(artifact: ContractArtifact): ContractArtifact {
     artifact.contractName = "";
     delete artifact.contracts;
     artifact.functions.forEach((group, g) => {
-        group.name = at(g);
+        name(group, g);
         if (group.arkade) {
             group.arkade.inputs.forEach(rename);
             group.arkade.asm = group.arkade.asm.map(token);
         }
         group.leaves.forEach((leaf, l) => {
-            leaf.name = at(l);
+            name(leaf, l);
             leaf.witness?.forEach(rename);
             leaf.asm = leaf.asm.map(token);
         });
