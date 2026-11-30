@@ -299,7 +299,7 @@ describe("an HD wallet's receive address under an Executor", () => {
         expect(executor.registerDelegation).not.toHaveBeenCalled();
         expect(await wallet.getAddress()).toBe(wallet.arkAddress.encode());
         expect(warn).toHaveBeenCalledWith(
-            "Failed to register an Executor watch for the new receive address",
+            "Failed to register an executor watch for the new receive address",
             expect.any(Error),
         );
         await wallet.dispose();
