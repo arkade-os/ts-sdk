@@ -1,7 +1,5 @@
 import {
-    type ArkadeHTLC,
     type arkade,
-    type OnchainHTLC,
     type ServiceWorkerWallet,
     type UnifiedHTLC,
     type WalletUpdate,
@@ -33,8 +31,6 @@ export interface ProgramTypes {
 export type CallableFunctions = arkade.CallableFunctions;
 export type ContractFunctions = arkade.ContractFunctions<arkade.Program>;
 export type ContractUnlockers = arkade.ContractUnlockers<arkade.Program>;
-export type ArkadeHTLCOptions = ArkadeHTLC.Options;
-export type OnchainHTLCOptions = OnchainHTLC.Options;
 export type UnifiedHTLCOptions = UnifiedHTLC.Options;
 
 declare const wallet: ServiceWorkerWallet;

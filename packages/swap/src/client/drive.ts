@@ -30,7 +30,7 @@ import { retireNeverSent, retireUnsubmittedFunding } from "./fundingNotSubmitted
 import { hex } from "@scure/base";
 import { finalizePendingClaim, findPendingClaims, pushClaim } from "../claim";
 import { claimOnchainFill, nextClaimFeeRate } from "../onchainHtlc";
-import { claimCovenantOnchainFill } from "../onchainHtlcV1";
+import { claimCovenantOnchainFill } from "../unifiedOnchainHtlc";
 import { RETIRABLE, retireSettledOfferContracts } from "../coverage";
 import { migrateV0OfferRows } from "../migrateOfferRows";
 import { restoreOfferCoverage } from "../offer";

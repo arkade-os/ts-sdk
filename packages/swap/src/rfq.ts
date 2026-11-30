@@ -30,7 +30,6 @@ import { isAmount } from "@arkade-os/solver-discovery";
 import { ripemd160 } from "@noble/hashes/legacy.js";
 import {
     ArkAddress,
-    ArkadeHTLC,
     UnifiedHTLC,
     assertTimerMs,
     VHTLC,
@@ -92,9 +91,7 @@ import {
     RFQ_CONTRACT_VERSION_UNSUPPORTED,
     RFQ_CONTRACT_VERSIONS_KEY,
     UNIFIED_HTLC_V1,
-    isArkadeHtlcVersion,
 } from "./rfq-contract";
-import { isArkadeHtlcRecordVersion } from "./rfqCorridor";
 import type { AttestingRfqTransport } from "./client/transport";
 
 /** Decode a solver-supplied hex field, blaming the solver on malformed input. */
@@ -1145,40 +1142,37 @@ function matchVersionedLockup(
     amountSide: "from_amount" | "to_amount",
     contractVersion?: string,
 ) {
-    if (!isArkadeHtlcVersion(contractVersion)) {
+    if (contractVersion === undefined) {
         return matchQuotedLockup(quote, hrp, params.operatorPubkey, (legacy) =>
             suiteVhtlc({ ...params, ...(legacy === undefined ? {} : { legacy }) }, roles),
         );
     }
+    if (contractVersion !== UNIFIED_HTLC_V1) {
+        throw new Error(`unsupported HTLC contract version ${contractVersion}`);
+    }
     const amount = quoteAmountSats(quote[amountSide], amountSide);
     if (amount <= 0n || quote.profile.amount !== amount.toString()) {
-        throw new Error(`ArkadeHTLC quote profile.amount must equal ${amountSide}`);
+        throw new Error(`unified HTLC quote profile.amount must equal ${amountSide}`);
     }
     if (quote.profile.asset !== undefined || quote.profile.emulator_pubkey !== undefined) {
-        throw new Error("BTC ArkadeHTLC quote must omit asset and emulator_pubkey");
+        throw new Error("unified HTLC quote must omit asset and emulator_pubkey");
     }
     const terms = baseLockupOptions(params, roles);
-    const destinations = {
+    const script = UnifiedHTLC.script({
+        rail: "arkade",
+        sender: terms.sender,
+        receiver: terms.receiver,
+        operatorKey: terms.server,
+        preimageHash: terms.preimageHash,
+        refundLocktime: terms.refundLocktime,
+        claimDelay: terms.unilateralClaimDelay,
+        jointRefundDelay: terms.unilateralRefundDelay,
+        soloRefundDelay: terms.unilateralRefundWithoutReceiverDelay,
         senderScript: taprootProgram(roles.senderPkScript, "sender destination"),
         receiverScript: taprootProgram(roles.receiverPkScript, "receiver destination"),
-    };
-    const script =
-        contractVersion === UNIFIED_HTLC_V1
-            ? UnifiedHTLC.script({
-                  rail: "arkade",
-                  sender: terms.sender,
-                  receiver: terms.receiver,
-                  operatorKey: terms.server,
-                  preimageHash: terms.preimageHash,
-                  refundLocktime: terms.refundLocktime,
-                  claimDelay: terms.unilateralClaimDelay,
-                  jointRefundDelay: terms.unilateralRefundDelay,
-                  soloRefundDelay: terms.unilateralRefundWithoutReceiverDelay,
-                  ...destinations,
-                  minClaimSat: amount,
-                  claimFeeCapSat: 0n,
-              })
-            : ArkadeHTLC.script({ ...terms, ...destinations, amount });
+        minClaimSat: amount,
+        claimFeeCapSat: 0n,
+    });
     const address = script.address(hrp, params.operatorPubkey).encode();
     verifyLockupAddress(quote, address);
     return { address, script, legacy: undefined };
@@ -1910,8 +1904,8 @@ export function deriveOnchainSend(input: {
     expectedAmount: number;
 } {
     const { quote } = input;
-    if (isArkadeHtlcRecordVersion(quote.contract_version)) {
-        throw new Error("onchain-send ArkadeHTLC quotes require a covenant Bitcoin HTLC");
+    if (quote.contract_version === UNIFIED_HTLC_V1) {
+        throw new Error("onchain-send unified HTLC quotes require a covenant Bitcoin HTLC");
     }
     const profile = quote.profile ?? {};
     const refundLocktime = quote.refund_locktime ?? (profile.refund_locktime as number | undefined);

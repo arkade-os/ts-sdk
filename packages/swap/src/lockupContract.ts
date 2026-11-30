@@ -14,8 +14,7 @@ import {
     type ArkTxInput,
     type VHTLC,
 } from "@arkade-os/sdk";
-import { ARKADE_HTLC_V1, UNIFIED_HTLC_V1 } from "./rfq-contract";
-import { isArkadeHtlcRecordVersion } from "./rfqCorridor";
+import { UNIFIED_HTLC_V1 } from "./rfq-contract";
 
 export type SwapLockupScript =
     | InstanceType<typeof VHTLC.ScriptV2>
@@ -42,7 +41,7 @@ export function lockupTerms(script: SwapLockupScript) {
         !(senderScript instanceof Uint8Array) ||
         senderScript.length !== 32
     )
-        throw new Error("invalid ArkadeHTLC arguments");
+        throw new Error("invalid unified HTLC arguments");
     const senderPkScript = new Uint8Array(34);
     senderPkScript.set([0x51, 0x20]);
     senderPkScript.set(senderScript, 2);
@@ -55,7 +54,7 @@ export function lockupSpendPath(
 ): Pick<ArkTxInput, "tapLeafScript" | "operatorKeyTweaks"> {
     if (!(script instanceof arkade.ArkadeProgramScript)) return { tapLeafScript: script[name]() };
     const fn = script.functionByName(name);
-    if (!fn) throw new Error(`ArkadeHTLC missing ${name} leaf`);
+    if (!fn) throw new Error(`unified HTLC missing ${name} leaf`);
     return { tapLeafScript: fn.tapLeafScript, operatorKeyTweaks: script.operatorKeyTweaks(fn) };
 }
 
@@ -154,6 +153,9 @@ export async function registerLockupContract(
 ): Promise<void> {
     try {
         const program = script instanceof arkade.ArkadeProgramScript;
+        if (program && !isUnifiedLockup(script)) {
+            throw new Error("unsupported Arkade HTLC lockup program");
+        }
         const type = program ? ArkadeContractHandler.type : SWAP_LOCKUP_CONTRACT_TYPE;
         const params = program
             ? ArkadeContractHandler.serializeParams({
@@ -174,13 +176,7 @@ export async function registerLockupContract(
                     metadata: {
                         genericallySpendable: false,
                         kind: SWAP_LOCKUP_CONTRACT_KIND,
-                        ...(program
-                            ? {
-                                  contractVersion: isUnifiedLockup(script)
-                                      ? UNIFIED_HTLC_V1
-                                      : ARKADE_HTLC_V1,
-                              }
-                            : {}),
+                        ...(program ? { contractVersion: UNIFIED_HTLC_V1 } : {}),
                     },
                 }),
             options,
@@ -207,19 +203,21 @@ export async function lockupContractParams(
     lockupAddress: string,
     contractVersion?: string,
 ): Promise<Record<string, string>> {
+    if (contractVersion !== undefined && contractVersion !== UNIFIED_HTLC_V1) {
+        throw new Error(`unsupported HTLC contract version ${contractVersion}`);
+    }
     const script = hex.encode(ArkAddress.decode(lockupAddress).pkScript);
     const [row] = await contracts.getContracts({ script });
     if (!row) throw new LockupContractMissing(lockupAddress, script);
     if (row.type === ArkadeContractHandler.type) {
         if (
-            !isArkadeHtlcRecordVersion(contractVersion) ||
-            row.metadata?.contractVersion !==
-                (contractVersion === UNIFIED_HTLC_V1 ? UNIFIED_HTLC_V1 : ARKADE_HTLC_V1)
+            contractVersion !== UNIFIED_HTLC_V1 ||
+            row.metadata?.contractVersion !== UNIFIED_HTLC_V1
         ) {
             throw new Error(`Arkade lockup contract version mismatch for ${lockupAddress}`);
         }
-    } else if (isArkadeHtlcRecordVersion(contractVersion)) {
-        throw new Error(`expected an ArkadeHTLC lockup contract for ${lockupAddress}`);
+    } else if (contractVersion === UNIFIED_HTLC_V1) {
+        throw new Error(`expected a unified HTLC lockup contract for ${lockupAddress}`);
     }
     return row.params;
 }

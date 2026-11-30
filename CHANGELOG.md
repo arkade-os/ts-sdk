@@ -61,23 +61,13 @@ style and have not been backfilled.
 ### Features
 
 - **Unified HTLC for Arkade and Bitcoin.** `UnifiedHTLC` derives both lockups from one nine-leaf
-  artifact, with rail-specific exit delays and a claim fee cap. Set `policy.rfq.preferUnifiedHtlc`
-  to request `unified-htlc-v1` on Lightning quotes. On directed Arkade-to-Bitcoin quotes it
-  selects that version when `onchainHtlcMaxNetworkFeeSat` is set. Saved swaps restore the
-  contract version and addresses they agreed to before funding.
-
-- **Opt-in Arkade HTLC RFQs.** Swap clients can set `policy.rfq.preferArkadeHtlc` to negotiate
-  `arkade-htlc-v1` on Lightning sends and receives. Set
-  `policy.rfq.onchainHtlcMaxNetworkFeeSat` to negotiate the same version on directed
-  BTC onchain sends, which use the Arkade and Bitcoin covenants together.
-  The client checks the exact Bitcoin covenant and refund windows, saves its terms
-  before funding, and claims through the operator's onchain co-sign endpoint.
-  The client verifies the quoted amount and script before accepting, with the existing VHTLC
-  request as a fallback for solvers that do not serve the version. Saved swaps from
-  earlier drafts recover against the HTLC addresses they originally derived. The public
-  `RfqAuctionPolicy.windowMs` field is optional, so clients can configure negotiation alone.
-  Open RFQ still uses the 3,000 ms window when omitted. Narrow
-  `LockupRegistrationFailed.script` to `VHTLC.ScriptV2` before calling a VHTLC-specific method.
+  artifact, with rail-specific exit delays, capped covenant claims and full covenant refunds.
+  Set `policy.rfq.preferUnifiedHtlc` to request `unified-htlc-v1` on Lightning quotes, or set
+  `onchainHtlcMaxNetworkFeeSat` to request it on directed Arkade-to-Bitcoin quotes. The client
+  verifies the derived addresses and refund windows, records the terms before funding and
+  falls back to baseline quotes when a solver does not support the version. Existing VHTLC
+  and two-leaf Bitcoin lockups retain their original derivations and recovery paths.
+  `RfqAuctionPolicy.windowMs` is optional and defaults to 3,000 ms on open RFQs.
 
 - **New contracts name the operator key only tweaked when it is the emulator
   key.** A function with Arkade Script can name `$server` and also splice in
@@ -105,42 +95,6 @@ style and have not been backfilled.
   A leaf that names both keeps each where it stands, where the rewrite puts the
   tweaked key in the plain one's place. Without the option every artifact reads
   as before.
-
-- **`ArkadeHTLC`, an offchain HTLC compiled from Arkade Script.** Its six
-  signature leaves are `VHTLC.ScriptV2`'s for the same keys and timelocks,
-  byte for byte. In its three covenant leaves the operator's one key is
-  arkd's signer key tweaked by the covenant, read with `singleOperatorKey`,
-  so no emulator key enters the address. The claim covenant requires the
-  receiver's output to hold at least the input's value and `amount`, and with
-  `asset` at least `asset.amount` of it; the refund covenants require the
-  sender's output to hold at least the input's value. Both carry the input's
-  assets to that output. `ArkadeHTLC.script(options)` derives the lockup
-  without a client, and
-  `arkade.contract(ArkadeHTLC.program, ArkadeHTLC.args(options))` makes it
-  spendable. Existing `VHTLC` lockups remain supported.
-
-- **`OnchainHTLC`, `ArkadeHTLC`'s sibling for a Bitcoin output whose
-  collaborative spends arkd co-signs.** Its four signature leaves are
-  `VHTLC.ScriptV2`'s, byte for byte, with `claimDelay` as
-  `unilateralClaimDelay` and `refundDelay` as
-  `unilateralRefundWithoutReceiverDelay`. In its two covenant leaves the
-  operator's one key is arkd's signer key tweaked by the covenant, read with
-  `singleOperatorKey`. The claim covenant requires the receiver's output to
-  hold at least `amount` and at least the input's value less `fee`, and with
-  `asset` at least `asset.amount` of it; the refund covenant requires the
-  sender's output to hold at least the input's value, so a refund's pusher
-  adds the fee. Both carry the input's assets to that output. Onchain, the
-  asset terms depend on arkd tracking assets through onchain transactions,
-  ArkLabsHQ/arkd#202, still open. The sender's solo refund must open before
-  the receiver's unilateral claim, the reverse of `ArkadeHTLC`'s order, so
-  that with arkd down a receiver cannot refund the Arkade side of a swap and
-  still claim this one. `OnchainHTLC.args` refuses a `refundDelay` that does
-  not open before `claimDelay` in the same unit, or that is shorter than an
-  optional `minExitDelay`, arkd's `boardingExitDelay`, below which arkd
-  co-signs no spend of the coin. With a `minExitDelay` in seconds it also
-  refuses a block-height `refundLocktime`, which such an arkd will not
-  co-sign. `OnchainHTLC.script(options)` derives the
-  lockup without a client.
 
 - **Spends reveal the Arkade Script hashes of a contract's other functions.**
   The operator checks that every function without a CSV delay in a spent

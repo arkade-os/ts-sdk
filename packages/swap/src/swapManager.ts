@@ -166,7 +166,7 @@ export interface OnchainSendSwap extends RfqSwapCommon {
     kind: "onchain_send";
     /** The locally derived HTLC from `requestOnchainSend` — the manager reads
      * `pkScript`, `paymentHash` and `refundLocktime` off it to classify. */
-    htlc: OnchainHtlc | import("./onchainHtlcV1").CovenantOnchainHtlc;
+    htlc: OnchainHtlc | import("./unifiedOnchainHtlc").CovenantOnchainHtlc;
     /** `profile.min_confirmations` from the quote. */
     minConfirmations: number;
     /** The quote's `to_amount`, captured at REQUEST time: read at claim time it

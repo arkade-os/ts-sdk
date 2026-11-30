@@ -79,8 +79,6 @@ import type {
 } from "./wallet/hdWalletCapable";
 import { ArkAddress } from "./script/address";
 import { VHTLC } from "./script/vhtlc";
-import { ArkadeHTLC } from "./script/contracts/arkadeHtlc";
-import { OnchainHTLC } from "./script/contracts/onchainHtlc";
 import { UnifiedHTLC } from "./script/contracts/unifiedHtlc";
 import { DefaultVtxo } from "./script/default";
 import { DelegateVtxo } from "./script/delegate";
@@ -806,8 +804,6 @@ export {
     DelegateVtxo,
     VtxoScript,
     VHTLC,
-    ArkadeHTLC,
-    OnchainHTLC,
     UnifiedHTLC,
     assembleBtcdTaprootTree,
     scriptFromTapLeafScript,

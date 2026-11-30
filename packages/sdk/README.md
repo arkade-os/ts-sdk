@@ -479,7 +479,7 @@ flowchart LR
   refund --> sender["Pinned sender program<br/>at least the full input value"]
 ```
 
-The covenant payouts carry the input's assets. A claim can also require a minimum asset quantity. `ArkadeHTLC` and `OnchainHTLC` derive the earlier lockup shapes for funded contracts.
+The covenant payouts carry the input's assets. A claim can also require a minimum asset quantity.
 
 ### Checking Balance
 

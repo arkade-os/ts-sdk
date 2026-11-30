@@ -5,12 +5,7 @@
  * corridor. See `rfqCorridor.ts` for the shape.
  */
 import { hex } from "@scure/base";
-import {
-    LEGACY_ONCHAIN_HTLC_V1,
-    isArkadeHtlcRecordVersion,
-    rfqCorridorHandlers,
-    type RfqCorridorHandler,
-} from "./rfqCorridor";
+import { rfqCorridorHandlers, type RfqCorridorHandler } from "./rfqCorridor";
 import {
     hydrateHashlock,
     type RfqHashlockProjection,
@@ -22,7 +17,7 @@ import {
     type OnchainHtlcParams,
     type OnchainNetwork,
 } from "./onchainHtlc";
-import { covenantOnchainHtlc, type OnchainHtlcTerms } from "./onchainHtlcV1";
+import { covenantOnchainHtlc, type OnchainHtlcTerms } from "./unifiedOnchainHtlc";
 import { UNIFIED_HTLC_V1 } from "./rfq-contract";
 import type { LightningReceiveSwap, OnchainSendSwap, RfqSwap } from "./swapManager";
 
@@ -190,14 +185,8 @@ const OnchainSendCorridor: RfqCorridorHandler<OnchainSendProfile> = {
     },
 
     hydrate(profile, { contractVersion }) {
-        // Earlier ArkadeHTLC-only records retain their two-leaf Bitcoin HTLC if it
-        // reproduces their stored address. Composite records restore their saved L1 terms.
         const hasCovenant = profile.onchainHtlc !== undefined;
-        if (
-            (hasCovenant && !isArkadeHtlcRecordVersion(contractVersion)) ||
-            (!hasCovenant &&
-                (contractVersion === LEGACY_ONCHAIN_HTLC_V1 || contractVersion === UNIFIED_HTLC_V1))
-        ) {
+        if (hasCovenant !== (contractVersion === UNIFIED_HTLC_V1)) {
             throw new Error("onchain_send record's L1 terms do not match its contract version");
         }
         const { paymentHash } = hydrateHashlock(profile);
@@ -238,7 +227,6 @@ const OnchainSendCorridor: RfqCorridorHandler<OnchainSendProfile> = {
                       profile.onchainHtlc,
                       BigInt(profile.expectedAmount),
                       profile.network,
-                      contractVersion,
                   );
         if (profile.onchainHtlc && profile.payoutPkScript !== profile.onchainHtlc.payoutPkScript) {
             throw new Error("onchain_send record has inconsistent L1 payout scripts");

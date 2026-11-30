@@ -48,14 +48,9 @@ import {
     verifyCovenantOnchainWindow,
     type CovenantOnchainHtlc,
     type OnchainHtlcTerms,
-} from "../onchainHtlcV1";
+} from "../unifiedOnchainHtlc";
 import { claimFeeSats } from "../payment/onchainSwap";
-import {
-    ARKADE_HTLC_V1,
-    ASSET_SWAP_DIRECTED,
-    UNIFIED_HTLC_V1,
-    isArkadeHtlcVersion,
-} from "../rfq-contract";
+import { ASSET_SWAP_DIRECTED, UNIFIED_HTLC_V1 } from "../rfq-contract";
 import {
     AddressMismatch,
     arkadeSwapRequest,
@@ -632,11 +627,7 @@ const requestHtlcQuote = (
     requestHtlcVersionedQuote(
         input.transport,
         makeRequest,
-        input.policy?.rfq?.preferUnifiedHtlc
-            ? UNIFIED_HTLC_V1
-            : input.policy?.rfq?.preferArkadeHtlc
-              ? ARKADE_HTLC_V1
-              : undefined,
+        input.policy?.rfq?.preferUnifiedHtlc ? UNIFIED_HTLC_V1 : undefined,
     );
 
 const quoteLightningSend = async (
@@ -948,7 +939,7 @@ const quoteOnchainSend = async (
     } = await requestHtlcVersionedQuote(
         input.transport,
         async (rfqId, version) => {
-            const upgraded = isArkadeHtlcVersion(version);
+            const upgraded = version === UNIFIED_HTLC_V1;
             return withCanonicalAmount(
                 onchainSendRequest({
                     rfqId,
@@ -968,13 +959,9 @@ const quoteOnchainSend = async (
                 (upgraded ? versioned : baseline).quoted.value,
             );
         },
-        maxNetworkFee === undefined
-            ? undefined
-            : input.policy?.rfq?.preferUnifiedHtlc
-              ? UNIFIED_HTLC_V1
-              : ARKADE_HTLC_V1,
+        maxNetworkFee === undefined ? undefined : UNIFIED_HTLC_V1,
     );
-    const { quoted, claimFee } = isArkadeHtlcVersion(contractVersion) ? versioned : baseline;
+    const { quoted, claimFee } = contractVersion === UNIFIED_HTLC_V1 ? versioned : baseline;
     verifyPair(wire.pair, pair);
     const parsed = parseRfqQuote(wire, input.policy);
     // Against the pin the solver was SHOWN (grossed when a claim fee is active).
@@ -1024,7 +1011,6 @@ const quoteOnchainSend = async (
             serverKey: covenant.operatorPubkey,
             boardingExitDelay: input.info.boardingExitDelay,
             takeAmount: parsed.take,
-            contractVersion,
         });
         const quotedAddress = parsed.profile.htlc_address;
         if (l1.htlc.address !== quotedAddress) {

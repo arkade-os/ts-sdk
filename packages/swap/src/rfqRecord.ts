@@ -19,11 +19,7 @@ import type { LightningReceiveSwap, LightningSendSwap, OnchainSendSwap } from ".
 // Not from `swapManager`: the manager persists through this file, so that edge would be a cycle.
 import { isRfqSwapTerminal, type RfqSwapState } from "./rfqSwapState";
 import { UNIFIED_HTLC_V1 } from "./rfq-contract";
-import {
-    LEGACY_ONCHAIN_HTLC_V1,
-    isArkadeHtlcRecordVersion,
-    rfqCorridorHandlers,
-} from "./rfqCorridor";
+import { rfqCorridorHandlers } from "./rfqCorridor";
 import "./rfqCorridors";
 
 /**
@@ -282,9 +278,13 @@ function lockupScript(
     lockupAddress: string,
     contractVersion: string | undefined,
 ): SwapLockupScript {
-    const script = isArkadeHtlcRecordVersion(contractVersion)
-        ? ArkadeContractHandler.createScript(params)
-        : VHTLCV2ContractHandler.createScript(params);
+    if (contractVersion !== undefined && contractVersion !== UNIFIED_HTLC_V1) {
+        throw new Error(`unsupported HTLC contract version ${contractVersion}`);
+    }
+    const script =
+        contractVersion === UNIFIED_HTLC_V1
+            ? ArkadeContractHandler.createScript(params)
+            : VHTLCV2ContractHandler.createScript(params);
     if (isUnifiedLockup(script) !== (contractVersion === UNIFIED_HTLC_V1)) {
         throw new Error(`unified HTLC contract version mismatch for ${lockupAddress}`);
     }
@@ -305,9 +305,6 @@ function lockupScript(
  */
 export function rebuildRfqSwap(record: RfqSwapRecord, params: LockupParams): PersistableRfqSwap {
     const stored = normalizeRfqSwapRecord(record);
-    if (stored.contractVersion === LEGACY_ONCHAIN_HTLC_V1 && stored.kind !== "onchain_send") {
-        throw new Error("the legacy OnchainHTLC version only applies to onchain sends");
-    }
     const script = lockupScript(params, stored.lockupAddress, stored.contractVersion);
 
     const common = {

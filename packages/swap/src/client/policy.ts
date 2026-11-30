@@ -18,11 +18,9 @@ export interface RfqAuctionPolicy {
     readonly windowMs?: number;
     /** Default relays for explicit openRfq calls; absent means the current cards or public defaults. */
     readonly relays?: readonly string[];
-    /** Request the single-operator ArkadeHTLC first on Lightning send and receive quotes. */
-    readonly preferArkadeHtlc?: boolean;
-    /** Request the unified HTLC on Lightning quotes and directed BTC onchain quotes with a fee cap. */
+    /** Request the unified HTLC on Lightning send and receive quotes. */
     readonly preferUnifiedHtlc?: boolean;
-    /** Request a covenant HTLC on directed BTC onchain sends with this Bitcoin claim fee cap. */
+    /** Request the unified HTLC on directed BTC onchain sends with this Bitcoin claim fee cap. */
     readonly onchainHtlcMaxNetworkFeeSat?: bigint;
 }
 
