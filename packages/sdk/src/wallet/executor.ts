@@ -392,7 +392,7 @@ function statusMetadata(
  */
 export function reRegistrationOf(watch: DelegatedContractWatch): {
     options: DelegationOptions;
-    registration: RegistrationOptions;
+    registration: RegistrationOptions & { emulatorPubkey: string };
 } {
     const p = ExecutorContractHandler.deserializeParams(watch.contract.params);
     const expiresAt = watch.contract.metadata?.[DELEGATION_EXPIRES_KEY];
@@ -418,13 +418,13 @@ export function reRegistrationOf(watch: DelegatedContractWatch): {
 export function extensionOf(
     watch: DelegatedContractWatch,
     network: Network,
-): ReturnType<typeof reRegistrationOf> {
+): { options: DelegationOptions; registration: RegistrationOptions } {
     const { options, registration } = reRegistrationOf(watch);
     return {
         options,
         registration: {
             ...registration,
-            emulatorPubkey: trustedEmulatorOverride(network, registration.emulatorPubkey!),
+            emulatorPubkey: trustedEmulatorOverride(network, registration.emulatorPubkey),
         },
     };
 }

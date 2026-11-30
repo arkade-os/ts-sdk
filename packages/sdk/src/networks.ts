@@ -114,6 +114,8 @@ const EMULATOR_PUBKEYS: Partial<Record<NetworkName, string>> = {
 /**
  * Pins a network has rotated away from, so a key stored under one is known to be stale. Each pin
  * rotation moves the old constant here.
+ *
+ * @internal
  */
 export const RETIRED_EMULATOR_PUBKEYS: Partial<Record<NetworkName, readonly string[]>> = {};
 
