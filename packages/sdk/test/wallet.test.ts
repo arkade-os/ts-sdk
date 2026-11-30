@@ -1,8 +1,11 @@
 import { collectVtxos } from "../src/repositories/walletRepository";
 import { collectContracts } from "../src/repositories/contractRepository";
-import { InMemoryIntentRepository } from "../src/repositories/inMemory/intentRepository";
-import { collectIntents } from "../src/repositories/intentRepository";
-import type { ArkIntent, IntentRepository } from "../src/repositories/intentRepository";
+import { InMemoryBatchRegistrationRepository } from "../src/repositories/inMemory/intentRepository";
+import { collectBatchRegistrations } from "../src/repositories/intentRepository";
+import type {
+    BatchRegistration,
+    BatchRegistrationRepository,
+} from "../src/repositories/intentRepository";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { hex } from "@scure/base";
 import {
@@ -10,7 +13,7 @@ import {
     Wallet,
     SingleKey,
     OnchainWallet,
-    RestArkProvider,
+    RestOperatorProvider,
     ReadonlyWallet,
     ContractManager,
     ContractWatcher,
@@ -21,7 +24,7 @@ import {
     InMemoryContractRepository,
     ArkError,
     type IndexerProvider,
-    type ArkProvider,
+    type OperatorProvider,
     type OnchainProvider,
     DelegateProvider,
 } from "../src";
@@ -88,7 +91,7 @@ describe("Wallet", () => {
                     identity: mockIdentity,
                     arkProvider: {
                         getInfo: vi.fn(),
-                    } as Partial<ArkProvider> as ArkProvider,
+                    } as Partial<OperatorProvider> as OperatorProvider,
                     storage: {
                         walletRepository: new InMemoryWalletRepository(),
                         contractRepository: new InMemoryContractRepository(),
@@ -107,7 +110,7 @@ describe("Wallet", () => {
 
             const creating = ReadonlyWallet.create({
                 identity: ReadonlySingleKey.fromPublicKey(await mockIdentity.compressedPublicKey()),
-                arkProvider: { getInfo } as Partial<ArkProvider> as ArkProvider,
+                arkProvider: { getInfo } as Partial<OperatorProvider> as OperatorProvider,
                 indexerProvider: {} as IndexerProvider,
                 onchainProvider: {} as OnchainProvider,
                 storage: {
@@ -232,6 +235,9 @@ describe("Wallet", () => {
                 if (target.includes("subscribe")) {
                     return Promise.resolve(jsonResponse({ subscriptionId: "sub-1" }));
                 }
+                if (target.includes("/address/") && target.endsWith("/txs")) {
+                    return Promise.resolve(jsonResponse([]));
+                }
                 if (target.includes("/address/")) {
                     return Promise.resolve(jsonResponse(mockUTXOs));
                 }
@@ -251,7 +257,7 @@ describe("Wallet", () => {
 
             const wallet = await Wallet.create({
                 identity: mockIdentity,
-                arkProvider: new RestArkProvider("http://localhost:7070"),
+                arkProvider: new RestOperatorProvider("http://localhost:7070"),
             });
             await (await wallet.getContractManager()).whenBooted?.();
 
@@ -537,6 +543,7 @@ describe("Wallet", () => {
                 }),
                 arkProvider: { getInfo: vi.fn().mockResolvedValue({ vtxoMinAmount: minimum }) },
                 getSpendableVtxos: vi.fn().mockResolvedValue(coins),
+                changeTapscriptFor: vi.fn().mockResolvedValue(tapscript),
                 _submitOffchainSpend: submit,
             };
             return { thisArg, submit, coins };
@@ -735,7 +742,7 @@ describe("Wallet", () => {
         it("should return intentFee config as strings", async () => {
             mockFetch.mockResolvedValueOnce(jsonResponse(mockArkInfo));
 
-            const provider = new RestArkProvider("http://localhost:7070");
+            const provider = new RestOperatorProvider("http://localhost:7070");
             const info = await provider.getInfo();
             expect(info.fees.intentFee.onchainInput).toBe("200.0");
             expect(info.fees.intentFee.onchainOutput).toBe("1000");
@@ -769,7 +776,7 @@ describe("Wallet", () => {
 
             const wallet = await Wallet.create({
                 identity: mockIdentity,
-                arkProvider: new RestArkProvider("http://localhost:7070"),
+                arkProvider: new RestOperatorProvider("http://localhost:7070"),
             });
 
             const readonlyWallet = await wallet.toReadonly();
@@ -796,7 +803,7 @@ describe("Wallet", () => {
 
             const wallet = await Wallet.create({
                 identity: mockIdentity,
-                arkProvider: new RestArkProvider("http://localhost:7070"),
+                arkProvider: new RestOperatorProvider("http://localhost:7070"),
             });
 
             const readonlyWallet = await wallet.toReadonly();
@@ -836,6 +843,9 @@ describe("Wallet", () => {
                 if (url.includes("/script/subscribe")) {
                     return Promise.resolve(jsonResponse({ subscriptionId: "sub-1" }));
                 }
+                if (url.includes("/address/") && url.endsWith("/txs")) {
+                    return Promise.resolve(jsonResponse([]));
+                }
                 if (url.includes("/address/") && url.includes("/utxo")) {
                     return Promise.resolve(jsonResponse(mockUTXOs));
                 }
@@ -847,7 +857,7 @@ describe("Wallet", () => {
 
             const wallet = await Wallet.create({
                 identity: mockIdentity,
-                arkProvider: new RestArkProvider("http://localhost:7070"),
+                arkProvider: new RestOperatorProvider("http://localhost:7070"),
             });
 
             const readonlyWallet = await wallet.toReadonly();
@@ -884,7 +894,7 @@ describe("Wallet", () => {
                 identity: readonlyIdentity,
                 arkProvider: {
                     getInfo: vi.fn().mockResolvedValue(mockArkInfo),
-                } as Partial<ArkProvider> as ArkProvider,
+                } as Partial<OperatorProvider> as OperatorProvider,
                 indexerProvider: {
                     getVtxos,
                     subscribeForScripts: vi.fn().mockResolvedValue("sub-1"),
@@ -1116,7 +1126,9 @@ describe("Wallet", () => {
             };
         }
 
-        async function createReadonlyTestWallet(storage?: { intentRepository?: IntentRepository }) {
+        async function createReadonlyTestWallet(storage?: {
+            intentRepository?: BatchRegistrationRepository;
+        }) {
             let walletScript = "";
             const getVtxos = vi
                 .fn<IndexerProvider["getVtxos"]>()
@@ -1134,7 +1146,7 @@ describe("Wallet", () => {
                 identity: readonlyIdentity,
                 arkProvider: {
                     getInfo: vi.fn().mockResolvedValue(mockArkInfo),
-                } as Partial<ArkProvider> as ArkProvider,
+                } as Partial<OperatorProvider> as OperatorProvider,
                 indexerProvider: {
                     getVtxos,
                     subscribeForScripts: vi.fn().mockResolvedValue("sub-1"),
@@ -1163,7 +1175,7 @@ describe("Wallet", () => {
             expect(await collectContracts(contractRepository)).toEqual([]);
         });
 
-        const storedIntent = (over: Partial<ArkIntent> = {}): ArkIntent => ({
+        const storedIntent = (over: Partial<BatchRegistration> = {}): BatchRegistration => ({
             proofTxId: "i1",
             state: "waiting_for_batch",
             createdAt: 1,
@@ -1176,11 +1188,11 @@ describe("Wallet", () => {
             proofInputs: [{ txid: "v", vout: 0 }],
             ...over,
         });
-        const intentIds = async (repo: IntentRepository) =>
-            (await collectIntents(repo)).map((i) => i.proofTxId);
+        const intentIds = async (repo: BatchRegistrationRepository) =>
+            (await collectBatchRegistrations(repo)).map((i) => i.proofTxId);
 
         it("wipes intents once none is pending", async () => {
-            const intentRepository = new InMemoryIntentRepository();
+            const intentRepository = new InMemoryBatchRegistrationRepository();
             const { wallet } = await createReadonlyTestWallet({ intentRepository });
             await intentRepository.saveBatchRegistration(
                 storedIntent({ state: "batch_succeeded" }),
@@ -1192,7 +1204,7 @@ describe("Wallet", () => {
         });
 
         it("keeps pending intents a readonly wallet cannot release", async () => {
-            const intentRepository = new InMemoryIntentRepository();
+            const intentRepository = new InMemoryBatchRegistrationRepository();
             const { wallet } = await createReadonlyTestWallet({ intentRepository });
             await intentRepository.saveBatchRegistration(storedIntent());
 
@@ -1202,14 +1214,17 @@ describe("Wallet", () => {
         });
 
         describe("clearIntents with a release-capable wallet", () => {
-            const clearIntents = (intentRepository: IntentRepository, deleteIntent: any) =>
+            const clearIntents = (
+                intentRepository: BatchRegistrationRepository,
+                deleteIntent: any,
+            ) =>
                 (ReadonlyWallet.prototype as any).clearIntents.call({
                     intentRepository,
                     intentReconciliationConfig: () => ({ deleteIntent }),
                 });
 
             it("releases pending intents from the server, then wipes them", async () => {
-                const intentRepository = new InMemoryIntentRepository();
+                const intentRepository = new InMemoryBatchRegistrationRepository();
                 await intentRepository.saveBatchRegistration(storedIntent());
                 const deleteIntent = vi.fn().mockResolvedValue(undefined);
 
@@ -1223,9 +1238,9 @@ describe("Wallet", () => {
             });
 
             it("keeps every intent when one release fails", async () => {
-                const intentRepository = new InMemoryIntentRepository();
+                const intentRepository = new InMemoryBatchRegistrationRepository();
                 await intentRepository.saveBatchRegistration(storedIntent());
-                await intentRepository.saveIntent(
+                await intentRepository.saveBatchRegistration(
                     storedIntent({ proofTxId: "i2", proofInputs: [{ txid: "w", vout: 0 }] }),
                 );
                 const deleteIntent = vi
@@ -1272,7 +1287,7 @@ describe("Wallet", () => {
                 identity: readonlyIdentity,
                 arkProvider: {
                     getInfo: vi.fn().mockResolvedValue(mockArkInfo),
-                } as Partial<ArkProvider> as ArkProvider,
+                } as Partial<OperatorProvider> as OperatorProvider,
                 indexerProvider: {
                     getVtxos: vi.fn().mockResolvedValue({ vtxos: [] }),
                     subscribeForScripts: vi.fn().mockResolvedValue("sub-shared"),
@@ -1370,7 +1385,7 @@ describe("Wallet", () => {
                 identity: readonlyIdentity,
                 arkProvider: {
                     getInfo: vi.fn().mockResolvedValue(mockArkInfo),
-                } as Partial<ArkProvider> as ArkProvider,
+                } as Partial<OperatorProvider> as OperatorProvider,
                 indexerProvider: {
                     getVtxos,
                     subscribeForScripts: vi.fn().mockResolvedValue("sub-1"),
@@ -1554,7 +1569,7 @@ describe("Wallet", () => {
                                     (network === "bitcoin" ? ARKD_DELAY : MUTINYNET_DELAY),
                             ),
                         ),
-                } as Partial<ArkProvider> as ArkProvider,
+                } as Partial<OperatorProvider> as OperatorProvider,
                 indexerProvider: createIndexerProvider(),
                 onchainProvider: createOnchainProvider(),
                 storage: {
@@ -1581,7 +1596,7 @@ describe("Wallet", () => {
                 identity: mockIdentity,
                 arkProvider: {
                     getInfo: vi.fn().mockResolvedValue(mockArkInfo("bitcoin", ARKD_DELAY)),
-                } as Partial<ArkProvider> as ArkProvider,
+                } as Partial<OperatorProvider> as OperatorProvider,
                 indexerProvider: createIndexerProvider(),
                 onchainProvider: createOnchainProvider(),
                 storage: {
@@ -1849,7 +1864,7 @@ describe("ReadonlyWallet", () => {
             identity,
             arkProvider: {
                 getInfo: vi.fn().mockResolvedValue(mockArkInfo),
-            } as Partial<ArkProvider> as ArkProvider,
+            } as Partial<OperatorProvider> as OperatorProvider,
             indexerProvider: {
                 getVtxos: vi.fn().mockResolvedValue({ vtxos: [] }),
                 subscribeForScripts: vi.fn().mockResolvedValue("sub-1"),
@@ -1960,6 +1975,9 @@ describe("ReadonlyWallet", () => {
             if (url.includes("/script/subscribe")) {
                 return Promise.resolve(jsonResponse({ subscriptionId: "sub-1" }));
             }
+            if (url.includes("/address/") && url.endsWith("/txs")) {
+                return Promise.resolve(jsonResponse([]));
+            }
             if (url.includes("/address/") && url.includes("/utxo")) {
                 return Promise.resolve(jsonResponse(mockUTXOs));
             }
@@ -1971,7 +1989,7 @@ describe("ReadonlyWallet", () => {
 
         const readonlyWallet = await ReadonlyWallet.create({
             identity: readonlyIdentity,
-            arkProvider: new RestArkProvider("http://localhost:7070"),
+            arkProvider: new RestOperatorProvider("http://localhost:7070"),
         });
 
         const balance = await readonlyWallet.getBalance();
@@ -1990,7 +2008,7 @@ describe("ReadonlyWallet", () => {
 
         const readonlyWallet = await ReadonlyWallet.create({
             identity: readonlyIdentity,
-            arkProvider: new RestArkProvider("http://localhost:7070"),
+            arkProvider: new RestOperatorProvider("http://localhost:7070"),
         });
 
         // Should not have transaction methods

@@ -10,12 +10,12 @@ import {
     InMemoryContractRepository,
     InMemoryWalletRepository,
     ReadonlyWallet,
-    RestArkProvider,
+    RestOperatorProvider,
     RestEmulatorProvider,
     RestIndexerProvider,
     EsploraProvider,
     Wallet,
-    type ArkadeInfo,
+    type OperatorInfo,
     type ContractEvent,
     type ContractEventCallback,
     type IContractManager,
@@ -34,17 +34,17 @@ const privKeyHex = "ce66c68f8875c0c98a502c666303dc183a21600130013c06f9d1edf60207
 
 const checkpointTapscript = hex.encode(
     CSVMultisigTapscript.encode({
-        timelock: { type: "blocks", value: 10n },
+        timelock: { type: "seconds", value: 86_016n },
         pubkeys: [TEST_SERVER_PUB_KEY],
     }).script,
 );
 
-function info(network = "bitcoin"): ArkadeInfo {
+function info(network = "bitcoin"): OperatorInfo {
     return {
         signerPubkey: "02" + TEST_SERVER_PUB_KEY_HEX,
         checkpointTapscript,
         network,
-    } as ArkadeInfo;
+    } as OperatorInfo;
 }
 
 function multisigProgram() {
@@ -107,13 +107,27 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
+it("Arkade.connect checks the checkpoint key against an advertised forfeit key", async () => {
+    const connect = (forfeitPubkey: string) =>
+        arkade.Arkade.connect({
+            arkade: { getInfo: async () => ({ ...info("regtest"), forfeitPubkey }) },
+            identity,
+        });
+    await expect(connect("02" + TEST_SERVER_PUB_KEY_HEX)).resolves.toBeDefined();
+    await expect(connect("02" + TEST_PUB_KEY_HEX)).rejects.toThrow(
+        /does not match the advertised forfeitPubkey/,
+    );
+});
+
 describe("resolveArkadeService", () => {
     it("network arm: default server, mainnet esplora and the default emulator", async () => {
-        const getInfo = vi.spyOn(RestArkProvider.prototype, "getInfo").mockResolvedValue(info());
+        const getInfo = vi
+            .spyOn(RestOperatorProvider.prototype, "getInfo")
+            .mockResolvedValue(info());
         const r = await arkade.resolveArkadeService({ network: "bitcoin" });
 
         expect(getInfo).toHaveBeenCalledTimes(1);
-        expect((r.arkProvider as RestArkProvider).serverUrl).toBe("https://arkade.computer");
+        expect((r.arkProvider as RestOperatorProvider).serverUrl).toBe("https://arkade.computer");
         expect((r.indexerProvider as RestIndexerProvider).serverUrl).toBe(
             "https://arkade.computer",
         );
@@ -124,14 +138,14 @@ describe("resolveArkadeService", () => {
     });
 
     it("network arm throws when the server reports another network", async () => {
-        vi.spyOn(RestArkProvider.prototype, "getInfo").mockResolvedValue(info("mutinynet"));
+        vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info("mutinynet"));
         await expect(arkade.resolveArkadeService({ network: "bitcoin" })).rejects.toThrow(
             /network mismatch.*'bitcoin'.*'mutinynet'/,
         );
     });
 
     it("server arm yields an emulator only with emulatorUrl", async () => {
-        vi.spyOn(RestArkProvider.prototype, "getInfo").mockResolvedValue(info("regtest"));
+        vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info("regtest"));
         const bare = await arkade.resolveArkadeService({ operatorUrl: "http://localhost:7070" });
         expect(bare.emulator).toBeUndefined();
         expect((bare.indexerProvider as RestIndexerProvider).serverUrl).toBe(
@@ -163,7 +177,7 @@ describe("Arkade.connect with service", () => {
     });
 
     it("network arm resolves the emulator and the pinned mainnet key", async () => {
-        vi.spyOn(RestArkProvider.prototype, "getInfo").mockResolvedValue(info());
+        vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info());
         const ark = await arkade.Arkade.connect({ service: { network: "bitcoin" } });
         expect((ark.emulator as RestEmulatorProvider).serverUrl).toBe(DEFAULT_ARKADE_EMULATOR_URL);
         expect(hex.encode(ark.emulatorKey!)).toBe(BITCOIN_EMULATOR_PUBKEY);
@@ -171,7 +185,7 @@ describe("Arkade.connect with service", () => {
     });
 
     it("storage builds and owns a manager, which dispose() stops", async () => {
-        vi.spyOn(RestArkProvider.prototype, "getInfo").mockResolvedValue(info("regtest"));
+        vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info("regtest"));
         const { manager, raw } = fakeManager();
         const create = vi.spyOn(ContractManager, "create").mockResolvedValue(manager as any);
         const contractRepository = new InMemoryContractRepository();
@@ -411,8 +425,8 @@ describe("Wallet.create spellings", () => {
 
     it("service fetches getInfo once and wires its providers", async () => {
         const getInfo = vi
-            .spyOn(RestArkProvider.prototype, "getInfo")
-            .mockResolvedValue(walletInfo() as ArkadeInfo);
+            .spyOn(RestOperatorProvider.prototype, "getInfo")
+            .mockResolvedValue(walletInfo() as OperatorInfo);
         const setup = await (ReadonlyWallet as any).setupWalletConfig(
             {
                 identity: ReadonlySingleKey.fromPublicKey(hex.decode("02" + TEST_PUB_KEY_HEX)),
@@ -432,8 +446,8 @@ describe("Wallet.create spellings", () => {
     });
 
     it("service with { network } rejects a server on another network", async () => {
-        vi.spyOn(RestArkProvider.prototype, "getInfo").mockResolvedValue(
-            walletInfo() as ArkadeInfo,
+        vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(
+            walletInfo() as OperatorInfo,
         );
         await expect(
             ReadonlyWallet.create({

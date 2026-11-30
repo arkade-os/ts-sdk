@@ -29,10 +29,11 @@ import {
     type TransportCard,
 } from "@arkade-os/solver-discovery";
 import { offerContract } from "../../src/offer";
+import { ASSET_SWAP_V2, ASSET_SWAP_DIRECTED } from "../../src/program";
+import { ASSET_SWAP_DIRECTED_NONCE, assetRfqNonce } from "../../src/protocol";
 import {
     LIGHTNING_RECEIVE_PAIR,
     LIGHTNING_SEND_PAIR,
-    ONCHAIN_RECEIVE_PAIR,
     ONCHAIN_SEND_PAIR,
     lightningReceiveContract,
     lightningSendContract,
@@ -57,9 +58,6 @@ export const SOLVER_DISCOVERY_KEY = hex.encode(key(4));
 export const RECEIVER_PK_SCRIPT = p2tr(key(6));
 export const SOLVER_REFUND_PK_SCRIPT = p2tr(key(8));
 export const HTLC_REFUND_PUBKEY = key(7);
-/** The solver's L1 claim key on `onchain -> arkade`. */
-export const HTLC_CLAIM_PUBKEY = key(10);
-/** The wallet's boarding address: where an `onchain -> arkade` refund pays. */
 export const BOARDING_ADDRESS = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
 
 export const NETWORK = getNetwork("regtest");
@@ -83,6 +81,8 @@ export const CHECKPOINT_TAPSCRIPT = hex.encode(
 /** What the wallet answers `getArkadeInfo()` with. */
 export const ARK_INFO = {
     signerPubkey: hex.encode(OPERATOR_PUBKEY),
+    dust: 330n,
+    vtxoMinAmount: 0n,
     unilateralExitDelay: 4096n,
     network: "regtest",
     deprecatedSigners: [],
@@ -164,7 +164,7 @@ export const rivalLightningCard: DiscoveredMarket = {
 };
 
 export const USD_ASSET_ID = "f121ac9b7656797cc68d1e8fecacfbaa2069ec1461edf0bf2f3c37404cb9791a0000";
-/** A second arkade asset, for the pair no market prices. */
+/** A second Arkade asset. */
 export const EUR_ASSET_ID = "3c6b5f1d8ea47b2099c0d4e5f6a7b8c9dae1f2031425364758697a8b9cadbe0f0000";
 
 /** An arkade-to-arkade market: feed-priced, no rendezvous, no corridor. */
@@ -221,12 +221,22 @@ export const canonicalAssetCard: DiscoveredMarket = {
     transports: { nostr: { relays: ["wss://relay.example"] } },
 };
 
-/** A negotiated card for two assets: a pair no market prices. */
 export const assetPairCard: DiscoveredMarket = {
     ...assetCard,
     pair: "USD/EUR",
-    base_asset: { id: USD_ASSET_ID, name: "US Dollar", ticker: "USD", decimals: 2 },
-    quote_asset: { id: EUR_ASSET_ID, name: "Euro", ticker: "EUR", decimals: 2 },
+    price_decimals: 0,
+    base_asset: {
+        id: `arkade:regtest/asset:${USD_ASSET_ID}`,
+        name: "US Dollar",
+        ticker: "USD",
+        decimals: 2,
+    },
+    quote_asset: {
+        id: `arkade:regtest/asset:${EUR_ASSET_ID}`,
+        name: "Euro",
+        ticker: "EUR",
+        decimals: 2,
+    },
 };
 
 /** The wire pair for each direction of the negotiated asset market. */
@@ -484,54 +494,6 @@ export const onchainSendAnswer = (
     } as RfqQuote;
 };
 
-/** The solver's answer to `onchain:BTC->arkade:BTC`: its lockup and the L1 HTLC the trader funds. */
-export const onchainReceiveAnswer = (
-    payload: Payload,
-    clock: SolverClock,
-    over: { quote?: Partial<RfqQuote>; profile?: Profile } = {},
-): RfqQuote => {
-    const profile = profileOf(payload);
-    const paymentHash = profile.payment_hash as string;
-    const script = lightningReceiveContract({
-        solverPubkey: SOLVER_PUBKEY,
-        refundLocktime: clock.refundLocktime,
-        operatorPubkey: OPERATOR_PUBKEY,
-        paymentHash,
-        claimDelay: CLAIM_DELAY,
-        emulatorPubkey: EMULATOR_PUBKEY,
-        solverRefundPkScript: SOLVER_REFUND_PK_SCRIPT,
-        payoutPubkey: hex.decode(profile.payout_pubkey as string),
-        payoutPkScript: ArkAddress.decode(profile.payout_address as string).pkScript,
-    });
-    const htlc = onchainHtlcScript(
-        {
-            paymentHash,
-            claimKey: HTLC_CLAIM_PUBKEY,
-            refundKey: hex.decode(profile.refund_pubkey as string),
-            refundLocktime: clock.htlcLocktime,
-        },
-        "regtest",
-    );
-    // The pinned side echoes the request, the other carries a 1% spread.
-    const requested = Number(payload.amount);
-    const toPinned = payload.amount_side === "to";
-    return {
-        ...baseQuote(payload, clock),
-        from_amount: toPinned ? Math.ceil(requested * 1.01) : requested,
-        to_amount: toPinned ? requested : Math.floor(requested * 0.99),
-        profile: {
-            lockup_address: script.address(NETWORK.hrp, OPERATOR_PUBKEY).encode(),
-            solver_refund_pk_script: hex.encode(SOLVER_REFUND_PK_SCRIPT),
-            claim_pubkey: hex.encode(HTLC_CLAIM_PUBKEY),
-            htlc_locktime: clock.htlcLocktime,
-            htlc_address: htlc.address,
-            min_confirmations: 2,
-            ...over.profile,
-        },
-        ...over.quote,
-    } as RfqQuote;
-};
-
 /**
  * The solver's answer on a negotiated asset market.
  *
@@ -551,11 +513,17 @@ export const arkadeAssetAnswer = (
         price?: number;
         /** Override the payout, to price the double off its own card. */
         toAmount?: bigint;
+        /** Quotes and derives `asset-swap-directed` under this key; default, the one the transport attests. */
+        taker?: Uint8Array;
+        supportsNonce?: boolean;
     } = {},
 ): RfqQuote => {
     const profile = profileOf(payload);
     const from = BigInt(payload.amount as string);
     const buying = payload.pair === ASSET_BUY_PAIR;
+    const [give, take] = (payload.pair as string)
+        .split("->")
+        .map((leg) => leg.slice("arkade:".length));
     const plan = planOffer({
         market: assetCard,
         give: buying ? "base" : "quote",
@@ -564,19 +532,38 @@ export const arkadeAssetAnswer = (
         safetyBps: 0,
     });
     const to = over.toAmount ?? plan.receive.atomic;
-    const usd = asset.AssetId.fromString(USD_ASSET_ID);
+    // As the solver negotiates: first advertised contract version it serves, echoed only when asked.
+    const version = (payload.contract_versions as string[] | undefined)?.find(
+        (v) =>
+            v === ASSET_SWAP_DIRECTED ||
+            v === ASSET_SWAP_V2 ||
+            (over.supportsNonce && v === ASSET_SWAP_DIRECTED_NONCE),
+    );
+    const taker =
+        version === ASSET_SWAP_DIRECTED || version === ASSET_SWAP_DIRECTED_NONCE
+            ? (over.taker ?? hex.decode(SOLVER_DISCOVERY_KEY))
+            : undefined;
     const script = offerContract(
         {
             // The covenant binds what the fill must DELIVER, so the wanted
             // amount is this quote's own payout.
             wantAmount: to,
-            ...(buying ? { wantAsset: usd } : { offerAsset: usd }),
+            ...(take === "BTC"
+                ? { offerAsset: asset.AssetId.fromString(give) }
+                : { wantAsset: asset.AssetId.fromString(take) }),
             makerPkScript: hex.decode(profile.maker_pk_script as string),
             makerPublicKey: hex.decode(profile.maker_public_key as string),
             emulatorPubkey: EMULATOR_PUBKEY,
             exitDelay: { type: "seconds", value: ARK_INFO.unilateralExitDelay },
+            ...(taker && { taker }),
+            ...(version === ASSET_SWAP_DIRECTED_NONCE && {
+                nonce: assetRfqNonce(payload.rfq_id as string),
+            }),
         },
         OPERATOR_PUBKEY,
+        version === ASSET_SWAP_DIRECTED || version === ASSET_SWAP_DIRECTED_NONCE
+            ? version
+            : ASSET_SWAP_V2,
     );
     return {
         v: 1,
@@ -587,8 +574,9 @@ export const arkadeAssetAnswer = (
         // knowable client-side, so this wire carries no JSON numbers.
         from_amount: from.toString(),
         to_amount: to.toString(),
-        solver_pubkey: hex.encode(SOLVER_PUBKEY),
+        solver_pubkey: hex.encode(taker ?? SOLVER_PUBKEY),
         valid_until: clock.validUntil,
+        ...(version === undefined ? {} : { contract_version: version }),
         // No `refund_locktime`: an offer covenant carries no timelock, so
         // `valid_until` is this route's only clock.
         profile: {
@@ -644,8 +632,6 @@ export const solverFor = (clock: SolverClock): SolverAnswer => {
                 return lightningReceiveAnswer(payload, clock);
             case ONCHAIN_SEND_PAIR:
                 return onchainSendAnswer(payload, clock);
-            case ONCHAIN_RECEIVE_PAIR:
-                return onchainReceiveAnswer(payload, clock);
             case ASSET_BUY_PAIR:
             case ASSET_SELL_PAIR:
                 return arkadeAssetAnswer(payload, clock);
@@ -660,7 +646,7 @@ export const compressed = (fill: number): string =>
 
 // ── What `accept()` needs behind it, and nothing the quote path had ─────────
 
-/** One `wallet.send` call, exactly as the accept path issued it. */
+/** One recipient of a `wallet.send` call, exactly as the accept path issued it. */
 export interface SentPayment {
     address: string;
     amount?: number;
@@ -683,6 +669,8 @@ export interface AcceptWallet {
     readonly wallet: IWallet;
     /** Every funding call, in order. */
     readonly sent: SentPayment[];
+    /** Every funding call's whole request, send options included. */
+    readonly requests: unknown[];
     /** Every contract row written, in order — first-writer-wins is modelled. */
     readonly contracts: WrittenContract[];
     /** Every watch-state change, in order. The offer route promotes its row. */
@@ -716,6 +704,7 @@ export const acceptWallet = async (
 ): Promise<AcceptWallet> => {
     const base = await hdWallet();
     const sent: SentPayment[] = [];
+    const requests: unknown[] = [];
     const contracts: WrittenContract[] = [];
     const watched: WatchStateCall[] = [];
     const deposits = new Map<
@@ -772,14 +761,15 @@ export const acceptWallet = async (
         // transactions for offer packets. An empty history is the honest answer
         // for a wallet that has funded nothing outside this test.
         getTransactionHistory: async () => [],
-        send: async (recipient: SentPayment) => {
+        send: async (request: SentPayment | { recipients: SentPayment[] }) => {
             const failure = over.failSend?.();
             if (failure) throw failure;
-            sent.push(recipient);
+            requests.push(request);
+            sent.push(...("recipients" in request ? request.recipients : [request]));
             return over.txid ?? FUNDING_TXID;
         },
     } as unknown as IWallet;
-    return { wallet, sent, contracts, watched, deposits };
+    return { wallet, sent, requests, contracts, watched, deposits };
 };
 
 /** The txid `acceptWallet`'s `send` returns unless told otherwise. */

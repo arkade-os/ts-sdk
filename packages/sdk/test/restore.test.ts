@@ -37,6 +37,9 @@ import {
 } from "./helpers/restoreWallet";
 import { jsonResponse } from "./helpers/response";
 import { registerWalletRestoreHook } from "../src/wallet/restoreHooks";
+import { watchExecutorContracts } from "../src/wallet/executor";
+import { ExecutorContractHandler } from "../src/contracts/handlers/executor";
+import executorVectors from "./fixtures/executor/vectors.json";
 
 const TEST_MNEMONIC =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -1353,6 +1356,168 @@ describe("Wallet.restore", () => {
         // intermittently. Explicit budget rather than a moving default.
     }, 20_000);
 
+    it("HD: finds the Executor watch of a rotated boarding key", async () => {
+        const { wallet, indexer, hdProvider } = await makeHdWalletForTest();
+        try {
+            const keys = {
+                batchCosignerPubkey: executorVectors.batchCosignerPubkey,
+                operatorPubkey: `02${hex.encode(wallet.offchainTapscript.options.serverPubKey)}`,
+                emulatorPubkey: executorVectors.emulatorPubkey,
+            };
+            const delegation = {
+                exitDelay: 0x400001,
+                renewalWindow: 86400,
+                maxFee: 500,
+                boardingExitDelay: 0x400002,
+            };
+            // the identity's watch, restored from what registration returned
+            await watchExecutorContracts(wallet, keys, delegation);
+            const descriptor = hdProvider.materializeDescriptorAt(3);
+            const renewal = ExecutorContractHandler.createScript(
+                ExecutorContractHandler.serializeParams({
+                    template: "renewal",
+                    owner: new Uint8Array([2, ...deriveDescriptorLeafPubKey(descriptor)]),
+                    ...delegation,
+                    batchCosignerPubKey: hex.decode(keys.batchCosignerPubkey),
+                    operatorPubKey: hex.decode(keys.operatorPubkey),
+                    emulatorPubKey: hex.decode(keys.emulatorPubkey),
+                }),
+            );
+            indexer.usedScripts.add(hex.encode(renewal.pkScript));
+
+            await wallet.restore({ gapLimit: 5 });
+
+            expect(await hdProvider.getCurrentSigningDescriptor()).toBe(descriptor);
+            const [row] = await collectContracts(wallet.contractRepository, {
+                script: hex.encode(renewal.pkScript),
+            });
+            expect(row.metadata?.signingDescriptor).toBe(descriptor);
+        } finally {
+            await wallet.dispose();
+        }
+    }, 20_000);
+
+    it("HD: finds a rotated key whose deposit the Executor is boarding mid-restore", async () => {
+        const { wallet, hdProvider } = await makeHdWalletForTest();
+        try {
+            const keys = {
+                batchCosignerPubkey: executorVectors.batchCosignerPubkey,
+                operatorPubkey: `02${hex.encode(wallet.offchainTapscript.options.serverPubKey)}`,
+                emulatorPubkey: executorVectors.emulatorPubkey,
+            };
+            const delegation = {
+                exitDelay: 0x400001,
+                renewalWindow: 86400,
+                maxFee: 500,
+                boardingExitDelay: 0x400002,
+            };
+            await watchExecutorContracts(wallet, keys, delegation);
+            const descriptor = hdProvider.materializeDescriptorAt(3);
+            const boarding = ExecutorContractHandler.createScript(
+                ExecutorContractHandler.serializeParams({
+                    template: "boarding",
+                    owner: new Uint8Array([2, ...deriveDescriptorLeafPubKey(descriptor)]),
+                    ...delegation,
+                    batchCosignerPubKey: hex.decode(keys.batchCosignerPubkey),
+                    operatorPubKey: hex.decode(keys.operatorPubkey),
+                    emulatorPubKey: hex.decode(keys.emulatorPubkey),
+                }),
+            );
+            // the deposit is already spent into the board, whose VTXO the indexer has not seen
+            const address = boarding.onchainAddress(wallet.network);
+            vi.spyOn(wallet.onchainProvider, "getTransactions").mockImplementation(
+                async (addr: string) =>
+                    addr === address ? ([{ txid: "cc".repeat(32) }] as any) : [],
+            );
+
+            await wallet.restore({ gapLimit: 5 });
+
+            expect(await hdProvider.getCurrentSigningDescriptor()).toBe(descriptor);
+            const [row] = await collectContracts(wallet.contractRepository, {
+                script: hex.encode(boarding.pkScript),
+            });
+            expect(row.metadata?.signingDescriptor).toBe(descriptor);
+        } finally {
+            await wallet.dispose();
+        }
+    }, 20_000);
+
+    it("HD: finds a coin at the Executor twin of a rotated receive key", async () => {
+        const { wallet, indexer, hdProvider } = await makeHdWalletForTest();
+        try {
+            const keys = {
+                batchCosignerPubkey: executorVectors.batchCosignerPubkey,
+                operatorPubkey: `02${hex.encode(wallet.offchainTapscript.options.serverPubKey)}`,
+                emulatorPubkey: executorVectors.emulatorPubkey,
+            };
+            // renewal only: a receive key's twin has no boarding contract
+            const delegation = { exitDelay: 0x400001, renewalWindow: 86400, maxFee: 500 };
+            await watchExecutorContracts(wallet, keys, delegation);
+            const descriptor = hdProvider.materializeDescriptorAt(3);
+            const twin = ExecutorContractHandler.createScript(
+                ExecutorContractHandler.serializeParams({
+                    template: "renewal",
+                    owner: new Uint8Array([2, ...deriveDescriptorLeafPubKey(descriptor)]),
+                    ...delegation,
+                    batchCosignerPubKey: hex.decode(keys.batchCosignerPubkey),
+                    operatorPubKey: hex.decode(keys.operatorPubkey),
+                    emulatorPubKey: hex.decode(keys.emulatorPubkey),
+                }),
+            );
+            indexer.usedScripts.add(hex.encode(twin.pkScript));
+
+            await wallet.restore({ gapLimit: 5 });
+
+            expect(await hdProvider.getCurrentSigningDescriptor()).toBe(descriptor);
+            const [row] = await collectContracts(wallet.contractRepository, {
+                script: hex.encode(twin.pkScript),
+            });
+            expect(row.metadata?.signingDescriptor).toBe(descriptor);
+            expect(row.params.template).toBe("renewal");
+        } finally {
+            await wallet.dispose();
+        }
+    }, 20_000);
+
+    it("HD: finds a deposit under each boarding delay a rotated key was watched with", async () => {
+        const { wallet, hdProvider, fundedOnchain } = await makeHdWalletForTest();
+        try {
+            const keys = {
+                batchCosignerPubkey: executorVectors.batchCosignerPubkey,
+                operatorPubkey: `02${hex.encode(wallet.offchainTapscript.options.serverPubKey)}`,
+                emulatorPubkey: executorVectors.emulatorPubkey,
+            };
+            // two boarding watches that differ only in their boarding delay: one renewal contract
+            const delegation = { exitDelay: 0x400001, renewalWindow: 86400, maxFee: 500 };
+            for (const boardingExitDelay of [0x400002, 0x400003]) {
+                await watchExecutorContracts(wallet, keys, { ...delegation, boardingExitDelay });
+            }
+            const descriptor = hdProvider.materializeDescriptorAt(3);
+            const boarding = ExecutorContractHandler.createScript(
+                ExecutorContractHandler.serializeParams({
+                    template: "boarding",
+                    owner: new Uint8Array([2, ...deriveDescriptorLeafPubKey(descriptor)]),
+                    ...delegation,
+                    boardingExitDelay: 0x400003,
+                    batchCosignerPubKey: hex.decode(keys.batchCosignerPubkey),
+                    operatorPubKey: hex.decode(keys.operatorPubkey),
+                    emulatorPubKey: hex.decode(keys.emulatorPubkey),
+                }),
+            );
+            fundedOnchain.add(boarding.onchainAddress(wallet.network));
+
+            await wallet.restore({ gapLimit: 5 });
+
+            expect(await hdProvider.getCurrentSigningDescriptor()).toBe(descriptor);
+            const [row] = await collectContracts(wallet.contractRepository, {
+                script: hex.encode(boarding.pkScript),
+            });
+            expect(row.metadata?.signingDescriptor).toBe(descriptor);
+        } finally {
+            await wallet.dispose();
+        }
+    }, 20_000);
+
     it("HD: recovers history older than the delta-sync overlap window", async () => {
         // Regression: the boot-time reconcile advances the global sync
         // cursor to "now" before the scan has discovered anything, so
@@ -2037,7 +2202,7 @@ describe("Wallet.restore", () => {
             vi.spyOn(wallet.onchainProvider, "watchAddresses").mockImplementation(
                 async (addrs: string[]) => {
                     // ContractManager's own onchain watcher shares this provider.
-                    if ((new Error().stack ?? "").includes("onchainWatcher")) return vi.fn();
+                    if ((new Error().stack ?? "").includes("onchainWatcher")) return () => {};
                     calls.push(addrs);
                     if (calls.length === 1) {
                         // Block the INITIAL subscribe so we can rotate while it
@@ -2045,7 +2210,7 @@ describe("Wallet.restore", () => {
                         signalFirstCalled();
                         await firstGate;
                     }
-                    return vi.fn();
+                    return () => {};
                 },
             );
 

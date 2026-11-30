@@ -1,7 +1,7 @@
 import { Bytes } from "@scure/btc-signer/utils.js";
 import type { Transaction } from "@scure/btc-signer";
 import type { EmulatorProvider } from "../providers/emulator";
-import { ArkadeInfo, OperatorProvider, Output, SettlementEvent } from "../providers/ark";
+import { OperatorInfo, OperatorProvider, Output, SettlementEvent } from "../providers/ark";
 import { Identity, ReadonlyIdentity } from "../identity";
 import { DescriptorProvider } from "../identity/descriptorProvider";
 import { RelativeTimelock } from "../script/tapscript";
@@ -14,8 +14,9 @@ import { ContractWatcherConfig } from "../contracts/contractWatcher";
 import {
     ContractRepository,
     WalletRepository,
-    IntentRepository,
+    BatchRegistrationRepository,
     VirtualTxRepository,
+    VtxoReservationRepository,
 } from "../repositories";
 import { IContractManager } from "../contracts/contractManager";
 import type { Contract } from "../contracts/types";
@@ -35,7 +36,9 @@ export {
     type ActivityResolver,
 } from "./activity";
 import { DelegateProvider } from "../providers/delegate";
+import type { ExecutorProvider } from "../providers/executor";
 import type { ArkadeService } from "../arkade/service";
+import type { VtxoReservation } from "./wallet";
 
 /**
  * Wallet receive-address strategy.
@@ -103,7 +106,7 @@ export interface NewAddress {
  * @see StorageConfig
  */
 export interface BaseWalletConfig {
-    /** Optional operator public key used to construct and validate Arkade addresses. */
+    /** @deprecated Ignored: the signer key comes from the operator's info, which may rotate it. */
     arkServerPublicKey?: string;
     /** Relative timelock applied to boarding scripts. */
     boardingTimelock?: RelativeTimelock;
@@ -133,8 +136,18 @@ export interface BaseWalletConfig {
     indexerProvider?: IndexerProvider;
     /** Optional onchain provider, or a factory given the operator's network once it is known. */
     onchainProvider?: OnchainProvider | ((network: NetworkName) => OnchainProvider);
-    /** Optional delegation service instance. */
+    /**
+     * Optional delegation service instance.
+     *
+     * @deprecated The delegator is retired; configure {@link executorProvider}.
+     */
     delegateProvider?: DelegateProvider;
+    /**
+     * Optional executor, the service that boards the wallet's deposits while it is offline. Only a
+     * `Wallet` registers watches, through `getExecutorManager()`; a readonly wallet reads them.
+     * Without one, the wallet behaves as it does without the executor.
+     */
+    executorProvider?: ExecutorProvider;
 }
 
 /**
@@ -286,7 +299,9 @@ export type StorageConfig = {
      * instance may settle against it: reconciliation deletes from the operator any
      * pending intent that instance is not settling itself.
      */
-    intentRepository?: IntentRepository;
+    intentRepository?: BatchRegistrationRepository;
+    /** Persistent external holds, restored before automatic wallet spending starts. */
+    vtxoReservationRepository?: VtxoReservationRepository;
     /**
      * Optional virtual-tx (exit-branch) repository. When set, the wallet captures each received
      * VTXO's exit branch into it and prunes it on spend (both best-effort, see
@@ -1027,6 +1042,15 @@ export interface IWallet extends IReadonlyWallet {
     identity: Identity;
 
     /**
+     * Durable when the wallet has a reservation repository (always in the worker), else local to
+     * this instance. A durable hold needs a caller-persisted id until its release resolves.
+     */
+    reserveVtxos?(
+        outpoints: readonly Outpoint[],
+        reservationId: string,
+    ): VtxoReservation | Promise<VtxoReservation>;
+
+    /**
      * Settle boarding inputs and/or preconfirmed virtual outputs into settled virtual outputs.
      *
      * @param params - Optional explicit settlement inputs and outputs
@@ -1083,7 +1107,11 @@ export interface IWallet extends IReadonlyWallet {
     /** Asset manager bound to this wallet instance. */
     assetManager: IAssetManager;
 
-    /** @returns Delegation manager, when configured. */
+    /**
+     * @returns Delegation manager, when configured.
+     *
+     * @deprecated The delegator is retired; use {@link getExecutorManager}.
+     */
     getDelegateManager(): Promise<IDelegateManager | undefined>;
 }
 
@@ -1096,8 +1124,19 @@ export interface IReadonlyWallet {
     /** Readonly identity associated with the wallet. */
     identity: ReadonlyIdentity;
 
-    /** @returns Arkade address used for offchain funds. */
+    /**
+     * @returns Arkade address to receive offchain funds at. It can change without a receipt,
+     * for instance once an executor watches the wallet's key: do not store it. See
+     * {@link getOwnAddress}.
+     */
     getAddress(): Promise<string>;
+
+    /**
+     * @returns The wallet's own Arkade address under its current receive key, which
+     * {@link getAddress} answers until an executor watches that key. For an address bound to the
+     * wallet, such as an LNURL handle's. It rotates with an HD wallet's receive key.
+     */
+    getOwnAddress?(): Promise<string>;
 
     /** @returns Onchain boarding address used to move funds into Arkade. */
     getBoardingAddress(): Promise<string>;
@@ -1110,12 +1149,12 @@ export interface IReadonlyWallet {
      * `signerPubkey` or a delay into a covenant, where a stale snapshot could derive an address
      * the operator no longer co-signs for.
      *
-     * @see ArkadeInfo
+     * @see OperatorInfo
      */
-    getOperatorInfo(opts?: GetOperatorInfoOptions): Promise<ArkadeInfo>;
+    getOperatorInfo(opts?: GetOperatorInfoOptions): Promise<OperatorInfo>;
 
     /** @deprecated Use {@link getOperatorInfo}. */
-    getArkadeInfo(opts?: GetOperatorInfoOptions): Promise<ArkadeInfo>;
+    getArkadeInfo(opts?: GetOperatorInfoOptions): Promise<OperatorInfo>;
 
     /**
      * Operator-side chain reads for scripts the wallet does not own (e.g. a plugin's covenant);
@@ -1178,6 +1217,8 @@ export interface IReadonlyWallet {
 
     /** Wipe all locally persisted wallet data (VTXOs, UTXOs, history, sync cursor, contracts). */
     clear(): Promise<void>;
+    /** Release wallet-owned background resources without wiping persisted data. */
+    dispose?(): Promise<void>;
 }
 
 export {

@@ -8,7 +8,7 @@ import {
 import type { IWallet } from "../src/wallet";
 import type { ExtendedCoin } from "../src/wallet";
 import type { BoardingUtxoGroup } from "../src/wallet/wallet";
-import type { ArkadeInfo, DeprecatedSigner } from "../src/providers/ark";
+import type { OperatorInfo, DeprecatedSigner } from "../src/providers/ark";
 import type { Contract, ContractWithVtxos, ExtendedContractVtxo } from "../src/contracts/types";
 import type { RelativeTimelock } from "../src/script/tapscript";
 import { CSVMultisigTapscript } from "../src/script/tapscript";
@@ -77,11 +77,11 @@ function makeInfo(
     signerPubkey: string,
     // A missing cutoffDate at a call site means "no cutoff" — normalized to the
     // `0n` sentinel arkd advertises (non-nullable field), which classifies
-    // DUE_NOW. Mirrors `RestArkProvider.getInfo`'s `BigInt(cutoffDate ?? 0)`.
+    // DUE_NOW. Mirrors `RestOperatorProvider.getInfo`'s `BigInt(cutoffDate ?? 0)`.
     deprecatedSigners: { pubkey: string; cutoffDate?: bigint }[] = [],
     intentFee: Record<string, string> = {},
     vtxoMaxAmount: bigint = -1n, // -1 = no per-output ceiling
-): ArkadeInfo {
+): OperatorInfo {
     const normalized: DeprecatedSigner[] = deprecatedSigners.map((s) => ({
         pubkey: s.pubkey,
         cutoffDate: s.cutoffDate ?? 0n,
@@ -91,7 +91,7 @@ function makeInfo(
         deprecatedSigners: normalized,
         fees: { intentFee, txFeeRate: "" },
         vtxoMaxAmount,
-    } as unknown as ArkadeInfo;
+    } as unknown as OperatorInfo;
 }
 
 let vtxoCounter = 0;
@@ -143,7 +143,7 @@ function cwv(serverPubKey: string, vtxos: ExtendedContractVtxo[]): ContractWithV
 }
 
 interface MigrationMockOptions {
-    info: ArkadeInfo;
+    info: OperatorInfo;
     contractsWithVtxos: ContractWithVtxos[];
     walletSigner?: string; // x-only hex of the wallet's own snapshot signer
     address?: string;
@@ -166,7 +166,9 @@ function createMigrationMockWallet(opts: MigrationMockOptions) {
     const rotateServerSigner = vi.fn(async (next: Uint8Array) => {
         arkServerPublicKey = next;
     });
-    const getContractsWithVtxos = vi.fn().mockResolvedValue(opts.contractsWithVtxos);
+    const getContractsWithVtxos = vi.fn(async (filter?: { type?: string[] }) =>
+        opts.contractsWithVtxos.filter((c) => filter?.type?.includes(c.contract.type) ?? true),
+    );
     // Filter the supplied boarding groups by the requested signer set, mirroring
     // the real wallet's allowed-signer discovery.
     const getBoardingUtxosForSigners = vi.fn(async (allowed: Set<string>) =>
@@ -251,6 +253,19 @@ describe("VtxoManager - deprecated-signer migration", () => {
         expect(sentInputs[0].value).toBe(5000);
     });
 
+    it("migrates a coin the Executor renews like the wallet's own", async () => {
+        const vtxo = makeVtxo("executor-" + DEP_DUE, 5000);
+        const { wallet, sendSelectedVtxosToSelf } = createMigrationMockWallet({
+            info: makeInfo(ACTIVE, [{ pubkey: DEP_DUE }]),
+            contractsWithVtxos: [{ contract: makeContract(DEP_DUE, "executor"), vtxos: [vtxo] }],
+        });
+
+        const report = await newManager(wallet).migrateDeprecatedSignerVtxos();
+
+        expect(report.vtxos?.migrated).toHaveLength(1);
+        expect(sendSelectedVtxosToSelf.mock.calls[0][0]).toEqual([vtxo]);
+    });
+
     it("orders migration inputs by value, highest first", async () => {
         const { wallet, sendSelectedVtxosToSelf } = createMigrationMockWallet({
             info: makeInfo(ACTIVE, [
@@ -312,6 +327,23 @@ describe("VtxoManager - deprecated-signer migration", () => {
 
         expect(report.vtxos?.migrated).toHaveLength(1);
         expect(sendSelectedVtxosToSelf.mock.calls[0][0]).toHaveLength(1);
+    });
+
+    it("leaves VTXOs held by reserveVtxos out of the migration send", async () => {
+        const script = "default-" + DEP_DUE;
+        const held = makeVtxo(script, 9000);
+        const free = makeVtxo(script, 5000);
+        const { wallet, sendSelectedVtxosToSelf } = createMigrationMockWallet({
+            info: makeInfo(ACTIVE, [{ pubkey: DEP_DUE }]),
+            contractsWithVtxos: [cwv(DEP_DUE, [held, free])],
+        });
+        Object.assign(wallet, { getHeldVtxos: vi.fn().mockResolvedValue([held]) });
+
+        const report = await newManager(wallet).migrateDeprecatedSignerVtxos();
+
+        expect(report.vtxos?.migrated).toHaveLength(1);
+        const inputs = sendSelectedVtxosToSelf.mock.calls[0][0] as ExtendedContractVtxo[];
+        expect(inputs.map((v) => v.txid)).toEqual([free.txid]);
     });
 
     it("excludes deprecated-signer VTXOs without a batchExpiry and still migrates the rest", async () => {
@@ -557,7 +589,7 @@ describe("VtxoManager - deprecated-signer migration", () => {
         expect(refreshDeprecatedSigners).toHaveBeenCalledTimes(1);
         expect(refreshDeprecatedSigners.mock.calls[0][0]).toBe(info);
         // …which carries the now-EXPIRED signer that the settle() filter excludes.
-        const refreshed = refreshDeprecatedSigners.mock.calls[0][0] as ArkadeInfo;
+        const refreshed = refreshDeprecatedSigners.mock.calls[0][0] as OperatorInfo;
         expect(refreshed.deprecatedSigners.map((s) => s.pubkey)).toContain(DEP_EXPIRED);
         // The refresh lands before the migration leg builds inputs, so the whole
         // pass sees a consistent cache.
@@ -582,7 +614,7 @@ describe("VtxoManager - deprecated-signer migration", () => {
         expect(report.signers).toHaveLength(0);
         // …but the cache was refreshed from fresh (now empty) info.
         expect(refreshDeprecatedSigners).toHaveBeenCalledWith(info);
-        const refreshed = refreshDeprecatedSigners.mock.calls[0][0] as ArkadeInfo;
+        const refreshed = refreshDeprecatedSigners.mock.calls[0][0] as OperatorInfo;
         expect(refreshed.deprecatedSigners).toHaveLength(0);
     });
 });
@@ -1023,7 +1055,7 @@ const DEPRECATED_ADDRESS =
     "tark1qqellv77udfmr20tun8dvju5vgudpf9vxe8jwhthrkn26fz96pawqfdy8nk05rsmrf8h94j26905e7n6sng8y059z8ykn2j5xcuw4xt846qj6x";
 
 interface RecoveryMockOptions {
-    info: ArkadeInfo;
+    info: OperatorInfo;
     /** x-only hex of the wallet's own construction-time snapshot signer. */
     walletSigner: string;
     /** Contracts (with their VTXOs) the wallet holds; also drives getVtxos. */

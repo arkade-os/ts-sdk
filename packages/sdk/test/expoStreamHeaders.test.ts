@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildVersion, sdkVersion } from "../src/utils/fetch";
 
 /**
- * The Expo SSE providers reach two different origins: `ExpoArkProvider` talks to
+ * The Expo SSE providers reach two different origins: `ExpoOperatorProvider` talks to
  * arkd, whose compatibility guard reads `X-Build-Version`/`X-SDK-VERSION`, and
  * `ExpoIndexerProvider` talks to an indexer that may be deployed on its own
  * origin, where those custom headers fail the CORS preflight and the request is
@@ -116,15 +116,17 @@ describe.each([
      * passing because no request was ever made.
      */
     async function requestFrom(stream: AsyncIterableIterator<unknown>): Promise<RequestInit> {
-        await expect(stream.next()).rejects.toThrow(/Unexpected status 500/);
+        await expect(stream.next()).rejects.toThrow(
+            /Unexpected status when fetching SSE stream.*\(500\)/,
+        );
         const requests = transport.requests();
         expect(requests).toHaveLength(1);
         return requests[0];
     }
 
     async function arkProvider() {
-        const { ExpoArkProvider } = await import("../src/providers/expoArk");
-        return new ExpoArkProvider("https://ark.test");
+        const { ExpoOperatorProvider } = await import("../src/providers/expoArk");
+        return new ExpoOperatorProvider("https://ark.test");
     }
 
     async function indexerProvider() {
@@ -132,7 +134,7 @@ describe.each([
         return new ExpoIndexerProvider("https://indexer.test");
     }
 
-    describe("ExpoArkProvider — arkd reads the version headers", () => {
+    describe("ExpoOperatorProvider — arkd reads the version headers", () => {
         it("sends them on the batch event stream", async () => {
             const provider = await arkProvider();
 
@@ -156,14 +158,30 @@ describe.each([
     });
 
     describe("ExpoIndexerProvider — may be its own origin", () => {
-        it("sends no Arkade headers on the subscription", async () => {
+        it("sends only X-SDK-VERSION on the subscription", async () => {
             const provider = await indexerProvider();
 
             const init = await requestFrom(
                 provider.getSubscription("sub-1", new AbortController().signal),
             );
 
-            expect(arkadeHeadersOf(init)).toEqual(NO_ARKADE_HEADERS);
+            expect(arkadeHeadersOf(init)).toEqual({
+                ...NO_ARKADE_HEADERS,
+                "X-SDK-VERSION": sdkVersion,
+            });
+        });
+
+        it("sends no Arkade headers on the subscription from a page origin", async () => {
+            vi.stubGlobal("location", { origin: "https://wallet.test" });
+            try {
+                const provider = await indexerProvider();
+                const init = await requestFrom(
+                    provider.getSubscription("sub-1", new AbortController().signal),
+                );
+                expect(arkadeHeadersOf(init)).toEqual(NO_ARKADE_HEADERS);
+            } finally {
+                vi.unstubAllGlobals();
+            }
         });
 
         it("still sends the headers the subscription does need", async () => {
@@ -252,7 +270,9 @@ describe("getExpoFetch", () => {
         it("still falls back outside React Native", async () => {
             vi.stubGlobal("navigator", { product: "Gecko" });
 
-            await expect(subscribe()).rejects.toThrow(/Unexpected status 500/);
+            await expect(subscribe()).rejects.toThrow(
+                /Unexpected status when fetching SSE stream.*\(500\)/,
+            );
         });
     });
 });

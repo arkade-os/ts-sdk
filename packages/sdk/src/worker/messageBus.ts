@@ -5,6 +5,7 @@ import { OperatorProvider, RestOperatorProvider } from "../providers/ark";
 import { assertTimerMs } from "../utils/time";
 import { RestDelegateProvider } from "../providers/delegate";
 import { RestIndexerProvider } from "../providers/indexer";
+import { RestExecutorProvider } from "../providers/executor";
 import type { OnchainProvider } from "../providers/onchain";
 import type { NetworkName } from "../networks";
 import {
@@ -18,7 +19,10 @@ import {
 import { ReadonlyWallet, Wallet } from "../wallet/wallet";
 import type { SettlementConfig } from "../wallet/vtxo-manager";
 import type { ContractWatcherConfig } from "../contracts/contractWatcher";
-import { ContractRepository, IntentRepository, WalletRepository } from "../repositories";
+import { ContractRepository, BatchRegistrationRepository, WalletRepository } from "../repositories";
+import { IndexedDBVtxoReservationRepository } from "../repositories/indexedDB/vtxoReservationRepository";
+import { vtxoReservationScope } from "../wallet/vtxoReservationScope";
+import type { WalletRequestBinding } from "../wallet/serviceWorker/wallet-request";
 import {
     MessageBusInitializingError,
     MessageBusNotInitializedError,
@@ -53,6 +57,8 @@ type MessageBusServices = {
     arkProvider: OperatorProvider;
     wallet?: Wallet;
     readonlyWallet: ReadonlyWallet;
+    vtxoReservationScope?: string;
+    walletRequestBinding?: WalletRequestBinding;
 };
 export interface MessageHandler<
     REQ extends RequestEnvelope = RequestEnvelope,
@@ -81,6 +87,11 @@ export interface MessageHandler<
         },
         channel?: {
             broadcast(response: RES): void;
+            /**
+             * Stop every handler and leave the bus uninitialized, as in a
+             * fresh worker; a no-op once this generation has ended.
+             */
+            release?(): Promise<void>;
         },
     ): Promise<void>;
 
@@ -109,6 +120,8 @@ export interface MessageHandler<
      * Defaults to false.
      */
     isLongRunning?(message: REQ): boolean;
+    /** Logical operation for timeout overrides when a handler uses a transport wrapper. */
+    getRequestType?(message: REQ): string | undefined;
 }
 
 type Options = {
@@ -135,7 +148,7 @@ type Options = {
      *
      * Ignored when `buildServices` is supplied — that override owns `storage`.
      */
-    intentRepository?: IntentRepository;
+    intentRepository?: BatchRegistrationRepository;
     /** The worker wallet's onchain provider, per network: an instance cannot cross `postMessage`.
      * Called on every init and never closed, so return one instance per network. Defaults to
      * Esplora; ignored when `buildServices` is supplied. */
@@ -174,6 +187,7 @@ type Initialize = {
             publicKey?: string;
         };
         delegateUrl?: string;
+        executorUrl?: string;
         settlementConfig?: SettlementConfig | false;
         /** @see WalletConfig.concurrentSpending */
         concurrentSpending?: boolean;
@@ -223,13 +237,14 @@ export class MessageBus {
      */
     private initChain: Promise<void> = Promise.resolve();
     /**
-     * Number of inits accepted but not yet settled (queued or running). The
-     * bus refuses ordinary wallet messages while this is > 0.
+     * Number of inits and releases accepted but not yet settled (queued or
+     * running). The bus refuses ordinary wallet messages while this is > 0.
      */
     private pendingInitCount = 0;
     private readonly buildServicesFn: (config: Initialize["config"]) => Promise<MessageBusServices>;
     private readonly boundOnMessage = this.onMessage.bind(this);
-    private readonly intentRepository?: IntentRepository;
+    private readonly intentRepository?: BatchRegistrationRepository;
+    private reservationStore?: { scope: string; repository: IndexedDBVtxoReservationRepository };
     private readonly onchainProvider?: (network: NetworkName) => OnchainProvider;
     /** Pending broadcasts, drained FIFO by a single {@link drain} loop. */
     private broadcastQueue: ResponseEnvelope[] = [];
@@ -312,6 +327,8 @@ export class MessageBus {
         self.removeEventListener("message", this.boundOnMessage);
 
         await Promise.all(Array.from(this.handlers.values()).map((updater) => updater.stop()));
+        await this.reservationStore?.repository[Symbol.asyncDispose]();
+        this.reservationStore = undefined;
     }
 
     /** Invalidate every broadcast belonging to the outgoing generation. */
@@ -472,6 +489,33 @@ export class MessageBus {
     }
 
     /**
+     * Back to a fresh worker's state. On the init chain, so a later init
+     * builds only after these handlers stop.
+     */
+    private release(epoch: number): Promise<void> {
+        this.pendingInitCount += 1;
+        const run = this.initChain
+            .then(async () => {
+                // A later init or stop() already ended this generation and stopped its handlers.
+                if (epoch !== this.broadcastEpoch || !this.initialized) return;
+                this.initialized = false;
+                this.invalidateBroadcasts();
+                if (this.tickTimeout !== null) {
+                    self.clearTimeout(this.tickTimeout);
+                    this.tickTimeout = null;
+                }
+                await Promise.all(
+                    Array.from(this.handlers.values()).map((h) => h.stop().catch(() => {})),
+                );
+            })
+            .finally(() => {
+                this.pendingInitCount -= 1;
+            });
+        this.initChain = run.catch(() => undefined);
+        return run;
+    }
+
+    /**
      * The bus serves ordinary wallet messages only when it is initialized AND
      * no init is in flight.
      */
@@ -498,6 +542,7 @@ export class MessageBus {
                 if (epoch !== this.broadcastEpoch) return;
                 this.broadcastToClients([response]);
             },
+            release: () => this.release(epoch),
         };
         if (this.initialized) {
             // Clear the flag first so onMessage() rejects incoming messages
@@ -543,19 +588,39 @@ export class MessageBus {
             ? new RestDelegateProvider(config.delegateUrl)
             : undefined;
         const indexerProvider = new RestIndexerProvider(config.arkServer.url);
+        const executorProvider = config.executorUrl
+            ? new RestExecutorProvider(config.executorUrl)
+            : undefined;
 
         const serialized = normalizeSerializedIdentity(config.wallet);
 
         if (isSigningSerialized(serialized)) {
             const identity = hydrateIdentity(serialized) as Identity;
+            const reservationScope = vtxoReservationScope(
+                config.arkServer.url,
+                await identity.xOnlyPublicKey(),
+            );
+            if (this.reservationStore?.scope !== reservationScope) {
+                await this.reservationStore?.repository[Symbol.asyncDispose]();
+                this.reservationStore = {
+                    scope: reservationScope,
+                    repository: new IndexedDBVtxoReservationRepository(
+                        `arkade-reservations-${reservationScope}`,
+                    ),
+                };
+            }
             const wallet = await Wallet.create({
                 identity,
                 arkProvider,
                 arkServerPublicKey: config.arkServer.publicKey,
                 indexerProvider,
                 onchainProvider: this.onchainProvider,
-                storage,
+                storage: {
+                    ...storage,
+                    vtxoReservationRepository: this.reservationStore.repository,
+                },
                 delegateProvider,
+                executorProvider,
                 settlementConfig: config.settlementConfig,
                 concurrentSpending: config.concurrentSpending,
                 walletMode: config.walletMode,
@@ -565,7 +630,15 @@ export class MessageBus {
                 oneShotSubmit: config.oneShotSubmit,
                 minBatchExpirySeconds: config.minBatchExpirySeconds,
             });
-            return { wallet, arkProvider, readonlyWallet: wallet };
+            return {
+                wallet,
+                arkProvider,
+                readonlyWallet: wallet,
+                vtxoReservationScope: reservationScope,
+                walletRequestBinding: wallet.network.name
+                    ? { scope: reservationScope, network: wallet.network.name }
+                    : undefined,
+            };
         }
 
         const identity = hydrateIdentity(serialized) as ReadonlyIdentity;
@@ -578,9 +651,22 @@ export class MessageBus {
             onchainProvider: this.onchainProvider,
             storage,
             delegateProvider,
+            executorProvider,
             watcherConfig: config.watcherConfig,
         });
-        return { readonlyWallet, arkProvider };
+        return {
+            readonlyWallet,
+            arkProvider,
+            walletRequestBinding: readonlyWallet.network.name
+                ? {
+                      scope: vtxoReservationScope(
+                          config.arkServer.url,
+                          await identity.xOnlyPublicKey(),
+                      ),
+                      network: readonlyWallet.network.name,
+                  }
+                : undefined,
+        };
     }
 
     private onMessage(event: ExtendableMessageEvent) {
@@ -665,21 +751,22 @@ export class MessageBus {
         if (broadcast) {
             const updaters = Array.from(this.handlers.values());
             const entries = updaters.map((updater) => {
-                const label = this.labelFor(messageType, updater.messageTag);
-                const timeoutMs = this.resolveTimeoutMs(messageType, updater.messageTag);
+                const requestType = updater.getRequestType?.(event.data) ?? messageType;
+                const label = this.labelFor(requestType, updater.messageTag);
+                const timeoutMs = this.resolveTimeoutMs(requestType, updater.messageTag);
                 const handlerPromise = updater.handleMessage(event.data);
                 const raced = updater.isLongRunning?.(event.data)
                     ? handlerPromise
                     : this.withTimeout(handlerPromise, timeoutMs, label);
-                return { updater, handlerPromise, raced };
+                return { updater, handlerPromise, raced, requestType };
             });
 
             const results = await Promise.allSettled(entries.map((e) => e.raced));
 
             results.forEach((result, index) => {
-                const { updater, handlerPromise } = entries[index];
+                const { updater, handlerPromise, requestType } = entries[index];
                 const handlerTag = updater.messageTag;
-                const context = { id, tag: handlerTag, messageType };
+                const context = { id, tag: handlerTag, messageType: requestType };
                 if (result.status === "fulfilled") {
                     const response = result.value;
                     // Always deliver a response so the caller's message id
@@ -704,7 +791,7 @@ export class MessageBus {
                             event.source,
                             id,
                             handlerTag,
-                            messageType,
+                            requestType,
                         );
                     }
                 }
@@ -727,10 +814,11 @@ export class MessageBus {
             return;
         }
 
-        const label = this.labelFor(messageType, tag);
-        const timeoutMs = this.resolveTimeoutMs(messageType, tag);
+        const requestType = updater.getRequestType?.(event.data) ?? messageType;
+        const label = this.labelFor(requestType, tag);
+        const timeoutMs = this.resolveTimeoutMs(requestType, tag);
         const handlerPromise = updater.handleMessage(event.data);
-        const context = { id, tag, messageType };
+        const context = { id, tag, messageType: requestType };
         try {
             const response = updater.isLongRunning?.(event.data)
                 ? await handlerPromise
@@ -747,7 +835,7 @@ export class MessageBus {
             // When we abandoned the handler via timeout, keep watching it
             // so the client's message id eventually gets a final response.
             if (err instanceof ServiceWorkerTimeoutError) {
-                this.attachLateDelivery(handlerPromise, event.source, id, tag, messageType);
+                this.attachLateDelivery(handlerPromise, event.source, id, tag, requestType);
             }
         }
     }

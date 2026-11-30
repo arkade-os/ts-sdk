@@ -8,7 +8,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
     EventSourceUnavailableError,
-    RestArkProvider,
+    RestOperatorProvider,
     RestIndexerProvider,
     configureEventSource,
     getConfiguredEventSource,
@@ -17,7 +17,7 @@ import {
     type EventSourceFactory,
 } from "../../src";
 import { FetchEventSource } from "../../src/providers/eventSource";
-import { ARKADE_VERSION_HEADERS } from "../../src/utils/fetch";
+import { ARKADE_VERSION_HEADERS, sdkVersion } from "../../src/utils/fetch";
 
 /** A factory that records its calls and returns something inert. */
 const fakeFactory = (): EventSourceFactory & {
@@ -167,15 +167,15 @@ describe("providers take a factory", () => {
         const pending = iterator.next();
         await Promise.resolve();
         expect(factory.urls).toEqual(["http://ark/v1/indexer/script/subscription/sub-1"]);
-        expect(factory.headers).toEqual([undefined]);
+        expect(factory.headers).toEqual([{ "X-SDK-VERSION": sdkVersion }]);
 
         await iterator.return?.(undefined);
         await pending.catch(() => {});
     });
 
-    it("RestArkProvider opens its event stream with the injected one", async () => {
+    it("RestOperatorProvider opens its event stream with the injected one", async () => {
         const factory = fakeFactory();
-        const provider = new RestArkProvider("http://ark", { eventSource: factory });
+        const provider = new RestOperatorProvider("http://ark", { eventSource: factory });
 
         const iterator = provider.getEventStream(new AbortController().signal, []);
         const pending = iterator.next();
@@ -187,9 +187,9 @@ describe("providers take a factory", () => {
         await pending.catch(() => {});
     });
 
-    it("RestArkProvider opens its transaction stream with the version headers", async () => {
+    it("RestOperatorProvider opens its transaction stream with the version headers", async () => {
         const factory = fakeFactory();
-        const provider = new RestArkProvider("http://ark", { eventSource: factory });
+        const provider = new RestOperatorProvider("http://ark", { eventSource: factory });
 
         const iterator = provider.getTransactionsStream(new AbortController().signal);
         const pending = iterator.next();

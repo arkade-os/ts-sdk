@@ -18,7 +18,7 @@ import {
     toProviderUnavailable,
 } from "./errors";
 import type { IntentFeeConfig } from "../arkfee";
-import { Intent, Proof } from "../proof";
+import { Proof } from "../proof";
 import { DEFAULT_ARKADE_SERVER_URL } from "../networks";
 import { ARKADE_VERSION_HEADERS, fetch } from "../utils/fetch";
 import { rateGate } from "./rateGate";
@@ -353,10 +353,10 @@ export interface OperatorProvider {
     finalizeTx(arkTxid: string, finalCheckpointTxs: string[]): Promise<void>;
 
     /** Register a signed intent with the operator. */
-    registerIntent(intent: SignedIntent<Intent.RegisterMessage>): Promise<string>;
+    registerIntent(intent: SignedProof<Proof.RegisterMessage>): Promise<string>;
 
     /** Delete a previously registered intent. */
-    deleteIntent(intent: SignedIntent<Intent.DeleteMessage>): Promise<void>;
+    deleteIntent(intent: SignedProof<Proof.DeleteMessage>): Promise<void>;
 
     /** Confirm an already registered intent id. */
     confirmRegistration(intentId: string): Promise<void>;
@@ -402,6 +402,14 @@ function advertisedLimit(fromServer: unknown): bigint | undefined {
     return limit > 0n ? limit : undefined;
 }
 
+/** `POST /v1/tx/onchain/cosign` arrived in arkd v0.9.22; an unreadable version is not judged. */
+function predatesOnchainCosign(version: string): boolean {
+    const [major, minor, patch] = (/^v?(\d+)\.(\d+)\.(\d+)/.exec(version) ?? [])
+        .slice(1)
+        .map(Number);
+    return major === 0 && (minor < 9 || (minor === 9 && patch < 22));
+}
+
 /**
  * REST-based operator provider implementation.
  *
@@ -433,22 +441,22 @@ export class RestOperatorProvider implements OperatorProvider {
     private _hasServerInfo = false;
     private _suppressNextGetInfoChangeEmit = false;
 
-    private _serverInfoListeners = new Set<(info: ArkadeInfo) => void>();
+    private _serverInfoListeners = new Set<(info: OperatorInfo) => void>();
 
     /**
      * Subscribe to operator info changes. Fired after a stale-info
      * `DIGEST_MISMATCH` refresh or when {@link getInfo} observes a changed digest.
      * Returns an unsubscribe function.
      */
-    onServerInfoChanged(listener: (info: ArkadeInfo) => void): () => void {
+    onServerInfoChanged(listener: (info: OperatorInfo) => void): () => void {
         this._serverInfoListeners.add(listener);
         return () => {
             this._serverInfoListeners.delete(listener);
         };
     }
 
-    private emitServerInfoChanged(info: ArkadeInfo): void {
-        this._onchainCosignUnsupported = false;
+    private emitServerInfoChanged(info: OperatorInfo): void {
+        this._onchainCosignUnsupported = predatesOnchainCosign(info.version);
         for (const listener of this._serverInfoListeners) {
             try {
                 listener(info);
@@ -650,6 +658,7 @@ export class RestOperatorProvider implements OperatorProvider {
         ) {
             this.emitServerInfoChanged(info);
         }
+        if (predatesOnchainCosign(info.version)) this._onchainCosignUnsupported = true;
         return info;
     }
 
@@ -709,7 +718,7 @@ export class RestOperatorProvider implements OperatorProvider {
         const arkError = maybeArkError(new Error(text));
         if (!arkError && (response.status === 404 || response.status === 501)) {
             this._onchainCosignUnsupported = true;
-            throw new OnchainCosignUnsupportedError();
+            throw new OnchainCosignAmbiguousError(`${response.status} with no cosign endpoint`);
         }
         // arkd answers INTERNAL_ERROR even after a successful broadcast (failed db write).
         if (!arkError || arkError.name === ArkErrorName.INTERNAL_ERROR) {
@@ -732,7 +741,7 @@ export class RestOperatorProvider implements OperatorProvider {
         );
     }
 
-    async registerIntent(intent: SignedIntent<Intent.RegisterMessage>): Promise<string> {
+    async registerIntent(intent: SignedProof<Proof.RegisterMessage>): Promise<string> {
         const url = `${this.serverUrl}/v1/batch/registerIntent`;
         const response = await this.postJson(
             url,
@@ -749,7 +758,7 @@ export class RestOperatorProvider implements OperatorProvider {
         return data.intentId;
     }
 
-    async deleteIntent(intent: SignedIntent<Intent.DeleteMessage>): Promise<void> {
+    async deleteIntent(intent: SignedProof<Proof.DeleteMessage>): Promise<void> {
         const url = `${this.serverUrl}/v1/batch/deleteIntent`;
         await this.postJson(
             url,
@@ -1328,7 +1337,9 @@ export function isFetchTimeoutError(err: any): boolean {
         );
     };
 
-    return checkError(err) || checkError((err as any).cause);
+    // Optional: callers classify inside a catch, and a `Promise.reject()` carries no
+    // value — reading `.cause` off it would replace their failure with a TypeError.
+    return checkError(err) || checkError(err?.cause);
 }
 
 function mapTxNotification(data: ProtoTypes.TxNotificationData): TxNotification {

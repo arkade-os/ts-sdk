@@ -23,7 +23,7 @@ import {
     EsploraProvider,
     InMemoryContractRepository,
     InMemoryWalletRepository,
-    RestArkProvider,
+    RestOperatorProvider,
     RestIndexerProvider,
     SingleKey,
     Wallet,
@@ -115,7 +115,7 @@ const clientOn = (over: { repository?: InMemoryAssetSwapRepository } = {}): Swap
 beforeAll(async () => {
     wallet = await Wallet.create({
         identity: SingleKey.fromRandomBytes(),
-        arkProvider: new RestArkProvider(OPERATOR_URL),
+        arkProvider: new RestOperatorProvider(OPERATOR_URL),
         onchainProvider: new EsploraProvider(ESPLORA_API_URL, {
             forcePolling: true,
             pollingInterval: 2000,
@@ -337,7 +337,7 @@ describe("the v2 cancel (regtest)", () => {
         // And they are enough to get the deposit back, with no v2 record in
         // sight — which is what makes the loss above recoverable rather than
         // terminal.
-        const cancelTxid = await cancelOffer(wallet, found!.offerHex, {
+        const cancelTxid = await cancelOffer(wallet, found!.offerHex!, {
             repository: new InMemoryAssetSwapRepository(),
             fundingTxid: record.fundingTxid!,
             swapAddress: record.swapAddress,

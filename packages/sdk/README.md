@@ -432,6 +432,12 @@ try {
 
 `OnchainCosignAmbiguousError` means the transaction may have been broadcast (a transport failure, or a server error after submission): do not retry with other coins. The inputs stay pending until the chain resolves.
 
+For `sendOnchain` and `cosignOnchainTx` that check is enough. `Ramps.offboardExact` is stricter, because `isCosignFallback(e)` only says arkd did not sign. The wallet already did, and an operator that kept the signed transaction can complete it later, so it rethrows every `OnchainCosignRejectedError` after signing instead of paying through a batch. Paying from other coins could pay twice, and a batch offboard cannot be made to conflict with the kept transaction: arkd refuses an intent that has onchain (boarding) inputs and onchain outputs (`INVALID_INTENT_PROOF`). The caller picks the strategy:
+
+- Wait for the held inputs to resolve and retry. The hold ends when an onchain sync sees the coins spent, or releases them once the chain tip is 6 blocks (`ONCHAIN_PENDING_RELEASE_BLOCKS`, fixed, not `onchainCosignMarginBlocks`) past the tip at signing. There is no event for it: track the block height and retry after that. The sync may show that the original payment went through, so before retrying check that it did not complete (the coins are spent, or the recipient has the funds), and retry only if it did not.
+- Settle the boarding coins into VTXOs first (no onchain output), then offboard from those. That spends the coins, so the kept transaction can no longer confirm, but it joins a batch before the coins expire, which costs the user a fee and a fresh VTXO lifetime.
+- Accept the risk and pay again, if the operator is trusted not to complete the transaction.
+
 Contracts carry a `scope`: `"offchain"`, `"onchain"` or `"both"`. It controls whether the contract's onchain coins are watched and spent through cosigning; boarding contracts default to `"onchain"`.
 
 Automatic behaviour:
@@ -728,7 +734,53 @@ const balance = await manager.getRecoverableBalance()
 ```
 
 
+### Executor
+
+The executor renews the wallet's virtual outputs and boards its deposits while the wallet is
+offline. It is opt-in: without it the wallet behaves as before.
+
+```typescript
+import { Wallet, RestExecutorProvider } from '@arkade-os/sdk'
+
+const wallet = await Wallet.create({
+  identity,
+  executorProvider: new RestExecutorProvider('https://executor.arkade.sh'),
+})
+// ServiceWorkerWallet.setup takes `executorUrl` instead
+
+const executor = await wallet.getExecutorManager()
+const params = { renewalWindow: 30 * 60, maxFee: 1_000 } // seconds, sats
+await executor?.registerBoarding(params)
+await executor?.registerRenewal(params)
+```
+
+Call both at every startup: they are idempotent, and the executor expires a watch that never
+held a coin. See `registerBoarding` and `registerRenewal` for the details.
+
+#### Receiving
+
+- After `registerRenewal`, `getAddress()` answers the receive key's renewal contract, its
+  delegated twin, while that watch is live, and the wallet's own address otherwise. It can
+  change without a payment (a watch registers or ends, the operator signer rotates): read it
+  when you show it, never store it.
+- `getOwnAddress()` is the wallet's own address, for anything bound to the wallet, such as an
+  LNURL handle. On an HD wallet it rotates with the receive key.
+- `getBoardingAddress()` answers the delegated boarding address; the executor boards a deposit
+  there into the renewal contract.
+- Not delegated: look-ahead addresses and `getNewAddresses`. What lands there is renewed by the
+  wallet itself.
+
+#### Trust and privacy
+
+- The executor can delay a renewal or a board, not spend: it spends only through leaves the
+  emulator enforces, which pay the wallet. The wallet keeps its own paths and renews a coin
+  itself once half the `renewalWindow` is left.
+- It sees the amount and time of every payment to a twin, and can link an HD wallet's twins to
+  one wallet.
+
 ### Delegation
+
+> **Deprecated**: the delegator is retired; use the [executor](#executor).
 
 Delegation allows users to outsource virtual output renewal to a third-party delegation service.
 
@@ -909,7 +961,7 @@ one output.
 
 #### Holding VTXOs for your own use
 
-`reserveVtxos` keeps VTXOs out of every pick the SDK makes for you — `send`, `settle()`, exits,
+`Wallet.reserveVtxos` keeps VTXOs out of every pick the SDK makes for you — `send`, `settle()`, exits,
 renewal, payment-router rails and swap funding — until you release them. You can still spend them
 by naming them. It works with or without `concurrentSpending`.
 
@@ -927,7 +979,16 @@ Held VTXOs stay in `getVtxos()` and in `getBalance().total`, and move from `avai
 already picked a VTXO when you hold it, that spend throws `VtxoReservedError` (`holder: "held"`)
 instead of spending it; exits and renewal pick again or retry on their own.
 
-Limits:
+For `ServiceWorkerWallet`, use `await workerWallet.reserveVtxos(coins, operationId)` after saving
+that operation id durably in your application. The worker persists the hold under its identity
+and operator URL before acknowledging it, and restores holds before automatic spending starts.
+Retry the same id and inputs after a lost reply or restart. These holds also block explicitly
+selected SDK sends and settlements; they are for transactions the application builds externally.
+Await `hold.release()` only after proving settlement or non-submission. An ambiguous submission
+must keep its hold. Acquire and release require a worker supporting scoped reservations; a retained
+handle cannot release a different identity/operator/network's hold after worker reinitialization.
+
+Direct wallet limits:
 
 - Reservations are in memory, per `Wallet` instance. Two processes or two `Wallet` instances on one
   seed do not see each other's reservations; the operator refuses whichever spend loses.
@@ -937,8 +998,7 @@ Limits:
   long-lived hold before the VTXO expires, or the operator sweeps it and it comes back only through
   recovery.
 - `toReadonly()` views and the service worker's balance reads do not see reservations.
-- `reserveVtxos` is on `Wallet`; the service-worker and Expo wallets accept `concurrentSpending`
-  but do not expose holds yet.
+- Expo wallets accept `concurrentSpending` but do not expose holds yet.
 
 If your app keeps its own reserved-outpoint set, call `reserveVtxos` where you add to it and
 `release()` where you remove, then let the SDK pick: plain `send`, router payments without
@@ -1237,6 +1297,16 @@ const balance = await wallet.getBalance()
 
 For watch-only wallets, use `ServiceWorkerReadonlyWallet` with a
 `ReadonlySingleKey` identity instead.
+
+Deploy the page and worker from the same SDK version. Each proxy stays bound to its original
+identity, operator URL and network, including reads used to prepare transactions. If another tab
+reinitializes the worker for a different wallet, the old proxy rejects requests. Pass
+`expectedNetwork: 'regtest'` (or your configured network) to `setup` or `create` to verify it during
+bootstrap. Mixed protocol versions reject requests and require a worker update.
+
+Use `wallet.onWalletUpdate(update => { ... })` to subscribe to contract and coin updates, and call
+its returned function to unsubscribe. It filters `CONTRACT_EVENT`, `VTXO_UPDATE` and `UTXO_UPDATE`
+by the same captured wallet binding; raw service-worker message listeners do not provide that check.
 
 ### Faster startup without changing existing reads
 
@@ -1579,7 +1649,7 @@ await contract.register({ label: 'Hashlock' })
 
 const funded = await contract.on('vtxo_received', async () => {
   funded.off()
-  const { txid } = await contract.functions.claim(preimage)
+  const { txid } = await contract.functions.claim({ arkadeScript: [preimage] })
     .to(ArkAddress.decode(recipientAddress).pkScript, 10_000n)
     .send()
 })
@@ -1590,9 +1660,11 @@ await wallet.send({ address: contract.address, amount: 10_000 })
 
 `contract.on('vtxo_received' | 'vtxo_spent' | 'connection_reset', cb)` reports activity from subscription on and returns a handle with `off()`. Coins that predate it are not replayed and a reconnect re-syncs silently, so read `contract.getVtxos()` (every stored VTXO, spent ones included) after subscribing and on each `connection_reset`.
 
-The connected operator supplies `<SERVER_KEY>` (the reserved `server` parameter in normalized Programs) and `<SERVER_EXIT_DELAY>`; conflicting overrides fail, and time-based delays that are not multiples of 512 seconds fail rather than changing the advertised delay. Resolved bindings are persisted, so restoring the contract keeps its script through server key or policy changes. A declared constructor named `user` defaults to the connected identity; other constructor keys remain caller-provided. Pass a struct or array param whole by its source name, such as `{ owners: [{ key }, { key }] }`; the flattened names it binds, such as `owners.0.key`, are also accepted, and a missing, extra or duplicated field fails with its full name. Child-output placeholders remain explicit `bytes32` constructor bindings. Leaf call inputs used as script operands cannot produce a fixed address and are rejected; raw CSV operands must be canonical BIP68 encodings.
+The connected operator supplies the operator placeholders, which [`programFromArtifact`](./src/arkade/artifact.ts) reads as the reserved `server` and `SERVER_EXIT_DELAY` parameters and the emulator key. Compiler 0.1.0 accepts constructor inputs with those two names, but the SDK refuses them, so rename them in the source. Conflicting overrides fail, and time-based delays that are not multiples of 512 seconds fail rather than changing the advertised delay. Resolved bindings are persisted, so restoring the contract keeps its script through server key or policy changes. A declared constructor named `user` defaults to the connected identity; other constructor keys remain caller-provided. Pass a struct or array param whole by its source name, such as `{ owners: [{ key }, { key }] }`; the flattened names it binds, such as `owners.0.key`, are also accepted, and a missing, extra or duplicated field fails with its full name. Leaf call inputs used as script operands cannot produce a fixed address and are rejected; raw CSV operands must be canonical BIP68 encodings.
 
-For compiler-derived programs, call arguments are covenant inputs in declaration order, followed by non-signature leaf inputs in declaration order, one argument per source parameter: a struct or array input is passed whole, as in `contract.functions.spend(request, oracles)`. Same-named inputs in the two scopes remain separate positional arguments. Leaf signatures are PSBT signatures, not condition arguments: `send()` supports the connected identity and infrastructure signers; additional identities and covenant-tweaked leaf keys require explicit PSBT signing via `build()`. Covenant signature arguments remain caller-provided; transaction-bound Arkade `checkSig` signatures require an Arkade-specific digest helper, which is deferred. CSV leaves require aged onchain outputs and cannot use this offchain builder. Typed call validation and these spending limits apply to every normalized Program. The public `SignerRef` union is unchanged; version 1 programs store emulator signer placement in optional `emulatorIndex` metadata.
+A contract that instantiates another, as in `tx.outputs[0].script == new SingleSig(receiver)`, compiles to a `<CONTRACT:SingleSig(<receiver>)>` placeholder for the child's witness program. Pass the artifact of every contract it instantiates, directly or through another, as one flat list: `arkade.programFromArtifact(htlc, { contracts: [singleSig] })`. Each must have the code hash the parent pins in its `contracts` field; the SDK recomputes that hash from the child's own fields in the order arkadec wrote them, so a missing, edited or re-serialized child is refused, and so is a parent artifact without `contracts` pins, which needs recompiling. Building the contract, with `client.contract()` or `new ArkadeContract(...)`, then compiles each child with the same keys as the contract and the connected exit delay, from only the values the parent passes, and binds its witness program to a `bytes32` param such as `contract_SingleSig_receiver`; a value passed for it by hand must match. Only that key is persisted, so restoring the contract needs no child artifacts. `compile()` from `@arkade-os/sdk/compiler` takes the same `contracts` option, with the artifacts of the child contracts compiled on their own.
+
+Call arguments are grouped by the script whose witness they fill: `arkadeScript` holds the covenant inputs, which go into the emulator packet, and `tapscript` holds the non-signature leaf inputs, which go into the leaf's `ConditionWitness`, as in `contract.functions.claim({ arkadeScript: [preimage, flag], tapscript: [leafPreimage] })`. Each list follows declaration order with one argument per source parameter, so a struct or array input is passed whole, as in `contract.functions.spend({ arkadeScript: [request, oracles] })`. Omit the key of a segment without inputs, and call a function without inputs with no arguments. Same-named inputs in the two scopes stay independent. Hand-written programs declare inputs on the segment whose `witness` names them (`tapscript.inputs`, `arkadeScript.inputs`). Leaf signatures are PSBT signatures, not condition arguments: `send()` supports the connected identity and infrastructure signers; additional identities and covenant-tweaked leaf keys require explicit PSBT signing via `build()`. Covenant signature arguments remain caller-provided; transaction-bound Arkade `checkSig` signatures require an Arkade-specific digest helper, which is deferred. CSV leaves require aged onchain outputs and cannot use this offchain builder. Typed call validation and these spending limits apply to every normalized Program. The public `SignerRef` union is unchanged; version 1 programs store emulator signer placement in optional `emulatorIndex` metadata.
 
 #### Compiling Arkade source
 
