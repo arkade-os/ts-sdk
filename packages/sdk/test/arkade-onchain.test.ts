@@ -205,7 +205,7 @@ describe("ArkadeTransactionBuilder onchain mode", () => {
             },
         } satisfies arkade.Program;
         const contract = new arkade.ArkadeContract(ark, withExit, {
-            server: ark.serverKey,
+            server: ark.operatorKey,
             user: userKey,
         });
         const tx = await contract.functions

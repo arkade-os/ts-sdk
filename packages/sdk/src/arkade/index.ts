@@ -27,6 +27,7 @@ import type {
     CompiledProgramFunction as ProgramCompiledFunction,
     InputDef as ProgramInputDef,
     InputRef as ProgramInputRef,
+    LegacyProgramKeys as ProgramLegacyKeys,
     Program as ProgramDefinition,
     ProgramKeys as ProgramKeySet,
     SignerRef as ProgramSignerRef,
@@ -36,8 +37,8 @@ import type {
     WitnessRef as ProgramWitnessRef,
 } from "./program";
 import type {
-    ArkadeService as ServiceDefinition,
-    ResolvedArkadeService as ResolvedService,
+    OperatorConfig as OperatorConfigDefinition,
+    ResolvedOperator as ResolvedOperatorDefinition,
 } from "./service";
 import type {
     ContractArtifact as ArtifactDefinition,
@@ -59,6 +60,8 @@ export type AsmToken = ProgramAsmToken;
 export type CompiledProgramFunction = ProgramCompiledFunction;
 export type InputDef = ProgramInputDef;
 export type InputRef = ProgramInputRef;
+/** @deprecated Use {@link ProgramKeys}, which names the operator key `operatorKey`. */
+export type LegacyProgramKeys = ProgramLegacyKeys;
 export type Program = ProgramDefinition;
 export type ProgramKeys = ProgramKeySet;
 export type SignerRef = ProgramSignerRef;
@@ -66,8 +69,12 @@ export type SourceRange = ProgramSourceRange;
 export type TapscriptSegment = ProgramTapscriptSegment;
 export type TweakedSigner = ProgramTweakedSigner;
 export type WitnessRef = ProgramWitnessRef;
-export type ArkadeService = ServiceDefinition;
-export type ResolvedArkadeService = ResolvedService;
+export type OperatorConfig = OperatorConfigDefinition;
+export type ResolvedOperator = ResolvedOperatorDefinition;
+/** @deprecated Use {@link OperatorConfig}. */
+export type ArkadeService = OperatorConfigDefinition;
+/** @deprecated Use {@link ResolvedOperator}. */
+export type ResolvedArkadeService = ResolvedOperatorDefinition;
 export type ContractArtifact = ArtifactDefinition;
 export type ContractDebugInfo = ArtifactDebugInfo;
 export type ProgramFromArtifactOptions = ArtifactProgramOptions;
@@ -130,4 +137,4 @@ export {
     type ArkadeContractSubscription,
     type ArkadeServerProvider,
 } from "./contract";
-export { resolveArkadeService } from "./service";
+export { resolveArkadeService, resolveOperator } from "./service";

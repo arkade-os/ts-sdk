@@ -73,7 +73,7 @@ describe("@arkade-os/sdk/compiler", () => {
                 server: key(0x01),
                 SERVER_EXIT_DELAY: 144n,
             },
-            { serverKey: key(0x01), emulatorKey },
+            { operatorKey: key(0x01), emulatorKey },
         );
         expect(script.compiled.map((f) => f.name)).toEqual([
             "withdraw",
