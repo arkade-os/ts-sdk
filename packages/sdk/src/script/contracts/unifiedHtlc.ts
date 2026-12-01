@@ -108,7 +108,9 @@ export namespace UnifiedHTLC {
     }
 
     export function script(options: Options): ArkadeProgramScript {
-        return new ArkadeProgramScript(program, args(options), { operatorKey: options.operatorKey });
+        return new ArkadeProgramScript(program, args(options), {
+            operatorKey: options.operatorKey,
+        });
     }
 }
 
