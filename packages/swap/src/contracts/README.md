@@ -83,8 +83,8 @@ flowchart LR
 A `require` is not authorization: it checks the transaction, not who may move the coins.
 
 **Enforced:** output *i*, at the deposit's input index, pays the v1 program `receiver` at least
-`amount` (units of `assetTxid`/`assetGroupIndex`, or sats); `fulfill` needs `taker`, the Arkade
-Service and the `fulfill`-tweaked emulator; `cancel` needs `user` and the Arkade Service.
+`amount` (units of `assetTxid`/`assetGroupIndex`, or sats); `fulfill` needs `taker`, the operator
+and the `fulfill`-tweaked emulator; `cancel` needs `user` and the operator.
 
 **Not claimed:** the quote's price, the solver's liveness (`cancel`, and the `exit` leaf that
 `withExitClosure` appends, return the deposit without it), any output other than *i*, and partial
