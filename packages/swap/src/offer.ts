@@ -1146,14 +1146,14 @@ export async function prepareOfferCancel(
               ? undefined
               : offerHex;
 
-    const [contractManager, info, reader, broadcaster] = await Promise.all([
+    const [contractManager, info, reader, submitter] = await Promise.all([
         wallet.getContractManager(),
         wallet.getOperatorInfo({ requireLive: true }),
-        wallet.getArkadeReader(),
-        wallet.getArkadeBroadcaster(),
+        wallet.getOutputIndexer(),
+        wallet.getSubmitProvider(),
     ]);
     const client = await arkade.Arkade.connect({
-        arkade: { getInfo: async () => info, ...broadcaster },
+        arkade: { getInfo: async () => info, ...submitter },
         indexer: reader,
         identity: wallet.identity,
         // registered offers resolve VTXOs from the contract repository; the indexer is the fallback

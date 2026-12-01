@@ -135,6 +135,7 @@ export {
     type ArkadeContractEventType,
     type ArkadeContractEvent,
     type ArkadeContractSubscription,
+    type PartialOperatorProvider,
     type ArkadeServerProvider,
 } from "./contract";
 export { resolveArkadeService, resolveOperator } from "./service";

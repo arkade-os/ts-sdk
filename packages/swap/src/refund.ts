@@ -97,17 +97,17 @@ export async function awaitRfqResolution(
 export type SwapOperator = Pick<OperatorProvider, "getInfo" | "submitTx" | "finalizeTx">;
 
 /**
- * A wallet's own connection, as a {@link SwapOperator}. The broadcaster is resolved lazily and
+ * A wallet's own connection, as a {@link SwapOperator}. The submit provider is resolved lazily and
  * held; `getInfo` is deliberately NOT held (always live): a stale `checkpointTapscript` derives a
  * checkpoint the operator will not co-sign.
  */
 export const walletOperator = (wallet: IWallet): SwapOperator => {
-    let broadcaster: Promise<Awaited<ReturnType<IWallet["getArkadeBroadcaster"]>>> | undefined;
-    const broadcasting = () => (broadcaster ??= wallet.getArkadeBroadcaster());
+    let submitter: Promise<Awaited<ReturnType<IWallet["getSubmitProvider"]>>> | undefined;
+    const submitting = () => (submitter ??= wallet.getSubmitProvider());
     return {
         getInfo: () => wallet.getOperatorInfo({ requireLive: true }),
-        submitTx: async (...args) => (await broadcasting()).submitTx(...args),
-        finalizeTx: async (...args) => (await broadcasting()).finalizeTx(...args),
+        submitTx: async (...args) => (await submitting()).submitTx(...args),
+        finalizeTx: async (...args) => (await submitting()).finalizeTx(...args),
     };
 };
 

@@ -255,7 +255,7 @@ describe("open RFQ selection", () => {
         Object.assign(wallet, {
             getBalance: funding.wallet.getBalance,
             getContractManager: funding.wallet.getContractManager,
-            getArkadeReader: funding.wallet.getArkadeReader,
+            getOutputIndexer: funding.wallet.getOutputIndexer,
             getTransactionHistory: funding.wallet.getTransactionHistory,
             send: funding.wallet.send,
         });

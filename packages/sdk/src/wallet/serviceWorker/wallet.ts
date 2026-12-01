@@ -221,7 +221,7 @@ import type { DelegateInfo } from "../../providers/delegate";
 import { RestExecutorProvider } from "../../providers/executor";
 import { getRandomId } from "../utils";
 import { DEFAULT_OPERATOR_URL } from "../../networks";
-import type { ArkadeBroadcaster, ArkadeReader, GetOperatorInfoOptions, VirtualCoin } from "..";
+import type { GetOperatorInfoOptions, OutputIndexer, SubmitProvider, VirtualCoin } from "..";
 import {
     isMessageBusInitializingError,
     isMessageBusNotInitializedError,
@@ -1334,13 +1334,18 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
         return this.getOperatorInfo(opts);
     }
 
+    /** @deprecated Use {@link getOutputIndexer}. */
+    getArkadeReader(): Promise<OutputIndexer> {
+        return this.getOutputIndexer();
+    }
+
     /**
-     * An {@link ArkadeReader} that speaks to the worker rather than to the
+     * An {@link OutputIndexer} that speaks to the worker rather than to the
      * operator. The page holds no provider, so a caller that built its own from a
      * URL would open a second connection outside the worker's rate gate and
      * caches — this proxy is what keeps chain reads in one place.
      */
-    async getArkadeReader(): Promise<ArkadeReader> {
+    async getOutputIndexer(): Promise<OutputIndexer> {
         return {
             getVtxos: async (opts) => {
                 const message: RequestIndexerGetVtxos = {
@@ -2276,13 +2281,18 @@ export class ServiceWorkerWallet
         return resolveDescriptorSigner(descriptor, this.identity);
     }
 
+    /** @deprecated Use {@link getSubmitProvider}. */
+    getArkadeBroadcaster(): Promise<SubmitProvider> {
+        return this.getSubmitProvider();
+    }
+
     /**
-     * An {@link ArkadeBroadcaster} proxied to the worker, which holds the
+     * A {@link SubmitProvider} proxied to the worker, which holds the
      * provider. Only `ServiceWorkerWallet` offers one: a readonly worker
      * refuses `SUBMIT_TX`/`FINALIZE_TX` outright, so exposing it on the
      * readonly class would promise something the boundary rejects.
      */
-    async getArkadeBroadcaster(): Promise<ArkadeBroadcaster> {
+    async getSubmitProvider(): Promise<SubmitProvider> {
         return {
             submitTx: async (signedArkTx, checkpointTxs) => {
                 const message: RequestSubmitTx = {

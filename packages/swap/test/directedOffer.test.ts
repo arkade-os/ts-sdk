@@ -464,11 +464,11 @@ describe("a cancel built from the binding", () => {
                 checkpointTapscript: hex.encode(CHECKPOINT),
                 network: "regtest",
             }),
-            getArkadeReader: async () => ({
+            getOutputIndexer: async () => ({
                 getVtxos: async () => ({ vtxos: [{ txid: fundingTxid, vout: 0, value: 10_000 }] }),
                 getVirtualTxs: async () => ({ txs: [] }),
             }),
-            getArkadeBroadcaster: async () => ({
+            getSubmitProvider: async () => ({
                 submitTx: async (arkTx: string) => {
                     submitted.push(arkTx);
                     throw new Error("captured");

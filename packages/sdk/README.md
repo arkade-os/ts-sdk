@@ -1012,11 +1012,11 @@ operator URL of its own:
 | Seam | Interface | For |
 | --- | --- | --- |
 | `getOperatorInfo()` | `IReadonlyWallet` | Network, signer key, delays, dust, fees, limits |
-| `getArkadeReader()` | `IReadonlyWallet` | Chain reads for scripts the wallet does not own |
-| `getArkadeBroadcaster()` | `IWallet` | `submitTx` / `finalizeTx` |
+| `getOutputIndexer()` | `IReadonlyWallet` | Chain reads for scripts the wallet does not own |
+| `getSubmitProvider()` | `IWallet` | `submitTx` / `finalizeTx` |
 
 ```typescript
-const reader = await wallet.getArkadeReader();
+const reader = await wallet.getOutputIndexer();
 const { vtxos } = await reader.getVtxos({ scripts: [covenantScriptHex], spendableOnly: true });
 const { txs } = await reader.getVirtualTxs([spendTxid]);
 ```

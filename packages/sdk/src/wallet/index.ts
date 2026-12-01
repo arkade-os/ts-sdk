@@ -1000,7 +1000,7 @@ export type GetArkadeInfoOptions = GetOperatorInfoOptions;
  */
 // `getVirtualTxs`: txids ride the URL path, one request per call, no chunking; following a
 // returned `page` is the caller's job (`swap`'s restore scan chunks at 50 txids for this).
-export type ArkadeReader = Pick<IndexerProvider, "getVirtualTxs"> & {
+export type OutputIndexer = Pick<IndexerProvider, "getVirtualTxs"> & {
     /**
      * `opts` is required, unlike on `IndexerProvider`: this seam reads *named* foreign scripts
      * or outpoints. One logical query, no chunking: `scripts` travel in the query string and a
@@ -1011,11 +1011,17 @@ export type ArkadeReader = Pick<IndexerProvider, "getVirtualTxs"> & {
     getVtxos(opts: GetVtxosOptions): Promise<NormalizedVtxoPage>;
 };
 
+/** @deprecated Use {@link OutputIndexer}. */
+export type ArkadeReader = OutputIndexer;
+
 /**
- * Submit and finalize a signed Arkade transaction. Only on {@link IWallet}: broadcasting is the
+ * Submit and finalize a signed virtual transaction. Only on {@link IWallet}: broadcasting is the
  * one thing a readonly wallet must not do (hence `ReadonlyWallet.arkProvider` is protected).
  */
-export type ArkadeBroadcaster = Pick<OperatorProvider, "submitTx" | "finalizeTx">;
+export type SubmitProvider = Pick<OperatorProvider, "submitTx" | "finalizeTx">;
+
+/** @deprecated Use {@link SubmitProvider}. */
+export type ArkadeBroadcaster = SubmitProvider;
 
 /**
  * Signing wallet interface: {@link IReadonlyWallet} plus sending, settling and asset operations.
@@ -1024,12 +1030,15 @@ export type ArkadeBroadcaster = Pick<OperatorProvider, "submitTx" | "finalizeTx"
  */
 export interface IWallet extends IReadonlyWallet {
     /**
-     * Broadcast access to this wallet's operator, so a plugin needs no operator URL of its own.
+     * Submits to this wallet's operator, so a plugin needs no operator URL of its own.
      *
      * @returns A submit/finalize pair bound to this wallet's operator
-     * @see ArkadeBroadcaster
+     * @see SubmitProvider
      */
-    getArkadeBroadcaster(): Promise<ArkadeBroadcaster>;
+    getSubmitProvider(): Promise<SubmitProvider>;
+
+    /** @deprecated Use {@link getSubmitProvider}. */
+    getArkadeBroadcaster(): Promise<SubmitProvider>;
 
     /** @see WalletConfig.oneShotSubmit — read by plugins that sign checkpoints for this wallet. */
     readonly oneShotSubmit?: boolean;
@@ -1157,12 +1166,15 @@ export interface IReadonlyWallet {
     getArkadeInfo(opts?: GetOperatorInfoOptions): Promise<OperatorInfo>;
 
     /**
-     * Operator-side chain reads for scripts the wallet does not own (e.g. a plugin's covenant);
+     * Operator-side chain reads for scripts the wallet does not own (e.g. a plugin's contract);
      * {@link getVtxos} reads the wallet's own outputs from repositories.
      *
-     * @see ArkadeReader
+     * @see OutputIndexer
      */
-    getArkadeReader(): Promise<ArkadeReader>;
+    getOutputIndexer(): Promise<OutputIndexer>;
+
+    /** @deprecated Use {@link getOutputIndexer}. */
+    getArkadeReader(): Promise<OutputIndexer>;
 
     /** @returns The wallet's combined onchain and offchain balance. */
     getBalance(): Promise<WalletBalance>;

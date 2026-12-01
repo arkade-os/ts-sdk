@@ -150,13 +150,13 @@ the verbs claim destinations themselves, so the root does not carry it):
 ```ts
 import { corridorSet, resolveCorridorBase } from "@arkade-os/swap/advanced";
 
-const broadcaster = await wallet.getArkadeBroadcaster();
+const submitter = await wallet.getSubmitProvider();
 const operator = {
     getInfo: () => wallet.getOperatorInfo({ requireLive: true }),
     submitTx: (signedArkTx: string, checkpointTxs: string[]) =>
-        broadcaster.submitTx(signedArkTx, checkpointTxs),
+        submitter.submitTx(signedArkTx, checkpointTxs),
     finalizeTx: (arkTxid: string, finalCheckpointTxs: string[]) =>
-        broadcaster.finalizeTx(arkTxid, finalCheckpointTxs),
+        submitter.finalizeTx(arkTxid, finalCheckpointTxs),
 };
 
 const base = await resolveCorridorBase({ wallet, operator });
