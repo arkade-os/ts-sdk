@@ -19,7 +19,7 @@ import {
 } from "./errors";
 import type { IntentFeeConfig } from "../arkfee";
 import { Proof } from "../proof";
-import { DEFAULT_ARKADE_SERVER_URL } from "../networks";
+import { DEFAULT_OPERATOR_URL } from "../networks";
 import { ARKADE_VERSION_HEADERS, fetch } from "../utils/fetch";
 import { rateGate } from "./rateGate";
 
@@ -38,8 +38,8 @@ export class DigestMismatchError extends Error {
     }
 }
 
-export const ONCHAIN_COSIGN_UNSUPPORTED_PREFIX = "Arkade server does not support onchain cosigning";
-export const ONCHAIN_COSIGN_REJECTED_PREFIX = "Arkade server refused to cosign onchain tx: ";
+export const ONCHAIN_COSIGN_UNSUPPORTED_PREFIX = "The operator does not support onchain cosigning";
+export const ONCHAIN_COSIGN_REJECTED_PREFIX = "The operator refused to cosign onchain tx: ";
 
 export class OnchainCosignUnsupportedError extends Error {
     constructor() {
@@ -425,7 +425,7 @@ export class RestOperatorProvider implements OperatorProvider {
     protected readonly eventSource?: EventSourceFactory;
 
     constructor(
-        public serverUrl: string = DEFAULT_ARKADE_SERVER_URL,
+        public serverUrl: string = DEFAULT_OPERATOR_URL,
         options: EventSourceCapable = {},
     ) {
         this.eventSource = options.eventSource;
@@ -545,8 +545,8 @@ export class RestOperatorProvider implements OperatorProvider {
         }
         this.emitServerInfoChanged(info);
         throw new DigestMismatchError(
-            "Arkade server reported a configuration digest mismatch; server info was " +
-                "refreshed. Rebuild and retry the request under the new server info.",
+            "The operator reported a configuration digest mismatch; its info was " +
+                "refreshed. Rebuild and retry the request under the new operator info.",
         );
     }
 

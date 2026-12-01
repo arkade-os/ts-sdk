@@ -850,7 +850,7 @@ export interface DeprecatedSignerMigrationReport {
  */
 interface MigrationCapableWallet {
     arkProvider: OperatorProvider;
-    arkServerPublicKey: Uint8Array;
+    operatorPubkey: Uint8Array;
     onchainProvider: OnchainProvider;
     rotateServerSigner(newServerPubKey: Uint8Array, checkpointTapscript: string): Promise<void>;
     /** Refresh the wallet's cached deprecated-signer set from a fresh {@link OperatorInfo} snapshot. */
@@ -880,7 +880,7 @@ interface MigrationCapableWallet {
 function isMigrationCapable(wallet: IWallet): wallet is IWallet & MigrationCapableWallet {
     return (
         "arkProvider" in wallet &&
-        "arkServerPublicKey" in wallet &&
+        "operatorPubkey" in wallet &&
         "onchainProvider" in wallet &&
         typeof (wallet as Partial<MigrationCapableWallet>).rotateServerSigner === "function" &&
         typeof (wallet as Partial<MigrationCapableWallet>).refreshDeprecatedSigners ===
@@ -1064,7 +1064,7 @@ function mergeSignerReports(...reportLists: DeprecatedSignerReport[][]): Depreca
  * Manages virtual output lifecycle: recovery of swept/expired outputs, renewal before expiry
  * (including subdust when economically viable), and expiry monitoring.
  *
- * Virtual outputs become recoverable when the Arkade server sweeps them (`isSwept`) while still
+ * Virtual outputs become recoverable when the operator sweeps them (`isSwept`) while still
  * spendable, or when they are preconfirmed subdust (consolidated without locking the liquidity of
  * settled outputs).
  *
@@ -2060,7 +2060,7 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
 
     /**
      * Sweep expired boarding inputs back to a fresh boarding address via the unilateral exit path:
-     * one pure onchain tx (no Arkade server) spending every expired input via the CSV exit script
+     * one pure onchain tx (no operator) spending every expired input via the CSV exit script
      * into a single boarding-address output, which restarts the timelock. Skipped if the output
      * after fees would be below dust. Covers boarding inputs under a deprecated signer too: the
      * exit leaf is the user's key plus a CSV, so it never needs the operator.
@@ -2223,20 +2223,20 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
         const wallet = this.requireMigrationCapableWallet();
         // Read BEFORE the refresh: the reported rotation may be one the wallet's server-info
         // handler performs off the refresh, not `ensureReceiveOnActiveSigner` below.
-        const signerBeforeRefresh = hex.encode(wallet.arkServerPublicKey);
+        const signerBeforeRefresh = hex.encode(wallet.operatorPubkey);
         const info = await wallet.arkProvider.getInfo();
         // Drain that handler before reading anything signer-derived: mid-rotation the active
-        // signer's rows are persisted while `arkServerPublicKey` is still the deprecated one, and
+        // signer's rows are persisted while `operatorPubkey` is still the deprecated one, and
         // both chains would race to rotate.
         await wallet.settleServerInfoChanges?.();
-        const rotatedOnRefresh = signerBeforeRefresh !== hex.encode(wallet.arkServerPublicKey);
+        const rotatedOnRefresh = signerBeforeRefresh !== hex.encode(wallet.operatorPubkey);
         // Before any early exit, so settle()'s EXPIRED-input filter is consistent for this pass
         // and a pass that finds nothing deprecated still clears a stale cache.
         wallet.refreshDeprecatedSigners(info);
         const signerSet = signerSetFromInfo(info);
         const nowSeconds = Math.floor(Date.now() / 1000);
 
-        const walletSignerHex = hex.encode(wallet.arkServerPublicKey);
+        const walletSignerHex = hex.encode(wallet.operatorPubkey);
         const walletClass = classifyAgainstSignerSet(walletSignerHex, signerSet, nowSeconds);
 
         if (signerSet.deprecated.size === 0 && walletClass.status === "CURRENT") {
@@ -2685,7 +2685,7 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
         if (!isMigrationCapable(this.wallet)) {
             throw new Error(
                 "Deprecated-signer migration requires a Wallet instance with arkProvider, " +
-                    "arkServerPublicKey, and rotateServerSigner",
+                    "operatorPubkey, and rotateServerSigner",
             );
         }
         return this.wallet;
@@ -2702,7 +2702,7 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
         const signerSet = signerSetFromInfo(info);
         const nowSeconds = Math.floor(Date.now() / 1000);
         const walletClass = classifyAgainstSignerSet(
-            hex.encode(wallet.arkServerPublicKey),
+            hex.encode(wallet.operatorPubkey),
             signerSet,
             nowSeconds,
         );
@@ -2736,7 +2736,7 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
         const signerSet = signerSetFromInfo(info);
         const nowSeconds = Math.floor(Date.now() / 1000);
         const walletClass = classifyAgainstSignerSet(
-            hex.encode(this.wallet.arkServerPublicKey),
+            hex.encode(this.wallet.operatorPubkey),
             signerSet,
             nowSeconds,
         );

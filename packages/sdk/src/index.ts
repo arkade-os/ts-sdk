@@ -635,7 +635,7 @@ import type { BoardingContractParams } from "./contracts/handlers/boarding";
 import { ArkadeContractHandler } from "./contracts/handlers/arkade";
 import { ExecutorContractHandler } from "./contracts/handlers/executor";
 import type { ExecutorContractParams } from "./contracts/handlers/executor";
-import type { ArkadeService } from "./arkade/service";
+import type { ArkadeService, OperatorConfig } from "./arkade/service";
 import { UnsupportedProgramVersionError, type ArkadeContractParams } from "./arkade/program";
 import {
     encodeArkContract,
@@ -1047,6 +1047,7 @@ export type {
     NewAddressType,
     WalletConfig,
     WalletMode,
+    OperatorConfig,
     ArkadeService,
     // Referenced by WalletMode: consumers need these to name or implement
     // a provider they pass to the wallet.

@@ -216,8 +216,6 @@ export const DEFAULT_MESSAGE_TAG = "WALLET_UPDATER";
 export type RequestInitWallet = RequestEnvelope & {
     type: "INIT_WALLET";
     payload: {
-        arkServerUrl: string;
-        arkServerPublicKey?: string;
         lazyBoarding?: boolean;
     };
 };
@@ -1652,7 +1650,7 @@ export class WalletMessageHandler
                             const report = await readArkadeCash(
                                 request.token,
                                 readonlyWallet.indexerProvider,
-                                await readonlyWallet.getArkadeInfo(),
+                                await readonlyWallet.getOperatorInfo(),
                                 readonlyWallet.onchainProvider,
                             );
                             return this.tagged({

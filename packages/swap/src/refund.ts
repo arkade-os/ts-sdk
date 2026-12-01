@@ -105,7 +105,7 @@ export const walletOperator = (wallet: IWallet): SwapOperator => {
     let submitter: Promise<Awaited<ReturnType<IWallet["getSubmitProvider"]>>> | undefined;
     const submitting = () => (submitter ??= wallet.getSubmitProvider());
     return {
-        getInfo: () => wallet.getArkadeInfo({ requireLive: true }),
+        getInfo: () => wallet.getOperatorInfo({ requireLive: true }),
         submitTx: async (...args) => (await submitting()).submitTx(...args),
         finalizeTx: async (...args) => (await submitting()).finalizeTx(...args),
     };

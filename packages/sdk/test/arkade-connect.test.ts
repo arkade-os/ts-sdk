@@ -119,12 +119,16 @@ it("Arkade.connect checks the checkpoint key against an advertised forfeit key",
     );
 });
 
-describe("resolveArkadeService", () => {
+describe("resolveOperator", () => {
+    it("keeps resolveArkadeService as a deprecated alias", () => {
+        expect(arkade.resolveArkadeService).toBe(arkade.resolveOperator);
+    });
+
     it("network arm: default server, mainnet esplora and the default emulator", async () => {
         const getInfo = vi
             .spyOn(RestOperatorProvider.prototype, "getInfo")
             .mockResolvedValue(info());
-        const r = await arkade.resolveArkadeService({ network: "bitcoin" });
+        const r = await arkade.resolveOperator({ network: "bitcoin" });
 
         expect(getInfo).toHaveBeenCalledTimes(1);
         expect((r.arkProvider as RestOperatorProvider).serverUrl).toBe("https://arkade.computer");
@@ -139,20 +143,20 @@ describe("resolveArkadeService", () => {
 
     it("network arm throws when the server reports another network", async () => {
         vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info("mutinynet"));
-        await expect(arkade.resolveArkadeService({ network: "bitcoin" })).rejects.toThrow(
+        await expect(arkade.resolveOperator({ network: "bitcoin" })).rejects.toThrow(
             /network mismatch.*'bitcoin'.*'mutinynet'/,
         );
     });
 
     it("server arm yields an emulator only with emulatorUrl", async () => {
         vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info("regtest"));
-        const bare = await arkade.resolveArkadeService({ operatorUrl: "http://localhost:7070" });
+        const bare = await arkade.resolveOperator({ operatorUrl: "http://localhost:7070" });
         expect(bare.emulator).toBeUndefined();
         expect((bare.indexerProvider as RestIndexerProvider).serverUrl).toBe(
             "http://localhost:7070",
         );
 
-        const withEmu = await arkade.resolveArkadeService({
+        const withEmu = await arkade.resolveOperator({
             operatorUrl: "http://localhost:7070",
             emulatorUrl: "http://localhost:7073",
         });
@@ -162,7 +166,7 @@ describe("resolveArkadeService", () => {
     it("reuses a passed arkProvider and info (no second getInfo)", async () => {
         const getInfo = vi.fn(async () => info());
         const arkProvider = { getInfo } as any;
-        const r = await arkade.resolveArkadeService(
+        const r = await arkade.resolveOperator(
             { network: "bitcoin" },
             { arkProvider, info: info() },
         );
