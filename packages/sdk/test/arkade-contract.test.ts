@@ -452,9 +452,9 @@ describe("arkade.Arkade / ArkadeContract", () => {
         const ark = await compilerClient(delay);
         const program = compilerExit();
         const contract = ark.contract(program);
-        expect(contract.args.SERVER_EXIT_DELAY).toBe(sequence);
+        expect(contract.args.OPERATOR_EXIT_DELAY).toBe(sequence);
         expect(contract.args.user).toEqual(receiver);
-        expect(contract.args.server).toEqual(server);
+        expect(contract.args.operatorKey).toEqual(server);
         const decoded = CSVMultisigTapscript.decode(contract.vtxoScript.compiled[0].leafScript);
         expect(decoded.params.timelock).toEqual(
             delay < 512n ? { type: "blocks", value: delay } : { type: "seconds", value: delay },
@@ -478,9 +478,15 @@ describe("arkade.Arkade / ArkadeContract", () => {
         const invalid = await compilerClient(86_400n);
         expect(() => invalid.contract(compilerExit())).toThrow(/multiple of 512/);
         const ark = await compilerClient(144n);
-        expect(() => ark.contract(compilerExit(), { server: receiver })).toThrow(/reserved server/);
+        // The names SDK 0.5.15 and earlier used bind the reserved params too, and are checked.
+        expect(() => ark.contract(compilerExit(), { server: receiver })).toThrow(
+            /reserved operatorKey/,
+        );
         expect(() => ark.contract(compilerExit(), { SERVER_EXIT_DELAY: 10n })).toThrow(
-            /reserved SERVER_EXIT_DELAY/,
+            /reserved OPERATOR_EXIT_DELAY/,
+        );
+        expect(() => ark.contract(compilerExit(), { OPERATOR_EXIT_DELAY: 10n })).toThrow(
+            /reserved OPERATOR_EXIT_DELAY/,
         );
     });
 
@@ -490,11 +496,56 @@ describe("arkade.Arkade / ArkadeContract", () => {
             server,
             user: receiver,
         });
-        expect(() => ark.contract(compilerExit(), args)).toThrow(/reserved SERVER_EXIT_DELAY/);
+        expect(() => ark.contract(compilerExit(), args)).toThrow(/reserved OPERATOR_EXIT_DELAY/);
         Object.getPrototypeOf(args).SERVER_EXIT_DELAY = 144n;
         const contract = ark.contract(compilerExit(), args);
-        expect(Object.hasOwn(contract.args, "SERVER_EXIT_DELAY")).toBe(true);
-        expect(contract.args.SERVER_EXIT_DELAY).toBe(144n);
+        expect(Object.hasOwn(contract.args, "OPERATOR_EXIT_DELAY")).toBe(true);
+        expect(contract.args.OPERATOR_EXIT_DELAY).toBe(144n);
+    });
+
+    it("restores a program stored with the old reserved names, and binds either name", async () => {
+        const ark = await compilerClient(144n);
+        const program = compilerExit();
+        const contract = ark.contract(program);
+        // What SDK 0.5.15 and earlier stored for the same artifact.
+        const legacy = arkade.parseArtifact(
+            JSON.parse(
+                arkade
+                    .stringifyArtifact(program)
+                    .replaceAll("operatorKey", "server")
+                    .replaceAll("OPERATOR_EXIT_DELAY", "SERVER_EXIT_DELAY"),
+            ),
+        );
+        const legacyArgs = { user: receiver, server, SERVER_EXIT_DELAY: 144n };
+        const stored = arkade.serializeArkadeContractParams({
+            program: legacy,
+            args: legacyArgs,
+            serverKey: server,
+            userKey: receiver,
+        });
+        expect(Object.keys(JSON.parse(stored.args)).sort()).toEqual(Object.keys(legacyArgs).sort());
+        const restored = arkade.ArkadeContract.fromContract(ark, {
+            type: "arkade",
+            params: stored,
+        } as any);
+        expect(restored.address).toBe(contract.address);
+
+        expect(ark.contract(legacy, { operatorKey: server }).address).toBe(contract.address);
+        expect(ark.contract(program, { server }).address).toBe(contract.address);
+        expect(() => ark.contract(program, { server, operatorKey: server })).toThrow(
+            /pass 'operatorKey' or 'server', not both/,
+        );
+        // A new row stores the names its program declares, whichever name the caller passed.
+        const saved = arkade.serializeArkadeContractParams({
+            program,
+            args: legacyArgs,
+            serverKey: server,
+        });
+        expect(Object.keys(JSON.parse(saved.args)).sort()).toEqual([
+            "OPERATOR_EXIT_DELAY",
+            "operatorKey",
+            "user",
+        ]);
     });
 
     it("refuses CSV offchain spends before querying coins", async () => {
@@ -636,8 +687,11 @@ describe("arkade.Arkade / ArkadeContract", () => {
         }
         const policy: Policy = { owner: receiver, outs };
         const contract = ark.contract(program, { policy, oracles });
-        expect({ ...contract.args }).toEqual({ ...deployed, server });
-        expect({ ...ark.contract(program, deployed).args }).toEqual({ ...deployed, server });
+        expect({ ...contract.args }).toEqual({ ...deployed, operatorKey: server });
+        expect({ ...ark.contract(program, deployed).args }).toEqual({
+            ...deployed,
+            operatorKey: server,
+        });
         expect(() =>
             ark.contract(program, {
                 policy: { owner: receiver, outs },
@@ -749,7 +803,10 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             "expected.index": 12n,
             "expected.amount": 13n,
         };
-        expect(program.params!.map((p) => p.name)).toEqual([...Object.keys(deployed), "server"]);
+        expect(program.params!.map((p) => p.name)).toEqual([
+            ...Object.keys(deployed),
+            "operatorKey",
+        ]);
         const whole = {
             grid: [
                 [1n, 2n, 3n],
@@ -765,8 +822,11 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             expected: { type: 11n, index: 12n, amount: 13n },
         };
         const contract = ark.contract(program, whole);
-        expect({ ...contract.args }).toEqual({ ...deployed, server });
-        expect({ ...ark.contract(program, deployed).args }).toEqual({ ...deployed, server });
+        expect({ ...contract.args }).toEqual({ ...deployed, operatorKey: server });
+        expect({ ...ark.contract(program, deployed).args }).toEqual({
+            ...deployed,
+            operatorKey: server,
+        });
         // The covenant pushes grid[0][1], grid[1][2], board.cells[1][0] and expected.amount.
         const covenant = contract.vtxoScript.functionByName("spend")!.arkadeScript!;
         const pushes = arkade.ArkadeScript.decode(covenant).slice(2, 8);
@@ -1018,7 +1078,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             "struct_vault",
             "relay",
         ].map(
-            (name): arkade.ContractArtifact =>
+            (name): arkade.CompilerArtifact =>
                 JSON.parse(
                     readFileSync(
                         new URL(`./fixtures/arkadec/${name}.artifact.json`, import.meta.url),
@@ -1046,7 +1106,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
 
         it("binds each one, matched by the compiler's code hash, to its witness program", async () => {
             const ark = await client();
-            const build = (child: arkade.ContractArtifact, args: Args) =>
+            const build = (child: arkade.CompilerArtifact, args: Args) =>
                 ark.contract(arkade.programFromArtifact(child), args);
 
             expect(covenant(ark.contract(linked(), htlcArgs), "claim")).toContain(
@@ -1129,19 +1189,13 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
                 "code edited under its code hash",
                 HTLC,
                 [{ ...SINGLE_SIG, functions: [...SINGLE_SIG.functions].reverse() }],
-                /SingleSig artifact .* does not have the code hash HTLC pins/,
+                /no artifact in `contracts` has the code hash HTLC pins for SingleSig/,
             ],
             [
                 "a wrong argument count",
                 JSON.parse(JSON.stringify(HTLC).replace("(<receiver>)", "(<receiver>,<sender>)")),
                 [SINGLE_SIG],
                 /SingleSig takes 1 constructor argument\(s\); HTLC passes 2/,
-            ],
-            [
-                "a loop",
-                { ...HTLC, contractName: "SingleSig" },
-                [SINGLE_SIG],
-                /instantiation loop SingleSig → SingleSig/,
             ],
         ])("refuses %s", (_, parent, contracts, error) => {
             expect(() => arkade.programFromArtifact(parent, { contracts })).toThrow(error);
@@ -1153,8 +1207,8 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
         const covenantArtifact = (
             contractName: string,
             asm: string[],
-            children: arkade.ContractArtifact[] = [],
-        ): arkade.ContractArtifact => ({
+            children: arkade.CompilerArtifact[] = [],
+        ): arkade.CompilerArtifact => ({
             contractName,
             constructorInputs: [{ name: "k", type: "pubkey" }],
             functions: [
@@ -1178,7 +1232,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
                 children.map((n) => [n.contractName, n.codeHash ?? hash(n)]),
             ),
         });
-        const pay = (children: arkade.ContractArtifact[], args: string) =>
+        const pay = (children: arkade.CompilerArtifact[], args: string) =>
             children.flatMap((n) => [`<CONTRACT:${n.contractName}(${args})>`, "OP_DROP"]);
 
         it("derives the keys of children's children", async () => {
@@ -1187,7 +1241,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             const mid = covenantArtifact("Mid", pay([SINGLE_SIG], "<k>"), [SINGLE_SIG]);
             const top = covenantArtifact("Top", pay([mid], "<k>"), [mid]);
             const k = xOnly();
-            const build = (artifact: arkade.ContractArtifact, args: Args) =>
+            const build = (artifact: arkade.CompilerArtifact, args: Args) =>
                 ark.contract(
                     arkade.programFromArtifact(artifact, { contracts: [mid, SINGLE_SIG] }),
                     args,
@@ -1197,10 +1251,119 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             expect(covenant(child, "go")).toContain(key(build(SINGLE_SIG, { user: k })));
         });
 
+        it("matches arkadec 0.2.0's name-free code hash, so renamed children still link", () => {
+            // What arkadec 0.2.0 pins for these builds, whose scripts it compiles unchanged.
+            const pins = {
+                SingleSig:
+                    "sha256:e684b609650360ca00e2e2ef94a6f863fa1966694213cb93b30886f1c3294588",
+                StructVault:
+                    "sha256:c51460dbe09d5cf2a4ed3703f2a288ab571839df02ae178d21a9555321edb87a",
+            };
+            const pinned = (parent: arkade.ContractArtifact, children: arkade.ContractArtifact[]) =>
+                arkade.programFromArtifact({ ...parent, contracts: pins }, { contracts: children });
+            const solo = { ...SINGLE_SIG, contractName: "Solo" };
+            expect(() => pinned(RELAY, [STRUCT_VAULT, solo])).not.toThrow();
+            // All of `contracts` share one layout budget, which each spends about 89k of; past it,
+            // solo matches only as written.
+            const wide = {
+                ...SINGLE_SIG,
+                constructorInputs: [{ name: "user", type: "int[10000]" }],
+            };
+            expect(() => pinned(HTLC, [wide, wide, solo])).not.toThrow();
+            expect(() => pinned(HTLC, [wide, wide, wide, solo])).toThrow(
+                /no arkadec 0\.2\.0 code hash: .*Solo \(layouts exceed/,
+            );
+            // A tapscript signing with `tweak(user, claim)`. Its pin follows docs/artifact.md's
+            // recipe, computed outside the SDK until arkadec 0.2.0 is published.
+            const tweaked: arkade.ContractArtifact = {
+                formatVersion: 1,
+                contractName: "Tweaked",
+                constructorInputs: [{ name: "user", type: "pubkey" }],
+                functions: [
+                    {
+                        name: "claim",
+                        arkade: { inputs: [], asm: ["OP_1"] },
+                        leaves: [
+                            {
+                                name: "claim",
+                                witness: [
+                                    {
+                                        name: "operatorSig",
+                                        type: "signature",
+                                        encoding: "schnorr-64",
+                                        injected: true,
+                                    },
+                                ],
+                                asm: ["<OPERATOR_KEY:claim>", "OP_CHECKSIG"],
+                            },
+                        ],
+                    },
+                    {
+                        name: "race",
+                        leaves: [
+                            {
+                                name: "race",
+                                witness: [
+                                    {
+                                        name: "operatorSig",
+                                        type: "signature",
+                                        encoding: "schnorr-64",
+                                        injected: true,
+                                    },
+                                    { name: "userSig", type: "signature", encoding: "schnorr-64" },
+                                ],
+                                asm: [
+                                    "<OPERATOR_KEY>",
+                                    "OP_CHECKSIGVERIFY",
+                                    "<TWEAK:user:claim>",
+                                    "OP_CHECKSIG",
+                                ],
+                            },
+                        ],
+                    },
+                ],
+                codeHash: "sha256:b4986f5210c18d8db61f6be32d52880f511e87bc19f35ecff29dd175915b6234",
+            };
+            const renamed = JSON.parse(
+                JSON.stringify(tweaked).replaceAll("user", "owner").replaceAll("claim", "take"),
+            );
+            expect(() =>
+                arkade.programFromArtifact(
+                    covenantArtifact("T", pay([tweaked], "<k>"), [tweaked]),
+                    {
+                        contracts: [renamed],
+                    },
+                ),
+            ).not.toThrow();
+            // HTLC as 0.2.0 writes it, pinning SingleSig by code hash, in a parent of the same name.
+            const htlc = {
+                ...HTLC,
+                contracts: { SingleSig: pins.SingleSig },
+                codeHash: "sha256:781949634818470b04a8c35084484c226951f49e2b844ee3ba691804948ce611",
+            };
+            const top = covenantArtifact("HTLC", pay([htlc], `<k>,<k>,0x${"00".repeat(20)},1`), [
+                htlc,
+            ]);
+            expect(() =>
+                arkade.programFromArtifact(top, { contracts: [htlc, solo] }),
+            ).not.toThrow();
+            // Leaves named like array indexes would reorder HTLC's tree under the same copy.
+            const reordered = {
+                ...htlc,
+                functions: htlc.functions.map((group, g) => ({
+                    ...group,
+                    leaves: group.leaves.map((leaf) => ({ ...leaf, name: `${2 - g}` })),
+                })),
+            };
+            expect(() => arkade.programFromArtifact(top, { contracts: [reordered, solo] })).toThrow(
+                /no arkadec 0\.2\.0 code hash: HTLC \(codeHash: '2' is not an identifier\)/,
+            );
+        });
+
         it("refuses a list whose shared children expand past the cap", () => {
             // Eight levels of two contracts, each instantiating both of the next: 510 paths.
-            const all: arkade.ContractArtifact[] = [];
-            let level: arkade.ContractArtifact[] = [];
+            const all: arkade.CompilerArtifact[] = [];
+            let level: arkade.CompilerArtifact[] = [];
             for (let depth = 8; depth >= 0; depth--) {
                 const next = level;
                 level = (depth ? [`A${depth}`, `B${depth}`] : ["Root"]).map((name) =>

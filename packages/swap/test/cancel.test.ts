@@ -94,9 +94,9 @@ const wallet = {
     identity: {},
     getAddress: async () => "unused-before-a-vtxo-is-selected",
     getContractManager: async () => contractManager,
-    getArkadeInfo: async () => arkadeInfo,
-    getArkadeReader: async () => arkadeReader,
-    getArkadeBroadcaster: async () => arkadeBroadcaster,
+    getOperatorInfo: async () => arkadeInfo,
+    getOutputIndexer: async () => arkadeReader,
+    getSubmitProvider: async () => arkadeBroadcaster,
 } as unknown as IWallet;
 
 /** The record a funded, cancellable deposit leaves in the caller's store. */

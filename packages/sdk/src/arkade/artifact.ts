@@ -11,7 +11,7 @@ import { ARKADE_OPS } from "./script";
 import {
     SUPPORTED_PROGRAM_VERSION,
     ARKADE_TYPE_ENCODINGS,
-    stringifyArtifact,
+    stringifyProgram,
     validateParamValue,
     type ArkadeArgType,
     type ArkadeParamValue,
@@ -59,7 +59,8 @@ export interface ArtifactGroup {
     leaves: ArtifactLeaf[];
 }
 
-export interface ContractArtifact {
+/** The JSON `arkadec` writes, in the shape {@link programFromArtifact} reads. */
+export interface CompilerArtifact {
     formatVersion?: number;
     contractName: string;
     constructorInputs: ArtifactParameter[];
@@ -71,6 +72,9 @@ export interface ContractArtifact {
     codeHash?: string;
     fingerprint?: string;
 }
+
+/** @deprecated Use {@link CompilerArtifact}. */
+export type ContractArtifact = CompilerArtifact;
 
 /** What {@link programFromArtifact} reads besides the artifact. */
 export interface ProgramFromArtifactOptions {
@@ -84,7 +88,7 @@ export interface ProgramFromArtifactOptions {
      * programs of at most 1,048,576 characters in all, are read, counting a child once per path
      * that reaches it.
      */
-    contracts?: readonly ContractArtifact[];
+    contracts?: readonly CompilerArtifact[];
 }
 
 /** A contract a program instantiates; each constructor param is a parent param or a literal. */
@@ -106,7 +110,7 @@ export function instantiatedContracts(program: Program): Record<string, Instanti
 /** The compiler's debug file: each covenant's source map, keyed by spend group. */
 export interface ContractDebugInfo {
     formatVersion: number;
-    /** The {@link ContractArtifact.fingerprint} of the build that wrote it. */
+    /** The {@link CompilerArtifact.fingerprint} of the build that wrote it. */
     artifactFingerprint?: string;
     functions: Record<string, { sourceMap: SourceRange[] }>;
 }
@@ -170,7 +174,7 @@ function isNamed(value: unknown): value is ArtifactParameter {
 }
 
 /** `true` when `value` is an arkadec artifact rather than a Program. */
-export function isContractArtifact(value: unknown): value is ContractArtifact {
+export function isCompilerArtifact(value: unknown): value is CompilerArtifact {
     if (!isRecord(value) || typeof value.contractName !== "string") return false;
     if (!Array.isArray(value.constructorInputs)) return false;
     if (value.structs !== undefined && !Array.isArray(value.structs)) return false;
@@ -185,6 +189,9 @@ export function isContractArtifact(value: unknown): value is ContractArtifact {
     );
 }
 
+/** @deprecated Use {@link isCompilerArtifact}. */
+export const isContractArtifact = isCompilerArtifact;
+
 function fail(detail: string): never {
     throw new Error(`programFromArtifact: ${detail}`);
 }
@@ -196,7 +203,7 @@ const isPair = (value: unknown): value is [number, number] =>
 
 /** The source maps of `debug`, keyed by spend group; refuses a file from another build. */
 function sourceMaps(
-    artifact: ContractArtifact,
+    artifact: CompilerArtifact,
     debug: ContractDebugInfo,
 ): Map<string, SourceRange[]> {
     if (!isRecord(debug) || !isRecord(debug.functions)) fail("debug file needs a functions object");
@@ -259,8 +266,8 @@ function arrayParts(type: string): [string, number] {
     return Number.isSafeInteger(length) && length > 0 ? [base + inner, length] : [type, 0];
 }
 
-// One budget per artifact, charged per generated name and per array type parsed: nesting and
-// struct fan-out multiply.
+// One budget per artifact read, and one for the layouts of all of `contracts` as written, charged
+// per generated name and per array type parsed: nesting and struct fan-out multiply.
 const MAX_LAYOUT_CHARS = 1 << 18;
 
 function flatten(
@@ -355,16 +362,121 @@ function asmToken(token: string, instantiations: Map<string, string>): AsmToken 
     }
 }
 
+const digest = (text: string) => `sha256:${hex.encode(sha256(new TextEncoder().encode(text)))}`;
+
 /**
  * The `codeHash` arkadec writes: SHA-256 of the compact JSON of every field but the five dropped
  * here, in the artifact's own key order, and the artifact parsed back from that JSON, so what is
- * read is exactly what was hashed.
+ * read is exactly what was hashed. 0.1.0 and 0.1.1 hash the fields as written, 0.2.0 the copy
+ * {@link canonical} renames.
+ * ponytail: the as-written hash only reads parents compiled by 0.1.0 and 0.1.1; drop it with them.
  */
-function codeHash(artifact: ContractArtifact): [string, ContractArtifact] {
+function codeHashes(
+    artifact: CompilerArtifact,
+    budget: { left: number },
+): { hashes: string[]; read: CompilerArtifact; unhashed?: string } {
     const { source, compiler, updatedAt, fingerprint, codeHash, ...scripts } =
-        artifact as ContractArtifact & Record<string, unknown>;
+        artifact as CompilerArtifact & Record<string, unknown>;
     const text = JSON.stringify(scripts);
-    return [`sha256:${hex.encode(sha256(new TextEncoder().encode(text)))}`, JSON.parse(text)];
+    const hashes = [digest(text)];
+    let unhashed: string | undefined;
+    try {
+        hashes.push(digest(JSON.stringify(canonical(JSON.parse(text), budget))));
+    } catch (error) {
+        // A copy that does not rename one-to-one matches only an as-written pin.
+        unhashed = String(error instanceof Error ? error.message : error).replace(
+            /^programFromArtifact: /,
+            "",
+        );
+    }
+    return { hashes, read: JSON.parse(text), unhashed };
+}
+
+/**
+ * arkadec's canonical copy, renamed in place: every identifier becomes `$` and its position, each
+ * `<CONTRACT:Name(…)>` names its child by `codeHash`, and `contracts` goes. `readArtifact` refuses
+ * the duplicate names that would rename two alike.
+ */
+function canonical(artifact: CompilerArtifact, budget: { left: number }): CompilerArtifact {
+    const structs = artifact.structs ?? [];
+    const structNames = new Map(structs.map((struct, k) => [struct.name, `$${k}`] as const));
+    const groups = new Map(artifact.functions.map((group, g) => [group.name, `$${g}`] as const));
+    const pins = artifact.contracts ?? {};
+    const retype = (type: string) => {
+        const base = type.split("[", 1)[0];
+        return (structNames.get(base) ?? base) + type.slice(base.length);
+    };
+    // Only identifiers: another name could read as something else under the same copy, such as
+    // `EMULATOR_KEY:f` as the emulator, or a leaf named `0` ahead of the others in the tree.
+    const name = (item: { name: string }, index: number) => {
+        if (typeof item.name !== "string" || !/^[A-Za-z]\w*$/.test(item.name)) {
+            fail(`codeHash: '${item.name}' is not an identifier`);
+        }
+        item.name = `$${index}`;
+    };
+    const rename = (item: ArtifactParameter, i: number) => {
+        name(item, i);
+        item.type = retype(item.type);
+    };
+    const layout = (budget: { left: number }) => {
+        const byName = new Map(structs.map((struct) => [struct.name, struct] as const));
+        return artifact.constructorInputs.flatMap((input) => flatten(input, byName, budget));
+    };
+    const before = layout(budget);
+    structs.forEach((struct, k) => {
+        name(struct, k);
+        struct.fields.forEach(rename);
+    });
+    artifact.constructorInputs.forEach((input, i) => {
+        if (input.name === "OPERATOR_KEY" || input.name === "OPERATOR_EXIT_DELAY") {
+            fail(`codeHash: constructor input '${input.name}' is reserved`);
+        }
+        rename(input, i);
+    });
+    // Renaming keeps the layout, so `before` already bounds this one: the list pays once.
+    const after = layout({ left: MAX_LAYOUT_CHARS });
+    const paths = new Map(before.map((input, i) => [input.name, after[i].name] as const));
+
+    const known = (names: Map<string, string>, name: string) =>
+        names.get(name) ?? fail(`codeHash: unknown name '${name}'`);
+    const placeholder = (token: string) =>
+        token.startsWith("<") && token.endsWith(">")
+            ? `<${known(paths, token.slice(1, -1))}>`
+            : token;
+    const token = (token: string): string => {
+        if (!token.startsWith("<") || !token.endsWith(">")) return token;
+        const inner = token.slice(1, -1);
+        if (inner === "OPERATOR_KEY" || inner === "OPERATOR_EXIT_DELAY") return token;
+        if (inner.startsWith("OPERATOR_KEY:")) {
+            return `<OPERATOR_KEY:${known(groups, inner.slice("OPERATOR_KEY:".length))}>`;
+        }
+        const tweak = /^TWEAK:([^:]*):(.*)$/s.exec(inner);
+        if (tweak) return `<TWEAK:${known(paths, tweak[1])}:${known(groups, tweak[2])}>`;
+        const child = /^CONTRACT:([^(]*)\((.*)\)$/s.exec(inner);
+        if (child) {
+            const [, name, args] = child;
+            const hash = Object.hasOwn(pins, name) ? pins[name] : fail(`unpinned ${name}`);
+            const renamed = args.split(",").map((arg) => arg.split(" ").map(placeholder).join(" "));
+            return `<CONTRACT:${hash}(${renamed.join(",")})>`;
+        }
+        return placeholder(token);
+    };
+
+    artifact.contractName = "";
+    delete artifact.contracts;
+    artifact.functions.forEach((group, g) => {
+        name(group, g);
+        if (group.arkade) {
+            group.arkade.inputs.forEach(rename);
+            group.arkade.asm = group.arkade.asm.map(token);
+        }
+        group.leaves.forEach((leaf, l) => {
+            name(leaf, l);
+            leaf.witness?.forEach(rename);
+            leaf.asm = leaf.asm.map(token);
+        });
+    });
+    return artifact;
 }
 
 /** A `<CONTRACT:…>` argument: a parent param, by name, or a literal of the child param's type. */
@@ -393,27 +505,30 @@ function instantiationArg(
 
 // ponytail: a child reached along several paths is read, and later compiled, once per path, so a
 // list that shares children across levels grows exponentially. These cap the expanded tree: its
-// children, for the fixed cost of each, and the size of their programs as `stringifyArtifact`
+// children, for the fixed cost of each, and the size of their programs as `stringifyProgram`
 // writes them, for the cost that grows with each. Memoize by code hash (and by mapped values when
 // compiling) if legitimate trees outgrow them.
 const MAX_INSTANTIATIONS = 256;
 const MAX_INSTANTIATED_CHARS = 1 << 20;
 
+/** `options.contracts` by code hash, and why any of them has no 0.2.0 one. */
+interface Supplied {
+    byHash: Map<string, CompilerArtifact>;
+    unhashed: string[];
+}
+
 /** Resolve `<CONTRACT:body>` in `parent` to the supplied artifact its pin names, read in turn. */
 function link(
-    parent: ContractArtifact,
+    parent: CompilerArtifact,
     params: ReadonlySet<string>,
     body: string,
-    supplied: Map<string, ContractArtifact>,
-    stack: string[],
+    supplied: Supplied,
     tree: { links: number; chars: number },
 ): Instantiation {
     const [, name, list] = body.match(/^([A-Za-z]\w*)\((.*)\)$/) ?? fail(`malformed '${body}'`);
     if (--tree.links < 0) {
         fail(`more than ${MAX_INSTANTIATIONS} instantiated contracts, counted once per path`);
     }
-    const chain = [...stack, parent.contractName];
-    if (chain.includes(name)) fail(`instantiation loop ${[...chain, name].join(" → ")}`);
     const pins = parent.contracts;
     const pin = isRecord(pins) && Object.hasOwn(pins, name) ? pins[name] : undefined;
     if (typeof pin !== "string") {
@@ -421,16 +536,19 @@ function link(
             `${parent.contractName} pins no code hash for ${name}; recompile ${parent.contractName} with arkadec 0.1.0 or later`,
         );
     }
-    const child = supplied.get(pin);
-    if (child?.contractName !== name) {
+    const child = supplied.byHash.get(pin);
+    if (child === undefined) {
+        const unhashed = supplied.unhashed.length
+            ? `; these have no arkadec 0.2.0 code hash: ${supplied.unhashed.join(", ")}`
+            : "";
         fail(
-            [...supplied.values()].some((other) => other.contractName === name)
-                ? `the ${name} artifact in \`contracts\` does not have the code hash ${parent.contractName} pins (${pin}); pass the build it was compiled against, unedited and in arkadec's field order`
-                : `${parent.contractName} instantiates ${name}; pass its artifact in \`contracts\``,
+            supplied.byHash.size === 0
+                ? `${parent.contractName} instantiates ${name}; pass its artifact in \`contracts\``
+                : `no artifact in \`contracts\` has the code hash ${parent.contractName} pins for ${name} (${pin}); pass the build it was compiled against${unhashed}`,
         );
     }
-    const program = readArtifact(child, undefined, supplied, chain, tree);
-    if ((tree.chars -= stringifyArtifact(program).length) < 0) {
+    const program = readArtifact(child, undefined, supplied, tree);
+    if ((tree.chars -= stringifyProgram(program).length) < 0) {
         fail(
             `instantiated programs exceed ${MAX_INSTANTIATED_CHARS} characters, counted once per path`,
         );
@@ -521,10 +639,10 @@ function parseLeaf(
     let csv: TapscriptSegment["csv"];
     let cltv: TapscriptSegment["cltv"];
     if (asm.length >= index + 3 && asm[index + 2] === "OP_DROP") {
-        // Persisted bindings name the exit delay SERVER_EXIT_DELAY.
+        // rc.1 names the exit delay SERVER_EXIT_DELAY.
         const operand =
-            asm[index] === "<OPERATOR_EXIT_DELAY>"
-                ? "$SERVER_EXIT_DELAY"
+            asm[index] === "<SERVER_EXIT_DELAY>"
+                ? "$OPERATOR_EXIT_DELAY"
                 : asm[index].startsWith("<") && asm[index].endsWith(">")
                   ? `$${asm[index].slice(1, -1)}`
                   : BigInt(asm[index]);
@@ -551,7 +669,7 @@ function parseLeaf(
             fail(`leaf '${leaf.name}': unsupported key operand '${key}'`);
         }
         const inner = key.slice(1, -1);
-        if (inner === "OPERATOR_KEY") signers.push("$server");
+        if (inner === "OPERATOR_KEY") signers.push("$operatorKey");
         else if (inner.startsWith("TWEAK:")) {
             const [, base, fn] = inner.match(/^TWEAK:([^:]+):([^:]+)$/) ?? [];
             if (!base || !fn) fail(`leaf '${leaf.name}': malformed tweak '${key}'`);
@@ -591,42 +709,48 @@ function parseLeaf(
 }
 
 /**
- * Adds `server`, and one `bytes32` param per `<CONTRACT:Name(…)>` placeholder, which an
+ * Adds `operatorKey`, and one `bytes32` param per `<CONTRACT:Name(…)>` placeholder, which an
  * `ArkadeContract` binds to that contract's witness program when it is built. Each `Name` needs its
  * artifact in `options.contracts` and its pin in the artifact's own `contracts`, or this throws.
  * With the build's `debug` file, passed bare or as `debug`, each covenant segment also carries its
  * `sourceMap`.
  *
- * `<OPERATOR_KEY>` reads as `server` and `<OPERATOR_EXIT_DELAY>` as `SERVER_EXIT_DELAY`.
- * `<OPERATOR_KEY:f>` reads as the server key followed by the emulator key tweaked by `f`'s Arkade
- * Script, or the tweaked emulator key alone in a CSV leaf, until arkd and the emulator share one
- * operator key.
+ * `<OPERATOR_KEY>` reads as the `operatorKey` param and `<OPERATOR_EXIT_DELAY>` as the
+ * `OPERATOR_EXIT_DELAY` param. Programs built by SDK 0.5.15 and earlier name them `server` and
+ * `SERVER_EXIT_DELAY`, and args may pass either name. `<OPERATOR_KEY:f>` reads as the operator
+ * key followed by the emulator key tweaked by `f`'s Arkade Script, or the tweaked emulator key
+ * alone in a function with a CSV, until arkd and the emulator share one operator key.
  */
 export function programFromArtifact(
-    artifact: ContractArtifact,
+    artifact: CompilerArtifact,
     options?: ProgramFromArtifactOptions | ContractDebugInfo,
 ): Program {
     const { debug, contracts = [] }: ProgramFromArtifactOptions =
         options && "functions" in options ? { debug: options } : (options ?? {});
-    const supplied = new Map<string, ContractArtifact>();
+    const supplied: Supplied = { byHash: new Map(), unhashed: [] };
+    // ponytail: one budget for the whole list, charged in list order, so its layouts cost what one
+    // artifact's may; an artifact whose layout does not fit what is left matches only as-written
+    // pins. Resolve placeholder paths without expanding layouts if legitimate lists outgrow it.
+    const layouts = { left: MAX_LAYOUT_CHARS };
     for (const child of contracts) {
-        if (!isContractArtifact(child)) fail("each of `contracts` must be an arkadec artifact");
-        supplied.set(...codeHash(child));
+        if (!isCompilerArtifact(child)) fail("each of `contracts` must be an arkadec artifact");
+        const { hashes, read, unhashed } = codeHashes(child, layouts);
+        for (const hash of hashes) supplied.byHash.set(hash, read);
+        if (unhashed !== undefined) supplied.unhashed.push(`${child.contractName} (${unhashed})`);
     }
-    return readArtifact(artifact, debug, supplied, [], {
+    return readArtifact(artifact, debug, supplied, {
         links: MAX_INSTANTIATIONS,
         chars: MAX_INSTANTIATED_CHARS,
     });
 }
 
 function readArtifact(
-    artifact: ContractArtifact,
+    artifact: CompilerArtifact,
     debug: ContractDebugInfo | undefined,
-    supplied: Map<string, ContractArtifact>,
-    stack: string[],
+    supplied: Supplied,
     tree: { links: number; chars: number },
 ): Program {
-    if (!isContractArtifact(artifact)) {
+    if (!isCompilerArtifact(artifact)) {
         fail(
             "expected a complete arkadec artifact with contractName, constructorInputs, and non-empty functions",
         );
@@ -749,18 +873,21 @@ function readArtifact(
         }
     }
 
-    // ponytail: 0.1.0 frees these names; they move to `operator`/`OPERATOR_EXIT_DELAY`, which it
-    // reserves, with the single operator key migration.
+    // The SDK binds the operator key and exit delay. Their names in SDK 0.5.15 and earlier stay
+    // reserved too, because args may still pass them.
+    const reserved = ["operatorKey", "OPERATOR_EXIT_DELAY", "server", "SERVER_EXIT_DELAY"];
     for (const input of artifact.constructorInputs) {
-        if (isNamed(input) && (input.name === "server" || input.name === "SERVER_EXIT_DELAY")) {
+        if (isNamed(input) && reserved.includes(input.name)) {
             fail(`constructor input '${input.name}' is reserved by the SDK; rename it`);
         }
     }
     const params: InputDef[] = [
         ...artifact.constructorInputs.flatMap((input) => flatten(input, structsByName, budget)),
-        { name: "server", type: "pubkey" },
-        ...(Object.values(functions).some((fn) => fn.tapscript.csv?.value === "$SERVER_EXIT_DELAY")
-            ? [{ name: "SERVER_EXIT_DELAY", type: "int" as const }]
+        { name: "operatorKey", type: "pubkey" },
+        ...(Object.values(functions).some(
+            (fn) => fn.tapscript.csv?.value === "$OPERATOR_EXIT_DELAY",
+        )
+            ? [{ name: "OPERATOR_EXIT_DELAY", type: "int" as const }]
             : []),
         ...[...instantiations.keys()].map((name) => ({
             name,
@@ -771,7 +898,7 @@ function readArtifact(
     for (const param of params) claim(paramNames, param.name, "program parameter");
     const linked: Record<string, Instantiation> = Object.create(null);
     for (const [name, body] of instantiations) {
-        linked[name] = link(artifact, paramNames, body, supplied, stack, tree);
+        linked[name] = link(artifact, paramNames, body, supplied, tree);
     }
 
     return {

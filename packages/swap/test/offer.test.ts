@@ -154,7 +154,7 @@ describe("swap offer", () => {
             { wantAmount: BigInt(50_000), offerAsset: testAsset, ...keys, exitDelay: EXIT_BLOCKS },
             operatorPubkey,
         );
-        expect(arkade.stringifyArtifact(program)).toBe(
+        expect(arkade.stringifyProgram(program)).toBe(
             '{"version":1,"name":"banco-asset-to-btc","params":[{"name":"makerWP","type":"pubkey"},' +
                 '{"name":"wantAmount","type":"int"},{"name":"server","type":"pubkey"},' +
                 '{"name":"user","type":"pubkey"},{"name":"exitDelay","type":"int"}],' +
@@ -176,12 +176,12 @@ describe("swap offer", () => {
         // withExitClosure spreads rather than mutates; a mutating version would
         // leave every later exit-less offer compiling three leaves, silently
         // moving its address
-        const before = arkade.stringifyArtifact(swapPrograms.wantBtc);
+        const before = arkade.stringifyProgram(swapPrograms.wantBtc);
         swapProgramBinding(
             { wantAmount: BigInt(50_000), offerAsset: testAsset, ...keys, exitDelay: EXIT_BLOCKS },
             operatorPubkey,
         );
-        expect(arkade.stringifyArtifact(swapPrograms.wantBtc)).toBe(before);
+        expect(arkade.stringifyProgram(swapPrograms.wantBtc)).toBe(before);
         expect(Object.keys(swapPrograms.wantBtc.functions)).toEqual(["fulfill", "cancel"]);
     });
 

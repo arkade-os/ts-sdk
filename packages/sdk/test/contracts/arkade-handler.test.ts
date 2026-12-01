@@ -226,9 +226,9 @@ describe("ArkadeContractHandler", () => {
         );
     });
 
-    it("stringifyArtifact emits parseArtifact-compatible JSON (0x-hex bytes)", () => {
-        const json = arkade.stringifyArtifact(htlcProgram());
-        const parsed = arkade.parseArtifact(JSON.parse(json));
+    it("stringifyProgram emits parseProgram-compatible JSON (0x-hex bytes)", () => {
+        const json = arkade.stringifyProgram(htlcProgram());
+        const parsed = arkade.parseProgram(JSON.parse(json));
         // bytes come back as Uint8Array, bigints as bigint
         const claim = parsed.functions.claim;
         expect(claim.tapscript.signers).toEqual(["$server"]);

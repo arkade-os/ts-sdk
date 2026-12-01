@@ -355,7 +355,7 @@ describe("Wallet script queries stay under the URL cap", () => {
         const getVtxos = vi
             .spyOn(wallet.indexerProvider, "getVtxos")
             .mockResolvedValue({ vtxos: [] });
-        const broadcaster = await wallet.getArkadeBroadcaster();
+        const broadcaster = await wallet.getSubmitProvider();
 
         expect(await wallet.deferPendingTxRecovery()).toBe(true);
 

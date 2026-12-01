@@ -31,12 +31,12 @@
  *         { name: "hash", type: "bytes20" },
  *         { name: "receiver", type: "pubkey" },
  *         { name: "amount", type: "int" },
- *         { name: "server", type: "pubkey" },
+ *         { name: "operatorKey", type: "pubkey" },
  *     ],
  *     functions: {
  *         claim: {
  *             tapscript: {
- *                 signers: ["$server"],
+ *                 signers: ["$operatorKey"],
  *                 asm: ["HASH160", "$hash", "EQUAL"],
  *                 inputs: [{ name: "preimage", type: "bytes" }],
  *                 witness: ["preimage"],
@@ -47,7 +47,7 @@
  * } satisfies Program;
  *
  * const arkade = await Arkade.connect({ arkade: ark, emulator, indexer, identity, network });
- * // `server` is declared in `params`, so it defaults to the client's operator key.
+ * // `operatorKey` is declared in `params`, so it defaults to the client's operator key.
  * const htlc = arkade.contract(htlcProgram, { hash, receiver, amount: 10_000n });
  * // `preimage` is typed Uint8Array; calling `claim()` with no args is a type error.
  * const { txid } = await htlc.functions.claim({ tapscript: [preimage] }).to(receiver, 10_000n).send();
@@ -63,12 +63,12 @@ import { equalBytes } from "@scure/btc-signer/utils.js";
 
 import type { Network, NetworkName } from "../networks";
 import { DEFAULT_NETWORK, getNetwork, networks, resolveEmulatorPubkey } from "../networks";
-import type { ArkadeInfo, OperatorProvider } from "../providers/ark";
+import type { OperatorInfo, OperatorProvider } from "../providers/ark";
 import type { EmulatorProvider } from "../providers/emulator";
 import type { IndexerProvider } from "../providers/indexer";
 import type { OnchainProvider } from "../providers/onchain";
 import type { Identity } from "../identity";
-import type { ArkadeBroadcaster, Asset, VirtualCoin } from "../wallet";
+import type { Asset, SubmitProvider, VirtualCoin } from "../wallet";
 import { getNormalizedVtxos, isVtxoSpent } from "../wallet";
 import {
     CLTVMultisigTapscript,
@@ -118,11 +118,13 @@ import { resolveOperator, type OperatorConfig, type ResolvedOperator } from "./s
 import { instantiatedContracts } from "./artifact";
 import {
     ArkadeProgramScript,
+    declaredParamName,
     deserializeArkadeContractParams,
     serializeArkadeContractParams,
     toProgramKeys,
     witnessRefToBytes,
     validateParamValue,
+    withDeclaredParamNames,
     type ArkadeArgValue,
     type ArkadeFunction,
     type ArkadeParamValue,
@@ -137,8 +139,10 @@ import {
 
 // Re-exported so existing `from "./contract"` importers keep working.
 export {
+    parseProgram,
     parseArtifact,
     resolveAsm,
+    stringifyProgram,
     stringifyArtifact,
     validateProgram,
     SUPPORTED_PROGRAM_VERSION,
@@ -294,8 +298,11 @@ export type CallableFunctions = Record<string, (args?: LooseCallArgs) => ArkadeT
 // --- Arkade client ---------------------------------------------------------
 
 /** What {@link Arkade} needs from the operator; see {@link ArkadeConnectOptions.arkade}. */
-export type ArkadeServerProvider = Pick<OperatorProvider, "getInfo"> &
-    Partial<ArkadeBroadcaster & Pick<OperatorProvider, "cosignOnchainTx">>;
+export type PartialOperatorProvider = Pick<OperatorProvider, "getInfo"> &
+    Partial<SubmitProvider & Pick<OperatorProvider, "cosignOnchainTx">>;
+
+/** @deprecated Use {@link PartialOperatorProvider}. */
+export type ArkadeServerProvider = PartialOperatorProvider;
 
 /** Fields shared by both forms of {@link ArkadeConnectOptions}. */
 interface ArkadeConnectCommonOptions {
@@ -354,7 +361,7 @@ export interface ArkadeConnectProviderOptions extends ArkadeConnectCommonOptions
      * inspect contracts); without `submitTx`/`finalizeTx`, `.send()` throws. So a caller already
      * holding `wallet.getOperatorInfo()` can connect without a second `/v1/info` round-trip.
      */
-    arkade: ArkadeServerProvider;
+    arkade: PartialOperatorProvider;
     /**
      * The co-signing (introspector/emulator) service. Required only for functions with an
      * `arkadeScript` (covenant paths).
@@ -398,7 +405,7 @@ type EventHandle = {
  * co-signer key, checkpoint closure), so creating contracts is synchronous.
  */
 export class Arkade {
-    readonly arkProvider: ArkadeServerProvider;
+    readonly arkProvider: PartialOperatorProvider;
     readonly onchain?: Pick<OnchainProvider, "getRawTransaction" | "broadcastTransaction">;
     /** The co-signing service, or undefined for emulator-less (pure tapscript) usage. */
     readonly emulator: EmulatorProvider | undefined;
@@ -431,7 +438,7 @@ export class Arkade {
     private disposed = false;
 
     private constructor(fields: {
-        arkProvider: ArkadeServerProvider;
+        arkProvider: PartialOperatorProvider;
         onchain?: Pick<OnchainProvider, "getRawTransaction" | "broadcastTransaction">;
         emulator: EmulatorProvider | undefined;
         network: Network;
@@ -491,10 +498,10 @@ export class Arkade {
             );
         }
 
-        let arkProvider: ArkadeServerProvider;
+        let arkProvider: PartialOperatorProvider;
         let emulator: EmulatorProvider | undefined;
         let indexer: Pick<IndexerProvider, "getVtxos" | "getVirtualTxs"> | undefined;
-        let info: ArkadeInfo;
+        let info: OperatorInfo;
         let resolved: ResolvedOperator | undefined;
         if (opts.service) {
             resolved = await resolveOperator(opts.service);
@@ -639,35 +646,36 @@ export class Arkade {
      * Instantiate a contract from a program and its constructor arguments. `const` inference keeps
      * the program's literal type, so `functions` is strongly typed.
      *
-     * Declared `server`/`user` params default to the client's keys. Compiler
+     * Declared `operatorKey`/`user` params default to the client's keys. Compiler
      * artifacts reserve the operator key and exit delay to the connected operator,
      * and the witness program of each contract they instantiate to the derived one
-     * (see {@link ArkadeContract}'s constructor).
+     * (see {@link ArkadeContract}'s constructor). A program built by SDK 0.5.15 or earlier
+     * declares `server` and `SERVER_EXIT_DELAY`, and `args` may pass either name.
      * Struct and array params are passed whole by name (see {@link ArkadeNestedValue}).
      */
     contract<const P extends Program>(
         program: P,
         args: Record<string, ArkadeNestedValue> = {},
     ): ArkadeContract<P> {
+        args = withDeclaredParamNames(program, args);
         const declared = (program.params ?? []).map((p) => p.name);
-        if (declared.includes("server") && args.server === undefined) {
-            args = { ...args, server: this.operatorKey };
+        const operatorKey = declaredParamName(program, "operatorKey");
+        if (operatorKey && args[operatorKey] === undefined) {
+            args = { ...args, [operatorKey]: this.operatorKey };
         }
         if (declared.includes("user") && args.user === undefined && this.userKey) {
             args = { ...args, user: this.userKey };
         }
-        if (declared.includes("SERVER_EXIT_DELAY")) {
+        const exitDelay = declaredParamName(program, "OPERATOR_EXIT_DELAY");
+        if (exitDelay) {
             const sequence = exitDelaySequence(this.operatorExitDelay);
-            if (
-                args.SERVER_EXIT_DELAY !== undefined &&
-                args.SERVER_EXIT_DELAY !== sequence &&
-                args.SERVER_EXIT_DELAY !== Number(sequence)
-            ) {
+            const passed = args[exitDelay];
+            if (passed !== undefined && passed !== sequence && passed !== Number(sequence)) {
                 throw new Error(
-                    "compiler artifact: reserved SERVER_EXIT_DELAY must match the connected server",
+                    `compiler artifact: reserved ${exitDelay} must match the connected operator`,
                 );
             }
-            args = { ...args, SERVER_EXIT_DELAY: sequence };
+            args = { ...args, [exitDelay]: sequence };
         }
         return new ArkadeContract(this, program, args);
     }
@@ -708,7 +716,9 @@ export class ArkadeContract<P extends Program = Program> {
         keys?: ProgramKeys | LegacyProgramKeys,
     ) {
         this.args = Object.create(null);
-        for (const [name, value] of Object.entries(args)) flattenValue(name, value, this.args);
+        for (const [name, value] of Object.entries(withDeclaredParamNames(program, args))) {
+            flattenValue(name, value, this.args);
+        }
         this.keys = toProgramKeys(
             keys ?? {
                 operatorKey: client.operatorKey,
@@ -1181,7 +1191,7 @@ export class ArkadeTransactionBuilder {
         const { contract, fn } = unlocker;
         if (fn.arkadeScript && this.operatorSigns(unlocker)) {
             throw new Error(
-                "covenant onchain spends require a leaf without the Arkade server key (the emulator's onchain endpoint refuses leaves containing it)",
+                "an onchain spend with Arkade Script needs a function without the operator key (the emulator's onchain endpoint refuses a function that contains it)",
             );
         }
         const outputsSum = this.outputs.reduce((s, o) => s + (o.amount ?? 0n), 0n);
@@ -1346,7 +1356,7 @@ export class ArkadeTransactionBuilder {
         );
         return {
             txid: res.arkTxid,
-            // Required by ArkadeBroadcaster; RestOperatorProvider.submitTx rejects a response without it.
+            // Required by SubmitProvider; RestOperatorProvider.submitTx rejects a response without it.
             signedArkTx: res.finalArkTx!,
             signedCheckpointTxs: res.signedCheckpointTxs,
         };
@@ -1447,7 +1457,7 @@ function witnessBytes(
     return witnessRefToBytes(ref, args[segment], contract.args);
 }
 
-/** The server exit delay as the BIP68 sequence `<SERVER_EXIT_DELAY>` binds. */
+/** The operator's exit delay as the BIP68 sequence `<OPERATOR_EXIT_DELAY>` binds. */
 function exitDelaySequence(delay: bigint | undefined): bigint {
     if (delay === undefined || delay <= 0n)
         throw new Error("compiler artifact: server must provide a positive unilateral exit delay");
@@ -1473,7 +1483,9 @@ function instantiate(
 ): void {
     const defs = new Map((program.params ?? []).map((def) => [def.name, def]));
     for (const [param, child] of Object.entries(instantiatedContracts(program))) {
-        const childArgs: Record<string, ArkadeParamValue> = { server: keys.operatorKey };
+        const childArgs: Record<string, ArkadeParamValue> = {
+            [declaredParamName(child.program, "operatorKey") ?? "operatorKey"]: keys.operatorKey,
+        };
         for (const [name, from] of Object.entries(child.args)) {
             if (typeof from !== "string") {
                 childArgs[name] = from;
@@ -1487,9 +1499,8 @@ function instantiate(
             validateParamValue(defs.get(from)!, value);
             childArgs[name] = value;
         }
-        if (child.program.params?.some((p) => p.name === "SERVER_EXIT_DELAY")) {
-            childArgs.SERVER_EXIT_DELAY = exitDelaySequence(exitDelay);
-        }
+        const delayName = declaredParamName(child.program, "OPERATOR_EXIT_DELAY");
+        if (delayName) childArgs[delayName] = exitDelaySequence(exitDelay);
         instantiate(child.program, childArgs, keys, exitDelay);
         const key = new ArkadeProgramScript(child.program, childArgs, keys).tweakedPublicKey;
         const passed = args[param];

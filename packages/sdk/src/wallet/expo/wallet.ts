@@ -4,8 +4,8 @@ import type { Transaction } from "@scure/btc-signer";
 import { Wallet, extractOperatorProviderUrl, type ProviderConnectionState } from "../wallet";
 import type { Activity, ActivityRegistry } from "../activity";
 import type {
-    ArkadeBroadcaster,
-    ArkadeReader,
+    OutputIndexer,
+    SubmitProvider,
     GetOperatorInfoOptions,
     IWallet,
     IAssetManager,
@@ -187,13 +187,13 @@ export class ExpoWallet
         // Persist wallet params so the background handler can rehydrate
         // without a network call. Only works with AsyncStorageTaskQueue.
         if ("persistConfig" in taskQueue) {
-            const arkServerUrl = extractOperatorProviderUrl(wallet.arkProvider);
+            const operatorUrl = extractOperatorProviderUrl(wallet.arkProvider);
 
-            if (typeof arkServerUrl === "string" && arkServerUrl.length > 0) {
+            if (typeof operatorUrl === "string" && operatorUrl.length > 0) {
                 const timelock = wallet.offchainTapscript.options.csvTimelock;
 
                 const bgConfig: PersistedBackgroundConfig = {
-                    arkServerUrl,
+                    operatorUrl,
                     pubkeyHex: hex.encode(wallet.offchainTapscript.options.pubKey),
                     serverPubKeyHex: hex.encode(wallet.offchainTapscript.options.serverPubKey),
                     exitTimelockValue: timelock.value.toString(),
@@ -325,12 +325,22 @@ export class ExpoWallet
         return this.getOperatorInfo(opts);
     }
 
-    getArkadeReader(): Promise<ArkadeReader> {
-        return this.wallet.getArkadeReader();
+    getOutputIndexer(): Promise<OutputIndexer> {
+        return this.wallet.getOutputIndexer();
     }
 
-    getArkadeBroadcaster(): Promise<ArkadeBroadcaster> {
-        return this.wallet.getArkadeBroadcaster();
+    /** @deprecated Use {@link getOutputIndexer}. */
+    getArkadeReader(): Promise<OutputIndexer> {
+        return this.getOutputIndexer();
+    }
+
+    getSubmitProvider(): Promise<SubmitProvider> {
+        return this.wallet.getSubmitProvider();
+    }
+
+    /** @deprecated Use {@link getSubmitProvider}. */
+    getArkadeBroadcaster(): Promise<SubmitProvider> {
+        return this.getSubmitProvider();
     }
 
     get oneShotSubmit(): boolean {
