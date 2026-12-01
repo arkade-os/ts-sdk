@@ -21,14 +21,13 @@ export interface SolverRendezvous {
     maxSats: number;
 }
 
-/** A malformed card key fails closed. A requested key must match the card's, an absent one
- *  standing for it; with none requested any card fits, since requests name their own key. */
+/** A bare card advertises no default and stays eligible even with an explicit pin.
+ * An advertised key must be valid and match any pin. Requests name their own co-signer. */
 const rendezvousOf = (market: DiscoveredMarket, pinned?: string): SolverRendezvous | undefined => {
     const transports = { nostr: { relays: market.transports?.nostr?.relays ?? [] } };
     if (!market.discovery_pubkey || !transports.nostr.relays.length) return undefined;
 
     const advertised = (market as { emulator_pubkey?: unknown }).emulator_pubkey;
-    // A card's key is just its solver's default: requests name their own key.
     const bare = advertised === undefined || advertised === null || advertised === "";
     if (!bare && (typeof advertised !== "string" || !XONLY_HEX.test(advertised))) return undefined;
     if (pinned && !bare && advertised !== pinned) return undefined;

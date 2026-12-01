@@ -706,8 +706,8 @@ export class ArkadeProgramScript extends VtxoScript {
         args: Record<string, ArkadeParamValue>,
         keys: ProgramKeys | LegacyProgramKeys,
     ) {
-        const bound = withDeclaredParamNames(program, args);
         const programKeys = toProgramKeys(keys);
+        const bound = withDeclaredParamNames(program, args);
         const partial = compileFunctions(program, bound, programKeys);
         super(partial.map((p) => p.leafScript));
         this.args = bound;
