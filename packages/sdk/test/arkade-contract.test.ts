@@ -1182,19 +1182,13 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
                 "code edited under its code hash",
                 HTLC,
                 [{ ...SINGLE_SIG, functions: [...SINGLE_SIG.functions].reverse() }],
-                /SingleSig artifact .* does not have the code hash HTLC pins/,
+                /no artifact in `contracts` has the code hash HTLC pins for SingleSig/,
             ],
             [
                 "a wrong argument count",
                 JSON.parse(JSON.stringify(HTLC).replace("(<receiver>)", "(<receiver>,<sender>)")),
                 [SINGLE_SIG],
                 /SingleSig takes 1 constructor argument\(s\); HTLC passes 2/,
-            ],
-            [
-                "a loop",
-                { ...HTLC, contractName: "SingleSig" },
-                [SINGLE_SIG],
-                /instantiation loop SingleSig → SingleSig/,
             ],
         ])("refuses %s", (_, parent, contracts, error) => {
             expect(() => arkade.programFromArtifact(parent, { contracts })).toThrow(error);
@@ -1248,6 +1242,115 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             const child = build(mid, { k });
             expect(covenant(build(top, { k }), "go")).toContain(key(child));
             expect(covenant(child, "go")).toContain(key(build(SINGLE_SIG, { user: k })));
+        });
+
+        it("matches arkadec 0.2.0's name-free code hash, so renamed children still link", () => {
+            // What arkadec 0.2.0 pins for these builds, whose scripts it compiles unchanged.
+            const pins = {
+                SingleSig:
+                    "sha256:e684b609650360ca00e2e2ef94a6f863fa1966694213cb93b30886f1c3294588",
+                StructVault:
+                    "sha256:c51460dbe09d5cf2a4ed3703f2a288ab571839df02ae178d21a9555321edb87a",
+            };
+            const pinned = (parent: arkade.ContractArtifact, children: arkade.ContractArtifact[]) =>
+                arkade.programFromArtifact({ ...parent, contracts: pins }, { contracts: children });
+            const solo = { ...SINGLE_SIG, contractName: "Solo" };
+            expect(() => pinned(RELAY, [STRUCT_VAULT, solo])).not.toThrow();
+            // All of `contracts` share one layout budget, which each spends about 89k of; past it,
+            // solo matches only as written.
+            const wide = {
+                ...SINGLE_SIG,
+                constructorInputs: [{ name: "user", type: "int[10000]" }],
+            };
+            expect(() => pinned(HTLC, [wide, wide, solo])).not.toThrow();
+            expect(() => pinned(HTLC, [wide, wide, wide, solo])).toThrow(
+                /no arkadec 0\.2\.0 code hash: .*Solo \(layouts exceed/,
+            );
+            // A tapscript signing with `tweak(user, claim)`. Its pin follows docs/artifact.md's
+            // recipe, computed outside the SDK until arkadec 0.2.0 is published.
+            const tweaked: arkade.ContractArtifact = {
+                formatVersion: 1,
+                contractName: "Tweaked",
+                constructorInputs: [{ name: "user", type: "pubkey" }],
+                functions: [
+                    {
+                        name: "claim",
+                        arkade: { inputs: [], asm: ["OP_1"] },
+                        leaves: [
+                            {
+                                name: "claim",
+                                witness: [
+                                    {
+                                        name: "operatorSig",
+                                        type: "signature",
+                                        encoding: "schnorr-64",
+                                        injected: true,
+                                    },
+                                ],
+                                asm: ["<OPERATOR_KEY:claim>", "OP_CHECKSIG"],
+                            },
+                        ],
+                    },
+                    {
+                        name: "race",
+                        leaves: [
+                            {
+                                name: "race",
+                                witness: [
+                                    {
+                                        name: "operatorSig",
+                                        type: "signature",
+                                        encoding: "schnorr-64",
+                                        injected: true,
+                                    },
+                                    { name: "userSig", type: "signature", encoding: "schnorr-64" },
+                                ],
+                                asm: [
+                                    "<OPERATOR_KEY>",
+                                    "OP_CHECKSIGVERIFY",
+                                    "<TWEAK:user:claim>",
+                                    "OP_CHECKSIG",
+                                ],
+                            },
+                        ],
+                    },
+                ],
+                codeHash: "sha256:b4986f5210c18d8db61f6be32d52880f511e87bc19f35ecff29dd175915b6234",
+            };
+            const renamed = JSON.parse(
+                JSON.stringify(tweaked).replaceAll("user", "owner").replaceAll("claim", "take"),
+            );
+            expect(() =>
+                arkade.programFromArtifact(
+                    covenantArtifact("T", pay([tweaked], "<k>"), [tweaked]),
+                    {
+                        contracts: [renamed],
+                    },
+                ),
+            ).not.toThrow();
+            // HTLC as 0.2.0 writes it, pinning SingleSig by code hash, in a parent of the same name.
+            const htlc = {
+                ...HTLC,
+                contracts: { SingleSig: pins.SingleSig },
+                codeHash: "sha256:781949634818470b04a8c35084484c226951f49e2b844ee3ba691804948ce611",
+            };
+            const top = covenantArtifact("HTLC", pay([htlc], `<k>,<k>,0x${"00".repeat(20)},1`), [
+                htlc,
+            ]);
+            expect(() =>
+                arkade.programFromArtifact(top, { contracts: [htlc, solo] }),
+            ).not.toThrow();
+            // Leaves named like array indexes would reorder HTLC's tree under the same copy.
+            const reordered = {
+                ...htlc,
+                functions: htlc.functions.map((group, g) => ({
+                    ...group,
+                    leaves: group.leaves.map((leaf) => ({ ...leaf, name: `${2 - g}` })),
+                })),
+            };
+            expect(() => arkade.programFromArtifact(top, { contracts: [reordered, solo] })).toThrow(
+                /no arkadec 0\.2\.0 code hash: HTLC \(codeHash: '2' is not an identifier\)/,
+            );
         });
 
         it("refuses a list whose shared children expand past the cap", () => {

@@ -266,8 +266,8 @@ function arrayParts(type: string): [string, number] {
     return Number.isSafeInteger(length) && length > 0 ? [base + inner, length] : [type, 0];
 }
 
-// One budget per artifact, charged per generated name and per array type parsed: nesting and
-// struct fan-out multiply.
+// One budget per artifact read, and one for the layouts of all of `contracts` as written, charged
+// per generated name and per array type parsed: nesting and struct fan-out multiply.
 const MAX_LAYOUT_CHARS = 1 << 18;
 
 function flatten(
@@ -362,16 +362,121 @@ function asmToken(token: string, instantiations: Map<string, string>): AsmToken 
     }
 }
 
+const digest = (text: string) => `sha256:${hex.encode(sha256(new TextEncoder().encode(text)))}`;
+
 /**
  * The `codeHash` arkadec writes: SHA-256 of the compact JSON of every field but the five dropped
  * here, in the artifact's own key order, and the artifact parsed back from that JSON, so what is
- * read is exactly what was hashed.
+ * read is exactly what was hashed. 0.1.0 and 0.1.1 hash the fields as written, 0.2.0 the copy
+ * {@link canonical} renames.
+ * ponytail: the as-written hash only reads parents compiled by 0.1.0 and 0.1.1; drop it with them.
  */
-function codeHash(artifact: CompilerArtifact): [string, CompilerArtifact] {
+function codeHashes(
+    artifact: CompilerArtifact,
+    budget: { left: number },
+): { hashes: string[]; read: CompilerArtifact; unhashed?: string } {
     const { source, compiler, updatedAt, fingerprint, codeHash, ...scripts } =
         artifact as CompilerArtifact & Record<string, unknown>;
     const text = JSON.stringify(scripts);
-    return [`sha256:${hex.encode(sha256(new TextEncoder().encode(text)))}`, JSON.parse(text)];
+    const hashes = [digest(text)];
+    let unhashed: string | undefined;
+    try {
+        hashes.push(digest(JSON.stringify(canonical(JSON.parse(text), budget))));
+    } catch (error) {
+        // A copy that does not rename one-to-one matches only an as-written pin.
+        unhashed = String(error instanceof Error ? error.message : error).replace(
+            /^programFromArtifact: /,
+            "",
+        );
+    }
+    return { hashes, read: JSON.parse(text), unhashed };
+}
+
+/**
+ * arkadec's canonical copy, renamed in place: every identifier becomes `$` and its position, each
+ * `<CONTRACT:Name(…)>` names its child by `codeHash`, and `contracts` goes. `readArtifact` refuses
+ * the duplicate names that would rename two alike.
+ */
+function canonical(artifact: CompilerArtifact, budget: { left: number }): CompilerArtifact {
+    const structs = artifact.structs ?? [];
+    const structNames = new Map(structs.map((struct, k) => [struct.name, `$${k}`] as const));
+    const groups = new Map(artifact.functions.map((group, g) => [group.name, `$${g}`] as const));
+    const pins = artifact.contracts ?? {};
+    const retype = (type: string) => {
+        const base = type.split("[", 1)[0];
+        return (structNames.get(base) ?? base) + type.slice(base.length);
+    };
+    // Only identifiers: another name could read as something else under the same copy, such as
+    // `EMULATOR_KEY:f` as the emulator, or a leaf named `0` ahead of the others in the tree.
+    const name = (item: { name: string }, index: number) => {
+        if (typeof item.name !== "string" || !/^[A-Za-z]\w*$/.test(item.name)) {
+            fail(`codeHash: '${item.name}' is not an identifier`);
+        }
+        item.name = `$${index}`;
+    };
+    const rename = (item: ArtifactParameter, i: number) => {
+        name(item, i);
+        item.type = retype(item.type);
+    };
+    const layout = (budget: { left: number }) => {
+        const byName = new Map(structs.map((struct) => [struct.name, struct] as const));
+        return artifact.constructorInputs.flatMap((input) => flatten(input, byName, budget));
+    };
+    const before = layout(budget);
+    structs.forEach((struct, k) => {
+        name(struct, k);
+        struct.fields.forEach(rename);
+    });
+    artifact.constructorInputs.forEach((input, i) => {
+        if (input.name === "OPERATOR_KEY" || input.name === "OPERATOR_EXIT_DELAY") {
+            fail(`codeHash: constructor input '${input.name}' is reserved`);
+        }
+        rename(input, i);
+    });
+    // Renaming keeps the layout, so `before` already bounds this one: the list pays once.
+    const after = layout({ left: MAX_LAYOUT_CHARS });
+    const paths = new Map(before.map((input, i) => [input.name, after[i].name] as const));
+
+    const known = (names: Map<string, string>, name: string) =>
+        names.get(name) ?? fail(`codeHash: unknown name '${name}'`);
+    const placeholder = (token: string) =>
+        token.startsWith("<") && token.endsWith(">")
+            ? `<${known(paths, token.slice(1, -1))}>`
+            : token;
+    const token = (token: string): string => {
+        if (!token.startsWith("<") || !token.endsWith(">")) return token;
+        const inner = token.slice(1, -1);
+        if (inner === "OPERATOR_KEY" || inner === "OPERATOR_EXIT_DELAY") return token;
+        if (inner.startsWith("OPERATOR_KEY:")) {
+            return `<OPERATOR_KEY:${known(groups, inner.slice("OPERATOR_KEY:".length))}>`;
+        }
+        const tweak = /^TWEAK:([^:]*):(.*)$/s.exec(inner);
+        if (tweak) return `<TWEAK:${known(paths, tweak[1])}:${known(groups, tweak[2])}>`;
+        const child = /^CONTRACT:([^(]*)\((.*)\)$/s.exec(inner);
+        if (child) {
+            const [, name, args] = child;
+            const hash = Object.hasOwn(pins, name) ? pins[name] : fail(`unpinned ${name}`);
+            const renamed = args.split(",").map((arg) => arg.split(" ").map(placeholder).join(" "));
+            return `<CONTRACT:${hash}(${renamed.join(",")})>`;
+        }
+        return placeholder(token);
+    };
+
+    artifact.contractName = "";
+    delete artifact.contracts;
+    artifact.functions.forEach((group, g) => {
+        name(group, g);
+        if (group.arkade) {
+            group.arkade.inputs.forEach(rename);
+            group.arkade.asm = group.arkade.asm.map(token);
+        }
+        group.leaves.forEach((leaf, l) => {
+            name(leaf, l);
+            leaf.witness?.forEach(rename);
+            leaf.asm = leaf.asm.map(token);
+        });
+    });
+    return artifact;
 }
 
 /** A `<CONTRACT:…>` argument: a parent param, by name, or a literal of the child param's type. */
@@ -406,21 +511,24 @@ function instantiationArg(
 const MAX_INSTANTIATIONS = 256;
 const MAX_INSTANTIATED_CHARS = 1 << 20;
 
+/** `options.contracts` by code hash, and why any of them has no 0.2.0 one. */
+interface Supplied {
+    byHash: Map<string, CompilerArtifact>;
+    unhashed: string[];
+}
+
 /** Resolve `<CONTRACT:body>` in `parent` to the supplied artifact its pin names, read in turn. */
 function link(
     parent: CompilerArtifact,
     params: ReadonlySet<string>,
     body: string,
-    supplied: Map<string, CompilerArtifact>,
-    stack: string[],
+    supplied: Supplied,
     tree: { links: number; chars: number },
 ): Instantiation {
     const [, name, list] = body.match(/^([A-Za-z]\w*)\((.*)\)$/) ?? fail(`malformed '${body}'`);
     if (--tree.links < 0) {
         fail(`more than ${MAX_INSTANTIATIONS} instantiated contracts, counted once per path`);
     }
-    const chain = [...stack, parent.contractName];
-    if (chain.includes(name)) fail(`instantiation loop ${[...chain, name].join(" → ")}`);
     const pins = parent.contracts;
     const pin = isRecord(pins) && Object.hasOwn(pins, name) ? pins[name] : undefined;
     if (typeof pin !== "string") {
@@ -428,15 +536,18 @@ function link(
             `${parent.contractName} pins no code hash for ${name}; recompile ${parent.contractName} with arkadec 0.1.0 or later`,
         );
     }
-    const child = supplied.get(pin);
-    if (child?.contractName !== name) {
+    const child = supplied.byHash.get(pin);
+    if (child === undefined) {
+        const unhashed = supplied.unhashed.length
+            ? `; these have no arkadec 0.2.0 code hash: ${supplied.unhashed.join(", ")}`
+            : "";
         fail(
-            [...supplied.values()].some((other) => other.contractName === name)
-                ? `the ${name} artifact in \`contracts\` does not have the code hash ${parent.contractName} pins (${pin}); pass the build it was compiled against, unedited and in arkadec's field order`
-                : `${parent.contractName} instantiates ${name}; pass its artifact in \`contracts\``,
+            supplied.byHash.size === 0
+                ? `${parent.contractName} instantiates ${name}; pass its artifact in \`contracts\``
+                : `no artifact in \`contracts\` has the code hash ${parent.contractName} pins for ${name} (${pin}); pass the build it was compiled against${unhashed}`,
         );
     }
-    const program = readArtifact(child, undefined, supplied, chain, tree);
+    const program = readArtifact(child, undefined, supplied, tree);
     if ((tree.chars -= stringifyProgram(program).length) < 0) {
         fail(
             `instantiated programs exceed ${MAX_INSTANTIATED_CHARS} characters, counted once per path`,
@@ -616,12 +727,18 @@ export function programFromArtifact(
 ): Program {
     const { debug, contracts = [] }: ProgramFromArtifactOptions =
         options && "functions" in options ? { debug: options } : (options ?? {});
-    const supplied = new Map<string, CompilerArtifact>();
+    const supplied: Supplied = { byHash: new Map(), unhashed: [] };
+    // ponytail: one budget for the whole list, charged in list order, so its layouts cost what one
+    // artifact's may; an artifact whose layout does not fit what is left matches only as-written
+    // pins. Resolve placeholder paths without expanding layouts if legitimate lists outgrow it.
+    const layouts = { left: MAX_LAYOUT_CHARS };
     for (const child of contracts) {
         if (!isCompilerArtifact(child)) fail("each of `contracts` must be an arkadec artifact");
-        supplied.set(...codeHash(child));
+        const { hashes, read, unhashed } = codeHashes(child, layouts);
+        for (const hash of hashes) supplied.byHash.set(hash, read);
+        if (unhashed !== undefined) supplied.unhashed.push(`${child.contractName} (${unhashed})`);
     }
-    return readArtifact(artifact, debug, supplied, [], {
+    return readArtifact(artifact, debug, supplied, {
         links: MAX_INSTANTIATIONS,
         chars: MAX_INSTANTIATED_CHARS,
     });
@@ -630,8 +747,7 @@ export function programFromArtifact(
 function readArtifact(
     artifact: CompilerArtifact,
     debug: ContractDebugInfo | undefined,
-    supplied: Map<string, CompilerArtifact>,
-    stack: string[],
+    supplied: Supplied,
     tree: { links: number; chars: number },
 ): Program {
     if (!isCompilerArtifact(artifact)) {
@@ -782,7 +898,7 @@ function readArtifact(
     for (const param of params) claim(paramNames, param.name, "program parameter");
     const linked: Record<string, Instantiation> = Object.create(null);
     for (const [name, body] of instantiations) {
-        linked[name] = link(artifact, paramNames, body, supplied, stack, tree);
+        linked[name] = link(artifact, paramNames, body, supplied, tree);
     }
 
     return {
