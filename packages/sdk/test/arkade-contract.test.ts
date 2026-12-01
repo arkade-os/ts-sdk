@@ -1122,7 +1122,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
                 "code edited under its code hash",
                 HTLC,
                 [{ ...SINGLE_SIG, functions: [...SINGLE_SIG.functions].reverse() }],
-                /SingleSig artifact .* does not have the code hash HTLC pins/,
+                /no artifact in `contracts` has the code hash HTLC pins for SingleSig/,
             ],
             [
                 "a wrong argument count",
@@ -1196,12 +1196,78 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
                 arkade.programFromArtifact({ ...parent, contracts: pins }, { contracts: children });
             const solo = { ...SINGLE_SIG, contractName: "Solo" };
             expect(() => pinned(RELAY, [STRUCT_VAULT, solo])).not.toThrow();
-            // All of `contracts` share one layout budget; past it, solo matches only as written.
+            // All of `contracts` share one layout budget, which each spends about 89k of; past it,
+            // solo matches only as written.
             const wide = {
                 ...SINGLE_SIG,
                 constructorInputs: [{ name: "user", type: "int[10000]" }],
             };
-            expect(() => pinned(HTLC, [wide, wide, solo])).toThrow(/does not have the code hash/);
+            expect(() => pinned(HTLC, [wide, wide, solo])).not.toThrow();
+            expect(() => pinned(HTLC, [wide, wide, wide, solo])).toThrow(
+                /no arkadec 0\.2\.0 code hash: .*Solo \(layouts exceed/,
+            );
+            // A tapscript signing with `tweak(user, claim)`. Its pin follows docs/artifact.md's
+            // recipe, computed outside the SDK until arkadec 0.2.0 is published.
+            const tweaked: arkade.ContractArtifact = {
+                formatVersion: 1,
+                contractName: "Tweaked",
+                constructorInputs: [{ name: "user", type: "pubkey" }],
+                functions: [
+                    {
+                        name: "claim",
+                        arkade: { inputs: [], asm: ["OP_1"] },
+                        leaves: [
+                            {
+                                name: "claim",
+                                witness: [
+                                    {
+                                        name: "operatorSig",
+                                        type: "signature",
+                                        encoding: "schnorr-64",
+                                        injected: true,
+                                    },
+                                ],
+                                asm: ["<OPERATOR_KEY:claim>", "OP_CHECKSIG"],
+                            },
+                        ],
+                    },
+                    {
+                        name: "race",
+                        leaves: [
+                            {
+                                name: "race",
+                                witness: [
+                                    {
+                                        name: "operatorSig",
+                                        type: "signature",
+                                        encoding: "schnorr-64",
+                                        injected: true,
+                                    },
+                                    { name: "userSig", type: "signature", encoding: "schnorr-64" },
+                                ],
+                                asm: [
+                                    "<OPERATOR_KEY>",
+                                    "OP_CHECKSIGVERIFY",
+                                    "<TWEAK:user:claim>",
+                                    "OP_CHECKSIG",
+                                ],
+                            },
+                        ],
+                    },
+                ],
+                codeHash: "sha256:b4986f5210c18d8db61f6be32d52880f511e87bc19f35ecff29dd175915b6234",
+            };
+            const renamed = JSON.parse(
+                JSON.stringify(tweaked).replaceAll("user", "owner").replaceAll("claim", "take"),
+            );
+            expect(() =>
+                arkade.programFromArtifact(
+                    covenantArtifact("T", pay([tweaked], "<k>"), [tweaked]),
+                    {
+                        contracts: [renamed],
+                    },
+                ),
+            ).not.toThrow();
             // HTLC as 0.2.0 writes it, pinning SingleSig by code hash, in a parent of the same name.
             const htlc = {
                 ...HTLC,
@@ -1223,7 +1289,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
                 })),
             };
             expect(() => arkade.programFromArtifact(top, { contracts: [reordered, solo] })).toThrow(
-                /does not have the code hash/,
+                /no arkadec 0\.2\.0 code hash: HTLC \(codeHash: '2' is not an identifier\)/,
             );
         });
 

@@ -259,7 +259,7 @@ function arrayParts(type: string): [string, number] {
     return Number.isSafeInteger(length) && length > 0 ? [base + inner, length] : [type, 0];
 }
 
-// One budget per artifact read, and one for the canonical copies of all of `contracts`, charged
+// One budget per artifact read, and one for the layouts of all of `contracts` as written, charged
 // per generated name and per array type parsed: nesting and struct fan-out multiply.
 const MAX_LAYOUT_CHARS = 1 << 18;
 
@@ -367,17 +367,22 @@ const digest = (text: string) => `sha256:${hex.encode(sha256(new TextEncoder().e
 function codeHashes(
     artifact: ContractArtifact,
     budget: { left: number },
-): [string[], ContractArtifact] {
+): { hashes: string[]; read: ContractArtifact; unhashed?: string } {
     const { source, compiler, updatedAt, fingerprint, codeHash, ...scripts } =
         artifact as ContractArtifact & Record<string, unknown>;
     const text = JSON.stringify(scripts);
     const hashes = [digest(text)];
+    let unhashed: string | undefined;
     try {
         hashes.push(digest(JSON.stringify(canonical(JSON.parse(text), budget))));
-    } catch {
+    } catch (error) {
         // A copy that does not rename one-to-one matches only an as-written pin.
+        unhashed = String(error instanceof Error ? error.message : error).replace(
+            /^programFromArtifact: /,
+            "",
+        );
     }
-    return [hashes, JSON.parse(text)];
+    return { hashes, read: JSON.parse(text), unhashed };
 }
 
 /**
@@ -406,11 +411,11 @@ function canonical(artifact: ContractArtifact, budget: { left: number }): Contra
         name(item, i);
         item.type = retype(item.type);
     };
-    const layout = () => {
+    const layout = (budget: { left: number }) => {
         const byName = new Map(structs.map((struct) => [struct.name, struct] as const));
         return artifact.constructorInputs.flatMap((input) => flatten(input, byName, budget));
     };
-    const before = layout();
+    const before = layout(budget);
     structs.forEach((struct, k) => {
         name(struct, k);
         struct.fields.forEach(rename);
@@ -421,7 +426,8 @@ function canonical(artifact: ContractArtifact, budget: { left: number }): Contra
         }
         rename(input, i);
     });
-    const after = layout();
+    // Renaming keeps the layout, so `before` already bounds this one: the list pays once.
+    const after = layout({ left: MAX_LAYOUT_CHARS });
     const paths = new Map(before.map((input, i) => [input.name, after[i].name] as const));
 
     const known = (names: Map<string, string>, name: string) =>
@@ -498,12 +504,18 @@ function instantiationArg(
 const MAX_INSTANTIATIONS = 256;
 const MAX_INSTANTIATED_CHARS = 1 << 20;
 
+/** `options.contracts` by code hash, and why any of them has no 0.2.0 one. */
+interface Supplied {
+    byHash: Map<string, ContractArtifact>;
+    unhashed: string[];
+}
+
 /** Resolve `<CONTRACT:body>` in `parent` to the supplied artifact its pin names, read in turn. */
 function link(
     parent: ContractArtifact,
     params: ReadonlySet<string>,
     body: string,
-    supplied: Map<string, ContractArtifact>,
+    supplied: Supplied,
     tree: { links: number; chars: number },
 ): Instantiation {
     const [, name, list] = body.match(/^([A-Za-z]\w*)\((.*)\)$/) ?? fail(`malformed '${body}'`);
@@ -517,12 +529,15 @@ function link(
             `${parent.contractName} pins no code hash for ${name}; recompile ${parent.contractName} with arkadec 0.1.0 or later`,
         );
     }
-    const child = supplied.get(pin);
+    const child = supplied.byHash.get(pin);
     if (child === undefined) {
+        const unhashed = supplied.unhashed.length
+            ? `; these have no arkadec 0.2.0 code hash: ${supplied.unhashed.join(", ")}`
+            : "";
         fail(
-            [...supplied.values()].some((other) => other.contractName === name)
-                ? `the ${name} artifact in \`contracts\` does not have the code hash ${parent.contractName} pins (${pin}); pass the build it was compiled against, unedited and in arkadec's field order`
-                : `${parent.contractName} instantiates ${name}; pass its artifact in \`contracts\``,
+            supplied.byHash.size === 0
+                ? `${parent.contractName} instantiates ${name}; pass its artifact in \`contracts\``
+                : `no artifact in \`contracts\` has the code hash ${parent.contractName} pins for ${name} (${pin}); pass the build it was compiled against${unhashed}`,
         );
     }
     const program = readArtifact(child, undefined, supplied, tree);
@@ -704,15 +719,16 @@ export function programFromArtifact(
 ): Program {
     const { debug, contracts = [] }: ProgramFromArtifactOptions =
         options && "functions" in options ? { debug: options } : (options ?? {});
-    const supplied = new Map<string, ContractArtifact>();
-    // ponytail: one budget for the whole list, so its layouts cost what one artifact's may. A list
-    // past it matches only as-written pins from there on; resolve placeholder paths without
-    // expanding layouts if legitimate lists outgrow it.
+    const supplied: Supplied = { byHash: new Map(), unhashed: [] };
+    // ponytail: one budget for the whole list, charged in list order, so its layouts cost what one
+    // artifact's may; an artifact whose layout does not fit what is left matches only as-written
+    // pins. Resolve placeholder paths without expanding layouts if legitimate lists outgrow it.
     const layouts = { left: MAX_LAYOUT_CHARS };
     for (const child of contracts) {
         if (!isContractArtifact(child)) fail("each of `contracts` must be an arkadec artifact");
-        const [hashes, read] = codeHashes(child, layouts);
-        for (const hash of hashes) supplied.set(hash, read);
+        const { hashes, read, unhashed } = codeHashes(child, layouts);
+        for (const hash of hashes) supplied.byHash.set(hash, read);
+        if (unhashed !== undefined) supplied.unhashed.push(`${child.contractName} (${unhashed})`);
     }
     return readArtifact(artifact, debug, supplied, {
         links: MAX_INSTANTIATIONS,
@@ -723,7 +739,7 @@ export function programFromArtifact(
 function readArtifact(
     artifact: ContractArtifact,
     debug: ContractDebugInfo | undefined,
-    supplied: Map<string, ContractArtifact>,
+    supplied: Supplied,
     tree: { links: number; chars: number },
 ): Program {
     if (!isContractArtifact(artifact)) {
