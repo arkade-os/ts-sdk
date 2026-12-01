@@ -56,6 +56,8 @@ style and have not been backfilled.
 
 ### Features
 
+- **`ReadonlyWallet` and `Wallet` name the operator's signer key `operatorPubkey`.** The `arkServerPublicKey` getter stays as a deprecated alias. A subclass reads the protected field as `_operatorPubkey`, and the internal `setArkServerPublicKeyForRotation` is now `setOperatorPubkeyForRotation`.
+
 - **New contracts name the operator key only tweaked when it is the emulator
   key.** A function with Arkade Script can name `$server` and also splice in
   the emulator key. When the client's emulator key is the operator's own

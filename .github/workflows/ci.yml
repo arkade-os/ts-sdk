@@ -151,6 +151,15 @@ jobs:
       - name: Make regtest controller executable
         run: chmod +x scripts/regtest.sh
 
+      - name: Use signer-enabled arkd images
+        if: matrix.package == 'sdk' && contains(fromJSON('["arkade-assets", "onchain-cosign"]'), matrix.group)
+        run: |
+          {
+            echo "ARKD_IMAGE=ghcr.io/arkade-os/arkd:v0.9.27@sha256:34ffd4d7e12bb870b2f71cf79af9769b4999e8afe2197e9d00d251210aa93a13"
+            echo "ARKD_SIGNER_IMAGE=ghcr.io/arkade-os/arkd-signer:v0.9.27@sha256:d6d1e008a0f51ed510b8924fb6175e93c83d1c0c96d9943f4656e7eb95aac185"
+            echo "ARKD_WALLET_IMAGE=ghcr.io/arkade-os/arkd-wallet:v0.9.27@sha256:f1f674cce066bec11329c6784a55d373a05269d5e2a91a7080c8b35627575f51"
+          } >> "$GITHUB_ENV"
+
       # The published solver image still predates RFQ co-signer negotiation.
       - name: Check out compatible RFQ solver
         if: matrix.package == 'swap-rfq'
