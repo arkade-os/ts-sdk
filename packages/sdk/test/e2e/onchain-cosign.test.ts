@@ -325,7 +325,7 @@ describe("onchain cosign", () => {
                 },
             },
             {
-                receiver,
+                receiver: receiverScript.slice(2),
                 amount: COVENANT_SPEND,
                 user: await identity.xOnlyPublicKey(),
                 operatorKey: ark.operatorKey,
