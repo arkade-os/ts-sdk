@@ -23,6 +23,7 @@ import {
     PrevoutTxField,
     VtxoTaprootTree,
     getArkPsbtFields,
+    isArkPsbtField,
     setArkPsbtField,
 } from "../utils/unknownFields";
 import { computeArkadeScriptPublicKey } from "../arkade/tweak";
@@ -81,10 +82,10 @@ export function prepareOwnedInput(
         tx.updateInput(index, { tapLeafScript: undefined, tapScriptSig: undefined }, true);
     }
     const kept = unknown?.filter(
-        (u) =>
-            VtxoTaprootTree.decode(u) === null &&
-            ConditionWitness.decode(u) === null &&
-            OperatorKeyTweak.decode(u) === null,
+        (field) =>
+            ![VtxoTaprootTree, ConditionWitness, OperatorKeyTweak].some((coder) =>
+                isArkPsbtField(field, coder),
+            ),
     );
     if (kept && kept.length !== unknown!.length) {
         tx.updateInput(index, { unknown: undefined }, true);

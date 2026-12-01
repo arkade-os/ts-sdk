@@ -122,6 +122,7 @@ import type { ContractRepository } from "../repositories/contractRepository";
 import { InMemoryWalletRepository } from "../repositories/inMemory/walletRepository";
 import { resolveOperator, type OperatorConfig, type ResolvedOperator } from "./service";
 import { instantiatedContracts, rewriteInstantiatedToTweakedOperatorKey } from "./artifact";
+import { computeArkadeScriptPublicKey } from "./tweak";
 import {
     ArkadeProgramScript,
     deserializeArkadeContractParams,
@@ -495,24 +496,18 @@ export class Arkade {
         );
     }
 
-    /**
-     * Whether the operator itself cosigns `fn`. A function without the emulator splice goes to
-     * the operator only if each of its tweaked keys is the operator key tweaked by `fn`'s Arkade
-     * Script; one tweaking a constructor key, such as `<TWEAK:insurer:claim>`, stays with the
-     * emulator.
-     */
+    /** Whether the selected leaf names a key the operator holds, tweaked by its own Arkade Script. */
     operatorCosignsFunction(
-        contract: { keys: { operatorKey: Uint8Array; emulatorKey?: Uint8Array } },
-        fn: Pick<CompiledProgramFunction, "def" | "arkadeScript" | "signerKeys"> | undefined,
+        fn: Pick<CompiledProgramFunction, "arkadeScript" | "leafScript"> | undefined,
     ): boolean {
-        if (fn?.def.tapscript.emulator !== null) {
-            return this.operatorCosigns(contract.keys.emulatorKey);
+        if (!fn?.arkadeScript) return false;
+        const script = fn.arkadeScript;
+        const leafKeys: Uint8Array[] = decodeTapscript(fn.leafScript).params.pubkeys;
+        for (const key of this.operatorKeys) {
+            const tweaked = computeArkadeScriptPublicKey(hex.decode(key), script);
+            if (leafKeys.some((leafKey) => equalBytes(leafKey, tweaked))) return true;
         }
-        return fn.def.tapscript.signers.every(
-            (signer, i) =>
-                !(typeof signer === "object" && "tweak" in signer) ||
-                isOperatorKey(fn, contract.keys.operatorKey, fn.signerKeys[i]),
-        );
+        return false;
     }
 
     /**
@@ -1249,9 +1244,13 @@ export class ArkadeTransactionBuilder {
         }
         const { coin, unlocker } = this.inputs[0];
         const { contract, fn } = unlocker;
-        if (fn.arkadeScript && this.operatorSigns(unlocker)) {
+        if (
+            fn.arkadeScript &&
+            this.operatorSigns(unlocker) &&
+            !this.client.operatorCosignsFunction(fn)
+        ) {
             throw new Error(
-                "covenant onchain spends require a leaf without the Arkade server key (the emulator's onchain endpoint refuses leaves containing it)",
+                "covenant onchain spends the emulator cosigns require a leaf without the Arkade server key (the emulator's onchain endpoint refuses leaves containing it)",
             );
         }
         const outputsSum = this.outputs.reduce((s, o) => s + (o.amount ?? 0n), 0n);
@@ -1314,9 +1313,7 @@ export class ArkadeTransactionBuilder {
         return submitOnchainSpend(signed, this.operatorSigns(unlocker) ? new Set([0]) : new Set(), {
             arkProvider: client.arkProvider,
             emulator: client.emulator,
-            viaOperator:
-                !!unlocker.fn.arkadeScript &&
-                client.operatorCosignsFunction(unlocker.contract, unlocker.fn),
+            viaOperator: client.operatorCosignsFunction(unlocker.fn),
             onchainProvider: client.onchain!,
         });
     }
@@ -1394,14 +1391,11 @@ export class ArkadeTransactionBuilder {
 
         const emulated = inputs.find(
             ({ unlocker }) =>
-                unlocker.fn.arkadeScript &&
-                !client.operatorCosignsFunction(unlocker.contract, unlocker.fn),
+                unlocker.fn.arkadeScript && !client.operatorCosignsFunction(unlocker.fn),
         );
         if (emulated) {
-            const operated = inputs.find(
-                ({ unlocker }) =>
-                    unlocker.fn.arkadeScript &&
-                    client.operatorCosignsFunction(unlocker.contract, unlocker.fn),
+            const operated = inputs.find(({ unlocker }) =>
+                client.operatorCosignsFunction(unlocker.fn),
             );
             if (operated) {
                 throw new Error(
