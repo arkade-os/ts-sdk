@@ -27,14 +27,14 @@ import {
     waitForUtxo,
 } from "./utils";
 
-const ARK_SERVER_URL = "http://localhost:7070";
+const OPERATOR_URL = "http://localhost:7070";
 const EMULATOR_URL = "http://localhost:7073";
 const BOARDING_SATS = 100_000;
 const COVENANT_SATS = 100_000;
 const COVENANT_SPEND = 99_500n;
 const FEE = 1_000;
 
-const arkProvider = new RestOperatorProvider(ARK_SERVER_URL);
+const arkProvider = new RestOperatorProvider(OPERATOR_URL);
 const emulator = new RestEmulatorProvider(EMULATOR_URL);
 const explorer = new EsploraProvider(ESPLORA_API_URL);
 
@@ -70,8 +70,8 @@ const covenantProgram = {
 async function createWallet(): Promise<Wallet> {
     return Wallet.create({
         identity: SingleKey.fromRandomBytes(),
-        arkProvider: new RestOperatorProvider(ARK_SERVER_URL),
-        indexerProvider: new RestIndexerProvider(ARK_SERVER_URL),
+        arkProvider: new RestOperatorProvider(OPERATOR_URL),
+        indexerProvider: new RestIndexerProvider(OPERATOR_URL),
         onchainProvider: new EsploraProvider(ESPLORA_API_URL, {
             forcePolling: true,
             pollingInterval: 2000,
@@ -165,7 +165,7 @@ describe("onchain cosign", () => {
     }, async () => {
         const wallet = await createWallet();
         const coin = await fundBoarding(wallet);
-        const indexer = new RestIndexerProvider(ARK_SERVER_URL);
+        const indexer = new RestIndexerProvider(OPERATOR_URL);
         const outpoints = [{ txid: coin.txid, vout: coin.vout }];
 
         const txid = await wallet.sendOnchain({

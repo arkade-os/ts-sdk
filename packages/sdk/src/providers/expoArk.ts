@@ -1,4 +1,4 @@
-import { DEFAULT_ARKADE_SERVER_URL } from "../networks";
+import { DEFAULT_OPERATOR_URL } from "../networks";
 import {
     RestOperatorProvider,
     SettlementEvent,
@@ -22,7 +22,7 @@ import { ARKADE_VERSION_HEADERS } from "../utils/fetch";
  * ```
  */
 export class ExpoOperatorProvider extends RestOperatorProvider {
-    constructor(serverUrl: string = DEFAULT_ARKADE_SERVER_URL) {
+    constructor(serverUrl: string = DEFAULT_OPERATOR_URL) {
         super(serverUrl);
     }
 

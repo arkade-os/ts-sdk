@@ -27,7 +27,7 @@ import {
     DEFAULT_MESSAGE_TAG,
 } from "../../src/wallet/serviceWorker/wallet-message-handler";
 import { MESSAGE_BUS_NOT_INITIALIZED, ServiceWorkerTimeoutError } from "../../src/worker/errors";
-import { DEFAULT_ARKADE_SERVER_URL } from "../../src/networks";
+import { DEFAULT_OPERATOR_URL } from "../../src/networks";
 import { registerWalletRestoreHook } from "../../src/wallet/restoreHooks";
 import {
     bindTestWallet,
@@ -157,7 +157,7 @@ const createServiceWorkerHarness = (
         }),
     };
 
-    let operatorUrl = DEFAULT_ARKADE_SERVER_URL;
+    let operatorUrl = DEFAULT_OPERATOR_URL;
     const serviceWorker = {
         postMessage: vi.fn((wireMessage: any) => {
             if (wireMessage.tag === "INITIALIZE_MESSAGE_BUS") {
@@ -2243,9 +2243,7 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
             storage: storage(),
         });
 
-        expect(getInitializeMessage(serviceWorker).config.operatorUrl).toBe(
-            DEFAULT_ARKADE_SERVER_URL,
-        );
+        expect(getInitializeMessage(serviceWorker).config.operatorUrl).toBe(DEFAULT_OPERATOR_URL);
     });
 
     it("ServiceWorkerWallet.create still reads the deprecated arkServer option", async () => {
@@ -2342,9 +2340,7 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
             storage: storage(),
         });
 
-        expect(getInitializeMessage(serviceWorker).config.operatorUrl).toBe(
-            DEFAULT_ARKADE_SERVER_URL,
-        );
+        expect(getInitializeMessage(serviceWorker).config.operatorUrl).toBe(DEFAULT_OPERATOR_URL);
     });
 
     it("ReadonlySingleKey emits a tagged readonly-single-key envelope", async () => {

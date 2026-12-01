@@ -48,6 +48,8 @@ style and have not been backfilled.
   matches these messages case-sensitively must match the new text.
 - **`@arkade-os/swap`: the operator's info comes from `getOperatorInfo`.** Swap still called the deprecated `getArkadeInfo` alias, and the SDK's own code still used the old names in three files. `IReadonlyWallet` has required `getOperatorInfo` since 0.5.13, so only an untyped test double that stubs `getArkadeInfo` alone must add it. Both old names stay as deprecated aliases.
 
+- **Messages say "the operator" where they said "Arkade server".** The changed messages are the onchain cosigning errors, the digest mismatch, the missing `GetUtxos` error, the wallet's network check and swap's operator info error. For example, `Arkade server does not support onchain cosigning` now reads `The operator does not support onchain cosigning`. An onchain spend through a function with the operator key now fails with `an onchain spend with Arkade Script needs a function without the operator key`. Code that matches these messages must match the new text. A service worker rebuilds the onchain cosigning errors from their prefixes, so a page and its worker must come from the same release, as they already must since 0.5.13. The internal `DEFAULT_ARKADE_SERVER_URL` is now `DEFAULT_OPERATOR_URL`, and the regtest helper `waitForArkServer` is now `waitForOperator`.
+
 ## [0.5.15] - 2026-11-26
 
 ### Breaking Changes

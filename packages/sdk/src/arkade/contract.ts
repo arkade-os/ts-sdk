@@ -1173,7 +1173,7 @@ export class ArkadeTransactionBuilder {
         const { contract, fn } = unlocker;
         if (fn.arkadeScript && this.serverSigns(unlocker)) {
             throw new Error(
-                "covenant onchain spends require a leaf without the Arkade server key (the emulator's onchain endpoint refuses leaves containing it)",
+                "an onchain spend with Arkade Script needs a function without the operator key (the emulator's onchain endpoint refuses a function that contains it)",
             );
         }
         const outputsSum = this.outputs.reduce((s, o) => s + (o.amount ?? 0n), 0n);

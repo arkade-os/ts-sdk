@@ -213,7 +213,7 @@ carrying forward are:
 - funding is acceptance;
 - exceptions stop before value moves;
 - everything after funding is an outcome, not a thrown setup error;
-- the wallet is the source of Arkade server identity, network and signing
+- the wallet is the source of the operator's identity, network and signing
   policy.
 
 Past funding, the client owns the lifecycle: `cancel` takes back an unfilled
