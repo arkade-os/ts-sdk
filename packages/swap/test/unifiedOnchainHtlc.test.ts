@@ -154,7 +154,7 @@ describe("unified HTLC Bitcoin leg", () => {
         ).rejects.toThrow(/below the minimum claim budget/);
     });
 
-    it("builds the negotiated L1 covenant spend and checks fees before handing over P", async () => {
+    it("enforces the fee target on the first claim and retries with the committed fee", async () => {
         const quote = await quoteTerms();
         const { htlc } = deriveCovenantOnchainSend(quote);
         const fund = new Transaction();
@@ -184,19 +184,34 @@ describe("unified HTLC Bitcoin leg", () => {
             /feerate/,
         );
         await expect(
-            claimCovenantOnchainFill({ ...args, preimage: new Uint8Array(32) }),
+            claimCovenantOnchainFill({ ...args, preimage: new Uint8Array(32), republish: true }),
         ).rejects.toThrow(/preimage/);
         await expect(
             claimCovenantOnchainFill({
                 ...args,
                 utxo: { ...args.utxo, amount: args.utxo.amount + 1n },
+                republish: true,
             }),
         ).rejects.toThrow(/funding does not match/);
         expect(cosignOnchainTx).not.toHaveBeenCalled();
 
-        await expect(claimCovenantOnchainFill(args)).resolves.toMatchObject({ txid: "claim-txid" });
+        const first = await claimCovenantOnchainFill(args);
+        expect(first.txid).toBe("claim-txid");
         expect(cosignOnchainTx).toHaveBeenCalledOnce();
         expect(cosignOnchainTx.mock.calls[0]?.[0].getOutput(0)).toMatchObject({
+            script: quote.payoutPkScript,
+            amount: 11_000n,
+        });
+
+        const retry = await claimCovenantOnchainFill({
+            ...args,
+            feeRateSatVb: 1000,
+            republish: true,
+        });
+        expect(retry).toEqual(first);
+        expect(retry.feeRateSatVb).toBeLessThan(1000);
+        expect(cosignOnchainTx).toHaveBeenCalledTimes(2);
+        expect(cosignOnchainTx.mock.calls[1]?.[0].getOutput(0)).toMatchObject({
             script: quote.payoutPkScript,
             amount: 11_000n,
         });

@@ -324,7 +324,8 @@ export async function claimCovenantOnchainFill(input: {
 
     const { tx, vsize } = await buildCovenantOnchainClaim(info, htlc, utxo, preimage, funding);
     const feeRateSatVb = Number(covenant.claimFeeCapSat) / vsize;
-    if (feeRateSatVb < input.feeRateSatVb) {
+    // A prior broadcast may have disclosed the preimage, and the covenant fixes the fee.
+    if (!input.republish && feeRateSatVb < input.feeRateSatVb) {
         throw new Error("negotiated L1 fee is below the required claim feerate");
     }
     const txid = await wallet.cosignOnchainTx(tx);
