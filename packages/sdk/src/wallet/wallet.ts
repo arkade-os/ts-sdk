@@ -521,6 +521,18 @@ export function filterFlatVtxos(
     });
 }
 
+/** `inputs` with their virtual coins' never-persisted `operatorKeyTweaks` re-derived. */
+async function withOperatorKeyTweaks<T extends ExtendedCoin>(
+    wallet: Pick<ReadonlyWallet, "getContractManager">,
+    inputs: T[],
+): Promise<T[]> {
+    const cm = await wallet.getContractManager();
+    if (!cm.withOperatorKeyTweaks) return inputs;
+    const tweaked = await cm.withOperatorKeyTweaks(inputs.filter(isVirtualCoin));
+    let k = 0;
+    return inputs.map((input) => (isVirtualCoin(input) ? (tweaked[k++] as T) : input));
+}
+
 /**
  * Refresh the swept state of settle inputs already past their batch expiry. The delta sync windows
  * on `created_at`, so it never revisits a coin the operator swept after the cursor passed it, and a
@@ -5031,6 +5043,11 @@ export class Wallet
             signingPublicKeys.push(hex.encode(await session.getPublicKey()));
         }
 
+        // SDK picks were read through the contract manager, so they already carry the tweaks.
+        if (!picked) {
+            params = { ...params, inputs: await withOperatorKeyTweaks(this, params.inputs) };
+        }
+
         const [intent, deleteIntent] = await Promise.all([
             this.makeRegisterIntentSignature(
                 params.inputs,
@@ -7570,6 +7587,7 @@ export class Wallet
         // the tapscripts stored on each coin, and only `updateDbAfterOffchainTx`
         // would fail — after the broadcast. @see IContractManager.assertAnnotatable
         await (await this.getContractManager()).assertAnnotatable(inputs);
+        inputs = await withOperatorKeyTweaks(this, inputs);
         const offchainTx = buildOffchainTx(
             inputs.map((input) => {
                 return {

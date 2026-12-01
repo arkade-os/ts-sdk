@@ -235,6 +235,64 @@ describe("arkadetweak on wallet-level spends", () => {
         expect(getArkPsbtFields(checkpoint, 0, OperatorKeyTweak)).toEqual([]);
     });
 
+    it("re-derives the tweaks of an offchain send's coin that arrives without them", async () => {
+        const { wallet, contract } = await seededWallet(tweakOnly);
+        // As the service worker's repository read hands it over.
+        const { operatorKeyTweaks: _, ...bare } = await coinOf(wallet, contract);
+        const submit = vi
+            .spyOn(wallet.arkProvider, "submitTx")
+            .mockRejectedValue(new Error("captured"));
+
+        await expect(wallet.buildAndSubmitOffchainTx([bare], [output])).rejects.toThrow("captured");
+
+        const arkTx = Transaction.fromPSBT(base64.decode(submit.mock.calls[0][0] as string));
+        expect(getArkPsbtFields(arkTx, 0, OperatorKeyTweak)).toEqual([[PAY_HASH]]);
+    });
+
+    it("re-derives the tweaks of a settle input that arrives without them", async () => {
+        const { wallet, contract } = await seededWallet(tweakOnly);
+        const { operatorKeyTweaks: _, ...bare } = await coinOf(wallet, contract);
+        const register = vi
+            .spyOn(wallet, "makeRegisterIntentSignature")
+            .mockRejectedValue(new Error("captured"));
+
+        await expect(
+            wallet.settle({
+                inputs: [bare],
+                outputs: [{ address: await wallet.getAddress(), amount: BigInt(VALUE) }],
+            }),
+        ).rejects.toThrow("captured");
+
+        const [inputs] = register.mock.calls[0];
+        expect((inputs[0] as ExtendedVirtualCoin).operatorKeyTweaks).toEqual([PAY_HASH]);
+    });
+
+    it("leaves a coin spent through another leaf without the derived tweaks", async () => {
+        const contract = contractFor(tweakOnly);
+        const contractRepository = new InMemoryContractRepository();
+        await contractRepository.saveContract(contract);
+        const manager = await ContractManager.create({
+            indexerProvider: offlineIndexer(),
+            contractRepository,
+            walletRepository: new InMemoryWalletRepository(),
+        });
+        const pay = ArkadeContractHandler.createScript(contract.params).functionByName("pay")!;
+        const coin = createMockExtendedVtxo({
+            txid: "ab".repeat(32),
+            vout: 0,
+            value: VALUE,
+            script: contract.script,
+            ...deriveContractTapscripts(contract),
+            forfeitTapLeafScript: pay.tapLeafScript,
+            proofTapLeafScript: pay.tapLeafScript,
+        });
+        delete coin.operatorKeyTweaks;
+
+        const [out] = await manager.withOperatorKeyTweaks([coin]);
+        expect(out.operatorKeyTweaks).toBeUndefined();
+        await manager.dispose();
+    });
+
     it("adds no field to an offchain send of a coin whose functions all name the plain operator key", async () => {
         const { wallet, contract } = await seededWallet(plainOperatorKey);
         const submit = vi
