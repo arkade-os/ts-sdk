@@ -135,8 +135,10 @@ import {
 
 // Re-exported so existing `from "./contract"` importers keep working.
 export {
+    parseProgram,
     parseArtifact,
     resolveAsm,
+    stringifyProgram,
     stringifyArtifact,
     validateProgram,
     SUPPORTED_PROGRAM_VERSION,
