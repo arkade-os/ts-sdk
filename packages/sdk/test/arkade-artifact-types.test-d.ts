@@ -3,7 +3,7 @@ import { expectTypeOf, it } from "vitest";
 import {
     programFromArtifact,
     type ArtifactWitnessElement,
-    type ContractArtifact,
+    type CompilerArtifact,
 } from "../src/arkade/artifact";
 import type { ArkadeArgType, ArkadeNestedValue, ContractFunctions, Program } from "../src/arkade";
 
@@ -83,11 +83,11 @@ const artifact = {
     ],
     contracts: { SingleSig: "sha256:00" },
     codeHash: "sha256:00",
-} satisfies ContractArtifact;
+} satisfies CompilerArtifact;
 
 it("reads an arkadec witness item that carries its encoding", () => {
     expectTypeOf<ArtifactWitnessElement["encoding"]>().toEqualTypeOf<string | undefined>();
-    expectTypeOf(artifact).toExtend<ContractArtifact>();
+    expectTypeOf(artifact).toExtend<CompilerArtifact>();
     expectTypeOf(programFromArtifact).toBeCallableWith(artifact, { contracts: [artifact] });
 });
 

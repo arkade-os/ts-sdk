@@ -205,7 +205,7 @@ describe("ArkadeTransactionBuilder onchain mode", () => {
             },
         } satisfies arkade.Program;
         const contract = new arkade.ArkadeContract(ark, withExit, {
-            server: ark.serverKey,
+            server: ark.operatorKey,
             user: userKey,
         });
         const tx = await contract.functions
@@ -288,7 +288,43 @@ describe("ArkadeTransactionBuilder onchain mode", () => {
                 .to(out, AMOUNT)
                 .onchainFee(FEE)
                 .buildOnchain(),
-        ).rejects.toThrow(/without the Arkade server key/);
+        ).rejects.toThrow(/without the operator key/);
+    });
+
+    it("sends a covenant leaf with the plain server key to its operator co-signer", async () => {
+        const { contract, submitOnchainTx, cosignOnchainTx } = await setup(true);
+        const txid = await contract.functions
+            .covenantServer()
+            .from(COIN)
+            .to(out, AMOUNT)
+            .onchainFee(FEE)
+            .sendOnchain();
+        expect(txid).toBe("arkd-txid");
+        expect(submitOnchainTx).not.toHaveBeenCalled();
+        expect(cosignOnchainTx).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses a splice-free covenant with a plain server key and no tweaked operator key", async () => {
+        const { ark } = await setup();
+        const contract = ark.contract(
+            {
+                ...program,
+                functions: {
+                    ...program.functions,
+                    plain: {
+                        tapscript: { signers: ["$user", "$server"], emulator: null },
+                        arkadeScript: { asm: payTo },
+                    },
+                },
+            },
+            { receiver, amount: AMOUNT },
+        );
+        expect(ark.operatorCosignsFunction(contract.vtxoScript.functionByName("plain"))).toBe(
+            false,
+        );
+        await expect(
+            contract.functions.plain().from(COIN).to(out, AMOUNT).onchainFee(FEE).sendOnchain(),
+        ).rejects.toThrow(/without the operator key/);
     });
 
     it("user-only leaf is finalized and broadcast without arkd", async () => {

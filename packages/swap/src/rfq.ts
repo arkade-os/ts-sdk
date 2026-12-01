@@ -1406,7 +1406,7 @@ export async function requestLightningSend(
     // with a different refund script.
     const [secrets, info] = await Promise.all([
         provisionRefundKey(wallet),
-        wallet.getArkadeInfo({ requireLive: true }),
+        wallet.getOperatorInfo({ requireLive: true }),
     ]);
     const senderPubkey = secrets.pubkey;
     const refundAddress = secrets.address;
@@ -1577,8 +1577,9 @@ export const quoteCarrierSats = (quote: RfqQuote, dust: bigint, minVtxoAmount?: 
  * With `amountSide: "to"` the deposit is the solver's to name: set `maxFromAmount`, or fund
  * whatever it quotes.
  *
- * Maker keys are read once here so the request profile and the local `createOffer` derivation
- * cannot diverge. Throws {@link SwapRefusal}, {@link AddressMismatch} (never fund),
+ * The live operator read binds the current signer. The request profile and local `createOffer`
+ * derivation share that snapshot and the maker keys. Throws {@link SwapRefusal},
+ * {@link AddressMismatch} (never fund),
  * `QuoteVerificationFailed` (`responder`), or a gate error with a stable `reason`.
  *
  * `client.exchange()` now covers this route end to end — it opens the card's
@@ -1642,7 +1643,7 @@ export async function requestArkadeSwap(
     const [makerAddress, makerPublicKey, info] = await Promise.all([
         wallet.getAddress(),
         wallet.identity.xOnlyPublicKey(),
-        wallet.getArkadeInfo({ requireLive: true }),
+        wallet.getOperatorInfo({ requireLive: true }),
     ]);
     const ownPkScript = ArkAddress.decode(makerAddress).pkScript;
     const makerPkScript = resolveReceivePkScript(
@@ -2025,7 +2026,7 @@ export async function requestOnchainSend(
     // the L1 claim leaf pins OP_SIZE 32, so any other length funds an unclaimable HTLC.
     const [secrets, info, refundAddress] = await Promise.all([
         provisionClaimSecret(wallet, { preimage: params.preimage }),
-        wallet.getArkadeInfo({ requireLive: true }),
+        wallet.getOperatorInfo({ requireLive: true }),
         wallet.getAddress(),
     ]);
     if (secrets.mustPersistPreimage) {
@@ -2406,7 +2407,7 @@ const provisionReceive = async (
 ) => {
     const [secrets, info, payoutAddress] = await Promise.all([
         provisionClaimSecret(wallet),
-        wallet.getArkadeInfo({ requireLive: true }),
+        wallet.getOperatorInfo({ requireLive: true }),
         wallet.getAddress(),
     ]);
     if (secrets.mustPersistPreimage) {

@@ -23,6 +23,7 @@ import {
     PrevoutTxField,
     VtxoTaprootTree,
     getArkPsbtFields,
+    isArkPsbtField,
     setArkPsbtField,
 } from "../utils/unknownFields";
 import { computeArkadeScriptPublicKey } from "../arkade/tweak";
@@ -81,10 +82,10 @@ export function prepareOwnedInput(
         tx.updateInput(index, { tapLeafScript: undefined, tapScriptSig: undefined }, true);
     }
     const kept = unknown?.filter(
-        (u) =>
-            VtxoTaprootTree.decode(u) === null &&
-            ConditionWitness.decode(u) === null &&
-            OperatorKeyTweak.decode(u) === null,
+        (field) =>
+            ![VtxoTaprootTree, ConditionWitness, OperatorKeyTweak].some((coder) =>
+                isArkPsbtField(field, coder),
+            ),
     );
     if (kept && kept.length !== unknown!.length) {
         tx.updateInput(index, { unknown: undefined }, true);
@@ -240,7 +241,7 @@ export function assertCosignable(
 }
 
 /**
- * A boarding script: a `boarding` contract, an Executor boarding watch, or the `default` row an
+ * A boarding script: a `boarding` contract, an executor boarding watch, or the `default` row an
  * equal-delay boarding script coalesced onto (widened to `both`). Scope alone does not qualify: any
  * contract type may be onchain-scoped, and its coins are not the wallet's to re-board. A `default`
  * row's CSV must match the boarding CSV, which makes its script byte-identical to that key's

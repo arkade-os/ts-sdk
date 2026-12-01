@@ -63,6 +63,7 @@ import {
     RequestCreateContract,
     RequestDeleteContract,
     RequestGetAddress,
+    RequestGetOwnAddress,
     RequestGetOperatorInfo,
     RequestIndexerGetVtxos,
     RequestIndexerGetVirtualTxs,
@@ -94,6 +95,7 @@ import {
     RequestUpdateContract,
     ResponseAnnotateVtxos,
     ResponseGetAddress,
+    ResponseGetOwnAddress,
     ResponseGetOperatorInfo,
     ResponseIndexerGetVtxos,
     ResponseIndexerGetVirtualTxs,
@@ -218,8 +220,8 @@ import type { ContractWatcherConfig } from "../../contracts/contractWatcher";
 import type { DelegateInfo } from "../../providers/delegate";
 import { RestExecutorProvider } from "../../providers/executor";
 import { getRandomId } from "../utils";
-import { DEFAULT_ARKADE_SERVER_URL } from "../../networks";
-import type { ArkadeBroadcaster, ArkadeReader, GetOperatorInfoOptions, VirtualCoin } from "..";
+import { DEFAULT_OPERATOR_URL } from "../../networks";
+import type { GetOperatorInfoOptions, OutputIndexer, SubmitProvider, VirtualCoin } from "..";
 import {
     isMessageBusInitializingError,
     isMessageBusNotInitializedError,
@@ -266,6 +268,7 @@ export type ServiceWorkerWalletMode = "auto" | "static" | "hd";
 export const DEFAULT_MESSAGE_TIMEOUTS: Readonly<Record<RequestType, number>> = {
     // Fast reads — fail quickly
     GET_ADDRESS: 10_000,
+    GET_OWN_ADDRESS: 10_000,
     GET_BALANCE: 10_000,
     GET_BOARDING_ADDRESS: 10_000,
     GET_STATUS: 10_000,
@@ -364,6 +367,7 @@ export const DEFAULT_MESSAGE_TIMEOUTS: Readonly<Record<RequestType, number>> = {
 
 const DEDUPABLE_REQUEST_TYPES: ReadonlySet<string> = new Set([
     "GET_ADDRESS",
+    "GET_OWN_ADDRESS",
     "GET_OPERATOR_INFO",
     "INDEXER_GET_VTXOS",
     "INDEXER_GET_VIRTUAL_TXS",
@@ -477,7 +481,7 @@ class ServiceWorkerAssetManager extends ServiceWorkerReadonlyAssetManager implem
  * // SIMPLE: Recommended approach
  * const wallet = await ServiceWorkerWallet.setup({
  *   serviceWorkerPath: '/service-worker.js',
- *   arkServer: { url: 'https://arkade.computer' },
+ *   operatorUrl: 'https://arkade.computer',
  *   identity: MnemonicIdentity.fromMnemonic('abandon abandon...')
  * });
  *
@@ -485,7 +489,7 @@ class ServiceWorkerAssetManager extends ServiceWorkerReadonlyAssetManager implem
  * const serviceWorker = await setupServiceWorker("/service-worker.js");
  * const wallet = await ServiceWorkerWallet.create({
  *   serviceWorker,
- *   arkServer: { url: 'https://arkade.computer' },
+ *   operatorUrl: 'https://arkade.computer',
  *   identity: MnemonicIdentity.fromMnemonic('abandon abandon...')
  * });
  *
@@ -499,7 +503,9 @@ interface ServiceWorkerWalletOptions {
     lazyInitialization?: boolean;
     /** Defer boarding and history loading; render boarding.loaded=false as unknown. */
     lazyBoarding?: boolean;
-    /** The operator's endpoint. */
+    /** The operator's URL. */
+    operatorUrl?: string;
+    /** @deprecated Use {@link operatorUrl}. */
     arkServer?: {
         url: string;
         /** @deprecated Ignored, as `BaseWalletConfig.arkServerPublicKey`. */
@@ -514,12 +520,16 @@ interface ServiceWorkerWalletOptions {
     identity: ReadonlyIdentity | Identity;
     /** Refuse a worker on another network before exposing a usable proxy. */
     expectedNetwork?: NetworkName;
-    /** Optional delegation service URL. */
+    /**
+     * Optional delegation service URL.
+     *
+     * @deprecated The delegator is retired; pass {@link executorUrl}.
+     */
     delegateUrl?: string;
     /**
-     * URL of the Executor, the service that boards the wallet's deposits while it is offline. Only
+     * URL of an executor, a service that boards the wallet's deposits while it is offline. Only
      * a `ServiceWorkerWallet` registers watches; a readonly wallet reads them. Without one, the
-     * wallet behaves as it does without the Executor.
+     * wallet behaves as it does without an executor.
      */
     executorUrl?: string;
     /**
@@ -594,10 +604,7 @@ export type ServiceWorkerWalletSetupOptions = ServiceWorkerWalletOptions & {
 type MessageBusInitConfig = {
     lazyInitialization?: boolean;
     wallet: SerializedIdentity;
-    arkServer: {
-        url: string;
-        publicKey?: string;
-    };
+    operatorUrl: string;
     delegateUrl?: string;
     executorUrl?: string;
     timeoutMs?: number;
@@ -772,18 +779,19 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
         wallet: W,
         options: ServiceWorkerWalletCreateOptions,
         serializedWallet: SerializedIdentity,
-        busConfig: Omit<MessageBusInitConfig, "wallet" | "arkServer" | "messageTimeouts">,
+        busConfig: Omit<MessageBusInitConfig, "wallet" | "operatorUrl" | "messageTimeouts">,
     ): Promise<W> {
-        const arkServer = { ...(options.arkServer ?? { url: DEFAULT_ARKADE_SERVER_URL }) };
+        if (options.operatorUrl !== undefined && options.arkServer !== undefined) {
+            throw new Error("Pass either `operatorUrl` or `arkServer`, not both");
+        }
+        const operatorUrl = options.operatorUrl ?? options.arkServer?.url ?? DEFAULT_OPERATOR_URL;
         wallet.expectedWalletScope = vtxoReservationScope(
-            arkServer.url,
+            operatorUrl,
             await wallet.identity.xOnlyPublicKey(),
         );
         wallet.expectedNetwork = options.expectedNetwork;
         const initWalletPayload = {
             lazyBoarding: options.lazyBoarding,
-            arkServerUrl: arkServer.url,
-            arkServerPublicKey: arkServer.publicKey,
         };
 
         // Precompute the merged timeout map so page-side waiting and
@@ -806,7 +814,7 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
 
         const busInitConfig: MessageBusInitConfig = {
             wallet: serializedWallet,
-            arkServer,
+            operatorUrl,
             ...busConfig,
             messageTimeouts,
         };
@@ -849,7 +857,7 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
      * ```typescript
      * const wallet = await ServiceWorkerReadonlyWallet.setup({
      *   serviceWorkerPath: '/service-worker.js',
-     *   arkServer: { url: 'https://arkade.computer' },
+     *   operatorUrl: 'https://arkade.computer',
      *   identity: ReadonlySingleKey.fromPublicKey('your_public_key_hex')
      * });
      * ```
@@ -1255,6 +1263,25 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
         }
     }
 
+    async getOwnAddress(): Promise<string> {
+        const message: RequestGetOwnAddress = {
+            id: getRandomId(),
+            tag: this.messageTag,
+            type: "GET_OWN_ADDRESS",
+        };
+
+        try {
+            const response = await this.sendMessage(message);
+            return (response as ResponseGetOwnAddress).payload.address;
+        } catch (error) {
+            // A worker without this message predates the twin: its getAddress() is the own address.
+            if (error instanceof Error && error.message === "Unknown message") {
+                return this.getAddress();
+            }
+            throw new Error(`Failed to get own address: ${error}`);
+        }
+    }
+
     async getBoardingAddress(): Promise<string> {
         const message: RequestGetBoardingAddress = {
             id: getRandomId(),
@@ -1307,13 +1334,18 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
         return this.getOperatorInfo(opts);
     }
 
+    /** @deprecated Use {@link getOutputIndexer}. */
+    getArkadeReader(): Promise<OutputIndexer> {
+        return this.getOutputIndexer();
+    }
+
     /**
-     * An {@link ArkadeReader} that speaks to the worker rather than to the
+     * An {@link OutputIndexer} that speaks to the worker rather than to the
      * operator. The page holds no provider, so a caller that built its own from a
      * URL would open a second connection outside the worker's rate gate and
      * caches — this proxy is what keeps chain reads in one place.
      */
-    async getArkadeReader(): Promise<ArkadeReader> {
+    async getOutputIndexer(): Promise<OutputIndexer> {
         return {
             getVtxos: async (opts) => {
                 const message: RequestIndexerGetVtxos = {
@@ -2112,7 +2144,7 @@ export class ServiceWorkerWallet
      * ```typescript
      * const wallet = await ServiceWorkerWallet.setup({
      *   serviceWorkerPath: '/service-worker.js',
-     *   arkServer: { url: 'https://arkade.computer' },
+     *   operatorUrl: 'https://arkade.computer',
      *   identity: MnemonicIdentity.fromMnemonic('abandon abandon...')
      * });
      * ```
@@ -2249,13 +2281,18 @@ export class ServiceWorkerWallet
         return resolveDescriptorSigner(descriptor, this.identity);
     }
 
+    /** @deprecated Use {@link getSubmitProvider}. */
+    getArkadeBroadcaster(): Promise<SubmitProvider> {
+        return this.getSubmitProvider();
+    }
+
     /**
-     * An {@link ArkadeBroadcaster} proxied to the worker, which holds the
+     * A {@link SubmitProvider} proxied to the worker, which holds the
      * provider. Only `ServiceWorkerWallet` offers one: a readonly worker
      * refuses `SUBMIT_TX`/`FINALIZE_TX` outright, so exposing it on the
      * readonly class would promise something the boundary rejects.
      */
-    async getArkadeBroadcaster(): Promise<ArkadeBroadcaster> {
+    async getSubmitProvider(): Promise<SubmitProvider> {
         return {
             submitTx: async (signedArkTx, checkpointTxs) => {
                 const message: RequestSubmitTx = {
@@ -2368,7 +2405,7 @@ export class ServiceWorkerWallet
         const snapshot = outpoints.map(({ txid, vout }) => ({ txid, vout }));
         const config = await this.buildInitConfig();
         const scope = vtxoReservationScope(
-            config.arkServer.url,
+            config.operatorUrl,
             await this.identity.xOnlyPublicKey(),
         );
         const message: RequestReserveVtxos = {

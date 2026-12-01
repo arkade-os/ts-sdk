@@ -400,7 +400,7 @@ const boardingTxId = await new Ramps(wallet).onboard();
 
 ### Onchain cosigning
 
-Boarding UTXOs and server-supported unrolled virtual outputs can be spent immediately with a server cosignature, without waiting for the exit timelock or joining a batch. This needs an Arkade server that exposes onchain cosigning (`POST /v1/tx/onchain/cosign`) and accepts the selected coin type; automatic flows fall back to the previous paths on an unsupported endpoint or a definite server rejection.
+Boarding outputs, and unrolled virtual outputs the operator supports, can be spent immediately with the operator's cosignature, without waiting for the exit timelock or joining a batch. This needs an operator that exposes onchain cosigning (`POST /v1/tx/onchain/cosign`) and accepts the selected coin type; automatic flows fall back to the previous paths on an unsupported endpoint or a definite rejection from the operator.
 
 ```typescript
 // Pay onchain from boarding / unrolled coins
@@ -464,7 +464,7 @@ const txid = await contract.functions
   .sendOnchain()          // or .buildOnchain() for the unsigned Transaction
 ```
 
-Covenant leaves spent onchain must not include the Arkade server key; the emulator's onchain endpoint refuses them.
+An onchain spend with Arkade Script must go through a function without the operator key; the emulator's onchain endpoint refuses one that contains it.
 
 #### Unified HTLC
 
@@ -749,7 +749,53 @@ const balance = await manager.getRecoverableBalance()
 ```
 
 
+### Executor
+
+An executor renews the wallet's virtual outputs and boards its deposits while the wallet is
+offline. It is opt-in: without one the wallet behaves as before.
+
+```typescript
+import { Wallet, RestExecutorProvider } from '@arkade-os/sdk'
+
+const wallet = await Wallet.create({
+  identity,
+  executorProvider: new RestExecutorProvider('https://executor.arkade.sh'),
+})
+// ServiceWorkerWallet.setup takes `executorUrl` instead
+
+const executor = await wallet.getExecutorManager()
+const params = { renewalWindow: 30 * 60, maxFee: 1_000 } // seconds, sats
+await executor?.registerBoarding(params)
+await executor?.registerRenewal(params)
+```
+
+Call both at every startup: they are idempotent, and the executor expires a watch that never
+held a coin. See `registerBoarding` and `registerRenewal` for the details.
+
+#### Receiving
+
+- After `registerRenewal`, `getAddress()` answers the receive key's renewal contract, its
+  delegated twin, while that watch is live, and the wallet's own address otherwise. It can
+  change without a payment (a watch registers or ends, the operator signer rotates): read it
+  when you show it, never store it.
+- `getOwnAddress()` is the wallet's own address, for anything bound to the wallet, such as an
+  LNURL handle. On an HD wallet it rotates with the receive key.
+- `getBoardingAddress()` answers the delegated boarding address; the executor boards a deposit
+  there into the renewal contract.
+- Not delegated: look-ahead addresses and `getNewAddresses`. What lands there is renewed by the
+  wallet itself.
+
+#### Trust and privacy
+
+- The executor can delay a renewal or a board, not spend: it spends only through functions with
+  operator-enforced conditions, which pay the wallet. The wallet keeps its own functions and
+  renews a coin itself once half the `renewalWindow` is left.
+- It sees the amount and time of every payment to a twin, and can link an HD wallet's twins to
+  one wallet.
+
 ### Delegation
+
+> **Deprecated**: the delegator is retired; use the [executor](#executor).
 
 Delegation allows users to outsource virtual output renewal to a third-party delegation service.
 
@@ -981,11 +1027,11 @@ operator URL of its own:
 | Seam | Interface | For |
 | --- | --- | --- |
 | `getOperatorInfo()` | `IReadonlyWallet` | Network, signer key, delays, dust, fees, limits |
-| `getArkadeReader()` | `IReadonlyWallet` | Chain reads for scripts the wallet does not own |
-| `getArkadeBroadcaster()` | `IWallet` | `submitTx` / `finalizeTx` |
+| `getOutputIndexer()` | `IReadonlyWallet` | Chain reads for scripts the wallet does not own |
+| `getSubmitProvider()` | `IWallet` | `submitTx` / `finalizeTx` |
 
 ```typescript
-const reader = await wallet.getArkadeReader();
+const reader = await wallet.getOutputIndexer();
 const { vtxos } = await reader.getVtxos({ scripts: [covenantScriptHex], spendableOnly: true });
 const { txs } = await reader.getVirtualTxs([spendTxid]);
 ```
@@ -1596,11 +1642,11 @@ To watch transactions at scripts you don't know in advance (extension packets at
 
 #### Compiler artifacts
 
-Read compiler format v1 JSON with `arkade.programFromArtifact`, which returns a normalized Program at version 1. `arkade.parseArtifact` reads normalized Program JSON and defaults omitted versions to 1. Only version 1 is supported, with typed `{ name, type }` declarations for every constructor parameter and call argument. Explicit version 0 programs, including persisted contracts, are rejected; there is no automatic migration. Older SDKs reject version 1 programs rather than silently reconstructing a different script. An Arkade function and its same-named Taproot leaf share one call, such as `contract.functions.claim(...)`. Standalone Taproot functions use their own names, such as `contract.functions.unilateral()`. Leaf order in the artifact still determines the Taproot tree. This example assumes a `digest: bytes32` constructor and a `claim` function with one `preimage: bytes32` covenant argument; wallet, artifact JSON and matching digest/preimage values are already available.
+Read compiler format v1 JSON with `arkade.programFromArtifact`, which returns a normalized Program at version 1. `arkade.parseProgram` reads normalized Program JSON and defaults omitted versions to 1. Only version 1 is supported, with typed `{ name, type }` declarations for every constructor parameter and call argument. Explicit version 0 programs, including persisted contracts, are rejected; there is no automatic migration. Older SDKs reject version 1 programs rather than silently reconstructing a different script. A function with Arkade Script and the `tapscript` function of the same name are one call, such as `contract.functions.claim(...)`. Any other `tapscript` function is its own call, such as `contract.functions.unilateral()`. The order of `leaves` in the artifact still determines the Taproot tree. This example assumes a `digest: bytes32` constructor and a `claim` function with one `preimage: bytes32` covenant argument; wallet, artifact JSON and matching digest/preimage values are already available.
 
 Declarations retain the compiler's native scalar names: `pubkey`, `signature`, `bytes`, `bytes20`, `bytes32`, `asset`, `int`, `bool` and `AssetGroup`. There are no `hash` or `sig` type aliases. Byte types take `Uint8Array`; `int`, `bool` and `AssetGroup` take `bigint | number`, with `bool` restricted to `0` or `1`. Fixed widths follow the type itself, without extra width or boolean flags. The SDK requires every `pubkey` to be a 32-byte x-only key, although the language treats it as a bytes alias. Structs and arrays retain the compiler's flattened scalar field names and ordering in the normalized Program, but deployments and calls take them whole: an object for a struct, an array for a fixed array, nested to any depth.
 
-The normalized Program remains an SDK representation: compiler `constructorInputs` become `params`, spend groups and leaves become named `functions`, and covenant `arkade` becomes `arkadeScript`. `parseArtifact` and `stringifyArtifact` read and write that normalized representation; `programFromArtifact` reads the compiler format. Existing deployment and call methods use the same syntax for imported and hand-written programs.
+The normalized Program remains an SDK representation: compiler `constructorInputs` become `params`, spend groups and their `leaves` become named `functions`, and covenant `arkade` becomes `arkadeScript`. `parseProgram` and `stringifyProgram` read and write that normalized representation, and `programFromArtifact` reads the compiler format. Their old names, `parseArtifact` and `stringifyArtifact`, remain as deprecated aliases. Existing deployment and call methods use the same syntax for imported and hand-written programs.
 
 Before upgrading a wallet with persisted v0 contracts, back up its contract rows and retain a compatible SDK. After the upgrade, `manager.getUnsupportedContracts()` lists the v0 rows the wallet still holds: they stay stored, but their VTXOs are not synced and they cannot be spent or exited. To recover a contract in v1, reconstruct its program with typed declarations while preserving the stored constructor values, signer keys, leaf order and emulator position. Compile with the stored keys and compare the resulting `pkScript` with the original; reconnecting to a server with new keys or defaults can change the address. Only after the scripts match, register the reconstructed contract: over a v0 row with the same script, `register()` (like `manager.createContract`) replaces the row's params in place, then syncs its VTXOs. The row keeps its history, and its label and metadata unless you pass new ones. It leaves any other existing row unchanged. If the scripts differ, continue managing the contract with the compatible SDK. Changing the version number alone is not a migration.
 
@@ -1625,11 +1671,11 @@ const funded = await contract.on('vtxo_received', async () => {
 await wallet.send({ address: contract.address, amount: 10_000 })
 ```
 
-`service` takes `{ network }` for the reference deployment or `{ operatorUrl, emulatorUrl? }` for a custom one (see `ArkadeService` for when `emulatorUrl` is needed); passing the `arkade`/`emulator`/`indexer` providers yourself still works. Without a wallet, pass `storage: { contractRepository }` instead of `contractManager`: the client then owns a session-scoped manager, which `client.dispose()` stops.
+`service` takes `{ network }` for the reference deployment or `{ operatorUrl, emulatorUrl? }` for a custom one (see `OperatorConfig` for when `emulatorUrl` is needed); passing the `arkade`/`emulator`/`indexer` providers yourself still works. Without a wallet, pass `storage: { contractRepository }` instead of `contractManager`: the client then owns a session-scoped manager, which `client.dispose()` stops.
 
 `contract.on('vtxo_received' | 'vtxo_spent' | 'connection_reset', cb)` reports activity from subscription on and returns a handle with `off()`. Coins that predate it are not replayed and a reconnect re-syncs silently, so read `contract.getVtxos()` (every stored VTXO, spent ones included) after subscribing and on each `connection_reset`.
 
-The connected operator supplies the operator placeholders, which [`programFromArtifact`](./src/arkade/artifact.ts) reads as the reserved `server` and `SERVER_EXIT_DELAY` parameters and the emulator key. Compiler 0.1.0 accepts constructor parameters with those two names, but the SDK refuses them, so rename them in the source. Conflicting overrides fail, and time-based delays that are not multiples of 512 seconds fail rather than changing the advertised delay. Resolved bindings are persisted, so restoring the contract keeps its script through operator key or policy changes. When the emulator key is the operator's own, a function can name the operator key both plain and tweaked by its Arkade Script. The SDK then builds it with only the tweaked key, in the plain key's place. A restored contract keeps its stored program. A declared constructor named `user` defaults to the connected identity; other constructor keys remain caller-provided. Pass a struct or array param whole by its source name, such as `{ owners: [{ key }, { key }] }`; the flattened names it binds, such as `owners.0.key`, are also accepted, and a missing, extra or duplicated field fails with its full name. Call arguments used as script operands in a function's Tapscript cannot produce a fixed address and are rejected; raw CSV operands must be canonical BIP68 encodings.
+The connected operator supplies the operator placeholders, which [`programFromArtifact`](./src/arkade/artifact.ts) reads as the reserved `operatorKey` and `OPERATOR_EXIT_DELAY` parameters and the emulator key. Args may also pass them as `server` and `SERVER_EXIT_DELAY`, their names in SDK 0.5.15 and earlier. Compiler 0.1.0 accepts constructor parameters named `operatorKey`, `server` or `SERVER_EXIT_DELAY`, but the SDK refuses them, so rename them in the source. Conflicting overrides fail, and time-based delays that are not multiples of 512 seconds fail rather than changing the advertised delay. Resolved bindings are persisted, so restoring the contract keeps its script through operator key or policy changes. When the emulator key is the operator's own, a function naming both the plain operator key and its Arkade Script tweak is built with only the tweaked key, in the plain key's place. A restored contract keeps its stored program. A declared constructor named `user` defaults to the connected identity; other constructor keys remain caller-provided. Pass a struct or array param whole by its source name, such as `{ owners: [{ key }, { key }] }`; the flattened names it binds, such as `owners.0.key`, are also accepted, and a missing, extra or duplicated field fails with its full name. Function parameters used as script operands cannot produce a fixed address and are rejected; raw CSV operands must be canonical BIP68 encodings.
 
 A contract that instantiates another, as in `tx.outputs[0].script == new SingleSig(receiver)`, compiles to a `<CONTRACT:SingleSig(<receiver>)>` placeholder for the child's witness program. Pass the artifact of every contract it instantiates, directly or through another, as one flat list: `arkade.programFromArtifact(htlc, { contracts: [singleSig] })`. Each must have the code hash the parent pins in its `contracts` field; the SDK recomputes that hash from the child's own fields in the order arkadec wrote them, so a missing, edited or re-serialized child is refused, and so is a parent artifact without `contracts` pins, which needs recompiling. Building the contract, with `client.contract()` or `new ArkadeContract(...)`, then compiles each child with the same keys as the contract and the connected exit delay, from only the values the parent passes, and binds its witness program to a `bytes32` param such as `contract_SingleSig_receiver`; a value passed for it by hand must match. Only that key is persisted, so restoring the contract needs no child artifacts. `compile()` from `@arkade-os/sdk/compiler` takes the same `contracts` option, with the artifacts of the child contracts compiled on their own.
 
@@ -1657,7 +1703,7 @@ try {
 
 Warnings come back in `diagnostics`, and source errors reject with `CompileError`. The result's `artifact` is the compiler's raw output, with the source bundle, compiler version and fingerprint. CommonJS callers can `require('@arkade-os/sdk/compiler')`, which loads the ESM-only compiler through `import()` on the first call. In a browser, the bundler must emit the compiler's WASM asset; see the `@arkade-os/compiler` README.
 
-By default the result also carries `debug`, the compiler's debug file, and each covenant in `program` carries its `sourceMap`: the `asm` range of each statement, its line and column in the entry file, and its `require()` message when it has one. Pass `{ debug: false }` to leave both out. A file written by `arkadec --debug` attaches the same way through `arkade.programFromArtifact(artifact, debug)`, which refuses a file whose fingerprint does not match the artifact's. Source maps live in memory only: `stringifyArtifact` does not write them, so a restored contract has none.
+By default the result also carries `debug`, the compiler's debug file, and each covenant in `program` carries its `sourceMap`: the `asm` range of each statement, its line and column in the entry file, and its `require()` message when it has one. Pass `{ debug: false }` to leave both out. A file written by `arkadec --debug` attaches the same way through `arkade.programFromArtifact(artifact, debug)`, which refuses a file whose fingerprint does not match the artifact's. Source maps live in memory only: `stringifyProgram` does not write them, so a restored contract has none.
 
 #### HD look-ahead window
 

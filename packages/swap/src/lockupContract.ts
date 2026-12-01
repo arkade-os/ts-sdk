@@ -64,7 +64,7 @@ export function lockupTerms(script: SwapLockupScript) {
     const senderPkScript = new Uint8Array(34);
     senderPkScript.set([0x51, 0x20]);
     senderPkScript.set(senderScript, 2);
-    return { preimageHash, refundLocktime, senderPkScript, server: script.keys.serverKey };
+    return { preimageHash, refundLocktime, senderPkScript, server: script.keys.operatorKey };
 }
 
 export function lockupSpendPath(

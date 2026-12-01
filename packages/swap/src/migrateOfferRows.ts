@@ -37,7 +37,7 @@ for (const [v0, v1] of [
         const timelock = exit && { type: exit, value: BigInt(0) };
         V0_TO_V1.set(
             JSON.stringify(withExitV0(v0, exit)),
-            arkade.stringifyArtifact(withExitClosure(v1, timelock)),
+            arkade.stringifyProgram(withExitClosure(v1, timelock)),
         );
     }
 }

@@ -66,9 +66,9 @@ export async function renewProgramContractOutputs(
         }
         return { contract, coin, fn, compiled, arkadeScript: compiled.arkadeScript };
     });
-    // The operator signs the proof and the forfeits itself when it holds every leg's emulator key.
-    const operated = renewals.filter(({ contract, compiled }) =>
-        client.operatorCosignsFunction(contract, compiled),
+    // The operator signs the proof and the forfeits itself when it holds every leg's co-signer key.
+    const operated = renewals.filter(({ compiled }) =>
+        client.operatorCosignsFunction(compiled),
     ).length;
     const viaOperator = operated === targets.length;
     if (operated > 0 && !viaOperator) {
@@ -101,14 +101,15 @@ export async function renewProgramContractOutputs(
                 `renewProgramContractOutputs: coin ${coin.txid}:${coin.vout} is not locked by its contract`,
             );
         }
-        // No owner signs a renewal: a leaf naming any key but the server's could never complete.
+        // No owner signs a renewal, so a function that needs a key besides the operator's
+        // could never complete.
         if (
             compiled.signerKeys.some(
-                (key) => !isOperatorKey(compiled, contract.keys.serverKey, key),
+                (key) => !isOperatorKey(compiled, contract.keys.operatorKey, key),
             )
         ) {
             throw new Error(
-                `renewProgramContractOutputs: ${fn} needs a signature besides the server's`,
+                `renewProgramContractOutputs: ${fn} needs a signature besides the operator's`,
             );
         }
         // arkd accepts no CSV leaf as a forfeit path.

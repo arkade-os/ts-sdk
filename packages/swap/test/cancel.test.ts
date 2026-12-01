@@ -18,7 +18,7 @@ import { addAssetSwap, getAssetSwaps, type AssetSwap } from "../src/store";
 const state = vi.hoisted(() => ({
     // bare Uint8Array, not the inferred Uint8Array<ArrayBuffer>: hex.decode
     // returns the ArrayBufferLike flavor and must be assignable here
-    serverKey: new Uint8Array(0) as Uint8Array,
+    operatorKey: new Uint8Array(0) as Uint8Array,
     utxos: [] as { txid: string; vout: number; value: number }[],
     connectOptions: undefined as
         | {
@@ -40,7 +40,7 @@ vi.mock("@arkade-os/sdk", async (importOriginal) => {
             Arkade: {
                 connect: async (opts: { contractManager?: unknown }) => {
                     state.connectOptions = opts;
-                    return { serverKey: state.serverKey };
+                    return { operatorKey: state.operatorKey };
                 },
             },
             ArkadeContract: class {
@@ -86,7 +86,7 @@ const fundedAddress = new ArkAddress(fundedOperatorKey, contract.tweakedPublicKe
 const setContractWatchState = vi.fn(async (_script: string, _watch: string) => {});
 const contractManager = { marker: "the wallet's manager", setContractWatchState };
 // contents never read: the mocked `Arkade.connect` answers the server key
-// from `state.serverKey`, which stays the single key knob in these tests
+// from `state.operatorKey`, which stays the single key knob in these tests
 const arkadeInfo = {};
 const arkadeReader = { marker: "the wallet's reader" };
 const arkadeBroadcaster = { submitTx: async () => ({}), finalizeTx: async () => {} };
@@ -94,9 +94,9 @@ const wallet = {
     identity: {},
     getAddress: async () => "unused-before-a-vtxo-is-selected",
     getContractManager: async () => contractManager,
-    getArkadeInfo: async () => arkadeInfo,
-    getArkadeReader: async () => arkadeReader,
-    getArkadeBroadcaster: async () => arkadeBroadcaster,
+    getOperatorInfo: async () => arkadeInfo,
+    getOutputIndexer: async () => arkadeReader,
+    getSubmitProvider: async () => arkadeBroadcaster,
 } as unknown as IWallet;
 
 /** The record a funded, cancellable deposit leaves in the caller's store. */
@@ -117,7 +117,7 @@ const pendingSwap = (over: Partial<AssetSwap> = {}): AssetSwap => ({
 
 describe("cancelOffer guards", () => {
     it("diagnoses a rotated server key instead of reporting a missing VTXO", async () => {
-        state.serverKey = rotatedOperatorKey;
+        state.operatorKey = rotatedOperatorKey;
         await expect(
             cancelOffer(wallet, offerHex, {
                 repository: new InMemoryAssetSwapRepository(),
@@ -126,7 +126,7 @@ describe("cancelOffer guards", () => {
     });
 
     it("diagnoses a taker-bearing offer whose script no tree reproduces", async () => {
-        state.serverKey = fundedOperatorKey;
+        state.operatorKey = fundedOperatorKey;
         state.utxos = [{ txid: "a".repeat(64), vout: 0, value: 10_000 }];
         const taker = hex.decode(
             "531fe6068134503d2723133227c867ac8fa6c83c537e9a44c3c5bdbdcb1fe337",
@@ -142,7 +142,7 @@ describe("cancelOffer guards", () => {
     it("proceeds past a rotation when swapAddress pins the funded server key", async () => {
         // the current (rotated) key is never consulted; reaching the vtxo
         // lookup — and its ordinary empty-address error — proves the pin held
-        state.serverKey = rotatedOperatorKey;
+        state.operatorKey = rotatedOperatorKey;
         state.utxos = [];
         await expect(
             cancelOffer(wallet, offerHex, {
@@ -153,7 +153,7 @@ describe("cancelOffer guards", () => {
     });
 
     it("refuses to guess between multiple deposits when fundingTxid is absent", async () => {
-        state.serverKey = fundedOperatorKey;
+        state.operatorKey = fundedOperatorKey;
         state.utxos = [
             { txid: "a".repeat(64), vout: 0, value: 10_000 },
             { txid: "b".repeat(64), vout: 0, value: 10_000 },
@@ -170,7 +170,7 @@ describe("cancelOffer guards", () => {
         // record from leaving a swap that still looks pending. It is written
         // before `send()`, so a lost write must stop the broadcast, not warn
         // past it.
-        state.serverKey = fundedOperatorKey;
+        state.operatorKey = fundedOperatorKey;
         state.utxos = [{ txid: "a".repeat(64), vout: 0, value: 10_000 }];
         state.sends = 0;
 
@@ -194,7 +194,7 @@ describe("cancelOffer guards", () => {
     // without this the contract takes the direct-indexer fallback and a
     // registered offer's repository-backed VTXOs are never consulted
     it("hands the wallet's own manager, reader and broadcaster to the arkade client", async () => {
-        state.serverKey = fundedOperatorKey;
+        state.operatorKey = fundedOperatorKey;
         state.utxos = [];
         state.connectOptions = undefined;
         await expect(
@@ -213,7 +213,7 @@ describe("cancelOffer guards", () => {
     });
 
     it("hands the wallet's oneShotSubmit to the arkade client", async () => {
-        state.serverKey = fundedOperatorKey;
+        state.operatorKey = fundedOperatorKey;
         state.utxos = [];
         state.connectOptions = undefined;
         const optedOut = { ...wallet, oneShotSubmit: false } as unknown as IWallet;
@@ -231,7 +231,7 @@ describe("cancelOffer guards", () => {
 describe("cancelOffer coverage", () => {
     const funded = { ...wallet, getAddress: async () => fundedAddress } as unknown as IWallet;
     const cancellable = () => {
-        state.serverKey = fundedOperatorKey;
+        state.operatorKey = fundedOperatorKey;
         state.utxos = [{ txid: "a".repeat(64), vout: 0, value: 10_000 }];
         setContractWatchState.mockClear();
     };
@@ -294,7 +294,7 @@ describe("cancel exact funding outpoint", () => {
     const txid = "a".repeat(64);
     const funded = { ...wallet, getAddress: async () => fundedAddress } as unknown as IWallet;
     const resetDeposits = () => {
-        state.serverKey = fundedOperatorKey;
+        state.operatorKey = fundedOperatorKey;
         state.utxos = [
             { txid, vout: 0, value: 10_000 },
             { txid, vout: 2, value: 11_000 },

@@ -106,7 +106,7 @@ function contractFor(program: arkade.Program): Contract {
     const serialized = ArkadeContractHandler.serializeParams({
         program,
         args,
-        serverKey: TEST_SERVER_PUB_KEY,
+        operatorKey: TEST_SERVER_PUB_KEY,
         userKey: TEST_PUB_KEY,
         emulatorKey: EMULATOR_KEY,
     });

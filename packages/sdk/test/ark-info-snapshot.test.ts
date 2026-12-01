@@ -454,7 +454,7 @@ describe("wallet boot: cache fallback derives identical construction metadata", 
         expect(await loadArkInfoSnapshot(repos.walletRepository)).toBeNull();
     });
 
-    it("getArkadeReader normalizes, and binds the wallet's own indexer", async () => {
+    it("getOutputIndexer normalizes, and binds the wallet's own indexer", async () => {
         // The seam exists so a plugin never builds a second provider. Two
         // claims: the call lands on THIS wallet's indexer, and what comes back
         // has been through `getNormalizedVtxos` — the guarantee
@@ -474,7 +474,7 @@ describe("wallet boot: cache fallback derives identical construction metadata", 
             getVirtualTxs,
         } as unknown as Partial<IndexerProvider>);
 
-        const reader = await wallet.getArkadeReader();
+        const reader = await wallet.getOutputIndexer();
         const { vtxos } = await reader.getVtxos({ scripts: ["5120aa"], spendableOnly: true });
 
         expect(getVtxos).toHaveBeenCalledWith({ scripts: ["5120aa"], spendableOnly: true });

@@ -796,7 +796,7 @@ const reconcileFunding = async (
 ): Promise<string | undefined> => {
     const script = fundingScriptOf(record);
     const expected = BigInt(record.give.amount);
-    const reader = await input.wallet.getArkadeReader();
+    const reader = await input.wallet.getOutputIndexer();
     // Not the reader's paged `getVtxos`: a missed page would read as "no deposit" and double-fund.
     const vtxos = await getAllNormalizedVtxos(reader, [script]);
     const taken = new Set(

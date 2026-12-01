@@ -108,7 +108,7 @@ const handBuilt = (name: string, terms: Terms, taker: Uint8Array) => {
             taker,
         },
         {
-            serverKey: operatorPubkey,
+            operatorKey: operatorPubkey,
             userKey: terms.makerPublicKey,
             emulatorKey: terms.emulatorPubkey,
         },
@@ -130,7 +130,7 @@ const registered = (terms: Terms, taker: Uint8Array | undefined) => {
             taker,
         }),
         {
-            serverKey: operatorPubkey,
+            operatorKey: operatorPubkey,
             userKey: terms.makerPublicKey,
             emulatorKey: terms.emulatorPubkey,
         },
@@ -259,10 +259,10 @@ describe("the nonce pair on arkd's single co-signer (asset-swap-directed-nonce-v
         const program = terms.wantAsset ? programs.wantAsset : programs.wantBtc;
         expect(program.functions.fulfill.tapscript.signers).toEqual([
             "$taker",
-            { tweak: "$server", fn: "fulfill" },
+            { tweak: "$operatorKey", fn: "fulfill" },
         ]);
         expect(program.functions.fulfill.tapscript.emulator).toBeNull();
-        expect(program.functions.cancel.tapscript.signers).toEqual(["$user", "$server"]);
+        expect(program.functions.cancel.tapscript.signers).toEqual(["$user", "$operatorKey"]);
 
         const script = v2(terms);
         const fulfill = script.functionByName("fulfill")!;
@@ -625,16 +625,16 @@ describe("a cancel built from the binding", () => {
             getAddress: async () =>
                 new ArkAddress(operatorPubkey, keys.makerPkScript.subarray(2), "tark").encode(),
             getContractManager: async () => undefined,
-            getArkadeInfo: async () => ({
+            getOperatorInfo: async () => ({
                 signerPubkey: `02${hex.encode(operatorPubkey)}`,
                 checkpointTapscript: hex.encode(CHECKPOINT),
                 network: "regtest",
             }),
-            getArkadeReader: async () => ({
+            getOutputIndexer: async () => ({
                 getVtxos: async () => ({ vtxos: [{ txid: fundingTxid, vout: 0, value: 10_000 }] }),
                 getVirtualTxs: async () => ({ txs: [] }),
             }),
-            getArkadeBroadcaster: async () => ({
+            getSubmitProvider: async () => ({
                 submitTx: async (arkTx: string) => {
                     submitted.push(arkTx);
                     throw new Error("captured");

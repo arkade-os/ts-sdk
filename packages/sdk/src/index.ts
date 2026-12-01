@@ -96,6 +96,8 @@ import {
     TxType,
     IWallet,
     IReadonlyWallet,
+    OutputIndexer,
+    SubmitProvider,
     ArkadeReader,
     ArkadeBroadcaster,
     GetOperatorInfoOptions,
@@ -153,7 +155,7 @@ import {
 export {
     ActivityRegistry,
     boardingResolver,
-    // The reader-compatible bulk read `ArkadeReader`'s doc points at, and the
+    // The reader-compatible bulk read `OutputIndexer`'s doc points at, and the
     // single-shot normalizer it wraps. Exported so a plugin holding only a
     // wallet can follow the doc without re-implementing the chunk/page loop.
     getAllNormalizedVtxos,
@@ -635,7 +637,7 @@ import type { BoardingContractParams } from "./contracts/handlers/boarding";
 import { ArkadeContractHandler } from "./contracts/handlers/arkade";
 import { ExecutorContractHandler } from "./contracts/handlers/executor";
 import type { ExecutorContractParams } from "./contracts/handlers/executor";
-import type { ArkadeService } from "./arkade/service";
+import type { ArkadeService, OperatorConfig } from "./arkade/service";
 import { UnsupportedProgramVersionError, type ArkadeContractParams } from "./arkade/program";
 import {
     encodeArkContract,
@@ -1036,6 +1038,8 @@ export type {
     SignRequest,
     IWallet,
     IReadonlyWallet,
+    OutputIndexer,
+    SubmitProvider,
     ArkadeReader,
     ArkadeBroadcaster,
     GetOperatorInfoOptions,
@@ -1047,6 +1051,7 @@ export type {
     NewAddressType,
     WalletConfig,
     WalletMode,
+    OperatorConfig,
     ArkadeService,
     // Referenced by WalletMode: consumers need these to name or implement
     // a provider they pass to the wallet.

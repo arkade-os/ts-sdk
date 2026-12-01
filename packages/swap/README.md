@@ -167,6 +167,14 @@ boundaries and mean different things at each: display decimals (`"0.001"`) belon
 decimals (`"100000"`) belong to records and RFQ payloads. `Amount.parse` and `Amount.format` cross
 the first; the client crosses the second itself.
 
+### Asset swap contract preference
+
+Asset RFQs list `asset-swap-directed-nonce-v2` after the existing directed versions. A solver
+selects the first version from the client list that it serves, so promoting nonce-v2 requires
+changing the order in a future client release after a funded fill and cancel have been verified
+on an operator that runs Arkade Script in its signer. Funded offers continue to use their deposit
+script to select the contract for settlement and recovery.
+
 ## Watching, history and cancelling
 
 There is no required `start()`. The client reads its repository once — `await client.ready` is

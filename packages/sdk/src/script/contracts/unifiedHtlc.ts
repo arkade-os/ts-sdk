@@ -91,7 +91,7 @@ export namespace UnifiedHTLC {
         return {
             sender: options.sender,
             receiver: options.receiver,
-            server: options.operatorKey,
+            operatorKey: options.operatorKey,
             preimageHash: options.preimageHash,
             refundLocktime,
             claimDelay: claimSequence,
@@ -108,7 +108,7 @@ export namespace UnifiedHTLC {
     }
 
     export function script(options: Options): ArkadeProgramScript {
-        return new ArkadeProgramScript(program, args(options), { serverKey: options.operatorKey });
+        return new ArkadeProgramScript(program, args(options), { operatorKey: options.operatorKey });
     }
 }
 
