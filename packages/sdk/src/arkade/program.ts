@@ -12,8 +12,8 @@
  *   parameter must be declared and bound,
  * - {@link ArkadeProgramScript} — a {@link VtxoScript} compiled from a
  *   program, its constructor args and the signer keys,
- * - artifact JSON (de)serialization ({@link parseArtifact} /
- *   {@link stringifyArtifact}) and the string-keyed contract params used to
+ * - Program JSON (de)serialization ({@link parseProgram} /
+ *   {@link stringifyProgram}) and the string-keyed contract params used to
  *   persist a program contract through the `src/contracts` pipeline.
  *
  * Keeping this free of provider/transaction imports lets the generic
@@ -162,7 +162,7 @@ export interface ArkadeSegment {
     witness?: WitnessRef[];
     /**
      * Where each statement's tokens in `asm` came from, read from the compiler's debug file.
-     * ponytail: in memory only; stringifyArtifact does not write it, so a restored contract has
+     * ponytail: in memory only; stringifyProgram does not write it, so a restored contract has
      * none. Persist it if apps need source positions after a restore.
      */
     sourceMap?: SourceRange[];
@@ -214,7 +214,7 @@ export interface Program {
     version: number;
     /**
      * Optional program name — metadata only: round-tripped through the
-     * artifact JSON, never used in compilation or the taproot tree.
+     * Program JSON, never used in compilation or the taproot tree.
      */
     name?: string;
     /** Ordered typed constructor parameters. */
@@ -275,7 +275,7 @@ export function resolveCsvTimelock(
  * Resolve an `asm` array to bytes: substitute `$param` placeholders from `bind`,
  * pass everything else (opcode names, numbers, raw byte pushes) through to the
  * Arkade script encoder. The SDK does not interpret opcodes — this is pure
- * substitution + encoding. To embed a signer key (server, user, or any
+ * substitution + encoding. To embed a signer key (`operatorKey`, `user`, or any
  * other), pass it as a `$param` in the constructor args. Compiler `<...>`
  * placeholders are normalized by {@link programFromArtifact} before this step.
  */
@@ -449,6 +449,47 @@ export function validateProgram(program: Program, args: Record<string, ArkadePar
     }
 }
 
+/** The params the SDK binds itself, by name, with the name SDK 0.5.15 and earlier used. */
+const RESERVED_PARAMS = { operatorKey: "server", OPERATOR_EXIT_DELAY: "SERVER_EXIT_DELAY" };
+
+/**
+ * The name `program` declares a reserved param under: its own name, or the old one in a program
+ * built by SDK 0.5.15 or earlier. A program that declares both keeps the old one reserved.
+ */
+export function declaredParamName(
+    program: Program,
+    name: keyof typeof RESERVED_PARAMS,
+): string | undefined {
+    const declared = (program.params ?? []).map((p) => p.name);
+    const old = RESERVED_PARAMS[name];
+    return declared.includes(old) ? old : declared.includes(name) ? name : undefined;
+}
+
+/**
+ * `args` with each reserved param under the name `program` declares, so `server` and
+ * `SERVER_EXIT_DELAY` still bind a program that declares `operatorKey` and `OPERATOR_EXIT_DELAY`,
+ * and the new names bind a program that declares the old ones. Passing both names throws.
+ */
+export function withDeclaredParamNames<T>(
+    program: Program,
+    args: Record<string, T>,
+): Record<string, T> {
+    let out = args;
+    for (const name of Object.keys(RESERVED_PARAMS) as (keyof typeof RESERVED_PARAMS)[]) {
+        const to = declaredParamName(program, name);
+        const from = to === name ? RESERVED_PARAMS[name] : name;
+        // Read `args`, not the copy: the copy drops inherited values, which must still bind.
+        if (!to || program.params?.some((p) => p.name === from) || args[from] === undefined) {
+            continue;
+        }
+        if (args[to] !== undefined) throw new Error(`program: pass '${to}' or '${from}', not both`);
+        if (out === args) out = Object.assign(Object.create(null), args);
+        out[to] = args[from];
+        delete out[from];
+    }
+    return out;
+}
+
 // --- Compilation -----------------------------------------------------------
 
 /** The signer keys a program is compiled against. */
@@ -563,12 +604,14 @@ function compileFunctions(
         throw new Error("ArkadeContract: program has no functions");
     }
     validateProgram(program, args);
+    const operatorKey = declaredParamName(program, "operatorKey");
+    const operatorArg = operatorKey === undefined ? undefined : args[operatorKey];
     if (
-        args.server !== undefined &&
-        (!(args.server instanceof Uint8Array) || !equalBytes(args.server, keys.operatorKey))
+        operatorArg !== undefined &&
+        (!(operatorArg instanceof Uint8Array) || !equalBytes(operatorArg, keys.operatorKey))
     ) {
         throw new Error(
-            "ArkadeContract: reserved server parameter must match the contract server key",
+            `ArkadeContract: reserved ${operatorKey} parameter must match the contract's operator key`,
         );
     }
     const defs = names.map((n) => functions[n]);
@@ -655,15 +698,19 @@ export class ArkadeProgramScript extends VtxoScript {
     readonly compiled: CompiledProgramFunction[];
     /** The signer keys the program is compiled against. */
     readonly keys: ProgramKeys;
+    /** The constructor args, with each reserved param under the name `program` declares. */
+    readonly args: Record<string, ArkadeParamValue>;
 
     constructor(
         readonly program: Program,
-        readonly args: Record<string, ArkadeParamValue>,
+        args: Record<string, ArkadeParamValue>,
         keys: ProgramKeys | LegacyProgramKeys,
     ) {
+        const bound = withDeclaredParamNames(program, args);
         const programKeys = toProgramKeys(keys);
-        const partial = compileFunctions(program, args, programKeys);
+        const partial = compileFunctions(program, bound, programKeys);
         super(partial.map((p) => p.leafScript));
+        this.args = bound;
         this.keys = programKeys;
         this.compiled = partial.map((p) => ({
             ...p,
@@ -707,14 +754,17 @@ export class ArkadeProgramScript extends VtxoScript {
 
 /**
  * For an emulator key that is the operator's own: a function with Arkade Script that names
- * `$server` beside the spliced emulator key names only `$server` tweaked by that script, in
- * `$server`'s place. All else is unchanged.
+ * the reserved operator parameter beside the spliced emulator key names only that key tweaked
+ * by the script, in its original place. All else is unchanged.
  */
 export function rewriteToTweakedOperatorKey<P extends Program>(program: P, keys: ProgramKeys): P {
     const { operatorKey, emulatorKey } = keys;
     if (!emulatorKey || !equalBytes(toXOnly(emulatorKey, "emulator key"), operatorKey)) {
         return program;
     }
+    const operatorParam = declaredParamName(program, "operatorKey");
+    if (!operatorParam) return program;
+    const operatorSigner = `$${operatorParam}`;
     const functions: Record<string, ArkadeFunction> = Object.create(null);
     for (const [name, fn] of Object.entries(program.functions)) {
         const { emulatorIndex: _, ...tapscript } = fn.tapscript;
@@ -726,14 +776,16 @@ export function rewriteToTweakedOperatorKey<P extends Program>(program: P, keys:
             fn.arkadeScript &&
             tapscript.emulator !== null &&
             ownScript &&
-            tapscript.signers.includes("$server")
+            tapscript.signers.includes(operatorSigner)
                 ? {
                       ...fn,
                       tapscript: {
                           ...tapscript,
                           emulator: null,
                           signers: tapscript.signers.map((signer) =>
-                              signer === "$server" ? { tweak: "$server", fn: target } : signer,
+                              signer === operatorSigner
+                                  ? { tweak: operatorSigner, fn: target }
+                                  : signer,
                           ),
                       },
                   }
@@ -758,69 +810,70 @@ export function isOperatorKey(
     );
 }
 
-// --- Artifact JSON ----------------------------------------------------------
+// --- Program JSON -----------------------------------------------------------
 
 /**
- * Convert a Program JSON artifact into a {@link Program}. Byte values are
- * encoded as `0x`-prefixed hex strings in `asm`/`witness`/`signers`; opcode names,
- * `$param` placeholders and numbers pass through unchanged.
+ * Read Program JSON, the format {@link stringifyProgram} writes, into a
+ * {@link Program}. Byte values are encoded as `0x`-prefixed hex strings in
+ * `asm`/`witness`/`signers`; opcode names, `$param` placeholders and numbers
+ * pass through unchanged.
  *
  * This is *not* the JSON `arkadec` writes. That artifact lists spend groups in
  * an array and uses `<param>` placeholders and raw leaf assembly; pass it to
  * {@link programFromArtifact} instead.
  */
-export function parseArtifact(artifact: {
+export function parseProgram(json: {
     version?: number;
     name?: string;
     params?: readonly InputDef[];
     functions: unknown;
 }): Program {
     // An arkadec ContractJson would otherwise become functions named "0", "1", "2".
-    if (Array.isArray(artifact.functions)) {
+    if (Array.isArray(json.functions)) {
         throw new Error(
-            "parseArtifact: `functions` is an array, which is the arkadec artifact shape, not an SDK program — read it with programFromArtifact instead",
+            "parseProgram: `functions` is an array, which is the arkadec artifact shape, not an SDK program — read it with programFromArtifact instead",
         );
     }
-    if (typeof artifact.functions !== "object" || artifact.functions === null) {
-        throw new Error("parseArtifact: `functions` must be an object keyed by function name");
+    if (typeof json.functions !== "object" || json.functions === null) {
+        throw new Error("parseProgram: `functions` must be an object keyed by function name");
     }
     const hexToken = (t: unknown): any =>
         typeof t === "string" && t.startsWith("0x") ? hex.decode(t.slice(2)) : t;
     const signerRef = (s: unknown): SignerRef => {
         if (s instanceof Uint8Array || typeof s === "string") return hexToken(s);
         if (isTweakedSigner(s)) return { tweak: s.tweak, fn: s.fn };
-        throw new Error("parseArtifact: a tweaked signer needs string `tweak` and `fn`");
+        throw new Error("parseProgram: a tweaked signer needs string `tweak` and `fn`");
     };
     // A "$param" timelock stays a reference (resolved at compile time); anything
     // else is a literal.
     const timelockValue = (v: unknown): bigint | string =>
         typeof v === "string" && v.startsWith("$") ? v : BigInt(v as string | number);
 
-    if (artifact.version !== undefined && artifact.version !== SUPPORTED_PROGRAM_VERSION) {
-        throw new UnsupportedProgramVersionError(artifact.version, "parseArtifact");
+    if (json.version !== undefined && json.version !== SUPPORTED_PROGRAM_VERSION) {
+        throw new UnsupportedProgramVersionError(json.version, "parseProgram");
     }
-    const declarations: unknown[] = [artifact.params];
-    for (const [name, fn] of Object.entries(artifact.functions as Record<string, any>)) {
+    const declarations: unknown[] = [json.params];
+    for (const [name, fn] of Object.entries(json.functions as Record<string, any>)) {
         if (!fn || typeof fn !== "object" || Array.isArray(fn)) {
-            throw new Error(`parseArtifact: function '${name}' must be an object`);
+            throw new Error(`parseProgram: function '${name}' must be an object`);
         }
         const tap = fn.tapscript;
         if (tap !== undefined && (!tap || typeof tap !== "object" || Array.isArray(tap))) {
-            throw new Error(`parseArtifact: function '${name}' tapscript must be an object`);
+            throw new Error(`parseProgram: function '${name}' tapscript must be an object`);
         }
         declarations.push(tap?.signatures, tap?.inputs, fn.arkadeScript?.inputs);
         if (
             tap?.emulatorIndex !== undefined &&
             (!Number.isInteger(tap.emulatorIndex) || tap.emulatorIndex < 0)
         ) {
-            throw new Error(`parseArtifact: function '${name}' has an invalid emulator position`);
+            throw new Error(`parseProgram: function '${name}' has an invalid emulator position`);
         }
     }
     for (const defs of declarations) {
         if (defs === undefined) continue;
         if (!Array.isArray(defs)) {
             throw new Error(
-                "parseArtifact: parameters, inputs and signatures require arrays of typed declarations",
+                "parseProgram: parameters, inputs and signatures require arrays of typed declarations",
             );
         }
         for (const def of defs) {
@@ -832,13 +885,13 @@ export function parseArtifact(artifact: {
                 !Object.hasOwn(ARKADE_TYPE_ENCODINGS, def.type)
             ) {
                 throw new Error(
-                    "parseArtifact: parameters, inputs and signatures require typed { name, type } declarations",
+                    "parseProgram: parameters, inputs and signatures require typed { name, type } declarations",
                 );
             }
         }
     }
     const functions: Record<string, ArkadeFunction> = Object.create(null);
-    for (const [name, fn] of Object.entries(artifact.functions as Record<string, any>)) {
+    for (const [name, fn] of Object.entries(json.functions as Record<string, any>)) {
         const tap = fn.tapscript ?? {};
         const tapscript: TapscriptSegment = {
             signers: (tap.signers ?? []).map(signerRef),
@@ -869,22 +922,25 @@ export function parseArtifact(artifact: {
         };
     }
     return {
-        version: artifact.version ?? SUPPORTED_PROGRAM_VERSION,
-        ...(artifact.name !== undefined ? { name: artifact.name } : {}),
-        ...(artifact.params ? { params: artifact.params } : {}),
+        version: json.version ?? SUPPORTED_PROGRAM_VERSION,
+        ...(json.name !== undefined ? { name: json.name } : {}),
+        ...(json.params ? { params: json.params } : {}),
         functions,
     };
 }
 
+/** @deprecated Use {@link parseProgram}. */
+export const parseArtifact = parseProgram;
+
 /**
  * Serialize a {@link Program} to normalized Program JSON — the inverse of
- * {@link parseArtifact}: bytes become `0x`-hex strings; bigint tokens become
+ * {@link parseProgram}: bytes become `0x`-hex strings; bigint tokens become
  * plain numbers (or, above `Number.MAX_SAFE_INTEGER`, `0x`-hex of their
  * minimal script-num bytes, which the script encoder pushes identically);
  * literal timelock values serialize as decimal strings while `"$param"`
  * timelock references are emitted as-is.
  */
-export function stringifyArtifact(program: Program): string {
+export function stringifyProgram(program: Program): string {
     const token = (t: AsmToken | WitnessRef | SignerRef): unknown => {
         if (t instanceof Uint8Array) return "0x" + hex.encode(t);
         if (typeof t === "bigint") {
@@ -938,11 +994,14 @@ export function stringifyArtifact(program: Program): string {
     });
 }
 
+/** @deprecated Use {@link stringifyProgram}. */
+export const stringifyArtifact = stringifyProgram;
+
 // --- Persisted contract params ----------------------------------------------
 
 /**
  * Typed parameters of an `"arkade"` contract as persisted through the
- * `src/contracts` pipeline. The program serializes as artifact JSON, args as
+ * `src/contracts` pipeline. The program serializes as Program JSON, args as
  * a JSON map (`0x`-hex bytes, decimal-string bigints), keys as hex — so a
  * stored contract row re-derives its script fully offline.
  */
@@ -984,11 +1043,11 @@ export function serializeArkadeContractParams(
 ): Record<string, string> {
     const { operatorKey, userKey, emulatorKey } = toProgramKeys(typed);
     const args: Record<string, string | number> = Object.create(null);
-    for (const [k, v] of Object.entries(typed.args)) {
+    for (const [k, v] of Object.entries(withDeclaredParamNames(typed.program, typed.args))) {
         args[k] = serializeArgValue(v);
     }
     return {
-        program: stringifyArtifact(typed.program),
+        program: stringifyProgram(typed.program),
         args: JSON.stringify(args),
         // The row keeps the name `serverKey`, which SDK 0.5.15 and earlier require.
         serverKey: hex.encode(operatorKey),
@@ -1007,7 +1066,7 @@ export function deserializeArkadeContractParams(
     if (!params.serverKey) {
         throw new Error("arkade contract params: missing 'serverKey'");
     }
-    const program = parseArtifact(JSON.parse(params.program));
+    const program = parseProgram(JSON.parse(params.program));
     const paramTypes = new Map((program.params ?? []).map((p) => [p.name, p.type]));
     const args: Record<string, ArkadeParamValue> = Object.create(null);
     if (params.args) {

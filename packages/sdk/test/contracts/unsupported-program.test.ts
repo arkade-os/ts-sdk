@@ -126,9 +126,9 @@ describe("Program v0 rows", () => {
 
     it("throws the typed error for a v0 artifact", () => {
         const artifact = { ...JSON.parse(v1Params().program), version: 0 };
-        expect(() => arkade.parseArtifact(artifact)).toThrow(UnsupportedProgramVersionError);
+        expect(() => arkade.parseProgram(artifact)).toThrow(UnsupportedProgramVersionError);
         try {
-            arkade.parseArtifact(artifact);
+            arkade.parseProgram(artifact);
         } catch (err) {
             expect((err as UnsupportedProgramVersionError).version).toBe(0);
         }

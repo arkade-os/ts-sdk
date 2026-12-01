@@ -288,7 +288,7 @@ describe("ArkadeTransactionBuilder onchain mode", () => {
                 .to(out, AMOUNT)
                 .onchainFee(FEE)
                 .buildOnchain(),
-        ).rejects.toThrow(/without the Arkade server key/);
+        ).rejects.toThrow(/without the operator key/);
     });
 
     it("sends a covenant leaf with the plain server key to its operator co-signer", async () => {

@@ -151,7 +151,7 @@ export async function watchOfferSwaps<S extends OfferSwapFacts>({
     const [manager, address, indexer] = await Promise.all([
         wallet.getContractManager(),
         wallet.getAddress(),
-        wallet.getArkadeReader(),
+        wallet.getOutputIndexer(),
     ]);
     // Current server key at watcher start. TODO: persist the funding-time key
     // with swap records; a signer rotation during a long session makes leaf

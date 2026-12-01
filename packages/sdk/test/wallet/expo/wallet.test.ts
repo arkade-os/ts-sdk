@@ -42,10 +42,11 @@ const createWalletStub = () => ({
         },
     },
     getAddress: vi.fn().mockResolvedValue("arkade1-address"),
+    getOwnAddress: vi.fn().mockResolvedValue("arkade1-own"),
     getBoardingAddress: vi.fn().mockResolvedValue("bc1-boarding"),
     getOperatorInfo: vi.fn().mockResolvedValue({ network: "regtest", dust: 1n }),
-    getArkadeReader: vi.fn().mockResolvedValue({ id: "reader" }),
-    getArkadeBroadcaster: vi.fn().mockResolvedValue({ id: "broadcaster" }),
+    getOutputIndexer: vi.fn().mockResolvedValue({ id: "reader" }),
+    getSubmitProvider: vi.fn().mockResolvedValue({ id: "broadcaster" }),
     getBalance: vi.fn().mockResolvedValue({ offchain: 1, onchain: 2 }),
     getVtxos: vi.fn().mockResolvedValue([{ txid: "v1" }]),
     getBoardingUtxos: vi.fn().mockResolvedValue([{ txid: "u1" }]),
@@ -110,7 +111,7 @@ describe("ExpoWallet", () => {
 
         const wallet = await ExpoWallet.setup({
             identity: {} as any,
-            arkServerUrl: "https://ark.example",
+            operatorUrl: "https://ark.example",
             esploraUrl: "https://esplora.example",
             storage: {} as any,
             background: {
@@ -120,7 +121,7 @@ describe("ExpoWallet", () => {
 
         expect(walletCreateMock).toHaveBeenCalledTimes(1);
         expect(taskQueue.persistConfig).toHaveBeenCalledWith({
-            arkServerUrl: "https://ark.example",
+            operatorUrl: "https://ark.example",
             pubkeyHex: "010203",
             serverPubKeyHex: "040506",
             exitTimelockValue: "77",
@@ -158,7 +159,7 @@ describe("ExpoWallet", () => {
 
         const wallet = await ExpoWallet.setup({
             identity: {} as any,
-            arkServerUrl: "https://ark.example",
+            operatorUrl: "https://ark.example",
             esploraUrl: "https://esplora.example",
             storage: {} as any,
             background: {
@@ -191,7 +192,7 @@ describe("ExpoWallet", () => {
 
         const wallet = await ExpoWallet.setup({
             identity: {} as any,
-            arkServerUrl: "https://ark.example",
+            operatorUrl: "https://ark.example",
             esploraUrl: "https://esplora.example",
             storage: {} as any,
             background: {
@@ -200,6 +201,8 @@ describe("ExpoWallet", () => {
         } as any);
 
         await expect(wallet.getAddress()).resolves.toBe("arkade1-address");
+        // a sentinel of its own, so a forward to getAddress() fails here
+        await expect(wallet.getOwnAddress()).resolves.toBe("arkade1-own");
         await expect(wallet.getBoardingAddress()).resolves.toBe("bc1-boarding");
         await expect(wallet.getOperatorInfo()).resolves.toEqual({
             network: "regtest",
@@ -207,8 +210,8 @@ describe("ExpoWallet", () => {
         });
         // distinct sentinels, so a reader wired to the broadcaster (or vice
         // versa) fails here rather than in a consumer
-        await expect(wallet.getArkadeReader()).resolves.toEqual({ id: "reader" });
-        await expect(wallet.getArkadeBroadcaster()).resolves.toEqual({ id: "broadcaster" });
+        await expect(wallet.getOutputIndexer()).resolves.toEqual({ id: "reader" });
+        await expect(wallet.getSubmitProvider()).resolves.toEqual({ id: "broadcaster" });
         await expect(wallet.getBalance()).resolves.toEqual({
             offchain: 1,
             onchain: 2,
@@ -232,6 +235,7 @@ describe("ExpoWallet", () => {
         await expect(wallet.settle()).resolves.toBe("settle-txid");
 
         expect(walletStub.getAddress).toHaveBeenCalledTimes(1);
+        expect(walletStub.getOwnAddress).toHaveBeenCalledTimes(1);
         expect(walletStub.getBoardingAddress).toHaveBeenCalledTimes(1);
         expect(walletStub.getBalance).toHaveBeenCalledTimes(1);
         expect(walletStub.getVtxos).toHaveBeenCalledTimes(1);

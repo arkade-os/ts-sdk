@@ -95,6 +95,8 @@ import {
     TxType,
     IWallet,
     IReadonlyWallet,
+    OutputIndexer,
+    SubmitProvider,
     ArkadeReader,
     ArkadeBroadcaster,
     GetOperatorInfoOptions,
@@ -152,7 +154,7 @@ import {
 export {
     ActivityRegistry,
     boardingResolver,
-    // The reader-compatible bulk read `ArkadeReader`'s doc points at, and the
+    // The reader-compatible bulk read `OutputIndexer`'s doc points at, and the
     // single-shot normalizer it wraps. Exported so a plugin holding only a
     // wallet can follow the doc without re-implementing the chunk/page loop.
     getAllNormalizedVtxos,
@@ -1034,6 +1036,8 @@ export type {
     SignRequest,
     IWallet,
     IReadonlyWallet,
+    OutputIndexer,
+    SubmitProvider,
     ArkadeReader,
     ArkadeBroadcaster,
     GetOperatorInfoOptions,

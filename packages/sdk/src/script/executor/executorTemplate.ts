@@ -1,6 +1,6 @@
 import { hex } from "@scure/base";
 import { ScriptNum } from "@scure/btc-signer";
-import { type ContractArtifact, programFromArtifact } from "../../arkade/artifact";
+import { type CompilerArtifact, programFromArtifact } from "../../arkade/artifact";
 import { ArkadeProgramScript } from "../../arkade/program";
 import { VtxoScript } from "../base";
 import boardDocument from "./board.json";
@@ -8,10 +8,10 @@ import delegatedBoarding from "./delegated_boarding.json";
 import delegatedVtxo from "./delegated_vtxo.json";
 import renewDocument from "./renew.json";
 
-/** The Executor's keys a delegated contract derives from, compressed hex. */
+/** An executor's keys, which a delegated contract derives from, in compressed hex. */
 export interface ExecutorContractKeys {
-    cosignerPubkey: string;
-    serverPubkey: string;
+    batchCosignerPubkey: string;
+    operatorPubkey: string;
     emulatorPubkey: string;
 }
 
@@ -19,7 +19,7 @@ export interface ExecutorContractKeys {
 export interface DelegationParams {
     /** BIP 68 sequence of the owner's exit from a delegated virtual output, at least the operator's. */
     exitDelay: number;
-    /** Seconds before expiry the Executor renews a virtual output. */
+    /** Seconds before expiry that an executor renews a virtual output. */
     renewalWindow: number;
     /** Satoshis a renewal may cost. */
     maxFee: number;
@@ -27,7 +27,7 @@ export interface DelegationParams {
     boardingExitDelay?: number;
 }
 
-/** A delegation as restore scans for it: the Executor's keys and the params, owner aside. */
+/** A delegation as restore scans for it: an executor's keys and the params, owner aside. */
 export interface ExecutorWatchTemplate {
     keys: ExecutorContractKeys;
     params: DelegationParams;
@@ -43,7 +43,7 @@ const EXECUTOR_TEMPLATES: Record<ExecutorDefault, object> = {
 };
 
 /** The artifacts the default templates reference, by the id the service computes for them. */
-const EXECUTOR_ARTIFACTS: Record<string, ContractArtifact> = {
+const EXECUTOR_ARTIFACTS: Record<string, CompilerArtifact> = {
     faa3249b8a28e999963994e4020e832285351eb7ce3b4821bcb3b4498f5b8ef3: delegatedVtxo,
     e3c0fa053fbb529a252a1025e3453a41f01949f4e49d50de7dfe5d3510470ed3: delegatedBoarding,
 };
@@ -55,7 +55,7 @@ export const DEFAULT_TEMPLATE_IDS: Readonly<Record<ExecutorDefault, string>> = {
 };
 
 export type Construction = {
-    definition: ContractArtifact | { artifact: string };
+    definition: CompilerArtifact | { artifact: string };
     arguments: Record<string, string | { program: string }>;
 };
 export type Template = {
@@ -101,7 +101,8 @@ export function defaultVariables(
 
 /**
  * The contract of a default template for owner, from the keys and params alone. Leaves are in
- * function order: forfeit (owner + operator), exit (owner after CSV), then the emulator-enforced leaf.
+ * function order: owner + operator, the exit path (owner after CSV), then the one with Arkade
+ * Script.
  */
 export function defaultContract(
     kind: ExecutorDefault,
@@ -132,8 +133,8 @@ export function instantiate(
         throw new Error(
             `unknown artifact ${(construction.definition as { artifact: string }).artifact}`,
         );
-    const operatorKey = hex.decode(keys.serverPubkey).subarray(1);
-    const args: Record<string, Value> = { server: operatorKey };
+    const operatorKey = hex.decode(keys.operatorPubkey).subarray(1);
+    const args: Record<string, Value> = { operatorKey };
     for (const [field, binding] of Object.entries(construction.arguments)) {
         if (typeof binding === "string") {
             const value = variables[binding.slice(1, -1)];

@@ -91,7 +91,7 @@ const contractManager = {
 const wallet = {
     identity: { xOnlyPublicKey: async () => makerKey },
     getAddress: async () => makerAddress,
-    getArkadeInfo: async () => ({ ...arkInfo(), unilateralExitDelay: state.unilateralExitDelay }),
+    getOperatorInfo: async () => ({ ...arkInfo(), unilateralExitDelay: state.unilateralExitDelay }),
     getContractManager: async () => contractManager,
 } as unknown as IWallet;
 
@@ -266,9 +266,9 @@ describe("offer contract registration", () => {
         const reads: unknown[] = [];
         const counted = {
             ...wallet,
-            getArkadeInfo: async (opts?: unknown) => {
+            getOperatorInfo: async (opts?: unknown) => {
                 reads.push(opts);
-                return { ...(await wallet.getArkadeInfo()), vtxoMinAmount: 1_500n };
+                return { ...(await wallet.getOperatorInfo()), vtxoMinAmount: 1_500n };
             },
         } as unknown as IWallet;
         const request = (transport: AttestingRfqTransport) =>
@@ -284,6 +284,57 @@ describe("offer contract registration", () => {
         expect((await request(quoteWith("1500"))).carrierSats).toBe(1_500n);
         expect(reads).toEqual([{ requireLive: true }]);
         for (const carrier of [undefined, "0", "1000", "1501", "1e3", "-1"]) {
+            await expect(request(quoteWith(carrier))).rejects.toMatchObject({
+                reason: "carrier_malformed",
+            });
+        }
+    });
+
+    it("funds an asset-to-BTC carrier up to the operator's dust, or the SDK constant", async () => {
+        const offerAsset = asset.AssetId.fromString("bb".repeat(32) + "0000");
+        const rfqId = "44".repeat(32);
+        const expected = await createOffer(wallet, {
+            wantAmount: BigInt(50_000),
+            offerAsset,
+            emulatorPubkey,
+            taker: hex.decode(TAKER),
+            contractVersion: ASSET_SWAP_DIRECTED_NONCE,
+            nonce: assetRfqNonce(rfqId),
+        });
+        const quoteWith = (carrier?: string): AttestingRfqTransport => ({
+            attestedResponder: TAKER,
+            requestQuote: vi.fn(async () => ({
+                v: 1 as const,
+                type: "rfq_quote" as const,
+                rfq_id: rfqId,
+                pair: `arkade:${offerAsset}->arkade:BTC`,
+                from_amount: "700",
+                to_amount: "50000",
+                ...(carrier === undefined ? {} : { carrier_sats: carrier }),
+                solver_pubkey: TAKER,
+                valid_until: 1_800_000_060,
+                contract_version: ASSET_SWAP_DIRECTED_NONCE,
+                profile: {
+                    offer_address: expected.address,
+                    offer_pk_script: hex.encode(expected.swapPkScript),
+                },
+            })),
+            status: vi.fn(async () => null),
+            close: vi.fn(async () => undefined),
+        });
+        const request = (transport: AttestingRfqTransport) =>
+            requestArkadeSwap(wallet, transport, {
+                offerAsset,
+                amount: 700n,
+                rfqId,
+                emulatorPubkey,
+                now: 1_800_000_000,
+            });
+
+        expect((await request(quoteWith("1000"))).carrierSats).toBe(1000n);
+        expect((await request(quoteWith(undefined))).carrierSats).toBe(330n);
+        expect((await request(quoteWith("0"))).carrierSats).toBe(330n);
+        for (const carrier of ["1e3", "-1", "1001", "1000000"]) {
             await expect(request(quoteWith(carrier))).rejects.toMatchObject({
                 reason: "carrier_malformed",
             });
