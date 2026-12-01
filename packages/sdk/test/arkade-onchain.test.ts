@@ -324,7 +324,7 @@ describe("ArkadeTransactionBuilder onchain mode", () => {
         );
         await expect(
             contract.functions.plain().from(COIN).to(out, AMOUNT).onchainFee(FEE).sendOnchain(),
-        ).rejects.toThrow(/without the Arkade server key/);
+        ).rejects.toThrow(/without the operator key/);
     });
 
     it("user-only leaf is finalized and broadcast without arkd", async () => {

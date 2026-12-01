@@ -186,7 +186,7 @@ describe("renewProgramContractOutputs", () => {
             true,
         );
         expect(target.contract.program.functions.renew.tapscript.signers).toEqual([
-            { tweak: "$server", fn: "renew" },
+            { tweak: "$operatorKey", fn: "renew" },
         ]);
 
         await expect(arkade.renewProgramContractOutputs(ark, [target])).rejects.toThrow(
@@ -441,7 +441,10 @@ describe("renewProgramContractOutputs", () => {
                 functions: {
                     ...renewable.functions,
                     sweep: {
-                        tapscript: { signers: [{ tweak: "$server", fn: "sweep" }], emulator: null },
+                        tapscript: {
+                            signers: [{ tweak: "$operatorKey", fn: "sweep" }],
+                            emulator: null,
+                        },
                         arkadeScript: { asm: sweep },
                     },
                 },
