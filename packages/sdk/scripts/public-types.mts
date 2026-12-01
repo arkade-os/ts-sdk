@@ -7,14 +7,14 @@ export interface ProgramTypes {
     function: arkade.ArkadeFunction;
     paramValue: arkade.ArkadeParamValue;
     segment: arkade.ArkadeSegment;
-    service: arkade.ArkadeService;
     asmToken: arkade.AsmToken;
     compiledFunction: arkade.CompiledProgramFunction;
     inputDef: arkade.InputDef;
     inputRef: arkade.InputRef;
+    operatorConfig: arkade.OperatorConfig;
     program: arkade.Program;
     keys: arkade.ProgramKeys;
-    resolvedService: arkade.ResolvedArkadeService;
+    resolvedOperator: arkade.ResolvedOperator;
     script: arkade.ScriptType;
     signerRef: arkade.SignerRef;
     sourceRange: arkade.SourceRange;

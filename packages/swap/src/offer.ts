@@ -111,9 +111,9 @@ type SwapProgramBinding = {
  * `csv.value` resolves a `$param`); the declarative form would need six drift-prone files.
  */
 export function withExitClosure(
-    program: ReturnType<typeof arkade.parseArtifact>,
+    program: ReturnType<typeof arkade.parseProgram>,
     exit: RelativeTimelock | undefined,
-): ReturnType<typeof arkade.parseArtifact> {
+): ReturnType<typeof arkade.parseProgram> {
     if (!exit) return program;
     // Spread, never mutate: `swapPrograms` is shared module state, so appending in place would give
     // later exit-less offers a third leaf and an unbound `$exitDelay`.
@@ -241,7 +241,7 @@ export interface OfferBinding {
     readonly offerAsset?: asset.AssetId;
     /** The funder's x-only key: `cancel`'s and `exit`'s signer. */
     readonly userPublicKey: Uint8Array;
-    /** x-only Arkade Service key the covenant was funded under. */
+    /** The operator's x-only key that the contract was funded under. */
     readonly serverPublicKey: Uint8Array;
     readonly emulatorPublicKey: Uint8Array;
     /** Omitted removes the exit leaf, which changes the address. */
