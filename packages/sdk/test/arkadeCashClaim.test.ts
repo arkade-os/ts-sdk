@@ -576,7 +576,7 @@ describe("claimCash drain-pending accounting", () => {
         expect(err.cash.startsWith("tarkadecash1")).toBe(true);
     });
 
-    it("preserves the empty-input behavior", async () => {
+    it("imports a subdust VTXO for recovery without draining it", async () => {
         const cash = makeCash();
         const cashPkScript = hex.encode(cash.vtxoScript.pkScript);
         const finalizeTx = vi.fn(async () => {});
@@ -596,14 +596,36 @@ describe("claimCash drain-pending accounting", () => {
             getPendingTxs,
             finalizeTx,
         });
+        vi.spyOn(await wallet.getVtxoManager(), "recoverImportedContracts").mockResolvedValue();
 
         const result = await wallet.claimCash(cash.toString());
 
         expect(getPendingTxs).not.toHaveBeenCalled();
         expect(finalizeTx).not.toHaveBeenCalled();
         expect(result.swept).toBe(0);
+        expect(result.unclaimed.vtxos).toEqual([]);
+        expect(result.recovering.vtxos).toEqual([
+            { txid: CASH_TXID, vout: 0, value: subdustValue, kind: "subdust" },
+        ]);
+    });
+
+    it("reports an asset-bearing subdust VTXO instead of importing it", async () => {
+        const cash = makeCash();
+        const cashPkScript = hex.encode(cash.vtxoScript.pkScript);
+        const subdust: VirtualCoin = {
+            ...sweptCashVtxo(cashPkScript),
+            value: 500,
+            assets: [{ assetId: "e".repeat(64), amount: 1n }],
+        };
+        const wallet = await makeWallet(cashIndexer(cashPkScript, [subdust]), {
+            getPendingTxs: vi.fn(async () => []),
+        });
+
+        const result = await wallet.claimCash(cash.toString());
+
+        expect(result.recovering.vtxos).toEqual([]);
         expect(result.unclaimed.vtxos).toEqual([
-            { txid: CASH_TXID, vout: 0, value: subdustValue, reason: "subdust" },
+            { txid: CASH_TXID, vout: 0, value: 500, reason: "has-assets" },
         ]);
     });
 });
@@ -630,7 +652,9 @@ describe("claimCash import-for-recovery", () => {
         // Reported as recovering, not swept away, not left unclaimed.
         expect(result.swept).toBe(0);
         expect(result.recovering.amount).toBe(CASH_VALUE);
-        expect(result.recovering.vtxos).toEqual([{ txid: CASH_TXID, vout: 0, value: CASH_VALUE }]);
+        expect(result.recovering.vtxos).toEqual([
+            { txid: CASH_TXID, vout: 0, value: CASH_VALUE, kind: "swept" },
+        ]);
         expect(result.unclaimed.vtxos).toEqual([]);
 
         // Recovery was kicked promptly rather than left to the poll loop.
@@ -921,6 +945,69 @@ describe("claimCash import-for-recovery", () => {
         const cm = await wallet.getContractManager();
         expect(await cm.getContracts({ script: cashPkScript })).toEqual([]);
         expect(keyringOf(wallet).hasKey(`tr(${hex.encode(cash.publicKey)})`)).toBe(false);
+    });
+
+    describe("subdust top-up", () => {
+        const SUBDUST = 500; // < info.dust (1000)
+        const ownCoin = (txid: string, value: number) =>
+            ({
+                txid,
+                vout: 0,
+                value,
+                status: { confirmed: true },
+                isSpent: false,
+                createdAt: new Date(),
+            }) as never;
+
+        async function claimSubdust(ownCoins: never[]) {
+            const cash = makeCash();
+            const cashPkScript = hex.encode(cash.vtxoScript.pkScript);
+            const wallet = await makeWallet(
+                cashIndexer(cashPkScript, [{ ...sweptCashVtxo(cashPkScript), value: SUBDUST }]),
+                { getPendingTxs: vi.fn(async () => []) },
+            );
+            const manager = await wallet.getVtxoManager();
+            const kick = vi.spyOn(manager, "recoverImportedContracts").mockResolvedValue();
+            await wallet.claimCash(cash.toString());
+            kick.mockRestore();
+            vi.spyOn(wallet, "getSpendableVtxos").mockResolvedValue(ownCoins);
+            const settle = vi.spyOn(wallet, "settle").mockResolvedValue("recovery-txid");
+            const cm = await wallet.getContractManager();
+            return { cash, cashPkScript, wallet, manager, settle, cm };
+        }
+
+        it("settles with the smallest own coin that clears dust", async () => {
+            const { wallet, manager, settle, cm, cashPkScript } = await claimSubdust([
+                ownCoin("1".repeat(64), 3000),
+                ownCoin("2".repeat(64), 800),
+                ownCoin("3".repeat(64), 400),
+            ]);
+            const correlate = vi.spyOn(wallet, "correlateArkadeCashRecovery");
+
+            await manager.recoverImportedContracts();
+
+            expect(settle).toHaveBeenCalledOnce();
+            const params = settle.mock.calls[0][0]!;
+            expect(params.inputs.map((i) => i.txid)).toEqual([CASH_TXID, "2".repeat(64)]);
+            expect(params.outputs).toEqual([
+                { address: await wallet.getAddress(), amount: BigInt(SUBDUST + 800) },
+            ]);
+            // Only the voucher's share is recorded; the top-up is the wallet's own.
+            expect(correlate).toHaveBeenCalledWith(cashPkScript, "recovery-txid", SUBDUST);
+            expect(await cm.getContracts({ script: cashPkScript })).toEqual([]);
+        });
+
+        it("waits, keeping contract and key, while the wallet can't clear dust", async () => {
+            const { cash, wallet, manager, settle, cm, cashPkScript } = await claimSubdust([
+                ownCoin("3".repeat(64), 400),
+            ]);
+
+            await manager.recoverImportedContracts();
+
+            expect(settle).not.toHaveBeenCalled();
+            expect(await cm.getContracts({ script: cashPkScript })).toHaveLength(1);
+            expect(keyringOf(wallet).hasKey(`tr(${hex.encode(cash.publicKey)})`)).toBe(true);
+        });
     });
 
     it("settles net of intent fees", async () => {

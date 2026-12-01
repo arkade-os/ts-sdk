@@ -702,21 +702,18 @@ export interface BoardingUtxoGroup {
  * Why a VTXO at an arkadeCash address could neither be swept nor imported for
  * recovery by {@link Wallet.claimCash}.
  *
- * - `subdust` — below dust, so it sits at an OP_RETURN script with no spendable
- *   leaf. Unspendable as cash; `createCash` prevents minting these.
  * - `already-spent` — someone else claimed it first.
  * - `exited` — unilaterally exited onchain, so the offchain sweep cannot reach it;
  *   `Unroll.completeUnroll` is the remedy.
  * - `has-assets` — asset-bearing; the BTC-only sweep would burn the assets.
  * - `sweep-failed` — spendable, but its own sweep was rejected.
- * - `recovery-failed` — operator-swept and recoverable in principle, but the
- *   import that hands it to the wallet's recovery machinery failed.
+ * - `recovery-failed` — swept or subdust, but the import that hands it to the
+ *   wallet's recovery machinery failed.
  *
- * An output the operator swept whose import *succeeds* is not reported here — it lands
- * in {@link ArkadeCashClaimResult.recovering} instead.
+ * An output whose import *succeeds* is not reported here — it lands in
+ * {@link ArkadeCashClaimResult.recovering} instead.
  */
 export type ArkadeCashUnclaimedReason =
-    | "subdust"
     | "already-spent"
     | "exited"
     | "has-assets"
@@ -741,6 +738,14 @@ export interface ArkadeCashVtxoRef {
     value: number;
 }
 
+/**
+ * A VTXO {@link Wallet.claimCash} imported for recovery. `subdust` settles only alongside some of
+ * the claiming wallet's own coins, so it waits until that wallet holds enough.
+ */
+export interface ArkadeCashRecoveringVtxo extends ArkadeCashVtxoRef {
+    kind: "swept" | "subdust";
+}
+
 /** A VTXO {@link Wallet.claimCash} left behind, with the reason why. */
 export interface ArkadeCashUnclaimedVtxo extends ArkadeCashVtxoRef {
     reason: ArkadeCashUnclaimedReason;
@@ -762,17 +767,17 @@ export interface ArkadeCashClaimResult {
     /** Satoshis swept to this wallet instantly (the thin single-key sweep). */
     swept: number;
     /**
-     * Operator-swept outputs imported for recovery. These funds are not in the
-     * wallet yet: a swept VTXO can only move through a settlement, so
-     * `claimCash` imports it as a signable contract and hands it to the
-     * wallet's own recovery machinery, which settles it back (rotation-aware)
-     * on the normal retry cadence. The amount arrives as a fresh VTXO once
-     * that settlement finalizes.
+     * Swept or subdust outputs imported for recovery. These funds are not in
+     * the wallet yet: neither can move through the thin sweep, so `claimCash`
+     * imports them as a signable contract and hands them to the wallet's own
+     * recovery machinery, which settles them back (rotation-aware) on the
+     * normal retry cadence. The amount arrives as a fresh VTXO once that
+     * settlement finalizes.
      */
     recovering: {
         /** Satoshis imported for recovery. */
         amount: number;
-        vtxos: ArkadeCashVtxoRef[];
+        vtxos: ArkadeCashRecoveringVtxo[];
     };
     unclaimed: {
         /** Satoshis left behind. */
@@ -6272,18 +6277,18 @@ export class Wallet
      * key and returns the encoded token, claimable via `claimCash()` without sharing an address.
      *
      * Short-lived: it carries a private key, so hand it over and claim it promptly. Unclaimed past
-     * its batch expiry it is swept, and `claimCash` can only report it.
+     * its batch expiry it is swept, and `claimCash` recovers it through a settlement.
      *
-     * @param amount - Whole sats at or above dust (below dust mints an unspendable OP_RETURN).
+     * @param amount - Positive whole sats. Below dust mints an OP_RETURN output, which
+     * `claimCash` recovers only together with some of the claiming wallet's own coins.
      * @returns The encoded arkadeCash string (e.g., "arkadecash1...")
      */
     async createCash(amount: number): Promise<string> {
-        // A bare `amount < dust` guard would let NaN, Infinity and fractional
-        // amounts through (all compare false), and `send` itself defaults every
-        // falsy amount to a dust send rather than rejecting it.
-        if (!Number.isSafeInteger(amount) || amount < Number(this.dustAmount)) {
+        // A bare `amount <= 0` guard would let NaN and fractional amounts through,
+        // and `send` itself defaults every falsy amount to a dust send.
+        if (!Number.isSafeInteger(amount) || amount <= 0) {
             throw new Error(
-                `Invalid ArkadeCash amount ${amount}: must be a whole number of sats >= dust (${this.dustAmount})`,
+                `Invalid ArkadeCash amount ${amount}: must be a positive whole number of sats`,
             );
         }
 
@@ -6320,9 +6325,11 @@ export class Wallet
      * in the keyring) and handed to the wallet's own recovery machinery, which
      * settles it back on the normal retry cadence. That import is the only
      * thing `claimCash` persists, and the key is purged once recovery
-     * completes. Anything neither sweepable nor recoverable — subdust, already
-     * claimed, or asset-bearing — is returned in `unclaimed` with a per-VTXO
-     * reason and otherwise ignored.
+     * completes. A subdust output is imported the same way, and settles once
+     * this wallet can add enough of its own coins to clear dust. Anything
+     * neither sweepable nor recoverable — already claimed, exited or
+     * asset-bearing — is returned in `unclaimed` with a per-VTXO reason and
+     * otherwise ignored.
      *
      * The arkadeCash string is the recovery token: a claim interrupted between
      * submit and finalize is completed by simply re-running `claimCash`, which
@@ -6443,11 +6450,11 @@ export class Wallet
             }
         }
 
-        // Operator-swept outputs can only move through a settlement, so import the
+        // Swept and subdust outputs can only move through a settlement, so import the
         // arkadeCash key as a signable contract and let the wallet's recovery
         // machinery settle it back. All recoverable VTXOs share the one arkadeCash
         // script, so a single import covers them.
-        const recovering: ArkadeCashVtxoRef[] = [];
+        const recovering: ArkadeCashRecoveringVtxo[] = [];
         if (recoverable.length > 0) {
             try {
                 await this.importArkadeCashForRecovery(
@@ -6456,7 +6463,12 @@ export class Wallet
                     cash.address(this.network.hrp),
                 );
                 for (const vtxo of recoverable) {
-                    recovering.push({ txid: vtxo.txid, vout: vtxo.vout, value: vtxo.value });
+                    recovering.push({
+                        txid: vtxo.txid,
+                        vout: vtxo.vout,
+                        value: vtxo.value,
+                        kind: isSubdust(vtxo, this.dustAmount) ? "subdust" : "swept",
+                    });
                 }
                 // Kick recovery promptly rather than waiting for the poll loop.
                 // Non-blocking: recovery is a full settlement (a batch round)
@@ -6663,7 +6675,7 @@ export class Wallet
 
     /**
      * Split the VTXOs at an arkadeCash address into three buckets: the ones the
-     * thin sweep can move (`spendable`), the operator-swept ones that must go
+     * thin sweep can move (`spendable`), the swept or subdust ones that must go
      * through a recovery settlement (`recoverable`), and the ones that can
      * only be reported (`unclaimed`).
      */
@@ -6682,22 +6694,15 @@ export class Wallet
             } else if (vtxo.isUnrolled) {
                 // Before the dust/swept checks: no offchain spend reaches it whatever its state.
                 unclaimed.push(cashReport(vtxo, "exited"));
-            } else if (isSubdust(vtxo, this.dustAmount)) {
-                // The indexer flags subdust swept, so it must be checked before the swept case,
-                // which would otherwise claim it is recoverable.
-                unclaimed.push(cashReport(vtxo, "subdust"));
             } else if (vtxo.assets && vtxo.assets.length > 0) {
-                // The thin sweep builds a BTC-only output; sweeping an
-                // asset-bearing VTXO with it would burn the assets. Detected up
-                // front rather than left to the operator to reject. Checked before
-                // the swept case: a swept asset VTXO must stay report-only, not
-                // ride the BTC-only recovery import.
+                // The thin sweep and the recovery settle build BTC-only outputs,
+                // which would burn the assets. Checked before the subdust and
+                // swept cases, so an asset VTXO never rides the recovery import.
                 unclaimed.push(cashReport(vtxo, "has-assets"));
-            } else if (vtxo.isSwept) {
-                // The operator swept the batch at expiry. The funds are still
-                // owed, but only a settlement can move them — no sweep can. The
-                // caller imports these as a signable contract and hands them to
-                // the wallet's recovery machinery.
+            } else if (vtxo.isSwept || isSubdust(vtxo, this.dustAmount)) {
+                // Swept at batch expiry, or subdust (no spendable leaf): only a
+                // settlement can move them, so the caller imports these as a
+                // signable contract for the wallet's recovery machinery.
                 //
                 // Bare `isSwept`, not a recovery capability: this branch is
                 // about sweptness alone, not about past-expiry coins.

@@ -7,6 +7,7 @@ import {
     getExpiringAndRecoverableVtxos,
     MAX_VTXOS_PER_SETTLEMENT,
     capSettlementBatch,
+    selectTopUpForRecovery,
     SettlementConfig,
     RenewalSplit,
     RenewalSplitContext,
@@ -165,6 +166,78 @@ const createMockVtxo = (
         tapTree: new Uint8Array(),
     } as any;
 };
+
+describe("selectTopUpForRecovery", () => {
+    const coin = (id: string, value: number) => ({ txid: id, vout: 0, value });
+    const netOf = (...coins: ReturnType<typeof coin>[]) =>
+        new Map(coins.map((c) => [`${c.txid}:0`, BigInt(c.value)]));
+    const clearsDust = (subtotal: bigint) => subtotal >= 1000n;
+    const ids = (coins: { txid: string }[]) => coins.map((c) => c.txid);
+
+    it("takes the smallest single coin that clears dust", () => {
+        const recovery = [coin("r", 300)];
+        const pool = [coin("a", 5000), coin("b", 700), coin("c", 600)];
+        const picked = selectTopUpForRecovery(
+            recovery,
+            pool,
+            netOf(...recovery, ...pool),
+            clearsDust,
+            -1n,
+        );
+        expect(ids(picked!.topUp)).toEqual(["b"]);
+        expect(picked!.recovery).toEqual(recovery);
+    });
+
+    it("accumulates largest-first when no single coin suffices", () => {
+        const recovery = [coin("r", 300)];
+        const pool = [coin("a", 200), coin("b", 400), coin("c", 300)];
+        const picked = selectTopUpForRecovery(
+            recovery,
+            pool,
+            netOf(...recovery, ...pool),
+            clearsDust,
+            -1n,
+        );
+        expect(ids(picked!.topUp)).toEqual(["b", "c"]);
+    });
+
+    it("skips a coin that would breach vtxoMaxAmount", () => {
+        const recovery = [coin("r", 300)];
+        const pool = [coin("a", 5000), coin("b", 800)];
+        const picked = selectTopUpForRecovery(
+            recovery,
+            pool,
+            netOf(...recovery, ...pool),
+            clearsDust,
+            2000n,
+        );
+        expect(ids(picked!.topUp)).toEqual(["b"]);
+    });
+
+    it("drops the smallest recovery input when the batch is full", () => {
+        const recovery = Array.from({ length: MAX_VTXOS_PER_SETTLEMENT }, (_, i) =>
+            coin(`r${i}`, 10),
+        );
+        const pool = [coin("a", 2000)];
+        const picked = selectTopUpForRecovery(
+            recovery,
+            pool,
+            netOf(...recovery, ...pool),
+            clearsDust,
+            -1n,
+        );
+        expect(picked!.recovery).toEqual(recovery.slice(0, -1));
+        expect(ids(picked!.topUp)).toEqual(["a"]);
+    });
+
+    it("returns null when the pool can't reach dust", () => {
+        const recovery = [coin("r", 300)];
+        const pool = [coin("a", 200)];
+        expect(
+            selectTopUpForRecovery(recovery, pool, netOf(...recovery, ...pool), clearsDust, -1n),
+        ).toBeNull();
+    });
+});
 
 describe("capSettlementBatch", () => {
     const make = (values: number[]) => values.map((value, i) => ({ value, id: i }));
