@@ -112,11 +112,12 @@ artifact is an invoice whose claim secret has to be durable before a payer can a
 off it would show a payer an invoice this client could not yet claim; the verb removes the
 ordering from the caller.
 
-New Lightning and Arkade-to-Bitcoin HTLC quotes require `unified-htlc-v1`. A solver that
-doesn't offer it refuses the quote before funding. The client claims incoming Lightning
-swaps using their stored preimage.
+New Lightning and Arkade-to-Bitcoin HTLC quotes require `unified-htlc-v1` and an operator
+whose signer runs Arkade Script. A solver that doesn't offer the version refuses the quote
+before funding. The client claims incoming Lightning swaps using their stored preimage.
 
-Bitcoin withdrawal quotes bind a claim fee budget in sats. With a fixed receive amount, the
+Bitcoin withdrawals require a Taproot destination. Quotes bind a claim fee budget in sats.
+With a fixed receive amount, the
 client asks the solver to lock the payout plus that budget. The default claim uses the full
 budget as miner fee and arkd co-signs it once the fill is claimable. Configure
 `corridors.onchain.claimFeeRateSatVb` to price the budget or set
