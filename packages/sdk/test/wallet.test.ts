@@ -533,7 +533,7 @@ describe("Wallet", () => {
             const submit = vi.fn().mockResolvedValue("txid");
             const thisArg: any = {
                 offchainTapscript: tapscript,
-                arkServerPublicKey: TEST_SERVER_PUB_KEY,
+                operatorPubkey: TEST_SERVER_PUB_KEY,
                 serverUnrollScript: {},
                 network: { hrp: "ark" },
                 dustAmount: 330n,
@@ -2854,7 +2854,7 @@ describe("Wallet.updateDbAfterOffchainTx", () => {
         return {
             thisArg: {
                 network: { hrp: "ark" },
-                arkServerPublicKey: new Uint8Array(32),
+                operatorPubkey: new Uint8Array(32),
                 walletRepository: { saveVtxos, saveTransactions },
                 getContractManager,
             } as any,
@@ -3059,17 +3059,17 @@ describe("Wallet.updateDbAfterOffchainTx", () => {
         expect(saveVtxos).not.toHaveBeenCalled();
     });
 
-    it("binds the change VTXO metadata to the snapshot, not to this.offchainTapscript / this.arkServerPublicKey", async () => {
+    it("binds the change VTXO metadata to the snapshot, not to this.offchainTapscript / this.operatorPubkey", async () => {
         // PR #489 review #1 contract test: the change output's pkScript
         // is captured under `_txLock` BEFORE the offchain round-trip,
         // but the change-VTXO metadata (`forfeitTapLeafScript`,
         // `tapTree`, `script`, `primaryAddress`) is written AFTER the
         // round-trip — `rotateServerSigner` could swap
-        // `this.offchainTapscript` AND `this.arkServerPublicKey` in
+        // `this.offchainTapscript` AND `this.operatorPubkey` in
         // between. The fix threads the pre-round-trip snapshot (tapscript
         // + server key) down as parameters and derives all fields from
         // them. A regression that re-reads `this.offchainTapscript` or
-        // `this.arkServerPublicKey` inside the function would bind the
+        // `this.operatorPubkey` inside the function would bind the
         // change/primaryAddress to the post-rotation epoch while the
         // server's VTXO is locked to the pre-rotation one — the exact P1
         // race we're guarding against.
@@ -3136,9 +3136,9 @@ describe("Wallet.updateDbAfterOffchainTx", () => {
         const thisArg = {
             network: { hrp: "ark" },
             // Deliberately the WRONG server key on `this`. A regression that
-            // re-reads `this.arkServerPublicKey` would derive `primaryAddress`
+            // re-reads `this.operatorPubkey` would derive `primaryAddress`
             // from this instead of the snapshot below.
-            arkServerPublicKey: TEST_PUB_KEY,
+            operatorPubkey: TEST_PUB_KEY,
             // Deliberately the WRONG tapscript on `this`. A regression
             // that re-reads `this.offchainTapscript` inside the
             // function would bind the change to this instead of the
@@ -3183,7 +3183,7 @@ describe("Wallet.updateDbAfterOffchainTx", () => {
 
         // `primaryAddress` (the address `saveTransactions` is keyed by)
         // also derives from the snapshot tapscript + server key, not from
-        // `this.offchainTapscript` / `this.arkServerPublicKey`. With the wrong
+        // `this.offchainTapscript` / `this.operatorPubkey`. With the wrong
         // server key on `this`, a regression would key it by neither CHANGE_ADDR
         // nor SPEND_ADDR.
         expect(saveTransactions).toHaveBeenCalledTimes(1);
