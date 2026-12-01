@@ -71,7 +71,6 @@ describe("WalletMessageHandler handleMessage", () => {
             type: "INIT_WALLET",
             payload: {
                 key: { publicKey: "00" },
-                arkServerUrl: "http://example.com",
             },
         } as any;
 
@@ -110,7 +109,7 @@ describe("WalletMessageHandler handleMessage", () => {
             ["INDEXER_GET_VIRTUAL_TXS", { txids: ["ab".repeat(32)] }, "INDEXER_VIRTUAL_TXS"],
         ])("answers %s from the readonly wallet", async (type, payload, expected) => {
             (updater as any).readonlyWallet = {
-                getArkadeReader: async () => ({
+                getOutputIndexer: async () => ({
                     getVtxos: async () => ({ vtxos: [] }),
                     getVirtualTxs: async () => ({ txs: [] }),
                 }),
@@ -122,7 +121,7 @@ describe("WalletMessageHandler handleMessage", () => {
             ).resolves.toMatchObject({ type: expected });
         });
 
-        // Broadcast is not. `getArkadeBroadcaster` lives on IWallet precisely so
+        // Broadcast is not. `getSubmitProvider` lives on IWallet precisely so
         // a readonly view cannot submit, and the worker has to enforce the same
         // line the types draw page-side — the bus does not carry the type.
         it.each([
@@ -151,7 +150,7 @@ describe("WalletMessageHandler handleMessage", () => {
             // return the right shape.
             const finalizeTx = vi.fn(async () => {});
             (updater as any).readonlyWallet = {};
-            (updater as any).wallet = { getArkadeBroadcaster: async () => ({ finalizeTx }) };
+            (updater as any).wallet = { getSubmitProvider: async () => ({ finalizeTx }) };
 
             await expect(
                 dispatch(updater, {
@@ -170,7 +169,7 @@ describe("WalletMessageHandler handleMessage", () => {
                 signedCheckpointTxs: [],
             }));
             (updater as any).readonlyWallet = {};
-            (updater as any).wallet = { getArkadeBroadcaster: async () => ({ submitTx }) };
+            (updater as any).wallet = { getSubmitProvider: async () => ({ submitTx }) };
 
             await expect(
                 dispatch(updater, {
@@ -3095,7 +3094,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
         await dispatch(updater, {
             ...baseMessage(),
             type: "INIT_WALLET",
-            payload: { arkServerUrl: "http://localhost:7070", lazyBoarding: true },
+            payload: { lazyBoarding: true },
         } as any);
 
         expect(rw.getBoardingTxs).not.toHaveBeenCalled();
@@ -3683,7 +3682,7 @@ describe("WalletMessageHandler event-push generations", () => {
             const pending = dispatch(updater, {
                 ...baseMessage(),
                 type: "INIT_WALLET",
-                payload: { arkServerUrl: "http://localhost:7070", lazyBoarding: true },
+                payload: { lazyBoarding: true },
             } as any).then((response) => {
                 completed = true;
                 return response;
@@ -3916,7 +3915,7 @@ describe("WalletMessageHandler event-push generations", () => {
             const message = {
                 ...baseMessage(),
                 type: "INIT_WALLET",
-                payload: { arkServerUrl: "http://localhost:7070", lazyBoarding: true },
+                payload: { lazyBoarding: true },
             } as any;
             expect(await dispatch(updater, message)).toMatchObject({
                 type: "WALLET_INITIALIZED",
@@ -3951,7 +3950,7 @@ describe("WalletMessageHandler event-push generations", () => {
         const message = {
             ...baseMessage(),
             type: "INIT_WALLET",
-            payload: { arkServerUrl: "http://localhost:7070" },
+            payload: {},
         } as any;
 
         await dispatch(updater, message);

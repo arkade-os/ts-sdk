@@ -811,7 +811,7 @@ describe("ArkadeContract — extended features", () => {
         ).toThrow(/csv.*cltv|cltv.*csv|conflict/i);
     });
 
-    it("parseArtifact converts a JSON artifact (0x bytes) into a Program", async () => {
+    it("parseProgram converts Program JSON (0x bytes) into a Program", async () => {
         const { arkProvider, indexer, emulator } = providers(server, emulatorKey, [COIN]);
         const ark = await arkade.Arkade.connect({
             arkade: arkProvider,
@@ -852,7 +852,7 @@ describe("ArkadeContract — extended features", () => {
                 },
             },
         } as const;
-        const program = arkade.parseArtifact(artifact);
+        const program = arkade.parseProgram(artifact);
         const fromArtifact = ark.contract(program, {
             receiver,
             amount: AMOUNT,
@@ -951,7 +951,7 @@ describe("ArkadeContract — extended features", () => {
             h: new Uint8Array(20),
         });
         const viaOperator = new arkade.ArkadeContract(ark, claimProgram(), viaEmulator.args, {
-            serverKey: server,
+            operatorKey: server,
             emulatorKey: server,
         });
         const preimage = new Uint8Array(32).fill(0x42);

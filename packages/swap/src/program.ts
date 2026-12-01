@@ -25,8 +25,8 @@ export {
 } from "./rfq-contract";
 
 // json imports widen "type": "pubkey" to string; the parsers validate at runtime
-type Artifact = Parameters<typeof arkade.parseArtifact>[0];
-type ContractArtifact = Parameters<typeof arkade.programFromArtifact>[0];
+type ProgramJson = Parameters<typeof arkade.parseProgram>[0];
+type CompilerArtifact = Parameters<typeof arkade.programFromArtifact>[0];
 
 /** The `asset-swap-v2` programs a fresh offer compiles. Exit is appended later; it is in neither.
  *
@@ -34,30 +34,30 @@ type ContractArtifact = Parameters<typeof arkade.programFromArtifact>[0];
  */
 export const swapPrograms: Record<
     "wantAsset" | "wantBtc",
-    ReturnType<typeof arkade.parseArtifact>
+    ReturnType<typeof arkade.parseProgram>
 > = {
-    wantAsset: arkade.parseArtifact(wantAssetProgramV1 as Artifact),
-    wantBtc: arkade.parseArtifact(wantBtcProgramV1 as Artifact),
+    wantAsset: arkade.parseProgram(wantAssetProgramV1 as ProgramJson),
+    wantBtc: arkade.parseProgram(wantBtcProgramV1 as ProgramJson),
 };
 
 const directedSwapPrograms: typeof swapPrograms = {
-    wantAsset: arkade.programFromArtifact(assetSwapDirectedArtifact as ContractArtifact),
-    wantBtc: arkade.programFromArtifact(satsSwapDirectedArtifact as ContractArtifact),
+    wantAsset: arkade.programFromArtifact(assetSwapDirectedArtifact as CompilerArtifact),
+    wantBtc: arkade.programFromArtifact(satsSwapDirectedArtifact as CompilerArtifact),
 };
 
 const nonceSwapPrograms: typeof swapPrograms = {
-    wantAsset: arkade.programFromArtifact(assetSwapDirectedNonceArtifact as ContractArtifact),
-    wantBtc: arkade.programFromArtifact(satsSwapDirectedNonceArtifact as ContractArtifact),
+    wantAsset: arkade.programFromArtifact(assetSwapDirectedNonceArtifact as CompilerArtifact),
+    wantBtc: arkade.programFromArtifact(satsSwapDirectedNonceArtifact as CompilerArtifact),
 };
 
 const singleKey = { singleOperatorKey: true };
 const nonceV2SwapPrograms: typeof swapPrograms = {
     wantAsset: arkade.programFromArtifact(
-        assetSwapDirectedNonceArtifact as ContractArtifact,
+        assetSwapDirectedNonceArtifact as CompilerArtifact,
         singleKey,
     ),
     wantBtc: arkade.programFromArtifact(
-        satsSwapDirectedNonceArtifact as ContractArtifact,
+        satsSwapDirectedNonceArtifact as CompilerArtifact,
         singleKey,
     ),
 };

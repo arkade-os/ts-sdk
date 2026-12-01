@@ -13,7 +13,7 @@ import {
 } from "../src";
 import { jsonResponse } from "./helpers/response";
 import { MockEventSource } from "./mocks/eventSource";
-import { DEFAULT_ARKADE_SERVER_URL } from "../src/networks";
+import { DEFAULT_OPERATOR_URL } from "../src/networks";
 import { bindTestWallet, testWalletBinding, walletRequestOf } from "./helpers/walletRequest";
 
 const { mockFetch } = vi.hoisted(() => ({ mockFetch: vi.fn() }));
@@ -127,7 +127,7 @@ async function deadlinePage(
     const handler = new WalletMessageHandler();
     const binding = testWalletBinding(
         await wallet.identity.xOnlyPublicKey(),
-        DEFAULT_ARKADE_SERVER_URL,
+        DEFAULT_OPERATOR_URL,
         wallet.network.name,
     );
     await handler.start(

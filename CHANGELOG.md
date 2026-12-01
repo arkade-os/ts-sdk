@@ -14,101 +14,88 @@ style and have not been backfilled.
 
 ### Breaking Changes
 
-- **New contracts use the operator's signer key for Arkade Script.** The
-  operator now runs Arkade Script in its own signer, so `Arkade.connect`
-  builds new contracts on the operator's current `signerPubkey`, or on an
-  explicit `emulatorPubkey`, which no longer needs an `emulator` provider.
-  `Arkade.emulatorKey` is therefore always set. A spend through a function
-  with Arkade Script goes to the operator when it holds the contract's
-  emulator key, current or deprecated: `submitTx`/`finalizeTx` (two-step),
-  `cosignOnchainTx`, and `registerIntent`/`submitSignedForfeitTxs`. Any other
-  such spend still goes through the emulator, and so does a function without
-  the emulator splice that tweaks a constructor key (such as
-  `<TWEAK:insurer:claim>`) instead of the operator's. A transaction or renewal
-  that mixes the two is refused up front, so spend them separately. Stored
-  contracts keep the key they were built with, so contracts on the old
-  emulator key keep spending through the standalone emulator, which
-  `{ network: "bitcoin" }` still wires. If the operator doesn't run Arkade
-  Script, new contracts with Arkade Script can't be cosigned. The pinned keys
-  (`BITCOIN_EMULATOR_PUBKEY` and the rest) stay: they name the standalone
-  emulators, and the executor check still uses them. Validate an override with
-  `arkade.validateEmulatorPubkey`. `connect` also no longer throws for a
-  provider whose info lacks `deprecatedSigners`. `@arkade-os/swap` derives on
-  the same key (an explicit `emulatorPubkey`, else the operator's
-  `signerPubkey`), so `testnet` and `signet` no longer need an override.
+- **`ProgramKeys`, `ArkadeContractParams` and the `Arkade` client name the operator key `operatorKey`, not `serverKey`.** The client's `serverExitDelay` becomes `operatorExitDelay` too. Code reading keys from an `ArkadeContract`, `ArkadeProgramScript`, or `deserializeArkadeContractParams` must use `operatorKey`. Constructors and `serializeArkadeContractParams` still accept `serverKey`, and the client retains deprecated `serverKey` and `serverExitDelay` aliases. Stored rows keep `serverKey` for backward compatibility.
 
-- **`@arkade-os/swap` names the emulator key on every RFQ request.** Each
-  `rfq_request` whose quote builds a contract with Arkade Script (Lightning
-  and onchain sends and receives, and `requestArkadeSwap` swaps) carries the
-  key as `profile.emulator_pubkey`, in x-only hex, and the solver's address is
-  verified against that key. A solver whose strict schema predates the field
-  refuses these requests. `requestArkadeSwap` therefore always reads the
-  operator's info live, even without a `receiveAddress`, since the key comes
-  from it. `fillOffer` no longer needs an `emulator`: the operator cosigns a
-  fill of an offer whose emulator key it holds. Solver rendezvous accepts any
-  well-formed card when the payment rails are given no
-  `fallbackEmulatorPubkey`, since the request now names the key. With one
-  given, a card advertising a different key is still skipped.
+- **New contracts use the operator's signer key for Arkade Script.** `Arkade.connect` uses the operator's current `signerPubkey` unless an `emulatorPubkey` override is supplied, even without an emulator provider. `Arkade.emulatorKey` is always set. Spends route per function to the operator when it holds the emulator key, or to the standalone emulator otherwise; mixed transactions and renewals are refused. Stored contracts retain their original key. Against an operator without Arkade Script support, pass an explicit emulator key. The standalone emulator URLs and pinned keys remain available.
 
-- **`@arkade-os/sdk/compiler` uses `@arkade-os/compiler` 0.1.0.** `compile()` takes 0.1.0 source, and recompiling a contract can change its address; stored contracts and rc.1 artifacts, `@arkade-os/swap`'s included, read as before. `programFromArtifact` reads 0.1.0's `<OPERATOR_KEY>` as the operator key and `<OPERATOR_EXIT_DELAY>` as `SERVER_EXIT_DELAY`. rc.1's `<SERVER_KEY>` still reads as the operator key, except in a contract that declares a constructor parameter named `SERVER_KEY`, which 0.1.0 no longer reserves: there it is that parameter, where it used to be silently replaced by the operator key. A constructor parameter named `server` or `SERVER_EXIT_DELAY`, which 0.1.0 also no longer reserves, is refused as reserved by the SDK; it used to fail as a duplicate program parameter. For compatibility, `<OPERATOR_KEY:f>` is read as rc.1's operator key plus `f`-tweaked emulator key (the emulator key alone in functions with a CSV delay); `Arkade.contract()` rewrites eligible functions when the emulator key is the operator's own, as described below. Opcode `0xb3` decodes as `MERKLEBRANCHROOT`; `MERKLEBRANCHVERIFY` still encodes to it.
+- **`@arkade-os/swap` names the emulator key on every RFQ request that builds a contract with Arkade Script.** The request carries `profile.emulator_pubkey`, and the solver's address is verified against it. Older strict-schema solvers refuse these requests; deploy a compatible solver before publishing swap. `requestArkadeSwap` always reads operator info live. `fillOffer` no longer requires an emulator, and rendezvous accepts any well-formed card unless `fallbackEmulatorPubkey` is specified.
 
-- **`programFromArtifact` derives the key of each contract an artifact instantiates.** `new SingleSig(receiver)` compiles to a `<CONTRACT:SingleSig(<receiver>)>` placeholder that the caller had to fill with the child's key by hand, unchecked, so a wrong key made the covenant pay someone else. Pass the child artifacts instead, as `programFromArtifact(htlc, { contracts: [singleSig] })` or the same option to `compile()`: each must match the code hash its parent pins, and building the contract derives the child's key. An artifact with a placeholder now throws when a child is missing, does not match or is not pinned. To migrate, recompile the parent with arkadec 0.1.0 or later, pass its children in `contracts`, and stop passing the key. Saved contracts store only the resolved key and restore without the children.
+- **`programFromArtifact` refuses a constructor parameter named `operatorKey`.** The SDK now declares the operator key under that name (see Features), so a parameter of that name would collide with it. Compiler 0.1.0 accepts the name, and [compiler#327](https://github.com/arkade-os/compiler/issues/327) proposes reserving it. Rename the parameter in the source and recompile. Saved contracts are not affected, because a stored row holds its program and never reads the artifact again.
 
 ### Features
 
-- **New contracts name the operator key only tweaked when it is the emulator
-  key.** A function with Arkade Script can name `$server` and also splice in
-  the emulator key. When the client's emulator key is the operator's own
-  `signerPubkey` (compared x-only), that function named both `X` and
-  `tweak(X, script)`. `Arkade.contract()` now rewrites `$server` in place to
-  `{ tweak: "$server", fn }`, with the function whose Arkade Script the splice
-  used. It drops the splice, so the function names `tweak(X, script)` alone,
-  and its other keys keep their order. The contract holds the rewritten
-  program and `register()` stores it. `ArkadeContract.fromContract` and the
-  `"arkade"` handler compile a stored program as is, so stored contracts keep
-  their address. `send()` and `renewProgramContractOutputs` accept the
-  operator key tweaked by the spent function's Arkade Script as the
-  operator's. `@arkade-os/swap` offers, `new ArkadeContract(...)` and
-  `ArkadeProgramScript` are not rewritten, and with any other emulator key
-  nothing changes. An app that re-derives a contract from its artifact through
-  `contract()`, instead of restoring its row, gets the new address once the
-  emulator key is the operator's.
+- **New contracts name the operator key only tweaked when it is the emulator key.** `Arkade.contract()` replaces a function's plain operator signer and emulator splice with the operator key tweaked by that function's Arkade Script. Linked child artifacts receive the same rewrite. Stored programs, swap offers, `new ArkadeContract`, and `ArkadeProgramScript` compile as before. Applications re-deriving a contract through `contract()` must upgrade all sides together because its address changes.
 
 - **`programFromArtifact` reads arkd's single co-signer key on request.** With
   `{ singleOperatorKey: true }`, a compiled `<OPERATOR_KEY:f>` reads as
-  `{ tweak: "$server", fn: f }` alone, the program `Arkade.contract()`'s rewrite
+  `{ tweak: "$operatorKey", fn: f }` alone, the program `Arkade.contract()`'s rewrite
   gives for a leaf that does not also name the plain `<OPERATOR_KEY>`, so
   `new ArkadeContract(...)` derives it too, whatever the client's co-signer key.
   A leaf that names both keeps each where it stands, where the rewrite puts the
   tweaked key in the plain one's place. Without the option every artifact reads
   as before.
 
-- **Spends reveal the Arkade Script hashes of a contract's other functions.**
-  The operator checks that every function without a CSV delay in a spent
-  virtual output's contract names its key, plain or tweaked by an Arkade
-  Script hash it knows. The emulator packet carries only the Arkade Script of
-  the function being spent. A function that names the operator key only
-  tweaked, such as one that needs no user signature, therefore needs its hash
-  revealed whenever the coin is spent through another function. When a program
-  contract has such a function, every spend now sets the new
-  `OperatorKeyTweak` PSBT input field (`0xde || "arkadetweak"`, 1 to 16
-  32-byte hashes). It goes on the virtual transaction's input, the onchain
-  input or the proof input. The field lists the Arkade Script hashes of the
-  functions that lack the plain operator key, the spent one aside: the
-  operator accepts a function on its plain key alone. That covers
-  `ArkadeContract`'s own builders, `renewProgramContractOutputs`, and the
-  wallet's spends of a generically spendable program contract (`send`,
-  `settle`, `cosignOnchainTx`), which read the hashes off the coin and the
-  selected function. The coin's hashes are derived from its contract on every
-  read, copied per read, and never persisted. A function the operator doesn't
-  cosign, such as an exit path, carries none. More than 16 is refused, by
-  `Arkade.contract()` already when a spend through any function that needs the
-  operator's signature would need more. Contracts without such a function,
-  including legacy swap offers, build the same PSBTs as before, and `arkd` releases
-  that predate the field ignore it. `OperatorKeyTweak` and
-  `ArkadeProgramScript.operatorKeyTweaks()` are exported.
+- **Spends reveal the Arkade Script hashes of a contract's other functions.** When a collaborative function names only a tweaked operator key, the `OperatorKeyTweak` PSBT input field carries the hashes the operator needs to recognize the other functions, up to 16. Contract builders, renewals and wallet spends attach it; exit paths and contracts whose functions all name the plain operator key do not. Wallet coins re-derive the hashes rather than persisting them. `Arkade.contract()` rejects programs that exceed the disclosure limit.
+
+- **`parseArtifact` is renamed `parseProgram`, and `stringifyArtifact` is renamed `stringifyProgram`.** "Artifact" now means only the JSON `arkadec` writes, which `programFromArtifact` reads. These two functions read and write the SDK's own Program JSON instead, the format a saved contract stores. The compiler artifact's type and check follow: `ContractArtifact` is renamed `CompilerArtifact`, the name `@arkade-os/compiler` uses, and `isContractArtifact` is renamed `isCompilerArtifact`. Every old name stays as a deprecated alias, so existing code keeps working. Errors from `parseProgram` now start with `parseProgram:`.
+- **`ReadonlyWallet` and `Wallet` name the operator's signer key `operatorPubkey`.** The `arkServerPublicKey` getter stays as a deprecated alias. A subclass reads the protected field as `_operatorPubkey`, and the internal `setArkServerPublicKeyForRotation` is now `setOperatorPubkeyForRotation`.
+- **`ServiceWorkerWallet` takes `operatorUrl`.** The `arkServer` option stays as a deprecated alias, and passing both throws. The worker's init config names the URL `operatorUrl` too. A worker still accepts `arkServer` from an older page, but a new page needs an updated worker. `ExpoWallet.setup` saves the background config under `operatorUrl`, and the background task still reads one that an older SDK saved under `arkServerUrl`. A saved config with neither key fails the task instead of polling the mainnet operator. The `INIT_WALLET` message drops `arkServerUrl` and `arkServerPublicKey`, which no worker has read since 0.5.9.
+- **Programs name the operator key `operatorKey` and the exit delay `OPERATOR_EXIT_DELAY`.** The SDK declared them as `server` and `SERVER_EXIT_DELAY`, while the compiler's placeholders are `<OPERATOR_KEY>` and `<OPERATOR_EXIT_DELAY>`. `programFromArtifact` now declares the new names. The old ones still work: args may pass either name, whichever the program declares, and passing both throws. A stored program keeps its declared names and address. A new row stores the names its program declares, and the serialized key remains `serverKey`. A hand-written program that declares `operatorKey` and not `server` now has it bound to the operator key, as `server` is. In SDK 0.5.15 and earlier, `ArkadeContract.fromContract` cannot load a row stored by this release whose program instantiates other contracts.
+- **`OperatorConfig`, `ResolvedOperator` and `resolveOperator` replace `ArkadeService`, `ResolvedArkadeService` and `resolveArkadeService`.** They name the operator that `Arkade.connect` and `Wallet.create` connect to. The old names stay as deprecated aliases. The resolver's two errors now name the operator too: `Operator network mismatch: …` and `No default Esplora URL for the operator's network …`.
+- **`programFromArtifact` links the contracts that artifacts from arkadec 0.2.0 instantiate.** arkadec 0.2.0 pins each instantiated contract by a `codeHash` of a name-free canonical copy of its artifact, so renaming a child no longer breaks its parent's pin. The SDK now matches a supplied artifact by that hash as well as by the hash 0.1.0 and 0.1.1 write, so a child links whatever its `contractName`, and a parent may share its name with a contract it instantiates, which used to be refused as an instantiation loop. A child matches a 0.2.0 pin only if every name the copy renames is an identifier, as arkadec writes them, and no constructor input is named `OPERATOR_KEY` or `OPERATOR_EXIT_DELAY`. The layouts of all of `contracts` share one budget of 262,144 name characters, charged in list order, and an artifact whose layout does not fit what is left matches only a 0.1.0 or 0.1.1 pin. When no supplied artifact has the pinned hash, the error names each artifact that got no 0.2.0 hash and why, instead of guessing from `contractName`.
+- **`getOutputIndexer` and `getSubmitProvider` replace `getArkadeReader` and `getArkadeBroadcaster`.** They return an `OutputIndexer` and a `SubmitProvider`, which were `ArkadeReader` and `ArkadeBroadcaster`. `ArkadeServerProvider`, what `Arkade` needs from the operator, is now `PartialOperatorProvider`. The old names stay as deprecated aliases. A custom `IReadonlyWallet` must add `getOutputIndexer`, and a custom `IWallet` must add `getSubmitProvider`. `@arkade-os/swap` calls the new methods, so a wallet passed to it must come from this SDK release or a later one. The worker messages are unchanged.
+
+### Bug Fixes
+
+- **Covenant spends route by the selected function's signing keys.** Renewals validate the function before routing, and onchain spends recognize the operator key tweaked by that function even when its plain key is also present. The operator route enforces its input limit and requires other cosigners' PSBT signatures. Linked children are rewritten consistently, and exit paths do not disclose operator key tweaks.
+- **Signer classification accepts operator info without deprecated signers.** Providers omitting the list advertise only the active signer.
+- **Onchain cosign replaces malformed Ark PSBT fields on owned inputs.** Taptree, condition witness and `arkadetweak` fields are replaced by key even if their previous values are malformed.
+
+- **`getVirtualTxs` answers an empty txid list with no txs.** It sent the request anyway, and arkd refuses one without txids, so the call threw. `readLockupFate` asks with an empty list when every output of a receiver's lockup is swept or spent by an unnamed tx, and threw where it should answer `open` or `unknown`. The provider now returns `{ txs: [] }` without a request.
+- **A renewal pays the Executor renewal contract only if the Executor can renew every output.** The check used the amount before the output fee and before a `split` plan, so a small piece could land where the Executor cannot renew it, and the wallet renewed it again at its next pass. `renewVtxos` and the periodic settle now plan the outputs, judge the destination on the smallest, and plan again if that moves the renewal to the wallet's own address. A settle has one destination, so every piece follows the smallest.
+- **`restore()` no longer misses an Executor deposit boarded during the scan.** An index counted as used only while its boarding deposit was unspent or its boarded coin was already indexed, so a restore that read between the two skipped it. It now counts any transaction at the delegated boarding address.
+- **A rotated boarding address is shown as soon as its Executor watch exists.** The rotation also waited for the renewal watch paired with it, a second request of up to 30 seconds, while the address just paid stayed displayed. The pairing now runs after the swap, queued behind the other rotations, and `dispose()` waits for it. `getNewBoardingAddress()` resolves before the renewal watch exists; a failed pairing only logs a warning, as before. `registerBoarding` still pairs before it returns.
+- **An HD wallet separates its receive and boarding keys as soon as it registers renewal, not at the next poll.** `registerRenewal` registers the displayed boarding key, which on a fresh HD wallet is also the receive key, and `getAddress()` showed that key's renewal contract until the next poll (about a minute) rotated boarding. A payment in that window was still delegated and lost nothing, but spent the boarding rotation through the board path. `registerRenewal` now tells the wallet once it succeeds (`DelegatedWallet.onRenewalRegistered`, optional), and the wallet queues the same receive-delegation sync the poll runs. A static wallet does nothing, and a failure there never fails `registerRenewal`.
+- **The executor refuses a `renewalWindow` under 180 seconds.** Only an upper bound existed, so `registerBoarding` and `registerRenewal` accepted `0`, a negative or a tiny window. The wallet steps in for a coin at a live renewal contract only at half the window, so such a window left it no time to act before the coin was swept, and the coin was recovered only afterwards. Half of 180 s covers one 60 s settlement poll and a batch round. Both calls now throw `renewalWindow Ns must be at least 180s`, as for a window not shorter than the operator's VTXO expiry. A stored watch with such a window is no longer refreshed: `registerRenewal` skips it with a warning and the wallet renews its coins itself. `ExecutorWatchRegistration.address` is documented as the delegated address, onchain for boarding and an Arkade address for renewal.
+- **An HD wallet no longer carries a retired emulator key onto new keys.** A rotated boarding key or a new receive twin copied the emulator key of the watch it extended, as if the app had trusted it explicitly, so after a network pin rotation new deposits landed under the retired key for as long as the Executor kept it. New keys now register under the current pin unless the stored key was the app's own override. A watch registered again at its own address keeps its key. No pin has rotated yet.
+
+### Internal
+
+- **`getVirtualTxs` calls `GET /v1/indexer/virtualTxs?txids=…`.** It called the comma-joined `GET /v1/indexer/virtualTx/{txids}` path, which arkd is phasing out. arkd first serves the query-param route in v0.9.27; on an older server it answers 404, and the provider then uses the legacy path for its lifetime, as `getUtxos` remembers a missing route. (#1211)
+- **`VtxoManager` tests a wallet for `renewalAddress` through a type guard.** It checked the method inline, where it checks every other optional wallet capability with a named guard such as `isMigrationCapable`. `isRenewalAddressCapable` names the check, next to `RenewalAddressWallet`. Behaviour is unchanged: the wallet still decides where a renewal pays, and a wallet without `renewalAddress` is paid at `getAddress()`.
+- **The delegator's wallet options are marked `@deprecated`.** `delegateProvider`, `getDelegateManager()`, `IDelegateManager`, `DelegateManagerImpl` and the service worker's `delegateUrl` configure the retired delegator; `executorProvider`, `getExecutorManager()` and `executorUrl` replace them. Nothing is removed.
+- **Messages write "executor" in lowercase.** Error and log messages said
+  "Executor", as in `Invalid Executor info`. They now say "executor", as the
+  docs do. `ExecutorContractHandler`'s script check now says the contract
+  `is not the owner's default script plus a function with Arkade Script`, where
+  it said `is not forfeit, exit and an emulator-enforced leaf`. Code that
+  matches these messages case-sensitively must match the new text.
+- **`@arkade-os/swap`: the operator's info comes from `getOperatorInfo`.** Swap still called the deprecated `getArkadeInfo` alias, and the SDK's own code still used the old names in three files. `IReadonlyWallet` has required `getOperatorInfo` since 0.5.13, so only an untyped test double that stubs `getArkadeInfo` alone must add it. Both old names stay as deprecated aliases.
+
+- **Messages say "the operator" where they said "Arkade server".** The changed messages are the onchain cosigning errors, the digest mismatch, the missing `GetUtxos` error, the wallet's network check and swap's operator info error. For example, `Arkade server does not support onchain cosigning` now reads `The operator does not support onchain cosigning`. An onchain spend through a function with the operator key fails only when the emulator must cosign, with `onchain spends the emulator cosigns require a function without the operator key`. Code that matches these messages must match the new text. A service worker rebuilds the onchain cosigning errors from their prefixes, so a page and its worker must come from the same release, as they already must since 0.5.13. The internal `DEFAULT_ARKADE_SERVER_URL` is now `DEFAULT_OPERATOR_URL`, and the regtest helper `waitForArkServer` is now `waitForOperator`.
+
+## [0.5.15] - 2026-11-26
+
+### Breaking Changes
+
+- **The Executor's keys use the daemon's new names.** The Executor renamed its pubkeys: the batch cosigner pubkey is the key it cosigns batch trees with, the operator pubkey is the operator's, and template secrets are sealed to the sealing pubkey. `ExecutorInfo` and `ExecutorContractKeys` now carry `batchCosignerPubkey`, `operatorPubkey` and `sealingPubkey` in place of `cosignerPubkey`, `serverPubkey` and `encryptionPubkey`, and `getInfo()` reads those fields from `/v1/info`, so it refuses an Executor that still reports the old ones. The bundled default templates and artifacts, and their ids, are unchanged. `ExecutorContractParams` carries `batchCosignerPubKey` and `operatorPubKey` in place of `cosignerPubKey` and `serverPubKey`. A stored `executor` contract row holds `batchCosignerPubKey` in place of `cosignerPubKey`, and a row stored under the old name still reads. Rows keep `serverPubKey`, the name every contract type stores the operator pubkey under.
+
+- **`@arkade-os/sdk/compiler` uses `@arkade-os/compiler` 0.1.0.** `compile()` takes 0.1.0 source, and recompiling a contract can change its address; stored contracts and rc.1 artifacts, `@arkade-os/swap`'s included, read as before. `programFromArtifact` reads 0.1.0's `<OPERATOR_KEY>` as the server key and `<OPERATOR_EXIT_DELAY>` as `SERVER_EXIT_DELAY`. rc.1's `<SERVER_KEY>` still reads as the server key, except in a contract that declares a constructor input named `SERVER_KEY`, which 0.1.0 no longer reserves: there it is that input, where it used to be silently replaced by the server key. A constructor input named `server` or `SERVER_EXIT_DELAY`, which 0.1.0 also no longer reserves, is refused as reserved by the SDK; it used to fail as a duplicate program parameter. Until arkd and the emulator move to a single operator key, `<OPERATOR_KEY:f>` is temporarily read as rc.1's server key plus `f`-tweaked emulator key (the emulator key alone in CSV leaves). Opcode `0xb3` decodes as `MERKLEBRANCHROOT`; `MERKLEBRANCHVERIFY` still encodes to it.
+
+- **`programFromArtifact` derives the key of each contract an artifact instantiates.** `new SingleSig(receiver)` compiles to a `<CONTRACT:SingleSig(<receiver>)>` placeholder that the caller had to fill with the child's key by hand, unchecked, so a wrong key made the covenant pay someone else. Pass the child artifacts instead, as `programFromArtifact(htlc, { contracts: [singleSig] })` or the same option to `compile()`: each must match the code hash its parent pins, and building the contract derives the child's key. An artifact with a placeholder now throws when a child is missing, does not match or is not pinned. To migrate, recompile the parent with arkadec 0.1.0 or later, pass its children in `contracts`, and stop passing the key. Saved contracts store only the resolved key and restore without the children.
+
+- **`@arkade-os/swap/protocol`'s `requestArkadeSwap` refuses two-asset quotes it used to accept.** With both `offerAsset` and `wantAsset` set, it requests only `asset-swap-directed-nonce`, so a solver answering `asset-swap-directed` is refused. The quote must also publish `carrier_sats` equal to the operator's minimum output, the larger of `dust` and `vtxoMinAmount`; a missing or `0` carrier no longer falls back to 330 sats, and any other value is refused as `carrier_malformed`. Asset-to-BTC and BTC-to-asset requests are unchanged.
+
+### Features
+
+- **`getAddress()` shows the Executor's renewal contract for the receive key, so what lands there is renewed while the wallet is offline.** Registering renewal (`registerRenewal`) is the opt-in: once the displayed receive key has a live renewal watch under the current operator, `getAddress()` answers that contract, the key's delegated twin, and the wallet's own address otherwise: with no live watch, a watch that expired or is under another signer, or when the rows cannot be read. A payment to the address the wallet shows used to be covered only after the wallet's own first renewal moved it into a renewal contract, which needs the wallet online; a wallet that went offline first lost the coin to the sweep. Everything that follows `getAddress()` now lands delegated: `settle()` outputs, offboard and onboard change, asset issuance, a send's change when no input sits at a renewal contract (change still follows its inputs first), the wallet's own renewals, an arkade-cash sweep, and the payout and refund addresses `@arkade-os/swap` puts in offers and RFQs. A renewal still pays the wallet's own address for `maxFee + dust` or less, and when it spends a coin at a live renewal contract (the Executor missed that coin, and paying it back repeats the miss); a renewal of a coin that carries assets is the exception to both, since `settle()` places assets only at `getAddress()`, so it always pays `getAddress()`. The own address is `getOwnAddress()` (see below). **Behaviour change** for apps that already call `registerRenewal`: their address changes once, the first time a twin is live; an app that stores the output of `getAddress()` must not keep it, as it also changes when a watch ends and when the operator signer rotates (a warning says so, since delegations stay under the old signer until `registerRenewal` runs again). The wallet reads the rows on every call, so a watch registered from a page is followed by the service worker at once; a watch restored without a status shows the own address, with a one-time warning, until `registerRenewal` confirms it.
+
+  An HD wallet registers one twin per receive key. A receipt at the displayed twin, or at its own address, rotates the receive key: the new twin is registered before the address is shown, and if the Executor fails the own address is shown instead, the rotation still happens, and the poll registers the twin later, waiting ten minutes after a failed attempt. The poll also registers a new twin when the app registers renewal with other params, so the address shown follows them. The previous twins stay live. The displayed receive key is never the displayed boarding key, since a coin at the boarding key's renewal contract rotates the boarding address: the first time an HD wallet has a live renewal watch while both are its identity key, it rotates boarding once. The daily refresh also revives the displayed receive twin, and any older renewal watch whose contract holds an unspent coin, for instance after the Executor lost its state; an older twin that lapsed with no coin ends. Look-ahead addresses and `getNewAddresses` are not delegated; a payment there is covered from the wallet's own first renewal, as before. The Executor sees the amount and time of every receipt at a twin, and for an HD wallet it can link the addresses of one wallet; it can delay a renewal, not spend. An HD wallet's twins are found by `restore()` like its boarding keys', after `watchExecutorContracts` has restored the app's params.
+
+- **`getOwnAddress()` answers the wallet's own Arkade address on every wallet.** Once the Executor watches the receive key, `getAddress()` answers its delegated twin, and only `Wallet` and `ReadonlyWallet` exposed the own address (`arkAddress`): a service-worker or Expo wallet could not read it. `getOwnAddress()` is optional on `IReadonlyWallet` and every SDK wallet implements it. Use it for an address bound to the wallet, such as an LNURL handle's; on an HD wallet it still rotates with the receive key. Against a service worker built before it, the call answers `getAddress()`, which there is still the own address. The Executor manager now reads the operator key from it, so a registration through a service-worker wallet no longer reads the contract rows it is about to write.
 
 - **`@arkade-os/swap` negotiates swaps between two Arkade assets.** `quote()`, `exchange()` and open RFQ bids use a configured pair and require the solver to support `asset-swap-directed-nonce`. The quote must publish the operator's minimum output value for the deposit's sats carrier. The quoted spread is reported in the receive asset's units.
+
 - **Two-asset RFQ swaps can pay a specified recipient.** Set `assetPayment.receiveAddress` on a directed quote or an exact-payout open RFQ. Explicit carrier modes require a BTC deposit.
 
 - **`@arkade-os/swap` adds contract version `asset-swap-directed-nonce-v2`.**
@@ -125,23 +112,9 @@ style and have not been backfilled.
   deposit through another operator-co-signed leaf carries the `fulfill` script
   hash in `OperatorKeyTweak`.
 
+- **`programFromArtifact` reads 0.1.0 nested arrays and asset group records.** It refused them as `invalid array type 'int[2][3]'` and `unknown type 'AssetGroupOutput'`. A nested array, as a constructor or Arkade Script input or a struct field, flattens outer index first (`grid.1.2`) and binds whole (`{ grid: [[1n, 2n, 3n], [4n, 5n, 6n]] }`) or by those names; `AssetGroupInput` and `AssetGroupOutput` flatten to `type`, `index` and `amount`.
+
 ### Bug Fixes
-
-- **Routing to the operator or the emulator uses the selected function.**
-  Renewal rejects missing functions and functions with no Arkade Script
-  before it chooses between them. Onchain routing compares the tweaked
-  operator key with the selected function's decoded signing keys, so bytes in
-  a condition cannot select the operator. Linked child contracts get the same
-  rewrite as direct creation, so the parent commits to the child's directly
-  derived address. Spends through an exit path omit the operator key tweaks,
-  and stay buildable when the contract's functions that need the operator's
-  signature reach the disclosure limit. Spends that the operator cosigns
-  itself enforce its input limit, and require the PSBT signature entries of
-  any other cosigners before submission. The operator verifies the signatures
-  before it cosigns.
-
-- **Signer classification accepts operator info without deprecated signers.**
-  Providers that omit the list are treated as advertising only the active signer.
 
 - **Tapscript signature checks refuse encodings that BIP-341 rejects.**
   `verifyTapscriptSignatures`, which checks the server's signatures on
@@ -150,6 +123,60 @@ style and have not been backfilled.
   its first 64. Consensus rejects both: BIP-341 allows 64 bytes, or 65 ending
   in a sighash type other than default. A transaction carrying either could
   not be broadcast, so the SDK now refuses both.
+
+- **The Executor script cache is capped.** It held one script per contract row, for every wallet in the process and past `dispose()`, and an HD wallet adds a row per receipt. It now keeps the 512 most recently built, first in first out. The set of restored watches already warned about is capped the same way.
+
+### Internal
+
+- **The nonce swap pair compiles with `arkadec` 0.1.1.** `fulfill` names
+  `taker` and the operator key tweaked by `fulfill`, `cancel` names `user`
+  and the operator key, and the asset lookup takes an `AssetId`. The default
+  read of these artifacts is the program the 0.1.0-rc.1 ones gave, so no
+  deposit moves; a test pins both addresses.
+
+- **The legacy delegator provider is marked `@deprecated`.** `DelegateProvider`, `RestDelegateProvider`, `DelegateInfo` and `DelegateOptions` talk to the retired delegator; `ExecutorProvider` and `RestExecutorProvider` replace them. Nothing is removed.
+
+## [0.5.14] - 2026-11-25
+
+### Breaking Changes
+
+- **`@arkade-os/swap`: `AssetSwapRepository` is version 6, and a quote is funded at most once.** Version 6 adds the required `createSwapRecordIfAbsent(record)`: it inserts only when no record has that quote id, atomically across every client sharing the store, and resolves `true` only once committed. `accept()` creates the record through it and funds only when it returns `true`, so two runtimes sharing one store can no longer both fund a quote. It also adds `claimSwapFunding(id)`, which atomically flips a record's new `fundingSend` from `"unsent"` to `"claimed"` and resolves `true` only for the caller that flipped it. A second `accept()` of a stored record without a funding txid no longer sends again once its send may have started, because an empty indexer read does not prove the first attempt failed: it adopts a deposit found at the covenant, or returns the swap still `accepted`, and no longer throws `QuoteExpired` for it. A record whose failure provably came before the send started stays `"unsent"`, so a second `accept()` funds it, only after one runtime claims it. The funding constraints and deadline an interrupted acceptance recorded apply to that retry, and a record whose send may have started keeps them without sending again. The drive's startup restore no longer stamps a found deposit onto an unsent record, since that deposit belongs to another swap. An unsent record past its expiry is retired by `accept()` or the drive as cancelled with `{ reason: "send_not_started" }`; when another runtime holds the claim, both answer with the stored record, so the drive stops retrying the claim every poll, and a record written before `fundingSend` existed is never resent. The four built-in repositories implement both methods without a data migration. A custom repository fails to compile until it adds both methods; an untyped one throws before anything is funded. `SwapRecordCommon.fundingNotSubmitted` gains two proofs, `{ reason: "send_refused" }` (see Bug Fixes) and `{ reason: "send_not_started" }`, so narrow on `reason` before reading `validUntil`.
+
+- **Reservation repositories require atomic release.** Version 2 adds required
+  `deleteReservationIfMatches(id, expected)`, which must compare and delete in one
+  transaction and acknowledge commit. Unsupported JavaScript backends retain
+  restored holds but reject acquisition and release before writes. IndexedDB's
+  stored schema is unchanged.
+
+### Features
+
+- **`@arkade-os/swap`: a quote says what an asset deposit funds as its carrier.** `Quote.depositCarrierSats` is the sats funded beside an asset give leg: the solver's verified carrier on a negotiated quote, the operator's dust on a feed-priced one. Subtract it from a BTC take for the net proceeds; it is absent when BTC is given.
+
+- **`@arkade-os/swap`: exact BTC payouts and constrained funding.** An asset RFQ can pin the BTC it delivers with `amountOn: "take"`, and an asset deposit quote exposes its verified BTC carrier as `depositCarrierSats`. A wallet-funded `accept()` can name the VTXOs to spend and cap the BTC change fee. An interrupted acceptance keeps these constraints and the earliest recorded funding deadline. Constrained funding always submits with a deadline, the quote's expiry when none is given; a first attempt that misses it cancels the swap.
+
+- **`ExecutorProvider` can register and read the Executor's templates and
+  artifacts.** The SDK's Executor client covered only delegations, so a caller
+  delegating its own template needed a second client to upload it.
+  `RestExecutorProvider` adds `registerArtifact`, `getArtifact`,
+  `registerTemplate` and `getTemplate`, optional on the `ExecutorProvider`
+  interface so existing implementations still conform. A 404 from these calls
+  counts as the Executor's only when its body is the gRPC NOT_FOUND status.
+  `ExecutorInfo` reports the service's `encryptionPubkey` when it advertises
+  one, validated as a compressed key, so `getInfo()` now refuses a malformed
+  one. Executor v0.0.5 takes uploads on its admin port only, and its public
+  port answers 403 unless it runs with `EXECUTOR_PUBLIC_REGISTRY=true`.
+
+- **Worker wallets can dispose without clearing ownership records.**
+  `ServiceWorkerReadonlyWallet.dispose()` and `ServiceWorkerWallet.dispose()`
+  revoke the scoped worker and local proxy while preserving wallet, contract,
+  intent and reservation stores. The worker is left as a freshly started one:
+  every handler stops, and another page still using the wallet re-initializes
+  it on its next request. Disposed proxies cannot automatically reinitialize;
+  `clear()` remains the explicit destructive reset. `dispose()` resolves when
+  the worker already runs no wallet, and can be called again after a failure.
+  A `MessageHandler`'s channel gains `release()`.
+
+### Bug Fixes
 
 - **Published type declarations compile without `skipLibCheck`.** The
   declaration bundler emitted `arkade`'s type-only exports as values once they
@@ -164,21 +191,58 @@ style and have not been backfilled.
 
 - **`Ramps.offboardExact` documents what a cosign that failed after signing leaves open.** The error is rethrown and the boarding coins stay held, but an operator that kept the signed transaction can still complete it. A batch offboard cannot spend those coins to conflict with it: arkd refuses an intent with onchain inputs and onchain outputs (`INVALID_INTENT_PROOF`). The README and the method's doc now describe the options, so the caller picks the strategy. The hold's 6-block release is named, and `isCosignFallback`'s doc says `offboardExact` rethrows regardless.
 
-### Internal
+- **`send` refuses an asset recipient below dust instead of burning the asset.** A recipient amount below the wallet's pinned dust is routed to the subdust (`OP_RETURN`) script, which for an asset recipient destroys the asset. `validateRecipients` now throws `Asset recipient amount N is below dust D` before coin selection. A recipient with no amount still defaults to dust, and a BTC-only recipient still takes the subdust script. `arkAssetRail` defaults its carrier to 330 sats, so against an operator whose dust is higher it now refuses where it used to burn the asset; defaulting to the wallet's dust is left for a follow-up.
 
-- **The nonce swap pair compiles with `arkadec` 0.1.1.** `fulfill` names
-  `taker` and the operator key tweaked by `fulfill`, `cancel` names `user`
-  and the operator key, and the asset lookup takes an `AssetId`. The default
-  read of these artifacts is the program the 0.1.0-rc.1 ones gave, so no
-  deposit moves; a test pins both addresses.
+- **`@arkade-os/swap`: a funding refused as below dust cancels the swap.** The new SDK refusal counts as a refusal before submission, so the swap ends `cancelled` with `send_refused` and its contract retired. If the operator lowered its dust after the wallet was created, a feed quote that gives an asset is refused at funding until the wallet is recreated.
 
-- **The legacy delegator provider is marked `@deprecated`.** `DelegateProvider`, `RestDelegateProvider`, `DelegateInfo` and `DelegateOptions` talk to the retired delegator; `ExecutorProvider` and `RestExecutorProvider` replace them. Nothing is removed.
+- **`@arkade-os/swap`: a funding refused before submission cancels the swap instead of leaving it pending.** With one funding attempt per quote, a record whose only send was refused would stay `accepted` with no txid for good: `accept()` no longer retries it, and the drive retired only an expired send deadline. When `send` refuses during coin selection (`Insufficient funds`, `Insufficient asset balance`, `Cannot form minimum change`, also as the service-worker client's `Send failed: Error: …`) or with `VtxoReservedError`, the offer is `cancelled` or the corridor swap `failed`, with `fundingNotSubmitted: { reason: "send_refused" }`, and its contract stops being watched, as an expired send deadline already did. Any other funding error still leaves the swap pending.
+
+- **`@arkade-os/swap`: quoted funding never pays change as a fee.** Funding passes `maxChangeFee: 0`, so change below the operator's VTXO minimum that the wallet cannot return is refused before submission, and the swap cancelled as above, instead of being paid as an offchain fee on top of the quote.
+
+- **`@arkade-os/swap`: a feed-priced asset deposit funds the carrier it was priced with.** A feed quote priced the deposit's carrier at 330 sats while funding sent the wallet's dust, so the two disagreed whenever the operator's dust was not 330. The quote now reads the operator's dust live, prices and records it, and funding sends that amount even if the operator's dust changes before `accept()`. An operator reporting a dust of 0, which is how a missing one reads, is refused at `quote()` with an error naming the operator.
+
+- **`@arkade-os/swap`: a feed-priced BTC deposit is priced at the operator's dust where the card charges for the delivered carrier.** A card that sets `charges_delivered_carrier` asks a BTC deposit for the carrier the solver delivers, which is the operator's dust, but the quote priced it at 330 sats because only an asset deposit read the dust. At a dust of 546 the covenant asked for more asset than the solver computes, so the solver never filled and the deposit sat until cancelled; below 330 the trader was overcharged. The quote now reads the operator's dust live for such a card, which makes `quote()` throw `OperatorUnreachable` when the operator is down; a BTC deposit on any other card still reads nothing. The read also now follows the amount check, so a missing amount is reported as that, not as an unreachable operator.
+
+- **`@arkade-os/swap`: a second `accept()` no longer adopts a deposit stamped on another swap.** Identical offers derive one covenant address, and the reconcile that recovers a lost funding txid took the first VTXO at the address whose amount matched. A swap whose send failed ambiguously could therefore adopt the deposit of an identical swap that was already funded and stamped, leaving both records claiming one deposit, so cancelling one spent the other's. The reconcile now skips a txid already stamped on another record at the same address. Two identical records that are both unstamped can still race for one deposit.
+
+- **`@arkade-os/swap`: a feed-priced quote on a CAIP-19 card can be accepted.** `accept()` built the covenant from the card's raw asset ids, which a current registry spells in CAIP-19, and failed with `invalid asset id format, must be hex` before recording anything. It now uses the quote's own legs.
+
+- **`@arkade-os/swap`: `validatePlan` checks dust on a BTC side spelled in CAIP-19.** It recognised BTC only as `btc`, so a plan from a current card, which spells BTC `arkade:bitcoin/slip44:0` or `arkade:mutinynet/slip44:1`, skipped the dust check and passed a BTC side below dust, on the cross-asset payment rail as well.
+
+- **`@arkade-os/swap`: `nostr-tools` is a regular dependency, no longer an optional peer.** The root declarations import its `SimplePool` type for `createNostrTransportFactory(pool?)`, so a consumer type-checking them without having installed the peer could not resolve it. The client still imports `nostr-tools` only once Nostr is used. A consumer pinning a different version now gets the swap package's own copy beside theirs.
+
+- **`@arkade-os/swap`: a resumed `accept()` no longer outlives its stored quote.** The retry checked expiry against the caller's quote object only, which no conflict check covers, so a quote carrying a later `expiresAt` could fund a stored, unfunded record past its expiry. The earlier of the stored and given expiries now applies.
+
+- **A full Executor store no longer pauses every request to that Executor.**
+  An Executor at its delegation cap answers `registerDelegation` with gRPC
+  `RESOURCE_EXHAUSTED`, which its gateway serves as a 429 without
+  `Retry-After`. `RestExecutorProvider` reported that to the shared rate gate
+  as a rate limit, so every request to that Executor then waited out the
+  default cooldown. A 429 carrying that status is now only an error, and any
+  other 429 still pauses the origin.
+
+- **Cached browser wallets open during an operator outage even after an interrupted send.**
+  The service worker defers pending-transaction recovery to its background tick.
+  Once the operator responds, recovery checks current indexer state and can use
+  spent or swept outputs as proof inputs; subdust and exited outputs are left out,
+  as neither can carry an ownership proof. New Arkade submissions are refused only
+  until one recovery pass has reached the operator — not until every pending
+  transaction finalizes, and not when no output could be found to prove ownership
+  with. Whatever a pass leaves unfinalized stays flagged for the next startup to
+  retry. Until a pass does reach the operator — while it is unreachable, reports
+  another network, or answers unusably — sends stay refused and the tick keeps
+  retrying, so recovery self-heals once the operator is fixed.
+  Recovery is also deferred when the operator becomes unreachable between boot and
+  wallet initialization. A recovery that clears the pending flag also lifts the
+  block, whichever path ran it.
+
+- **Stale reservation handles cannot delete a restarted wallet's newer hold.**
+  Durable release compares the expected outpoints and deletes the matching row
+  atomically, then updates memory only after commit.
 
 ## [0.5.13] - 2026-11-23
 
 ### Breaking Changes
-
-- **`@arkade-os/swap`: `AssetSwapRepository` is version 6, and a quote is funded at most once.** Version 6 adds the required `createSwapRecordIfAbsent(record)`: it inserts only when no record has that quote id, atomically across every client sharing the store, and resolves `true` only once committed. `accept()` creates the record through it and funds only when it returns `true`, so two runtimes sharing one store can no longer both fund a quote. It also adds `claimSwapFunding(id)`, which atomically flips a record's new `fundingSend` from `"unsent"` to `"claimed"` and resolves `true` only for the caller that flipped it. A second `accept()` of a stored record without a funding txid no longer sends again once its send may have started, because an empty indexer read does not prove the first attempt failed: it adopts a deposit found at the covenant, or returns the swap still `accepted`, and no longer throws `QuoteExpired` for it. A record whose failure provably came before the send started stays `"unsent"`, so a second `accept()` funds it, only after one runtime claims it. The funding constraints and deadline an interrupted acceptance recorded apply to that retry, and a record whose send may have started keeps them without sending again. The drive's startup restore no longer stamps a found deposit onto an unsent record, since that deposit belongs to another swap. An unsent record past its expiry is retired by `accept()` or the drive as cancelled with `{ reason: "send_not_started" }`; when another runtime holds the claim, both answer with the stored record, so the drive stops retrying the claim every poll, and a record written before `fundingSend` existed is never resent. The four built-in repositories implement both methods without a data migration. A custom repository fails to compile until it adds both methods; an untyped one throws before anything is funded. `SwapRecordCommon.fundingNotSubmitted` gains two proofs, `{ reason: "send_refused" }` (see Bug Fixes) and `{ reason: "send_not_started" }`, so narrow on `reason` before reading `validUntil`.
 
 - **An on-chain cosign that reached arkd is no longer followed by a batch settlement.** `Ramps.offboardExact` rethrows an arkd rejection of the signed transaction instead of settling the same amount through a batch, and a 404 or 501 from the cosign endpoint after the signed transaction was posted is reported as `OnchainCosignAmbiguousError`. Operators reporting a version older than v0.9.22 are never sent the signed transaction. With an operator whose version cannot be read and that lacks the endpoint, the first `offboardExact` in a process, and the first after each change of the operator's info (a fee change counts), now fails once and holds its coins until the spend is seen or 6 blocks pass; later calls settle as before.
 
@@ -245,11 +309,6 @@ style and have not been backfilled.
   rail's `RouteResult.swapId`, and the key it documents for `persist`, are now
   the covenant's `swapPkScript` hex rather than its `offerHex`.
 
-- **Reservation repositories require atomic release.** Version 2 adds required
-  `deleteReservationIfMatches(id, expected)`, which must compare and delete in one
-  transaction and acknowledge commit. Unsupported JavaScript backends retain
-  restored holds but reject acquisition and release before writes. IndexedDB's
-  stored schema is unchanged.
 - **Service-worker pages and workers must use the same wallet request protocol.** Every wallet operation now carries its captured identity/operator/network binding, including reads used to construct quotes and transactions. Older page/worker combinations fail before wallet access; update both together. `ServiceWorkerWallet` and its readonly variant accept `expectedNetwork` to verify the configured network during bootstrap.
 - **A worker `clear()` can be refused.** `ServiceWorkerWallet.clear()` rejects while a settlement or another long-running request from a page is in flight. It also fails without wiping anything if the remaining requests take over 5s to drain; the page then reinitializes before retrying. A logout that clears unconditionally must handle the rejection.
 
@@ -353,23 +412,6 @@ style and have not been backfilled.
   `ARK_REALM_SCHEMA_VERSION` (6). Existing rows need no migration.
 
 ### Features
-
-- **`programFromArtifact` reads 0.1.0 nested arrays and asset group records.** It refused them as `invalid array type 'int[2][3]'` and `unknown type 'AssetGroupOutput'`. A nested array, as a constructor or Arkade Script input or a struct field, flattens outer index first (`grid.1.2`) and binds whole (`{ grid: [[1n, 2n, 3n], [4n, 5n, 6n]] }`) or by those names; `AssetGroupInput` and `AssetGroupOutput` flatten to `type`, `index` and `amount`.
-- **`@arkade-os/swap`: a quote says what an asset deposit funds as its carrier.** `Quote.depositCarrierSats` is the sats funded beside an asset give leg: the solver's verified carrier on a negotiated quote, the operator's dust on a feed-priced one. Subtract it from a BTC take for the net proceeds; it is absent when BTC is given.
-
-- **`@arkade-os/swap`: exact BTC payouts and constrained funding.** An asset RFQ can pin the BTC it delivers with `amountOn: "take"`, and an asset deposit quote exposes its verified BTC carrier as `depositCarrierSats`. A wallet-funded `accept()` can name the VTXOs to spend and cap the BTC change fee. An interrupted acceptance keeps these constraints and the earliest recorded funding deadline. Constrained funding always submits with a deadline, the quote's expiry when none is given; a first attempt that misses it cancels the swap.
-
-- **`ExecutorProvider` can register and read the Executor's templates and
-  artifacts.** The SDK's Executor client covered only delegations, so a caller
-  delegating its own template needed a second client to upload it.
-  `RestExecutorProvider` adds `registerArtifact`, `getArtifact`,
-  `registerTemplate` and `getTemplate`, optional on the `ExecutorProvider`
-  interface so existing implementations still conform. A 404 from these calls
-  counts as the Executor's only when its body is the gRPC NOT_FOUND status.
-  `ExecutorInfo` reports the service's `encryptionPubkey` when it advertises
-  one, validated as a compressed key, so `getInfo()` now refuses a malformed
-  one. Executor v0.0.5 takes uploads on its admin port only, and its public
-  port answers 403 unless it runs with `EXECUTOR_PUBLIC_REGISTRY=true`.
 
 - **Non-interactive boarding through the Executor.** `executorProvider` on
   `Wallet.create` and `ReadonlyWallet.create` (`executorUrl` on the service
@@ -658,15 +700,6 @@ style and have not been backfilled.
   `ASSET_SWAP_CONTRACT_VERSIONS`, what an asset RFQ advertises, is the directed
   covenant alone. It refuses to compile without a taker, and v2 refuses one.
 
-- **Worker wallets can dispose without clearing ownership records.**
-  `ServiceWorkerReadonlyWallet.dispose()` and `ServiceWorkerWallet.dispose()`
-  revoke the scoped worker and local proxy while preserving wallet, contract,
-  intent and reservation stores. The worker is left as a freshly started one:
-  every handler stops, and another page still using the wallet re-initializes
-  it on its next request. Disposed proxies cannot automatically reinitialize;
-  `clear()` remains the explicit destructive reset. `dispose()` resolves when
-  the worker already runs no wallet, and can be called again after a failure.
-  A `MessageHandler`'s channel gains `release()`.
 - **`@arkade-os/swap/rfq-contract` exports shared RFQ wire constants.** Solvers
   can import the negotiation field names, refusal code, and asset contract IDs
   without loading the client or contract builders. Existing `/protocol` exports
@@ -716,36 +749,6 @@ style and have not been backfilled.
 
 ### Bug Fixes
 
-- **`send` refuses an asset recipient below dust instead of burning the asset.** A recipient amount below the wallet's pinned dust is routed to the subdust (`OP_RETURN`) script, which for an asset recipient destroys the asset. `validateRecipients` now throws `Asset recipient amount N is below dust D` before coin selection. A recipient with no amount still defaults to dust, and a BTC-only recipient still takes the subdust script. `arkAssetRail` defaults its carrier to 330 sats, so against an operator whose dust is higher it now refuses where it used to burn the asset; defaulting to the wallet's dust is left for a follow-up.
-
-- **`@arkade-os/swap`: a funding refused as below dust cancels the swap.** The new SDK refusal counts as a refusal before submission, so the swap ends `cancelled` with `send_refused` and its contract retired. If the operator lowered its dust after the wallet was created, a feed quote that gives an asset is refused at funding until the wallet is recreated.
-
-- **`@arkade-os/swap`: a funding refused before submission cancels the swap instead of leaving it pending.** With one funding attempt per quote, a record whose only send was refused would stay `accepted` with no txid for good: `accept()` no longer retries it, and the drive retired only an expired send deadline. When `send` refuses during coin selection (`Insufficient funds`, `Insufficient asset balance`, `Cannot form minimum change`, also as the service-worker client's `Send failed: Error: …`) or with `VtxoReservedError`, the offer is `cancelled` or the corridor swap `failed`, with `fundingNotSubmitted: { reason: "send_refused" }`, and its contract stops being watched, as an expired send deadline already did. Any other funding error still leaves the swap pending.
-
-- **`@arkade-os/swap`: quoted funding never pays change as a fee.** Funding passes `maxChangeFee: 0`, so change below the operator's VTXO minimum that the wallet cannot return is refused before submission, and the swap cancelled as above, instead of being paid as an offchain fee on top of the quote.
-
-- **`@arkade-os/swap`: a feed-priced asset deposit funds the carrier it was priced with.** A feed quote priced the deposit's carrier at 330 sats while funding sent the wallet's dust, so the two disagreed whenever the operator's dust was not 330. The quote now reads the operator's dust live, prices and records it, and funding sends that amount even if the operator's dust changes before `accept()`. An operator reporting a dust of 0, which is how a missing one reads, is refused at `quote()` with an error naming the operator.
-
-- **`@arkade-os/swap`: a feed-priced BTC deposit is priced at the operator's dust where the card charges for the delivered carrier.** A card that sets `charges_delivered_carrier` asks a BTC deposit for the carrier the solver delivers, which is the operator's dust, but the quote priced it at 330 sats because only an asset deposit read the dust. At a dust of 546 the covenant asked for more asset than the solver computes, so the solver never filled and the deposit sat until cancelled; below 330 the trader was overcharged. The quote now reads the operator's dust live for such a card, which makes `quote()` throw `OperatorUnreachable` when the operator is down; a BTC deposit on any other card still reads nothing. The read also now follows the amount check, so a missing amount is reported as that, not as an unreachable operator.
-
-- **`@arkade-os/swap`: a second `accept()` no longer adopts a deposit stamped on another swap.** Identical offers derive one covenant address, and the reconcile that recovers a lost funding txid took the first VTXO at the address whose amount matched. A swap whose send failed ambiguously could therefore adopt the deposit of an identical swap that was already funded and stamped, leaving both records claiming one deposit, so cancelling one spent the other's. The reconcile now skips a txid already stamped on another record at the same address. Two identical records that are both unstamped can still race for one deposit.
-
-- **`@arkade-os/swap`: a feed-priced quote on a CAIP-19 card can be accepted.** `accept()` built the covenant from the card's raw asset ids, which a current registry spells in CAIP-19, and failed with `invalid asset id format, must be hex` before recording anything. It now uses the quote's own legs.
-
-- **`@arkade-os/swap`: `validatePlan` checks dust on a BTC side spelled in CAIP-19.** It recognised BTC only as `btc`, so a plan from a current card, which spells BTC `arkade:bitcoin/slip44:0` or `arkade:mutinynet/slip44:1`, skipped the dust check and passed a BTC side below dust, on the cross-asset payment rail as well.
-
-- **`@arkade-os/swap`: `nostr-tools` is a regular dependency, no longer an optional peer.** The root declarations import its `SimplePool` type for `createNostrTransportFactory(pool?)`, so a consumer type-checking them without having installed the peer could not resolve it. The client still imports `nostr-tools` only once Nostr is used. A consumer pinning a different version now gets the swap package's own copy beside theirs.
-
-- **`@arkade-os/swap`: a resumed `accept()` no longer outlives its stored quote.** The retry checked expiry against the caller's quote object only, which no conflict check covers, so a quote carrying a later `expiresAt` could fund a stored, unfunded record past its expiry. The earlier of the stored and given expiries now applies.
-
-- **A full Executor store no longer pauses every request to that Executor.**
-  An Executor at its delegation cap answers `registerDelegation` with gRPC
-  `RESOURCE_EXHAUSTED`, which its gateway serves as a 429 without
-  `Retry-After`. `RestExecutorProvider` reported that to the shared rate gate
-  as a rate limit, so every request to that Executor then waited out the
-  default cooldown. A 429 carrying that status is now only an error, and any
-  other 429 still pauses the origin.
-
 - **A batch tree must spend the commitment's batch output.** Before the wallet signs the tree, a forfeit or a boarding input, `validateVtxoTxGraph` now requires output 0 of the commitment transaction to pay the tree root's aggregated cosigner key, every internal output to pay its child's key as a taproot output, and the root to name its cosigners.
 
 - **Boarding inputs in a commitment transaction are signed with the default sighash**, whatever sighash type the operator's PSBT declares, as forfeits already were.
@@ -759,21 +762,6 @@ style and have not been backfilled.
 - **ArkadeCash claims check the operator's signatures.** `claimCash` verifies the operator's signatures on the sweep, as sends do, so a sweep the operator did not co-sign is reported as failed.
 
 - **`@arkade-os/swap`: a solver's asset carrier is capped at the operator's dust.** A quote whose `carrier_sats` exceeds the operator's dust (at least 330 sats) is refused before anything is registered or funded, and a carrier the payout does not return now counts as fee.
-
-- **Cached browser wallets open during an operator outage even after an interrupted send.**
-  The service worker defers pending-transaction recovery to its background tick.
-  Once the operator responds, recovery checks current indexer state and can use
-  spent or swept outputs as proof inputs; subdust and exited outputs are left out,
-  as neither can carry an ownership proof. New Arkade submissions are refused only
-  until one recovery pass has reached the operator — not until every pending
-  transaction finalizes, and not when no output could be found to prove ownership
-  with. Whatever a pass leaves unfinalized stays flagged for the next startup to
-  retry. Until a pass does reach the operator — while it is unreachable, reports
-  another network, or answers unusably — sends stay refused and the tick keeps
-  retrying, so recovery self-heals once the operator is fixed.
-  Recovery is also deferred when the operator becomes unreachable between boot and
-  wallet initialization. A recovery that clears the pending flag also lifts the
-  block, whichever path ran it.
 
 - **`@arkade-os/swap`: Preserve the deadline for plain asset payments.** A directed quote without carrier terms is usable until the solver's deadline. Quotes with carrier terms still reserve their settlement window.
 
@@ -835,9 +823,6 @@ style and have not been backfilled.
   fee and the swap record still carry a carrier only for an asset deposit, so a
   BTC deposit is still funded as plain sats.
 
-- **Stale reservation handles cannot delete a restarted wallet's newer hold.**
-  Durable release compares the expected outpoints and deletes the matching row
-  atomically, then updates memory only after commit.
 - **Retained service-worker proxies cannot read or spend a replacement wallet.** Wallet requests and contract-event subscriptions retain their original wallet binding. Requests capture their wallet, providers and repository before awaiting, and disposal drains admitted operations for up to 5s before closing their storage; settlements and other long-running operations are not waited for, so a re-init during a batch round is not blocked. Initialization separately drains its finite writes and finalization while pending subscription setup remains revocable; clearing revokes callbacks before draining. Reservation requests also verify the original network without changing durable hold namespaces, and timeout settings and settlement events still follow the original operation.
 
 - **Worker reservations stay bound to their wallet after reinitialization.** Acquire and release requests carry the original identity/operator namespace and use scoped request names, so a retained handle cannot release another wallet's operation with the same id and older workers reject the request before mutation. Callers must persist a stable reservation id before acquiring, allowing reply loss to recover through that id after restart. Public batch-registration reconciliation is also drained by `ContractManager.dispose()`, so its pending repository writes finish before a replacement wallet starts.

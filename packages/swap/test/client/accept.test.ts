@@ -1290,7 +1290,7 @@ describe("accept() — funding the quote exactly", () => {
                 serverPubKey: OPERATOR_PUBKEY,
                 csvTimelock: DefaultVtxo.Script.DEFAULT_TIMELOCK,
             }),
-            arkServerPublicKey: OPERATOR_PUBKEY,
+            operatorPubkey: OPERATOR_PUBKEY,
             serverUnrollScript: {},
             network: { hrp: "tark" },
             dustAmount: 330n,

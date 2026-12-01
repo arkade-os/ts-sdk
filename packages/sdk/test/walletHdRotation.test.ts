@@ -109,14 +109,14 @@ function makeHdWallet(
     });
 }
 
-// The server key these fixtures configure their wallets with. A mocked
+// The operator key these fixtures configure their wallets with. A mocked
 // `submitTx` has to co-sign what it hands back, or the wallet rejects it.
-const ARK_SERVER_KEY = SingleKey.fromHex(
+const OPERATOR_KEY = SingleKey.fromHex(
     "0000000000000000000000000000000000000000000000000000000000000001",
 );
 
 async function serverSignArkTx(arkTxB64: string): Promise<string> {
-    const signed = await ARK_SERVER_KEY.sign(Transaction.fromPSBT(base64.decode(arkTxB64)));
+    const signed = await OPERATOR_KEY.sign(Transaction.fromPSBT(base64.decode(arkTxB64)));
     return base64.encode(signed.toPSBT());
 }
 
@@ -124,7 +124,7 @@ function serverSignCheckpoints(checkpointsB64: string[]): Promise<string[]> {
     return Promise.all(
         checkpointsB64.map(async (b64) =>
             base64.encode(
-                (await ARK_SERVER_KEY.sign(Transaction.fromPSBT(base64.decode(b64)), [0])).toPSBT(),
+                (await OPERATOR_KEY.sign(Transaction.fromPSBT(base64.decode(b64)), [0])).toPSBT(),
             ),
         ),
     );

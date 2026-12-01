@@ -28,7 +28,7 @@ import {
 } from "./helpers";
 
 /**
- * Typed parameters for delegated contracts: a default template's variables and the Executor's
+ * Typed parameters for delegated contracts: a default template's variables and an executor's
  * keys. Keys are compressed, delays are BIP 68 sequences.
  */
 export interface ExecutorContractParams {
@@ -39,8 +39,8 @@ export interface ExecutorContractParams {
     maxFee: number;
     /** boarding only */
     boardingExitDelay?: number;
-    cosignerPubKey: Uint8Array;
-    serverPubKey: Uint8Array;
+    batchCosignerPubKey: Uint8Array;
+    operatorPubKey: Uint8Array;
     emulatorPubKey: Uint8Array;
 }
 
@@ -68,7 +68,7 @@ export function evenOwnerKey(xOnly: Uint8Array): Uint8Array {
     return key;
 }
 
-/** The serialized params of `owner`'s `template` contract under the Executor's `keys`. */
+/** The serialized params of `owner`'s `template` contract under an executor's `keys`. */
 export function executorContractParams(
     template: ExecutorDefault,
     owner: Uint8Array,
@@ -82,31 +82,31 @@ export function executorContractParams(
         renewalWindow: params.renewalWindow,
         maxFee: params.maxFee,
         ...(template === "boarding" ? { boardingExitDelay: params.boardingExitDelay } : {}),
-        cosignerPubKey: hex.decode(keys.cosignerPubkey),
-        serverPubKey: hex.decode(keys.serverPubkey),
+        batchCosignerPubKey: hex.decode(keys.batchCosignerPubkey),
+        operatorPubKey: hex.decode(keys.operatorPubkey),
         emulatorPubKey: hex.decode(keys.emulatorPubkey),
     });
 }
 
-/** The Executor keys a contract's params were derived from. */
+/** The executor keys a contract's params were derived from. */
 export function executorKeysOf(p: ExecutorContractParams): ExecutorContractKeys {
     return {
-        cosignerPubkey: hex.encode(p.cosignerPubKey),
-        serverPubkey: hex.encode(p.serverPubKey),
+        batchCosignerPubkey: hex.encode(p.batchCosignerPubKey),
+        operatorPubkey: hex.encode(p.operatorPubKey),
         emulatorPubkey: hex.encode(p.emulatorPubKey),
     };
 }
 
 /**
- * Handler for the coins a wallet delegated to the Executor under its default templates:
- * virtual outputs at the renewal contract, which the Executor renews in place, and onchain
+ * Handler for the coins a wallet delegated to an executor under its default templates:
+ * virtual outputs at the renewal contract, which the executor renews in place, and onchain
  * deposits at the boarding contract, which it boards to the renewal contract. The scripts derive
- * from the bundled templates, the owner key, the params and the Executor's keys, so a restored
- * wallet needs no round-trip to the Executor.
+ * from the bundled templates, the owner key, the params and the executor's keys, so a restored
+ * wallet needs no round-trip to the executor.
  *
- * - forfeit: (Owner + Operator) multisig, the wallet's collaborative path
- * - exit: (Owner) + CSV, the wallet's unilateral path
- * - renew/board: (Operator + Emulator), emulator-enforced, the Executor's; never offered
+ * - the wallet's function that needs the operator's signature: (Owner + Operator) multisig
+ * - the wallet's exit path: (Owner) + CSV
+ * - the executor's function with Arkade Script: (Operator + Emulator) multisig; never offered
  *
  * Restore probes every index under each of `deps.executorWatches`: an HD wallet registers a watch
  * per boarding key it rotates to.
@@ -115,21 +115,21 @@ export const ExecutorContractHandler: ContractHandler<ExecutorContractParams, De
     Discoverable = {
     type: "executor",
 
-    /** The default script of the owner with the emulator-enforced leaf after forfeit and exit. */
+    /** The owner's default script, plus the executor's function with Arkade Script. */
     createScript(params: Record<string, string>): DefaultVtxo.Script {
         const p = this.deserializeParams(params);
         const derived = defaultContract(p.template, executorKeysOf(p), p.owner, p);
         const script = new DefaultVtxo.Script(
             {
                 pubKey: p.owner.subarray(1),
-                serverPubKey: p.serverPubKey.subarray(1),
+                serverPubKey: p.operatorPubKey.subarray(1),
                 csvTimelock: sequenceToTimelock(p.boardingExitDelay ?? p.exitDelay),
             },
             derived.scripts.slice(2),
         );
         if (!equalBytes(script.pkScript, derived.pkScript)) {
             throw new Error(
-                `delegated ${p.template} contract is not forfeit, exit and an emulator-enforced leaf`,
+                `delegated ${p.template} contract is not the owner's default script plus a function with Arkade Script`,
             );
         }
         return script;
@@ -145,15 +145,16 @@ export const ExecutorContractHandler: ContractHandler<ExecutorContractParams, De
             ...(params.boardingExitDelay !== undefined
                 ? { boardingExitDelay: params.boardingExitDelay.toString() }
                 : {}),
-            cosignerPubKey: hex.encode(params.cosignerPubKey),
-            serverPubKey: hex.encode(params.serverPubKey),
+            batchCosignerPubKey: hex.encode(params.batchCosignerPubKey),
+            // stored as serverPubKey, the name every contract type stores the operator pubkey under
+            serverPubKey: hex.encode(params.operatorPubKey),
             emulatorPubKey: hex.encode(params.emulatorPubKey),
         };
     },
 
     deserializeParams(params: Record<string, string>): ExecutorContractParams {
         if (!TEMPLATES.includes(params.template)) {
-            throw new Error(`unknown Executor template ${params.template}`);
+            throw new Error(`unknown executor template ${params.template}`);
         }
         return {
             template: params.template as ExecutorDefault,
@@ -164,8 +165,12 @@ export const ExecutorContractHandler: ContractHandler<ExecutorContractParams, De
             ...(params.template === "boarding"
                 ? { boardingExitDelay: integer(params.boardingExitDelay, "boardingExitDelay") }
                 : {}),
-            cosignerPubKey: compressed(params.cosignerPubKey, "cosignerPubKey"),
-            serverPubKey: compressed(params.serverPubKey, "serverPubKey"),
+            // rows stored before the key rename in 0.5.15 hold it as cosignerPubKey
+            batchCosignerPubKey: compressed(
+                params.batchCosignerPubKey ?? params.cosignerPubKey,
+                "batchCosignerPubKey",
+            ),
+            operatorPubKey: compressed(params.serverPubKey, "serverPubKey"),
             emulatorPubKey: compressed(params.emulatorPubKey, "emulatorPubKey"),
         };
     },
@@ -204,7 +209,8 @@ export const ExecutorContractHandler: ContractHandler<ExecutorContractParams, De
 
 /**
  * Both contracts of a watch at every index where either is used: its renewal contract holds
- * boarded coins, its boarding contract coins not boarded yet.
+ * boarded coins, its boarding contract is used once it has any transaction. History, not unspent
+ * coins: a deposit the Executor boards between the two probes is gone from both otherwise.
  */
 async function discoverExecutorRange(
     entries: readonly { index: number; descriptor: string }[],
@@ -224,7 +230,7 @@ async function discoverExecutorRange(
         })),
     );
     const onchain = deps.onchainNetwork;
-    const [used, funded] = await Promise.all([
+    const [used, touched] = await Promise.all([
         detectUsedScripts(
             deps.indexerProvider,
             pairs.map((p) => p.renewal.contract.script),
@@ -232,14 +238,17 @@ async function discoverExecutorRange(
         Promise.all(
             pairs.map(async ({ boarding }) =>
                 boarding && onchain
-                    ? (await deps.onchainProvider.getCoins(boarding.script.onchainAddress(onchain)))
-                          .length > 0
+                    ? (
+                          await deps.onchainProvider.getTransactions(
+                              boarding.script.onchainAddress(onchain),
+                          )
+                      ).length > 0
                     : false,
             ),
         ),
     ]);
     pairs.forEach(({ index, renewal, boarding }, i) => {
-        if (!used.has(renewal.contract.script) && !funded[i]) return;
+        if (!used.has(renewal.contract.script) && !touched[i]) return;
         out.get(index)!.push(renewal.contract, ...(boarding ? [boarding.contract] : []));
     });
     return out;
@@ -261,7 +270,7 @@ function discovered(
             params: serialized,
             script: hex.encode(script.pkScript),
             address: script
-                .address(deps.network.hrp, hex.decode(keys.serverPubkey).subarray(1))
+                .address(deps.network.hrp, hex.decode(keys.operatorPubkey).subarray(1))
                 .encode(),
             scope: template === "boarding" ? "onchain" : "offchain",
             label: template === "renewal" ? "Delegated renewal" : "Delegated boarding",

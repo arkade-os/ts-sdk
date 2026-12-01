@@ -52,6 +52,13 @@ export function setArkPsbtField<T>(
     });
 }
 
+export function isArkPsbtField(
+    field: NonNullable<TransactionInputUpdate["unknown"]>[number],
+    coder: Pick<ArkPsbtFieldCoder<unknown>, "key">,
+): boolean {
+    return checkKeyMatch(field[0], coder.key);
+}
+
 /**
  * getArkPsbtFields returns all the values of the given coder for the input at inputIndex
  * Multiple fields of the same type can exist in a single input.

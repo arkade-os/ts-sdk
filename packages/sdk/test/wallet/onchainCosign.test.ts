@@ -32,7 +32,7 @@ import { VtxoScript } from "../../src/script/base";
 import { MultisigTapscript } from "../../src/script/tapscript";
 import vectors from "../fixtures/executor/vectors.json";
 
-const SERVER_PUBKEY_HEX = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+const OPERATOR_PUBKEY_HEX = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
 const CHECKPOINT_TAPSCRIPT =
     "039d0440b2752079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ac";
 const COSIGNED = "ff".repeat(32);
@@ -50,8 +50,8 @@ async function makeWallet(
     boardingExitDelay = 604672n,
 ) {
     const info = {
-        signerPubkey: SERVER_PUBKEY_HEX,
-        forfeitPubkey: SERVER_PUBKEY_HEX,
+        signerPubkey: OPERATOR_PUBKEY_HEX,
+        forfeitPubkey: OPERATOR_PUBKEY_HEX,
         network: "mutinynet",
         vtxoTreeExpiry: 144n,
         unilateralExitDelay: 144n,
@@ -490,8 +490,8 @@ describe("sendOnchain with explicit inputs", () => {
 
 describe("deposits at a delegated boarding address", () => {
     const keys = {
-        cosignerPubkey: vectors.cosignerPubkey,
-        serverPubkey: SERVER_PUBKEY_HEX,
+        batchCosignerPubkey: vectors.batchCosignerPubkey,
+        operatorPubkey: OPERATOR_PUBKEY_HEX,
         emulatorPubkey: vectors.emulatorPubkey,
     };
     const delegation = { renewalWindow: 1000, maxFee: 100, exitDelay: 144, boardingExitDelay: 144 };
@@ -630,7 +630,7 @@ describe("wallet.cosignOnchainTx", () => {
     function arkadeScriptSpend(externalScript: Uint8Array, otherKeys: Uint8Array[] = []) {
         const script = new Uint8Array([0x51]);
         const tweakedKey = computeArkadeScriptPublicKey(
-            hex.decode(SERVER_PUBKEY_HEX.slice(2)),
+            hex.decode(OPERATOR_PUBKEY_HEX.slice(2)),
             script,
         );
         const leaf = MultisigTapscript.encode({ pubkeys: [tweakedKey, ...otherKeys] });

@@ -169,7 +169,7 @@ async function connectArkade(contractManager?: any) {
 
 function handlerKeys() {
     return {
-        serverKey: TEST_SERVER_PUB_KEY,
+        operatorKey: TEST_SERVER_PUB_KEY,
         userKey: TEST_PUB_KEY,
         emulatorKey: EMULATOR_KEY,
     };
@@ -194,7 +194,7 @@ describe("ArkadeContractHandler", () => {
         }
 
         const typed = ArkadeContractHandler.deserializeParams(params);
-        expect(typed.serverKey).toEqual(TEST_SERVER_PUB_KEY);
+        expect(typed.operatorKey).toEqual(TEST_SERVER_PUB_KEY);
         expect(typed.userKey).toEqual(TEST_PUB_KEY);
         expect(typed.emulatorKey).toEqual(EMULATOR_KEY);
         expect(typed.args.amount).toBe(10_000n);
@@ -226,9 +226,9 @@ describe("ArkadeContractHandler", () => {
         );
     });
 
-    it("stringifyArtifact emits parseArtifact-compatible JSON (0x-hex bytes)", () => {
-        const json = arkade.stringifyArtifact(htlcProgram());
-        const parsed = arkade.parseArtifact(JSON.parse(json));
+    it("stringifyProgram emits parseProgram-compatible JSON (0x-hex bytes)", () => {
+        const json = arkade.stringifyProgram(htlcProgram());
+        const parsed = arkade.parseProgram(JSON.parse(json));
         // bytes come back as Uint8Array, bigints as bigint
         const claim = parsed.functions.claim;
         expect(claim.tapscript.signers).toEqual(["$server"]);

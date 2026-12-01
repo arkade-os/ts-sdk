@@ -393,7 +393,7 @@ export const fakeWallet = (
         ...(over.identity === undefined ? {} : { identity: over.identity }),
         getAddress: async () => WALLET_ADDRESS,
         getContractManager: async () => contracts,
-        getArkadeReader: async () => ({ getVtxos: async () => ({ vtxos: [] }) }),
+        getOutputIndexer: async () => ({ getVtxos: async () => ({ vtxos: [] }) }),
         getTransactionHistory: async () =>
             (over.history ?? []).map((tx) => ({
                 type: tx.type,
