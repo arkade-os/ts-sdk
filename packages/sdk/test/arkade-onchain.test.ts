@@ -291,6 +291,42 @@ describe("ArkadeTransactionBuilder onchain mode", () => {
         ).rejects.toThrow(/without the Arkade server key/);
     });
 
+    it("sends a covenant leaf with the plain server key to its operator co-signer", async () => {
+        const { contract, submitOnchainTx, cosignOnchainTx } = await setup(true);
+        const txid = await contract.functions
+            .covenantServer()
+            .from(COIN)
+            .to(out, AMOUNT)
+            .onchainFee(FEE)
+            .sendOnchain();
+        expect(txid).toBe("arkd-txid");
+        expect(submitOnchainTx).not.toHaveBeenCalled();
+        expect(cosignOnchainTx).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses a splice-free covenant with a plain server key and no tweaked operator key", async () => {
+        const { ark } = await setup();
+        const contract = ark.contract(
+            {
+                ...program,
+                functions: {
+                    ...program.functions,
+                    plain: {
+                        tapscript: { signers: ["$user", "$server"], emulator: null },
+                        arkadeScript: { asm: payTo },
+                    },
+                },
+            },
+            { receiver, amount: AMOUNT },
+        );
+        expect(ark.operatorCosignsFunction(contract.vtxoScript.functionByName("plain"))).toBe(
+            false,
+        );
+        await expect(
+            contract.functions.plain().from(COIN).to(out, AMOUNT).onchainFee(FEE).sendOnchain(),
+        ).rejects.toThrow(/without the Arkade server key/);
+    });
+
     it("user-only leaf is finalized and broadcast without arkd", async () => {
         const { contract, cosignOnchainTx, submitOnchainTx, broadcastTransaction } = await setup();
         const txid = await contract.functions

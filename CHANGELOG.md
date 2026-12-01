@@ -122,6 +122,15 @@ style and have not been backfilled.
 - **Signer classification accepts operator info without deprecated signers.**
   Providers that omit the list are treated as advertising only the active signer.
 
+- **Arkade covenant spends route by the selected leaf's signing keys.** A
+  covenant goes to arkd when the selected leaf names an active or deprecated
+  operator key tweaked by the covenant's Arkade Script. Onchain covenants can
+  also name the plain operator key when arkd cosigns them.
+
+- **Onchain cosign replaces malformed Ark PSBT fields on owned inputs.**
+  The taptree, condition witness and `arkadetweak` fields are replaced by
+  key, even when their previous values are malformed.
+
 - **Tapscript signature checks refuse encodings that BIP-341 rejects.**
   `verifyTapscriptSignatures`, which checks the server's signatures on
   checkpoint and ark transactions, accepted a 65-byte signature ending in
