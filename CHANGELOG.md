@@ -34,6 +34,7 @@ style and have not been backfilled.
 
 - **Unified HTLC for Arkade and Bitcoin.** `UnifiedHTLC` derives both lockups from one nine-leaf
   artifact, with rail-specific exit delays, capped covenant claims and full covenant refunds.
+  Batch proof payouts require offchain registration with the HTLC as the first spent input.
   The swap client requires `unified-htlc-v1` for new Lightning and Arkade-to-Bitcoin HTLC quotes.
   It rejects an unavailable version before funding and verifies the derived addresses and
   refund windows. Bitcoin quotes use the configured claim rate to price the payout.

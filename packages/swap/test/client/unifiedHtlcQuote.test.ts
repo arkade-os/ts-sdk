@@ -178,8 +178,8 @@ describe("unified HTLC Lightning RFQ negotiation", () => {
 
 describe("unified HTLC Bitcoin RFQ negotiation", () => {
     it.each([
-        ["default", {}, 308n],
-        ["configured rate and larger claim size", { feeRate: 2.5, claimVsize: 320 }, 800n],
+        ["default", {}, 369n],
+        ["configured rate and larger claim size", { feeRate: 2.5, claimVsize: 380 }, 950n],
         ["explicit cap", { feeCap: 1_000n }, 1_000n],
         ["explicit cap with automatic fee disabled", { feeRate: null, feeCap: 1_000n }, 1_000n],
     ] as const)(

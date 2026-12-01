@@ -28,7 +28,7 @@ import {
 } from "./onchainHtlc";
 
 /** Upper bound for a sats-only claim, including the covenant packet at maximum amount widths. */
-export const UNIFIED_ONCHAIN_CLAIM_VSIZE = 308;
+export const UNIFIED_ONCHAIN_CLAIM_VSIZE = 369;
 
 export interface OnchainHtlcTerms {
     serverKey: string;

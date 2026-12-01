@@ -68,7 +68,7 @@ describe("unified HTLC Bitcoin leg", () => {
         expect(htlc.covenant).toMatchObject({ minClaimSat: 11_000n, claimFeeCapSat: 1_000n });
         expect(UnifiedHTLC.script(htlc.covenant).leaves).toHaveLength(9);
         expect(htlc.address).toBe(
-            "bcrt1plg8f67qnavkrp4t2gfashjqwgv9pykfclsd23rh7xw8zh64kpumsqj5a6r",
+            "bcrt1p98r9ny7u40ksgvcjutxm9wjg3nrs2gwc298f7cwfzxh29c6g6ngsqxmrdj",
         );
         expect(covenantOnchainHtlc(htlcParams, onchainHtlc, quote.takeAmount, l1Network)).toEqual(
             htlc,
