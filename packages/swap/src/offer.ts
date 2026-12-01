@@ -111,9 +111,9 @@ type SwapProgramBinding = {
  * `csv.value` resolves a `$param`); the declarative form would need six drift-prone files.
  */
 export function withExitClosure(
-    program: ReturnType<typeof arkade.parseArtifact>,
+    program: ReturnType<typeof arkade.parseProgram>,
     exit: RelativeTimelock | undefined,
-): ReturnType<typeof arkade.parseArtifact> {
+): ReturnType<typeof arkade.parseProgram> {
     if (!exit) return program;
     // Spread, never mutate: `swapPrograms` is shared module state, so appending in place would give
     // later exit-less offers a third leaf and an unbound `$exitDelay`.
@@ -241,7 +241,7 @@ export interface OfferBinding {
     readonly offerAsset?: asset.AssetId;
     /** The funder's x-only key: `cancel`'s and `exit`'s signer. */
     readonly userPublicKey: Uint8Array;
-    /** x-only Arkade Service key the covenant was funded under. */
+    /** The operator's x-only key that the contract was funded under. */
     readonly serverPublicKey: Uint8Array;
     readonly emulatorPublicKey: Uint8Array;
     /** Omitted removes the exit leaf, which changes the address. */
@@ -711,7 +711,7 @@ export async function restoreOfferCoverage(
     if (live.length === 0) return;
 
     const [info, contractManager] = await Promise.all([
-        wallet.getArkadeInfo({ requireLive: true }),
+        wallet.getOperatorInfo({ requireLive: true }),
         wallet.getContractManager(),
     ]);
     const operatorPubkey = hex.decode(toXOnlySignerHex(info.signerPubkey));
@@ -846,7 +846,7 @@ export interface OfferParams {
      * operator — as the only way back out. See the note on {@link createOffer}. */
     noExit?: boolean;
     /**
-     * A live `getArkadeInfo` the caller already made.
+     * A live `getOperatorInfo` the caller already made.
      *
      * Passing it is what lets one live read bind both the derivation and the
      * registration that follows it; omitting it makes the read here. It must be
@@ -932,7 +932,7 @@ export async function deriveOffer(wallet: IWallet, params: OfferParams): Promise
     const [info, maker] = await Promise.all([
         // requireLive: this binds signerPubkey into the covenant, and a snapshot could derive an
         // address the operator no longer co-signs for — fail closed instead
-        params.info ?? wallet.getArkadeInfo({ requireLive: true }),
+        params.info ?? wallet.getOperatorInfo({ requireLive: true }),
         params.maker ??
             (async () => {
                 const [address, publicKey] = await Promise.all([
@@ -1148,7 +1148,7 @@ export async function prepareOfferCancel(
 
     const [contractManager, info, reader, broadcaster] = await Promise.all([
         wallet.getContractManager(),
-        wallet.getArkadeInfo({ requireLive: true }),
+        wallet.getOperatorInfo({ requireLive: true }),
         wallet.getArkadeReader(),
         wallet.getArkadeBroadcaster(),
     ]);
@@ -1268,7 +1268,7 @@ export interface SponsorFillInput {
  */
 export async function fillOffer(
     wallet: IWallet,
-    arkServerUrl: string,
+    operatorUrl: string,
     offerHex: string | OfferBinding,
     opts: {
         fund: FillFunding[];
@@ -1299,7 +1299,7 @@ export async function fillOffer(
         emulatorPubkey,
     } = opts;
     const target = typeof offerHex === "string" ? decodeOffer(hex.decode(offerHex)) : offerHex;
-    const contract = await connectFillContract(wallet, arkServerUrl, target, {
+    const contract = await connectFillContract(wallet, operatorUrl, target, {
         swapAddress,
         emulator,
         emulatorPubkey,
@@ -1320,7 +1320,7 @@ export async function fillOffer(
 
 export async function connectFillContract(
     wallet: IWallet,
-    arkServerUrl: string,
+    operatorUrl: string,
     offer: Offer | OfferBinding,
     opts: {
         swapAddress?: string;
@@ -1331,8 +1331,8 @@ export async function connectFillContract(
     const { swapAddress, emulator, emulatorPubkey } = opts;
     const contractManager = await wallet.getContractManager();
     const client = await arkade.Arkade.connect({
-        arkade: new RestOperatorProvider(arkServerUrl),
-        indexer: new RestIndexerProvider(arkServerUrl),
+        arkade: new RestOperatorProvider(operatorUrl),
+        indexer: new RestIndexerProvider(operatorUrl),
         identity: wallet.identity,
         contractManager,
         ...(emulator !== undefined
