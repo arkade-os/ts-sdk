@@ -503,7 +503,10 @@ export class Arkade {
         );
     }
 
-    /** Whether the selected leaf names a key the operator holds, tweaked by its own Arkade Script. */
+    /**
+     * Whether the selected leaf names a key the operator holds, tweaked by its own Arkade Script.
+     * @throws If the compiled leaf is invalid, so caller routing stops before submitting a spend.
+     */
     operatorCosignsFunction(
         fn: Pick<CompiledProgramFunction, "arkadeScript" | "leafScript"> | undefined,
     ): boolean {
@@ -1260,7 +1263,7 @@ export class ArkadeTransactionBuilder {
             !this.client.operatorCosignsFunction(fn)
         ) {
             throw new Error(
-                "onchain spends the emulator cosigns require a function without the operator key (the emulator's onchain endpoint refuses a function that contains it)",
+                "Emulator-cosigned onchain spends require a function without the operator key as a plain signer",
             );
         }
         const outputsSum = this.outputs.reduce((s, o) => s + (o.amount ?? 0n), 0n);

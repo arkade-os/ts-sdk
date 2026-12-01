@@ -1466,8 +1466,9 @@ export const quoteCarrierSats = (quote: RfqQuote, dust: bigint, minVtxoAmount?: 
  * With `amountSide: "to"` the deposit is the solver's to name: set `maxFromAmount`, or fund
  * whatever it quotes.
  *
- * Maker keys are read once here so the request profile and the local `createOffer` derivation
- * cannot diverge. Throws {@link SwapRefusal}, {@link AddressMismatch} (never fund),
+ * The live operator read binds the current signer. The request profile and local `createOffer`
+ * derivation share that snapshot and the maker keys. Throws {@link SwapRefusal},
+ * {@link AddressMismatch} (never fund),
  * `QuoteVerificationFailed` (`responder`), or a gate error with a stable `reason`.
  *
  * `client.exchange()` now covers this route end to end — it opens the card's
