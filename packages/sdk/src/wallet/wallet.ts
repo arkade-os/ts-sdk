@@ -204,10 +204,13 @@ import { scopeOf } from "../contracts/scope";
 import {
     delegatedContracts,
     type DelegatedContractWatch,
+    type DelegationOptions,
     ExecutorManagerImpl,
+    type ExecutorWatchRegistration,
     type IExecutorManager,
     receiveTwin,
-    reRegistrationOf,
+    type RegistrationOptions,
+    extensionOf,
     sameDelegation,
 } from "./executor";
 import { timelockToSequence } from "../utils/timelock";
@@ -372,7 +375,7 @@ export const MAX_USED_SIGNING_DESCRIPTORS_LOOK_AHEAD = 1_000;
 // legacy address after arkd starts advertising a different delay.
 const MAINNET_UNILATERAL_EXIT_DELAY = 605184n;
 
-/** The executor expires a watch that never held a coin after 168h; daily keeps that margin. */
+/** An executor expires a watch that never held a coin after 168h; daily keeps that margin. */
 const EXECUTOR_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
 /** Wallet-state setting: when the executor last answered a refresh, in unix ms. */
 const EXECUTOR_REFRESHED_KEY = "executorRefreshedAt";
@@ -889,9 +892,9 @@ export class ReadonlyWallet implements IReadonlyWallet {
 
     /**
      * Active operator signer (x-only); written only by
-     * {@link Wallet.setArkServerPublicKeyForRotation} when arkd rotates its signer mid-session.
+     * {@link Wallet.setOperatorPubkeyForRotation} when the operator rotates its signer mid-session.
      */
-    protected _arkServerPublicKey: Bytes;
+    protected _operatorPubkey: Bytes;
 
     /**
      * Whether the LATEST operator info resolution was live or fell back to the cached snapshot.
@@ -962,7 +965,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
         /** Narrowed so a readonly wallet can't grow a `submitTx` use; `Wallet` re-widens it. */
         protected readonly arkProvider: Pick<OperatorProvider, "getInfo">,
         readonly indexerProvider: IndexerProvider,
-        arkServerPublicKey: Bytes,
+        operatorPubkey: Bytes,
         offchainTapscript: DefaultVtxo.Script | DelegateVtxo.Script,
         boardingTapscript: DefaultVtxo.Script,
         readonly dustAmount: bigint,
@@ -988,7 +991,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
         }
         this._offchainTapscript = offchainTapscript;
         this._boardingTapscript = boardingTapscript;
-        this._arkServerPublicKey = arkServerPublicKey;
+        this._operatorPubkey = operatorPubkey;
         this.watcherConfig = watcherConfig;
         this._assetManager = new ReadonlyAssetManager(this.indexerProvider);
         // Defensive for direct-construction callers; setupWalletConfig already
@@ -1055,7 +1058,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
      * one rotation epoch.
      */
     protected recipientAddressContext(
-        serverPubKey: Bytes = this._arkServerPublicKey,
+        serverPubKey: Bytes = this._operatorPubkey,
     ): RecipientArkadeAddressContext {
         return {
             hrp: this.network.hrp,
@@ -1071,9 +1074,14 @@ export class ReadonlyWallet implements IReadonlyWallet {
         return this._offchainTapscript;
     }
 
-    /** Current active server signer (x-only, 32 bytes); changes only on server-signer rotation. */
+    /** The operator's active signer key (x-only, 32 bytes); changes only on signer rotation. */
+    get operatorPubkey(): Bytes {
+        return this._operatorPubkey;
+    }
+
+    /** @deprecated Use {@link operatorPubkey}. */
     get arkServerPublicKey(): Bytes {
-        return this._arkServerPublicKey;
+        return this.operatorPubkey;
     }
 
     /**
@@ -1082,7 +1090,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
      * `checkpointTapscript` and `fees` move on rotation, and a covenant built against a
      * superseded signer is unspendable.
      *
-     * @remarks Reading does NOT re-pin the wallet ({@link arkServerPublicKey}, {@link dustAmount},
+     * @remarks Reading does NOT re-pin the wallet ({@link operatorPubkey}, {@link dustAmount},
      * tapscripts), so inside a rotation window this can report epoch N+1 while the wallet spends
      * on N; the provider's `onServerInfoChanged` closes the window. Pass `{ requireLive: true }`
      * before binding the answer into a covenant to fail closed instead of getting the snapshot.
@@ -1396,7 +1404,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
      * executor watches this key.
      */
     get arkAddress(): ArkAddress {
-        return this.offchainTapscript.address(this.network.hrp, this.arkServerPublicKey);
+        return this.offchainTapscript.address(this.network.hrp, this.operatorPubkey);
     }
 
     async getOwnAddress(): Promise<string> {
@@ -1422,7 +1430,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
      */
     async getAddress(): Promise<string> {
         // Both read before the first await: a rotation in between must not mix two epochs.
-        const serverPubKey = this.arkServerPublicKey;
+        const serverPubKey = this.operatorPubkey;
         const tapscript = await this.destinationTapscript(serverPubKey);
         return tapscript.address(this.network.hrp, serverPubKey).encode();
     }
@@ -1447,7 +1455,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
             );
             if (twin && (amount === undefined || this.renews(twin, amount))) return twin.script;
         } catch (e) {
-            console.warn("Unable to inspect Executor renewal watches", e);
+            console.warn("Unable to inspect executor renewal watches", e);
         }
         return own;
     }
@@ -1475,7 +1483,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
      */
     private async delegatedBoardingAddress(): Promise<string | undefined> {
         if (!this.executorProvider) return undefined;
-        const server = toXOnlySignerHex(hex.encode(this._arkServerPublicKey));
+        const server = toXOnlySignerHex(hex.encode(this._operatorPubkey));
         const displayed = hex.encode(this._boardingTapscript.options.pubKey);
         const live = (await this.delegatedExecutorContracts("boarding")).find(
             (c) => c.live && c.signer === server && c.owner === displayed,
@@ -2890,7 +2898,7 @@ export class Wallet
         this.refreshDeprecatedSigners(info);
         try {
             const newActive = toXOnlySignerHex(info.signerPubkey);
-            const current = toXOnlySignerHex(hex.encode(this.arkServerPublicKey));
+            const current = toXOnlySignerHex(hex.encode(this.operatorPubkey));
             if (newActive !== current) {
                 // Thread the new epoch's checkpoint script through; a bad value throws and is
                 // caught below, leaving the wallet on its previous consistent epoch.
@@ -3039,11 +3047,11 @@ export class Wallet
     }
 
     /**
-     * @internal Sole write path for `arkServerPublicKey`; called by
+     * @internal Sole write path for `operatorPubkey`; called by
      * {@link Wallet.rotateServerSigner} after the rotated rows are persisted.
      */
-    setArkServerPublicKeyForRotation(serverPubKey: Bytes): void {
-        this._arkServerPublicKey = serverPubKey;
+    setOperatorPubkeyForRotation(serverPubKey: Bytes): void {
+        this._operatorPubkey = serverPubKey;
     }
 
     /**
@@ -3083,7 +3091,8 @@ export class Wallet
      *
      * While an executor boarding watch is live, the new key gets a watch of its own, and this
      * returns its delegated address; if that registration fails or times out, the new key's own
-     * address. It waits for the registration, unlike the rotation after a settle.
+     * address. It waits for the boarding watch, unlike the rotation after a settle, but not for
+     * the renewal watch paired with it, which follows on the board chain.
      *
      * @deprecated Use {@link getNewAddresses} — it mints any combination of
      * address types at one shared index, and reports the contract row behind
@@ -3100,24 +3109,37 @@ export class Wallet
     }
 
     /**
-     * Allocate the next boarding key, register its executor watch, then swap the display.
+     * Allocate the next boarding key, register its executor boarding watch, then swap the display.
      * Persisted before the swap, so a throw leaves the previous (watched) address displayed. The
      * row is tagged at allocation: a restart before the swap boots on the new key's own address,
-     * as after a failed registration.
+     * as after a failed registration. The renewal watch paired with it is queued after the swap:
+     * the new address needs only the boarding one, and the old address, just paid, stays shown
+     * until then.
      */
     private async rotateBoarding(): Promise<void> {
         const [minted] = await this.allocateAddresses(["boarding"], false, true);
         if (minted?.type !== "boarding" || !minted.allocated) return;
-        await this.extendBoardingWatch(minted.signingDescriptor);
+        const extended = await this.extendBoardingWatch(minted.signingDescriptor);
         // A signer rotation during the registration rebuilt the display under the new key: keep it.
         // The minted index stays burned, and the next rotation mints under the new signer.
         if (
-            toXOnlySignerHex(hex.encode(minted.tapscript.options.serverPubKey)) !==
-            toXOnlySignerHex(hex.encode(this.arkServerPublicKey))
+            toXOnlySignerHex(hex.encode(minted.tapscript.options.serverPubKey)) ===
+            toXOnlySignerHex(hex.encode(this.operatorPubkey))
         ) {
-            return;
+            this.setBoardingTapscriptForRotation(minted.tapscript);
         }
-        this.setBoardingTapscriptForRotation(minted.tapscript);
+        const executor = this._executorManager;
+        if (!extended || !executor) return;
+        // Queued, not awaited: from inside a board-chain task it appends to the chain, and the
+        // dispose drain waits for it.
+        void this.onBoardChain(() =>
+            executor.pairRenewalAt(
+                minted.signingDescriptor,
+                extended.boarding,
+                extended.options,
+                extended.registration,
+            ),
+        );
     }
 
     /**
@@ -3136,23 +3158,37 @@ export class Wallet
     /**
      * Register the most recently registered live executor boarding watch again for a rotated
      * key, so its deposits are boarded while the wallet is offline too. Not the displayed key's
-     * own watch: it may have none, and the parameters are wallet policy. While renewal is on, the
-     * registration pairs a renewal watch with it, after the boarding one, whose failure it never
-     * undoes. Best-effort: on failure the key shows its own address, which the wallet boards once
-     * online.
+     * own watch: it may have none, and the parameters are wallet policy. It registers the
+     * boarding watch alone and returns it; the renewal watch paired with it, while renewal is on,
+     * is the caller's to queue. Best-effort: on failure, undefined, and the key shows its own
+     * address, which the wallet boards once online.
      */
-    private async extendBoardingWatch(descriptor: string): Promise<void> {
-        if (!this._executorManager) return;
-        const server = toXOnlySignerHex(hex.encode(this.arkServerPublicKey));
+    private async extendBoardingWatch(descriptor: string): Promise<
+        | {
+              boarding: ExecutorWatchRegistration;
+              options: DelegationOptions;
+              registration: RegistrationOptions;
+          }
+        | undefined
+    > {
+        if (!this._executorManager) return undefined;
+        const server = toXOnlySignerHex(hex.encode(this.operatorPubkey));
         const watch = (await this.delegatedExecutorContracts("boarding")).find(
             (c) => c.live && c.signer === server,
         );
-        if (!watch) return;
-        const { options, registration } = reRegistrationOf(watch);
+        if (!watch) return undefined;
+        const { options, registration } = extensionOf(watch, this.network);
         try {
-            await this._executorManager.registerBoardingAt(descriptor, options, registration);
+            const boarding = await this._executorManager.registerBoardingAt(
+                descriptor,
+                options,
+                registration,
+                { pair: false },
+            );
+            return { boarding, options, registration };
         } catch (e) {
-            console.warn("Failed to register an Executor watch for the new boarding address", e);
+            console.warn("Failed to register an executor watch for the new boarding address", e);
+            return undefined;
         }
     }
 
@@ -3168,15 +3204,13 @@ export class Wallet
         if (!executor) return;
         try {
             const watch = this.delegationSource(
-                await this.liveRenewalWatches(
-                    toXOnlySignerHex(hex.encode(this.arkServerPublicKey)),
-                ),
+                await this.liveRenewalWatches(toXOnlySignerHex(hex.encode(this.operatorPubkey))),
             );
             if (!watch) return;
-            const { options, registration } = reRegistrationOf(watch);
+            const { options, registration } = extensionOf(watch, this.network);
             await executor.registerRenewalAt(descriptor, options, registration);
         } catch (e) {
-            console.warn("Failed to register an Executor watch for the new receive address", e);
+            console.warn("Failed to register an executor watch for the new receive address", e);
         }
     }
 
@@ -3213,7 +3247,7 @@ export class Wallet
             ) {
                 return;
             }
-            const signer = toXOnlySignerHex(hex.encode(this.arkServerPublicKey));
+            const signer = toXOnlySignerHex(hex.encode(this.operatorPubkey));
             const watches = await this.liveRenewalWatches(signer);
             // Never opted in
             if (watches.length === 0) return;
@@ -3228,7 +3262,7 @@ export class Wallet
                 script: this.defaultContractScript,
             });
             const descriptor = row?.metadata?.signingDescriptor;
-            const { options, registration } = reRegistrationOf(source);
+            const { options, registration } = extensionOf(source, this.network);
             await executor.registerRenewalAt(
                 typeof descriptor === "string"
                     ? descriptor
@@ -3238,8 +3272,17 @@ export class Wallet
             );
         }).catch((e) => {
             this._receiveSyncFailedAt = Date.now();
-            console.warn("Failed to keep the receive address under Executor delegation", e);
+            console.warn("Failed to keep the receive address under executor delegation", e);
         });
+    }
+
+    /**
+     * @internal Called when `registerRenewal` succeeds: the receive key and the boarding key it
+     * just registered are the same until the sync separates them, so it runs now, not at the
+     * next poll.
+     */
+    onRenewalRegistered(): void {
+        void this.syncReceiveDelegation();
     }
 
     /**
@@ -3270,7 +3313,7 @@ export class Wallet
                 const manager = eager ?? (await this.getContractManager());
                 await manager.whenBooted?.().catch(() => undefined);
             } catch (e) {
-                console.warn("Failed to boot the contracts for the Executor refresh", e);
+                console.warn("Failed to boot the contracts for the executor refresh", e);
                 return;
             }
             // First: a rotation then extends from watches that are still held.
@@ -3318,7 +3361,7 @@ export class Wallet
                 stopped: () => this._executorStopping,
             });
         } catch (e) {
-            console.warn("Failed to refresh the Executor watches", e);
+            console.warn("Failed to refresh the executor watches", e);
             return;
         }
         // Cut short: the next start refreshes again.
@@ -3329,7 +3372,7 @@ export class Wallet
         await updateWalletState(this.walletRepository, (state) => ({
             ...state,
             settings: { ...state.settings, [EXECUTOR_REFRESHED_KEY]: at },
-        })).catch((e) => console.warn("Failed to store the Executor refresh time", e));
+        })).catch((e) => console.warn("Failed to store the executor refresh time", e));
     }
 
     /**
@@ -3343,7 +3386,7 @@ export class Wallet
             try {
                 await this.rotateBoarding();
             } catch (e) {
-                console.warn("Failed to rotate boarding address after Executor board", e);
+                console.warn("Failed to rotate boarding address after executor board", e);
             }
         });
     }
@@ -3367,7 +3410,7 @@ export class Wallet
                 return;
             }
         } catch (e) {
-            console.warn("Failed to look for an Executor board at boot", e);
+            console.warn("Failed to look for an executor board at boot", e);
         }
     }
 
@@ -3568,7 +3611,7 @@ export class Wallet
                     csvTimelock: timelockToSequence(csvTimelock).toString(),
                 },
                 script: hex.encode(tapscript.pkScript),
-                address: tapscript.address(this.network.hrp, this.arkServerPublicKey).encode(),
+                address: tapscript.address(this.network.hrp, this.operatorPubkey).encode(),
                 state: "active",
                 metadata: {
                     ...(tagSource && { source: WALLET_RECEIVE_SOURCE }),
@@ -3694,7 +3737,7 @@ export class Wallet
         );
 
         // Fast path only; the authoritative re-check is inside `_doRotateServerSigner`.
-        if (equalBytes(xonly, this.arkServerPublicKey)) return;
+        if (equalBytes(xonly, this.operatorPubkey)) return;
 
         if (this._receiveRotator) {
             // Ride the rotator's chain so a concurrent receive rotation can't
@@ -3721,8 +3764,8 @@ export class Wallet
     ): Promise<void> {
         // Re-check under the serialization barrier: a prior queued rotation may
         // have already applied this signer.
-        if (equalBytes(xonly, this.arkServerPublicKey)) return;
-        const previousSigner = toXOnlySignerHex(hex.encode(this.arkServerPublicKey));
+        if (equalBytes(xonly, this.operatorPubkey)) return;
+        const previousSigner = toXOnlySignerHex(hex.encode(this.operatorPubkey));
 
         const manager = await this.getContractManager();
 
@@ -3802,7 +3845,7 @@ export class Wallet
 
         this.setOffchainTapscriptForRotation(newOffchain);
         this.setBoardingTapscriptForRotation(newBoarding);
-        this.setArkServerPublicKeyForRotation(xonly);
+        this.setOperatorPubkeyForRotation(xonly);
         // Decoded up front in `rotateServerSigner`, so this commit cannot fail mid-rotation.
         this.setServerUnrollScriptForRotation(newServerUnrollScript);
 
@@ -3818,7 +3861,7 @@ export class Wallet
             const held = await this.liveRenewalWatches(previousSigner).catch(() => []);
             if (held.length > 0) {
                 console.warn(
-                    "Executor delegations stay under the previous operator key, and getAddress() shows the own address: call registerRenewal() again to delegate under the new one",
+                    "executor delegations stay under the previous operator key, and getAddress() shows the own address: call registerRenewal() again to delegate under the new one",
                 );
             }
         }
@@ -4268,7 +4311,7 @@ export class Wallet
         onchainProvider: OnchainProvider,
         arkProvider: OperatorProvider,
         indexerProvider: IndexerProvider,
-        arkServerPublicKey: Bytes,
+        operatorPubkey: Bytes,
         offchainTapscript: DefaultVtxo.Script | DelegateVtxo.Script,
         boardingTapscript: DefaultVtxo.Script,
         serverUnrollScript: CSVMultisigTapscript.Type,
@@ -4297,7 +4340,7 @@ export class Wallet
             onchainProvider,
             arkProvider,
             indexerProvider,
-            arkServerPublicKey,
+            operatorPubkey,
             offchainTapscript,
             boardingTapscript,
             dustAmount,
@@ -4682,7 +4725,7 @@ export class Wallet
             this.onchainProvider,
             this.arkProvider,
             this.indexerProvider,
-            this.arkServerPublicKey,
+            this.operatorPubkey,
             this.offchainTapscript,
             this.boardingTapscript,
             this.dustAmount,
@@ -6236,7 +6279,7 @@ export class Wallet
         const cashHrp = this.network.hrp.replace(/ark$/, "arkadecash");
 
         const cash = ArkadeCash.generate(
-            this.arkServerPublicKey,
+            this.operatorPubkey,
             this.offchainTapscript.options.csvTimelock,
             cashHrp,
         );
@@ -6879,7 +6922,7 @@ export class Wallet
         // swap the tapscript, operator key and unroll script without `_txLock`, so the change
         // output, its VTXO metadata and the checkpoints must all derive from one epoch.
         const offchainTapscript = this.offchainTapscript;
-        const serverPubKey = this.arkServerPublicKey;
+        const serverPubKey = this.operatorPubkey;
         const serverUnrollScript = this.serverUnrollScript;
 
         // validate recipients and populate undefined amount with dust amount
@@ -7258,7 +7301,7 @@ export class Wallet
                 return this.renews(watch, BigInt(changeAmount)) ? watch.script : own;
             }
         } catch (e) {
-            console.warn("Unable to inspect Executor renewal watches", e);
+            console.warn("Unable to inspect executor renewal watches", e);
             return own;
         }
         return this.destinationTapscript(serverPubKey, own, BigInt(changeAmount));
@@ -7284,7 +7327,7 @@ export class Wallet
     async renewalAddress(amount: bigint, inputScripts: readonly string[] = []): Promise<string> {
         // Both read before the first await: a rotation in between must not mix two epochs.
         const own = this.offchainTapscript;
-        const serverPubKey = this.arkServerPublicKey;
+        const serverPubKey = this.operatorPubkey;
         const addressOf = (tapscript: DefaultVtxo.Script | DelegateVtxo.Script) =>
             tapscript.address(this.network.hrp, serverPubKey).encode();
         if (inputScripts.length > 0) {
@@ -7296,7 +7339,7 @@ export class Wallet
                     return addressOf(own);
                 }
             } catch (e) {
-                console.warn("Unable to inspect Executor renewal watches", e);
+                console.warn("Unable to inspect executor renewal watches", e);
                 return addressOf(own);
             }
         }
@@ -7377,7 +7420,7 @@ export class Wallet
         return this._withTxLock(async (release) => {
             // Snapshot the signer epoch synchronously before any `await` (see `_sendImpl`).
             const offchainTapscript = this.offchainTapscript;
-            const serverPubKey = this.arkServerPublicKey;
+            const serverPubKey = this.operatorPubkey;
             const serverUnrollScript = this.serverUnrollScript;
             const arkAddress = offchainTapscript.address(this.network.hrp, serverPubKey);
 
@@ -7610,7 +7653,7 @@ export class Wallet
                     // Deprecated keys too: a vtxo built before a rotation is still
                     // spent under the signer its leaf names.
                     verifyServerSignatures: {
-                        serverPubkey: this._arkServerPublicKey,
+                        serverPubkey: this._operatorPubkey,
                         deprecatedServerPubkeys: [...this._deprecatedSigners.keys()].map((h) =>
                             hex.decode(h),
                         ),

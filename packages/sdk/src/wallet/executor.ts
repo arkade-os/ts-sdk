@@ -17,7 +17,12 @@ import {
     executorKeysOf,
 } from "../contracts/handlers/executor";
 import { deriveDescriptorLeafPubKey, identityDescriptor } from "../identity/descriptor";
-import { networkFromOperatorInfo, resolveEmulatorPubkey } from "../networks";
+import {
+    type Network,
+    networkFromOperatorInfo,
+    resolveEmulatorPubkey,
+    trustedEmulatorOverride,
+} from "../networks";
 import { ArkAddress } from "../script/address";
 import {
     DEFAULT_TEMPLATE_IDS,
@@ -102,6 +107,8 @@ export type DelegatedWallet = Pick<
 > & {
     /** The displayed receive tapscript, whose key a refresh keeps alive. */
     readonly offchainTapscript?: { readonly options: { readonly pubKey: Uint8Array } };
+    /** Called once `registerRenewal` has succeeded; its errors are ignored. */
+    onRenewalRegistered?(): void;
 };
 
 async function ownAddress(wallet: Pick<DelegatedWallet, "getOwnAddress" | "getAddress">) {
@@ -242,7 +249,7 @@ function warnStatusless(contract: Contract): void {
     }
     warnedStatusless.add(contract.script);
     console.warn(
-        `Executor renewal watch ${contract.address} has no delegation status, as after a restore: the wallet shows its own address until registerRenewal() confirms it`,
+        `executor renewal watch ${contract.address} has no delegation status, as after a restore: the wallet shows its own address until registerRenewal() confirms it`,
     );
 }
 
@@ -379,13 +386,13 @@ function statusMetadata(
 }
 
 /**
- * What registering `watch` again takes: its own params and expiry, and its own emulator key,
- * checked against the pin or approved when first registered, so registering refuses an executor
- * that no longer holds it.
+ * What registering the SAME contract as `watch` again takes: its own params and expiry, and its
+ * own emulator key, which the address commits to, so registering refuses an executor that no
+ * longer holds it. For a new key use {@link extensionOf}.
  */
 export function reRegistrationOf(watch: DelegatedContractWatch): {
     options: DelegationOptions;
-    registration: RegistrationOptions;
+    registration: RegistrationOptions & { emulatorPubkey: string };
 } {
     const p = ExecutorContractHandler.deserializeParams(watch.contract.params);
     const expiresAt = watch.contract.metadata?.[DELEGATION_EXPIRES_KEY];
@@ -399,6 +406,25 @@ export function reRegistrationOf(watch: DelegatedContractWatch): {
         registration: {
             expiresAt: typeof expiresAt === "number" && expiresAt > 0 ? expiresAt : undefined,
             emulatorPubkey: hex.encode(p.emulatorPubKey),
+        },
+    };
+}
+
+/**
+ * What registering a NEW key under `watch`'s params takes: as {@link reRegistrationOf}, except
+ * that a stored emulator key the network's pin has retired is dropped, so the new key registers
+ * under the current pin instead of carrying the retired one forward. An app's own override stays.
+ */
+export function extensionOf(
+    watch: DelegatedContractWatch,
+    network: Network,
+): { options: DelegationOptions; registration: RegistrationOptions } {
+    const { options, registration } = reRegistrationOf(watch);
+    return {
+        options,
+        registration: {
+            ...registration,
+            emulatorPubkey: trustedEmulatorOverride(network, registration.emulatorPubkey),
         },
     };
 }
@@ -563,7 +589,7 @@ interface RegistrationContext {
     server: string;
 }
 
-/** Client-side watch registration with the executor. */
+/** Client-side watch registration with an executor. */
 export class ExecutorManagerImpl implements IExecutorManager {
     constructor(
         readonly executorProvider: ExecutorProvider,
@@ -581,7 +607,7 @@ export class ExecutorManagerImpl implements IExecutorManager {
         const missing = Object.entries(ids).filter(([, id]) => !active.has(id));
         if (missing.length > 0) {
             throw new Error(
-                `Executor does not list the default templates ${missing.map(([n, id]) => `${n} ${id}`).join(", ")}`,
+                `executor does not list the default templates ${missing.map(([n, id]) => `${n} ${id}`).join(", ")}`,
             );
         }
         return ids;
@@ -628,7 +654,7 @@ export class ExecutorManagerImpl implements IExecutorManager {
                 // would repeat at every startup. The wallet renews the coins itself.
                 if (keys.emulatorPubkey !== first.keys.emulatorPubkey.toLowerCase()) {
                     console.warn(
-                        `Skipping the held key ${watch.owner}: its watch uses another emulator key than the Executor's`,
+                        `Skipping the held key ${watch.owner}: its watch uses another emulator key than the executor's`,
                     );
                     continue;
                 }
@@ -656,8 +682,13 @@ export class ExecutorManagerImpl implements IExecutorManager {
         }
         if (failed.size > 0) {
             throw new Error(
-                `Executor renewal registration failed for the keys ${[...failed].join(", ")}`,
+                `executor renewal registration failed for the keys ${[...failed].join(", ")}`,
             );
+        }
+        try {
+            this.wallet.onRenewalRegistered?.();
+        } catch {
+            // Best-effort: the poll does the same work.
         }
         return first;
     }
@@ -675,23 +706,40 @@ export class ExecutorManagerImpl implements IExecutorManager {
         );
     }
 
-    /** @internal {@link registerBoarding} for `descriptor`'s key; the displayed one by default. */
+    /**
+     * @internal {@link registerBoarding} for `descriptor`'s key; the displayed one by default.
+     * `pair: false` returns once the boarding watch exists: {@link pairRenewalAt} is the caller's.
+     */
     async registerBoardingAt(
         descriptor: string | undefined,
         options: DelegationOptions,
         registration: RegistrationOptions = {},
+        { pair = true }: { pair?: boolean } = {},
     ): Promise<ExecutorWatchRegistration> {
         const key = descriptor ?? (await this.displayedDescriptor());
         const context = this.lazyContext();
         const boarding =
             (await this.storedWatch(key, options, registration, "boarding")) ??
             (await this.registerAt(await context(), key, options, registration, "boarding"));
-        try {
-            await this.pairRenewal(context, key, boarding, options, registration);
-        } catch (e) {
-            console.warn("Failed to register the Executor renewal watch paired with boarding", e);
-        }
+        if (pair) await this.pairRenewalAt(key, boarding, options, registration);
         return boarding;
+    }
+
+    /**
+     * @internal The renewal watch `boarding` pays into, when renewal is on. Best-effort: it never
+     * throws, and never undoes the boarding watch.
+     */
+    async pairRenewalAt(
+        descriptor: string,
+        boarding: ExecutorWatchRegistration,
+        options: DelegationOptions,
+        registration: RegistrationOptions = {},
+    ): Promise<void> {
+        try {
+            await this.pairRenewal(this.lazyContext(), descriptor, boarding, options, registration);
+        } catch (e) {
+            console.warn("Failed to register the executor renewal watch paired with boarding", e);
+        }
     }
 
     /**
@@ -741,7 +789,7 @@ export class ExecutorManagerImpl implements IExecutorManager {
                     });
                 } catch (e) {
                     console.warn(
-                        `Failed to refresh the Executor ${template} watch`,
+                        `Failed to refresh the executor ${template} watch`,
                         watch.owner,
                         e,
                     );
@@ -965,7 +1013,7 @@ export class ExecutorManagerImpl implements IExecutorManager {
         ]);
         if (info.network !== operator.network) {
             throw new Error(
-                `Executor runs on ${info.network}, the wallet's operator on ${operator.network}`,
+                `executor runs on ${info.network}, the wallet's operator on ${operator.network}`,
             );
         }
         // the watch address commits to the service's operator key, so it must be the wallet's
@@ -973,7 +1021,7 @@ export class ExecutorManagerImpl implements IExecutorManager {
         const server = hex.encode(serverPubKey);
         if (info.operatorPubkey.slice(2).toLowerCase() !== server) {
             throw new Error(
-                `Executor's operator key ${info.operatorPubkey} is not the wallet's operator ${server}`,
+                `executor's operator key ${info.operatorPubkey} is not the wallet's operator ${server}`,
             );
         }
         return {
@@ -995,12 +1043,12 @@ export class ExecutorManagerImpl implements IExecutorManager {
         /** A refresh keeps the row's registration time, which picks the boarding address. */
         refresh = false,
     ): Promise<ExecutorWatchRegistration> {
-        // Pinned, as in Arkade.connect: holding the emulator key, the executor could sign the
-        // emulator-enforced leaf itself, past its covenant. Matching addresses cannot show it.
+        // Pinned, as in Arkade.connect: holding the emulator key, the executor could sign for the
+        // function with Arkade Script itself, past its covenant. Matching addresses cannot show it.
         const emulator = resolveEmulatorPubkey(network, emulatorPubkey);
         if (info.emulatorPubkey.toLowerCase() !== emulator) {
             throw new Error(
-                `Executor's emulator key ${info.emulatorPubkey} is not the trusted ${emulator}`,
+                `executor's emulator key ${info.emulatorPubkey} is not the trusted ${emulator}`,
             );
         }
         const fault = renewalWindowFault(options.renewalWindow, operator.vtxoTreeExpiry);
@@ -1039,13 +1087,13 @@ export class ExecutorManagerImpl implements IExecutorManager {
             (template === "boarding" ? !input.onchain : input.onchain)
         ) {
             throw new Error(
-                `Executor's ${template} delegation has ${delegation.inputs.length} inputs, expected one ${template === "boarding" ? "onchain" : "offchain"} input`,
+                `executor's ${template} delegation has ${delegation.inputs.length} inputs, expected one ${template === "boarding" ? "onchain" : "offchain"} input`,
             );
         }
         // bech32 is case-insensitive, and the service may answer in upper case
         if (input.address.toLowerCase() !== watchAddress) {
             throw new Error(
-                `Executor derived a different address: expected ${watchAddress}, got ${input.address}`,
+                `executor derived a different address: expected ${watchAddress}, got ${input.address}`,
             );
         }
         const registered: ExecutorWatchMetadata = {
@@ -1076,7 +1124,7 @@ export class ExecutorManagerImpl implements IExecutorManager {
             });
         }
         if (delegation.status !== "active") {
-            throw new Error(`Executor watch ${watchAddress} is ${delegation.status}`);
+            throw new Error(`executor watch ${watchAddress} is ${delegation.status}`);
         }
         return { address: watchAddress, templateId, variables, keys, params, delegation };
     }

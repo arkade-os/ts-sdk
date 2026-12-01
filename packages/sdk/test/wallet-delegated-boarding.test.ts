@@ -22,6 +22,7 @@ import { collectContracts, type ContractFilter } from "../src/repositories/contr
 import { saveVtxosForContract } from "../src/contracts/vtxoOwnership";
 import { collectVtxos } from "../src/repositories/walletRepository";
 import { EXECUTOR_REQUEST_TIMEOUT_MS } from "../src/wallet/executor";
+import { MUTINYNET_EMULATOR_PUBKEY, RETIRED_EMULATOR_PUBKEYS } from "../src/networks";
 import { DEFAULT_TEMPLATE_IDS } from "../src/script/executor/executorTemplate";
 import { getOwnBoardingAddress } from "../src/wallet/utils";
 import { createMockExtendedVtxo } from "./contracts/helpers";
@@ -134,6 +135,7 @@ async function walletWith(options: { executor: boolean; rows: boolean }) {
  * the contract manager in the background. `delegation` is what the Executor says of a watch it is
  * asked about: held, `expired`, or `missing` (a 404). `stat` makes it a static wallet at the
  * identity key; `rows` seeds its watches live, as `lapsed` (not live) or not at all.
+ * `holdRenewal` leaves only the renewal registrations pending until `openRenewal()`.
  */
 async function hdWalletWithWatch({
     refuse = false,
@@ -142,9 +144,11 @@ async function hdWalletWithWatch({
     lazy = false,
     renewalLive = false,
     failRenewal = false,
+    holdRenewal = false,
     delegation = "active",
     stat = false,
     rows = "live",
+    emulator = vectors.emulatorPubkey,
 }: {
     refuse?: boolean;
     coinAtRenewal?: boolean;
@@ -152,9 +156,12 @@ async function hdWalletWithWatch({
     lazy?: boolean;
     renewalLive?: boolean;
     failRenewal?: boolean;
+    holdRenewal?: boolean;
     delegation?: "active" | "expired" | "missing";
     stat?: boolean;
     rows?: "live" | "lapsed" | "none";
+    /** The emulator key the Executor reports and registers under; the stored rows keep the vectors'. */
+    emulator?: string;
 } = {}) {
     // an HD wallet subscribes to its contracts at boot
     vi.stubGlobal(
@@ -192,6 +199,10 @@ async function hdWalletWithWatch({
               fail = reject;
           })
         : undefined;
+    let openRenewal!: () => void;
+    const renewalGate = holdRenewal
+        ? new Promise<void>((resolve) => (openRenewal = resolve))
+        : undefined;
     const registerDelegation = vi.fn(
         async (
             templateId: string,
@@ -210,6 +221,7 @@ async function hdWalletWithWatch({
             }
             if (refuse) throw new Error("Executor unavailable");
             const template = templateId === DEFAULT_TEMPLATE_IDS.boarding ? "boarding" : "renewal";
+            if (template === "renewal") await renewalGate;
             if (failRenewal && template === "renewal") throw new Error("Executor unavailable");
             const num = (name: string) => Number(ScriptNum().decode(hex.decode(variables[name])));
             const script = ExecutorContractHandler.createScript(
@@ -224,7 +236,7 @@ async function hdWalletWithWatch({
                         : {}),
                     batchCosignerPubKey: hex.decode(vectors.batchCosignerPubkey),
                     operatorPubKey: hex.decode(OPERATOR_PUBKEY_HEX),
-                    emulatorPubKey: hex.decode(vectors.emulatorPubkey),
+                    emulatorPubKey: hex.decode(emulator),
                 }),
             );
             return {
@@ -252,7 +264,7 @@ async function hdWalletWithWatch({
         if (delegation === "missing") throw new ExecutorRequestError("delegation not found", 404);
         return { delegation: { status: delegation }, coins: [] };
     });
-    const getInfo = vi.fn(executorInfo);
+    const getInfo = vi.fn(async () => ({ ...(await executorInfo()), emulatorPubkey: emulator }));
     const wallet = await Wallet.create({
         identity: hd,
         ...(stat ? {} : { walletMode: "hd" as const }),
@@ -277,6 +289,7 @@ async function hdWalletWithWatch({
         owner,
         open,
         fail,
+        openRenewal,
         walletRepository,
     };
 }
@@ -461,6 +474,7 @@ describe("delegated boarding address on an HD wallet", () => {
 
         const next = await wallet.getNewBoardingAddress();
         expect(next).not.toBe(first);
+        await boardChainIdle(wallet);
         // the new key got a boarding watch and the renewal watch its deposits land in
         expect(registerDelegation.mock.calls.map(([id]) => id).sort()).toEqual([
             DEFAULT_TEMPLATE_IDS.boarding,
@@ -476,6 +490,79 @@ describe("delegated boarding address on an HD wallet", () => {
         ).filter((c) => c.params.template === "renewal" && c.params.owner === renewalVars.owner);
         expect(newRenewal.metadata?.delegationStatus).toBe("active");
         await wallet.dispose();
+    });
+
+    it("shows the rotated address before its renewal watch is paired", async () => {
+        const { wallet, boarding, registerDelegation, openRenewal } = await hdWalletWithWatch({
+            renewalLive: true,
+            holdRenewal: true,
+        });
+        const first = boarding.script.onchainAddress(networks.mutinynet);
+
+        const next = await wallet.getNewBoardingAddress();
+        expect(next).not.toBe(first);
+        expect(next).not.toBe(wallet.ownBoardingAddress());
+        expect(await wallet.getBoardingAddress()).toBe(next);
+        // the pairing was asked for and is still pending
+        await vi.waitFor(() => expect(registerDelegation).toHaveBeenCalledTimes(2));
+        const [[, boardingVars], [, renewalVars]] = registerDelegation.mock.calls;
+        const owner = (c: { params: Record<string, unknown> }) => c.params.owner;
+        const rows = () =>
+            collectContracts(wallet.contractRepository, { type: ["executor"] }).then((all) =>
+                all.filter(
+                    (c) => c.params.template === "renewal" && owner(c) === renewalVars.owner,
+                ),
+            );
+        expect(renewalVars.owner).toBe(boardingVars.owner);
+        // a row minted with the key is not yet the executor's
+        expect((await rows()).map((c) => c.metadata?.delegationStatus)).not.toContain("active");
+
+        openRenewal();
+        await boardChainIdle(wallet);
+        const [newRenewal] = await rows();
+        expect(newRenewal.metadata?.delegationStatus).toBe("active");
+        await wallet.dispose();
+    });
+
+    it("keeps the new address and warns when the renewal pairing fails", async () => {
+        const { wallet, boarding } = await hdWalletWithWatch({
+            renewalLive: true,
+            failRenewal: true,
+        });
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const first = boarding.script.onchainAddress(networks.mutinynet);
+
+        const next = await wallet.getNewBoardingAddress();
+        await boardChainIdle(wallet);
+        expect(next).not.toBe(first);
+        expect(await wallet.getBoardingAddress()).toBe(next);
+        expect(warn).toHaveBeenCalledWith(
+            "Failed to register the executor renewal watch paired with boarding",
+            expect.anything(),
+        );
+        warn.mockRestore();
+        await wallet.dispose();
+    });
+
+    it("waits for a pending pairing on dispose, and writes nothing after", async () => {
+        const { wallet, openRenewal, registerDelegation } = await hdWalletWithWatch({
+            renewalLive: true,
+            holdRenewal: true,
+        });
+        const repository = wallet.contractRepository;
+        const clear = vi.spyOn(repository, "clear");
+        const save = vi.spyOn(repository, "saveContract");
+
+        await wallet.getNewBoardingAddress();
+        await vi.waitFor(() => expect(registerDelegation).toHaveBeenCalledTimes(2));
+        const disposed = wallet.dispose();
+        expect(await settlesSoon(disposed)).toBe(false);
+
+        openRenewal();
+        await disposed;
+        // the pairing's row was written before the repository was cleared, none after
+        const lastSave = Math.max(...save.mock.invocationCallOrder);
+        expect(lastSave).toBeLessThan(Math.min(...clear.mock.invocationCallOrder));
     });
 
     it("registers boarding only when no renewal watch is live", async () => {
@@ -498,6 +585,7 @@ describe("delegated boarding address on an HD wallet", () => {
         const next = await wallet.getNewBoardingAddress();
         expect(next).not.toBe(first);
         expect(next).not.toBe(wallet.ownBoardingAddress());
+        await boardChainIdle(wallet);
         // both were attempted; only the boarding one took
         expect(registerDelegation).toHaveBeenCalledTimes(2);
         expect(registerDelegation.mock.calls[0][0]).toBe(DEFAULT_TEMPLATE_IDS.boarding);
@@ -1005,6 +1093,64 @@ describe("delegated boarding address on an HD wallet", () => {
         deadline.abort(new Error("timed out"));
 
         expect(await next).toBe(wallet.ownBoardingAddress());
+        await wallet.dispose();
+    });
+});
+
+describe("a rotated boarding key after the emulator pin rotated", () => {
+    // the stored watches carry the vectors' key, as a pin the SDK has since retired
+    beforeEach(() => {
+        RETIRED_EMULATOR_PUBKEYS.mutinynet = [vectors.emulatorPubkey];
+    });
+    afterEach(() => {
+        delete RETIRED_EMULATOR_PUBKEYS.mutinynet;
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    });
+
+    it("shows its own address while the Executor still reports the retired key", async () => {
+        const { wallet, registerDelegation } = await hdWalletWithWatch();
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+        const next = await wallet.getNewBoardingAddress();
+        expect(registerDelegation).not.toHaveBeenCalled();
+        expect(next).toBe(wallet.ownBoardingAddress());
+        expect(warn).toHaveBeenCalled();
+        await wallet.dispose();
+    });
+
+    it("registers under the current pin once the Executor reports it", async () => {
+        const { wallet, boarding, registerDelegation } = await hdWalletWithWatch({
+            emulator: MUTINYNET_EMULATOR_PUBKEY,
+        });
+
+        const next = await wallet.getNewBoardingAddress();
+        expect(registerDelegation).toHaveBeenCalledOnce();
+        expect(next).not.toBe(wallet.ownBoardingAddress());
+        expect(next).not.toBe(boarding.script.onchainAddress(networks.mutinynet));
+        await wallet.dispose();
+    });
+
+    it("still revives a watch of the retired key under that key", async () => {
+        const { wallet, boarding, registerDelegation } = await hdWalletWithWatch({
+            delegation: "expired",
+        });
+
+        await boardChainIdle(wallet);
+        expect(registerDelegation).toHaveBeenCalledOnce();
+        expect(await wallet.getBoardingAddress()).toBe(
+            boarding.script.onchainAddress(networks.mutinynet),
+        );
+        await wallet.dispose();
+    });
+
+    it("keeps an app's own override that is no pin", async () => {
+        delete RETIRED_EMULATOR_PUBKEYS.mutinynet;
+        const { wallet, registerDelegation } = await hdWalletWithWatch();
+
+        const next = await wallet.getNewBoardingAddress();
+        expect(registerDelegation).toHaveBeenCalledOnce();
+        expect(next).not.toBe(wallet.ownBoardingAddress());
         await wallet.dispose();
     });
 });
