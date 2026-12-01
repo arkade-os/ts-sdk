@@ -784,8 +784,7 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
         if (options.operatorUrl !== undefined && options.arkServer !== undefined) {
             throw new Error("Pass either `operatorUrl` or `arkServer`, not both");
         }
-        const operatorUrl =
-            options.operatorUrl ?? options.arkServer?.url ?? DEFAULT_OPERATOR_URL;
+        const operatorUrl = options.operatorUrl ?? options.arkServer?.url ?? DEFAULT_OPERATOR_URL;
         wallet.expectedWalletScope = vtxoReservationScope(
             operatorUrl,
             await wallet.identity.xOnlyPublicKey(),

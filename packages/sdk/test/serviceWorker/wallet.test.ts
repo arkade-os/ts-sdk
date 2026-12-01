@@ -2243,9 +2243,7 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
             storage: storage(),
         });
 
-        expect(getInitializeMessage(serviceWorker).config.operatorUrl).toBe(
-            DEFAULT_OPERATOR_URL,
-        );
+        expect(getInitializeMessage(serviceWorker).config.operatorUrl).toBe(DEFAULT_OPERATOR_URL);
     });
 
     it("ServiceWorkerWallet.create still reads the deprecated arkServer option", async () => {
@@ -2342,9 +2340,7 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
             storage: storage(),
         });
 
-        expect(getInitializeMessage(serviceWorker).config.operatorUrl).toBe(
-            DEFAULT_OPERATOR_URL,
-        );
+        expect(getInitializeMessage(serviceWorker).config.operatorUrl).toBe(DEFAULT_OPERATOR_URL);
     });
 
     it("ReadonlySingleKey emits a tagged readonly-single-key envelope", async () => {
