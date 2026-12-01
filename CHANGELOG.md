@@ -12,11 +12,16 @@ style and have not been backfilled.
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- **`programFromArtifact` refuses a constructor parameter named `operatorKey`.** The SDK now declares the operator key under that name (see Features), so a parameter of that name would collide with it. Compiler 0.1.0 accepts the name, and [compiler#327](https://github.com/arkade-os/compiler/issues/327) proposes reserving it. Rename the parameter in the source and recompile. Saved contracts are not affected, because a stored row holds its program and never reads the artifact again.
+
 ### Features
 
 - **`parseArtifact` is renamed `parseProgram`, and `stringifyArtifact` is renamed `stringifyProgram`.** "Artifact" now means only the JSON `arkadec` writes, which `programFromArtifact` reads. These two functions read and write the SDK's own Program JSON instead, the format a saved contract stores. The compiler artifact's type and check follow: `ContractArtifact` is renamed `CompilerArtifact`, the name `@arkade-os/compiler` uses, and `isContractArtifact` is renamed `isCompilerArtifact`. Every old name stays as a deprecated alias, so existing code keeps working. Errors from `parseProgram` now start with `parseProgram:`.
 - **`ReadonlyWallet` and `Wallet` name the operator's signer key `operatorPubkey`.** The `arkServerPublicKey` getter stays as a deprecated alias. A subclass reads the protected field as `_operatorPubkey`, and the internal `setArkServerPublicKeyForRotation` is now `setOperatorPubkeyForRotation`.
 - **`ServiceWorkerWallet` takes `operatorUrl`.** The `arkServer` option stays as a deprecated alias, and passing both throws. The worker's init config names the URL `operatorUrl` too. A worker still accepts `arkServer` from an older page, but a new page needs an updated worker. `ExpoWallet.setup` saves the background config under `operatorUrl`, and the background task still reads one that an older SDK saved under `arkServerUrl`. A saved config with neither key fails the task instead of polling the mainnet operator. The `INIT_WALLET` message drops `arkServerUrl` and `arkServerPublicKey`, which no worker has read since 0.5.9.
+- **Programs name the operator key `operatorKey` and the exit delay `OPERATOR_EXIT_DELAY`.** The SDK declared them as `server` and `SERVER_EXIT_DELAY`, while the compiler's placeholders are `<OPERATOR_KEY>` and `<OPERATOR_EXIT_DELAY>`. `programFromArtifact` now declares the new names. The old ones still work: args may pass either name, whichever the program declares, and passing both throws. A program that declares the old names, such as one stored by SDK 0.5.15 or written by hand, keeps them, so stored contracts load unchanged and no address changes. A new row stores the names its program declares. `ProgramKeys.serverKey` and the `serverKey` a row stores are unchanged. A hand-written program that declares `operatorKey` and not `server` now has it bound to the operator key, as `server` is. In SDK 0.5.15 and earlier, `ArkadeContract.fromContract` cannot load a row stored by this release whose program instantiates other contracts.
 
 ### Bug Fixes
 
