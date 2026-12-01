@@ -86,10 +86,10 @@ describe("the recipient-exact take leg", () => {
         });
 
         expect(transport.sent[0]).toMatchObject({
-            amount: "99308",
+            amount: "99369",
             amount_side: "to",
             contract_versions: [UNIFIED_HTLC_V1],
-            profile: { max_network_fee: "308" },
+            profile: { max_network_fee: "369" },
         });
         expect(quote.take.amount).toBe(99_000n);
         expect(quote.fee.amount).toBe(quote.give.amount - quote.take.amount);
@@ -107,8 +107,8 @@ describe("the recipient-exact take leg", () => {
     });
 
     it.each([
-        [100, 924n],
-        [340, 1_020n],
+        [100, 1_107n],
+        [420, 1_260n],
     ] as const)("applies the fee rate with a configured size of %i vB", async (claimVsize, fee) => {
         const { client, transport } = await setup({
             corridors: { onchain: { claimFeeRateSatVb: 3, claimVsize } },
@@ -164,8 +164,8 @@ describe("the recipient-exact take leg", () => {
         });
         expect(transport.sent[0]).toMatchObject({ amount: "100000", amount_side: "from" });
         expect(quote.give.amount).toBe(100_000n);
-        expect(quote.take.amount).toBe(98_692n);
-        expect(quote.fee.amount).toBe(1_308n);
+        expect(quote.take.amount).toBe(98_631n);
+        expect(quote.fee.amount).toBe(1_369n);
     });
 });
 

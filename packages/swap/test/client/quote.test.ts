@@ -235,7 +235,7 @@ describe("quote() on arkade -> onchain", () => {
         const quote = await client.quote(send());
 
         expect(quote.give).toEqual({ asset: "arkade:regtest/slip44:1", amount: 100_000n });
-        expect(quote.take).toEqual({ asset: "bitcoin:regtest/slip44:1", amount: 98_692n });
+        expect(quote.take).toEqual({ asset: "bitcoin:regtest/slip44:1", amount: 98_631n });
         expect(quote.route.take.instrument).toEqual({
             kind: "address",
             address: BITCOIN_PAYOUT_ADDRESS,
@@ -569,7 +569,7 @@ describe("the amount encoding, both ways", () => {
             amountOn: "give",
         });
         expect(quote.give.amount).toBe(100_000n);
-        expect(quote.take.amount).toBe(98_692n);
+        expect(quote.take.amount).toBe(98_631n);
     });
 
     it("refuses a second pinned amount before any round trip", async () => {

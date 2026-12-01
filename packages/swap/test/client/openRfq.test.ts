@@ -797,7 +797,7 @@ describe("open RFQ onchain sends with a fixed take amount", () => {
         ]);
 
     it.each([
-        ["default rate", undefined, 308n],
+        ["default rate", undefined, 369n],
         ["explicit cap", 500n, 500n],
     ] as const)(
         "uses the %s on both the bid and the unified quote",
