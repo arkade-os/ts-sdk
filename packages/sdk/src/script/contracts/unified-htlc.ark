@@ -15,9 +15,20 @@ contract UnifiedHTLC(
   AssetId asset,
   int minAssetAmount
 ) {
+  private function payoutIndex() int {
+    int i = this.activeInputIndex;
+    if (tx.intent.has("type")) {
+      require(tx.intent.field("type") == "register");
+      require(!tx.intent.has("onchain_output_indexes.0"));
+      require(i == 1);
+      i = 0;
+    }
+    return i;
+  }
+
   @allow(unsigned-spend-path, "nonInteractiveClaim also needs the preimage, and pays the receiver")
   function payReceiver() {
-    int i = this.activeInputIndex;
+    int i = payoutIndex();
     let paid = tx.outputs[i].script;
     require(paid.version == 1);
     require(paid.program == receiverScript);
@@ -30,7 +41,7 @@ contract UnifiedHTLC(
 
   @allow(unsigned-spend-path, "the refund covenants pay the sender")
   function paySender() {
-    int i = this.activeInputIndex;
+    int i = payoutIndex();
     let paid = tx.outputs[i].script;
     require(paid.version == 1);
     require(paid.program == senderScript);

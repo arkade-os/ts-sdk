@@ -51,7 +51,7 @@ describe("UnifiedHTLC", () => {
         expect(fresh?.compiler).toEqual(artifact.compiler);
         expect(fresh?.functions).toEqual(artifact.functions);
         expect(fresh?.codeHash).toBe(
-            "sha256:1280ba739012a5ff57a8dcd303edaf22082c8d3486334b58cf9766d3a7970919",
+            "sha256:7083c06cdf430682c923fd759ef23bb114dd74a74285d84b54d33bd26ea13d1b",
         );
         expect(fresh?.codeHash).toBe(artifact.codeHash);
     });

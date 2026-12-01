@@ -1,22 +1,29 @@
 import { beforeAll, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { base64, hex } from "@scure/base";
+import { RawWitness } from "@scure/btc-signer";
 import { hash160 } from "@scure/btc-signer/utils.js";
 import {
     arkade,
     asset as assetExt,
+    Batch,
+    EmulatorPacket,
     EsploraProvider,
+    Extension,
     getArkPsbtFields,
     InMemoryContractRepository,
     InMemoryWalletRepository,
     networks,
     OperatorKeyTweak,
+    Proof,
     RestIndexerProvider,
     RestOperatorProvider,
     SingleKey,
     Transaction,
+    TreeSignerSession,
     UnifiedHTLC,
     Wallet,
+    withPrevTxs,
     type VirtualCoin,
 } from "../../src";
 import {
@@ -478,6 +485,85 @@ it("opens the Bitcoin solo refund before the solo claim and ends co-signing at t
         script: claimable.receiverPkScript,
         amount: AMOUNT - FEE,
     });
+});
+
+it("validates and settles a covenant claim in an offchain batch", {
+    timeout: 120_000,
+}, async () => {
+    const htlc = await lockup("arkade");
+    const [coin] = await fundArkade(htlc.contract);
+    const fn = htlc.contract.vtxoScript.functionByName("nonInteractiveClaim")!;
+    const [input] = await withPrevTxs(
+        [
+            {
+                ...coin,
+                tapTree: htlc.contract.tapTree,
+                forfeitTapLeafScript: fn.tapLeafScript,
+                proofTapLeafScript: fn.tapLeafScript,
+                extraWitness: [htlc.preimage],
+                operatorKeyTweaks: htlc.contract.vtxoScript.operatorKeyTweaks(fn),
+            },
+        ],
+        indexer,
+    );
+    const script = fn.arkadeScript!;
+    const outputs = [
+        { script: htlc.receiverPkScript, amount: AMOUNT },
+        Extension.create([
+            EmulatorPacket.create([
+                {
+                    vin: 1,
+                    script,
+                    witness: RawWitness.encode([]),
+                },
+            ]),
+        ]).txOut(),
+    ];
+    const session = TreeSignerSession.random();
+    const sessionKey = hex.encode(await session.getPublicKey());
+    const register: Proof.RegisterMessage = {
+        type: "register",
+        onchain_output_indexes: [],
+        valid_at: 0,
+        expire_at: 0,
+        cosigners_public_keys: [sessionKey],
+    };
+    const proof = (message: Proof.RegisterMessage | Proof.DeleteMessage) =>
+        base64.encode(Proof.create(message, [input], outputs).toPSBT());
+    const deleteMessage: Proof.DeleteMessage = { type: "delete", expire_at: 0 };
+    await expect(
+        operator.deleteIntent({ message: deleteMessage, proof: proof(deleteMessage) }),
+    ).rejects.toMatchObject({ name: "INVALID_INTENT_PROOF" });
+    const offboard = { ...register, onchain_output_indexes: [0] };
+    await expect(
+        operator.registerIntent({ message: offboard, proof: proof(offboard) }),
+    ).rejects.toMatchObject({ name: "INVALID_INTENT_PROOF" });
+
+    const abort = new AbortController();
+    try {
+        const events = Batch.prime(
+            operator.getEventStream(abort.signal, [sessionKey, `${coin.txid}:${coin.vout}`]),
+        );
+        const unsigned = proof(register);
+        const intentId = await operator.registerIntent({ message: register, proof: unsigned });
+        const handler = arkade.createArkadeBatchHandler(
+            intentId,
+            [{ ...input, arkadeScriptBytes: script }],
+            undefined,
+            unsigned,
+            register,
+            session,
+            operator,
+            undefined,
+            networks.regtest,
+        );
+        await Batch.join(events, handler, { abortController: abort });
+        expect(await vtxosAt(htlc.receiverPkScript)).toContainEqual(
+            expect.objectContaining({ value: Number(AMOUNT) }),
+        );
+    } finally {
+        abort.abort();
+    }
 });
 
 async function lockup(
