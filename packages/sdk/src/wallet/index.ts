@@ -136,12 +136,16 @@ export interface BaseWalletConfig {
     indexerProvider?: IndexerProvider;
     /** Optional onchain provider, or a factory given the operator's network once it is known. */
     onchainProvider?: OnchainProvider | ((network: NetworkName) => OnchainProvider);
-    /** Optional delegation service instance. */
+    /**
+     * Optional delegation service instance.
+     *
+     * @deprecated The delegator is retired; configure {@link executorProvider}.
+     */
     delegateProvider?: DelegateProvider;
     /**
-     * Optional Executor, the service that boards the wallet's deposits while it is offline. Only a
+     * Optional executor, a service that boards the wallet's deposits while it is offline. Only a
      * `Wallet` registers watches, through `getExecutorManager()`; a readonly wallet reads them.
-     * Without one, the wallet behaves as it does without the Executor.
+     * Without one, the wallet behaves as it does without an executor.
      */
     executorProvider?: ExecutorProvider;
 }
@@ -1103,7 +1107,11 @@ export interface IWallet extends IReadonlyWallet {
     /** Asset manager bound to this wallet instance. */
     assetManager: IAssetManager;
 
-    /** @returns Delegation manager, when configured. */
+    /**
+     * @returns Delegation manager, when configured.
+     *
+     * @deprecated The delegator is retired; use {@link getExecutorManager}.
+     */
     getDelegateManager(): Promise<IDelegateManager | undefined>;
 }
 
@@ -1118,14 +1126,14 @@ export interface IReadonlyWallet {
 
     /**
      * @returns Arkade address to receive offchain funds at. It can change without a receipt,
-     * for instance once an Executor watches the wallet's key: do not store it. See
+     * for instance once an executor watches the wallet's key: do not store it. See
      * {@link getOwnAddress}.
      */
     getAddress(): Promise<string>;
 
     /**
      * @returns The wallet's own Arkade address under its current receive key, which
-     * {@link getAddress} answers until an Executor watches that key. For an address bound to the
+     * {@link getAddress} answers until an executor watches that key. For an address bound to the
      * wallet, such as an LNURL handle's. It rotates with an HD wallet's receive key.
      */
     getOwnAddress?(): Promise<string>;

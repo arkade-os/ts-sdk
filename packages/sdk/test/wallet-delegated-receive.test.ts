@@ -9,6 +9,7 @@ import {
     Wallet,
     type Contract,
 } from "../src";
+import { RETIRED_EMULATOR_PUBKEYS } from "../src/networks";
 import { saveVtxosForContract } from "../src/contracts/vtxoOwnership";
 import { collectContracts } from "../src/repositories/contractRepository";
 import { HDDescriptorProvider } from "../src/wallet/hdDescriptorProvider";
@@ -174,6 +175,25 @@ describe("an HD wallet's receive address under an Executor", () => {
         await wallet.dispose();
     });
 
+    it("separates the receive and boarding keys as soon as renewal is registered, with no poll", async () => {
+        const { wallet } = await hdWallet({ opted: false });
+        const manager = (await wallet.getExecutorManager())!;
+        const first = await wallet.getBoardingAddress();
+        const refresh = vi.spyOn(wallet, "refreshExecutorWatches");
+
+        await manager.registerRenewal(
+            { renewalWindow: 1000, maxFee: 100, exitDelay: 144 },
+            { emulatorPubkey: vectors.emulatorPubkey },
+        );
+        await idle(wallet);
+
+        expect(refresh).not.toHaveBeenCalled();
+        expect(await wallet.getBoardingAddress()).not.toBe(first);
+        const twin = await twinOf(wallet, wallet.offchainTapscript.options.pubKey);
+        expect(await wallet.getAddress()).toBe(twin.address);
+        await wallet.dispose();
+    });
+
     it("registers a new twin when the app registers renewal with other params", async () => {
         const { wallet, executor } = await hdWallet();
         const manager = (await wallet.getExecutorManager())!;
@@ -251,7 +271,7 @@ describe("an HD wallet's receive address under an Executor", () => {
         expect(await wallet.getAddress()).toBe(wallet.arkAddress.encode());
         expect(wallet.arkAddress.encode()).not.toBe(before.address);
         expect(warn).toHaveBeenCalledWith(
-            "Failed to register an Executor watch for the new receive address",
+            "Failed to register an executor watch for the new receive address",
             expect.any(Error),
         );
 
@@ -261,6 +281,27 @@ describe("an HD wallet's receive address under an Executor", () => {
         const repaired = await twinOf(wallet, wallet.offchainTapscript.options.pubKey);
         expect(await wallet.getAddress()).toBe(repaired.address);
         expect(provider).toHaveBeenCalledOnce();
+        await wallet.dispose();
+    });
+
+    it("registers no twin under a retired emulator key, and shows its own address", async () => {
+        const { wallet, executor } = await hdWallet();
+        const before = await twinOf(wallet, wallet.offchainTapscript.options.pubKey);
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        RETIRED_EMULATOR_PUBKEYS.mutinynet = [vectors.emulatorPubkey];
+        try {
+            executor.registerDelegation.mockClear();
+            await receiveAt(wallet, before);
+        } finally {
+            delete RETIRED_EMULATOR_PUBKEYS.mutinynet;
+        }
+
+        expect(executor.registerDelegation).not.toHaveBeenCalled();
+        expect(await wallet.getAddress()).toBe(wallet.arkAddress.encode());
+        expect(warn).toHaveBeenCalledWith(
+            "Failed to register an executor watch for the new receive address",
+            expect.any(Error),
+        );
         await wallet.dispose();
     });
 

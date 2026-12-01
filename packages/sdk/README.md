@@ -736,8 +736,8 @@ const balance = await manager.getRecoverableBalance()
 
 ### Executor
 
-The Executor renews the wallet's virtual outputs and boards its deposits while the wallet is
-offline. It is opt-in: without it the wallet behaves as before.
+An executor renews the wallet's virtual outputs and boards its deposits while the wallet is
+offline. It is opt-in: without one the wallet behaves as before.
 
 ```typescript
 import { Wallet, RestExecutorProvider } from '@arkade-os/sdk'
@@ -754,7 +754,7 @@ await executor?.registerBoarding(params)
 await executor?.registerRenewal(params)
 ```
 
-Call both at every startup: they are idempotent, and the Executor expires a watch that never
+Call both at every startup: they are idempotent, and the executor expires a watch that never
 held a coin. See `registerBoarding` and `registerRenewal` for the details.
 
 #### Receiving
@@ -765,22 +765,22 @@ held a coin. See `registerBoarding` and `registerRenewal` for the details.
   when you show it, never store it.
 - `getOwnAddress()` is the wallet's own address, for anything bound to the wallet, such as an
   LNURL handle. On an HD wallet it rotates with the receive key.
-- `getBoardingAddress()` answers the delegated boarding address; the Executor boards a deposit
+- `getBoardingAddress()` answers the delegated boarding address; the executor boards a deposit
   there into the renewal contract.
 - Not delegated: look-ahead addresses and `getNewAddresses`. What lands there is renewed by the
   wallet itself.
 
 #### Trust and privacy
 
-- The Executor can delay a renewal or a board, not spend: it spends only through leaves the
-  emulator enforces, which pay the wallet. The wallet keeps its own paths and renews a coin
-  itself once half the `renewalWindow` is left.
+- The executor can delay a renewal or a board, not spend: it spends only through functions with
+  operator-enforced conditions, which pay the wallet. The wallet keeps its own functions and
+  renews a coin itself once half the `renewalWindow` is left.
 - It sees the amount and time of every payment to a twin, and can link an HD wallet's twins to
   one wallet.
 
 ### Delegation
 
-> **Deprecated**: the delegator is retired; use the [Executor](#executor).
+> **Deprecated**: the delegator is retired; use the [executor](#executor).
 
 Delegation allows users to outsource virtual output renewal to a third-party delegation service.
 
@@ -1627,11 +1627,11 @@ To watch transactions at scripts you don't know in advance (extension packets at
 
 #### Compiler artifacts
 
-Read compiler format v1 JSON with `arkade.programFromArtifact`, which returns a normalized Program at version 1. `arkade.parseArtifact` reads normalized Program JSON and defaults omitted versions to 1. Only version 1 is supported, with typed `{ name, type }` declarations for every constructor parameter and call argument. Explicit version 0 programs, including persisted contracts, are rejected; there is no automatic migration. Older SDKs reject version 1 programs rather than silently reconstructing a different script. An Arkade function and its same-named Taproot leaf share one call, such as `contract.functions.claim(...)`. Standalone Taproot functions use their own names, such as `contract.functions.unilateral()`. Leaf order in the artifact still determines the Taproot tree. This example assumes a `digest: bytes32` constructor and a `claim` function with one `preimage: bytes32` covenant argument; wallet, artifact JSON and matching digest/preimage values are already available.
+Read compiler format v1 JSON with `arkade.programFromArtifact`, which returns a normalized Program at version 1. `arkade.parseProgram` reads normalized Program JSON and defaults omitted versions to 1. Only version 1 is supported, with typed `{ name, type }` declarations for every constructor parameter and call argument. Explicit version 0 programs, including persisted contracts, are rejected; there is no automatic migration. Older SDKs reject version 1 programs rather than silently reconstructing a different script. A function with Arkade Script and the `tapscript` function of the same name are one call, such as `contract.functions.claim(...)`. Any other `tapscript` function is its own call, such as `contract.functions.unilateral()`. The order of `leaves` in the artifact still determines the Taproot tree. This example assumes a `digest: bytes32` constructor and a `claim` function with one `preimage: bytes32` covenant argument; wallet, artifact JSON and matching digest/preimage values are already available.
 
 Declarations retain the compiler's native scalar names: `pubkey`, `signature`, `bytes`, `bytes20`, `bytes32`, `asset`, `int`, `bool` and `AssetGroup`. There are no `hash` or `sig` type aliases. Byte types take `Uint8Array`; `int`, `bool` and `AssetGroup` take `bigint | number`, with `bool` restricted to `0` or `1`. Fixed widths follow the type itself, without extra width or boolean flags. The SDK requires every `pubkey` to be a 32-byte x-only key, although the language treats it as a bytes alias. Structs and arrays retain the compiler's flattened scalar field names and ordering in the normalized Program, but deployments and calls take them whole: an object for a struct, an array for a fixed array, nested to any depth.
 
-The normalized Program remains an SDK representation: compiler `constructorInputs` become `params`, spend groups and leaves become named `functions`, and covenant `arkade` becomes `arkadeScript`. `parseArtifact` and `stringifyArtifact` read and write that normalized representation; `programFromArtifact` reads the compiler format. Existing deployment and call methods use the same syntax for imported and hand-written programs.
+The normalized Program remains an SDK representation: compiler `constructorInputs` become `params`, spend groups and their `leaves` become named `functions`, and covenant `arkade` becomes `arkadeScript`. `parseProgram` and `stringifyProgram` read and write that normalized representation, and `programFromArtifact` reads the compiler format. Their old names, `parseArtifact` and `stringifyArtifact`, remain as deprecated aliases. Existing deployment and call methods use the same syntax for imported and hand-written programs.
 
 Before upgrading a wallet with persisted v0 contracts, back up its contract rows and retain a compatible SDK. After the upgrade, `manager.getUnsupportedContracts()` lists the v0 rows the wallet still holds: they stay stored, but their VTXOs are not synced and they cannot be spent or exited. To recover a contract in v1, reconstruct its program with typed declarations while preserving the stored constructor values, signer keys, leaf order and emulator position. Compile with the stored keys and compare the resulting `pkScript` with the original; reconnecting to a server with new keys or defaults can change the address. Only after the scripts match, register the reconstructed contract: over a v0 row with the same script, `register()` (like `manager.createContract`) replaces the row's params in place, then syncs its VTXOs. The row keeps its history, and its label and metadata unless you pass new ones. It leaves any other existing row unchanged. If the scripts differ, continue managing the contract with the compatible SDK. Changing the version number alone is not a migration.
 
@@ -1688,7 +1688,7 @@ try {
 
 Warnings come back in `diagnostics`, and source errors reject with `CompileError`. The result's `artifact` is the compiler's raw output, with the source bundle, compiler version and fingerprint. CommonJS callers can `require('@arkade-os/sdk/compiler')`, which loads the ESM-only compiler through `import()` on the first call. In a browser, the bundler must emit the compiler's WASM asset; see the `@arkade-os/compiler` README.
 
-By default the result also carries `debug`, the compiler's debug file, and each covenant in `program` carries its `sourceMap`: the `asm` range of each statement, its line and column in the entry file, and its `require()` message when it has one. Pass `{ debug: false }` to leave both out. A file written by `arkadec --debug` attaches the same way through `arkade.programFromArtifact(artifact, debug)`, which refuses a file whose fingerprint does not match the artifact's. Source maps live in memory only: `stringifyArtifact` does not write them, so a restored contract has none.
+By default the result also carries `debug`, the compiler's debug file, and each covenant in `program` carries its `sourceMap`: the `asm` range of each statement, its line and column in the entry file, and its `require()` message when it has one. Pass `{ debug: false }` to leave both out. A file written by `arkadec --debug` attaches the same way through `arkade.programFromArtifact(artifact, debug)`, which refuses a file whose fingerprint does not match the artifact's. Source maps live in memory only: `stringifyProgram` does not write them, so a restored contract has none.
 
 #### HD look-ahead window
 

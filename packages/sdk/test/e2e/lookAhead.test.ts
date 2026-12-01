@@ -81,7 +81,7 @@ describe("HD look-ahead band", () => {
                 csvTimelock: wallet.offchainTapscript.options.csvTimelock,
             });
             faucetOffchain(
-                issued.address(wallet.network.hrp, wallet.arkServerPublicKey).encode(),
+                issued.address(wallet.network.hrp, wallet.operatorPubkey).encode(),
                 AMOUNT,
             );
 

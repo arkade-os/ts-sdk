@@ -1071,7 +1071,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             "struct_vault",
             "relay",
         ].map(
-            (name): arkade.ContractArtifact =>
+            (name): arkade.CompilerArtifact =>
                 JSON.parse(
                     readFileSync(
                         new URL(`./fixtures/arkadec/${name}.artifact.json`, import.meta.url),
@@ -1099,7 +1099,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
 
         it("binds each one, matched by the compiler's code hash, to its witness program", async () => {
             const ark = await client();
-            const build = (child: arkade.ContractArtifact, args: Args) =>
+            const build = (child: arkade.CompilerArtifact, args: Args) =>
                 ark.contract(arkade.programFromArtifact(child), args);
 
             expect(covenant(ark.contract(linked(), htlcArgs), "claim")).toContain(
@@ -1206,8 +1206,8 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
         const covenantArtifact = (
             contractName: string,
             asm: string[],
-            children: arkade.ContractArtifact[] = [],
-        ): arkade.ContractArtifact => ({
+            children: arkade.CompilerArtifact[] = [],
+        ): arkade.CompilerArtifact => ({
             contractName,
             constructorInputs: [{ name: "k", type: "pubkey" }],
             functions: [
@@ -1231,7 +1231,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
                 children.map((n) => [n.contractName, n.codeHash ?? hash(n)]),
             ),
         });
-        const pay = (children: arkade.ContractArtifact[], args: string) =>
+        const pay = (children: arkade.CompilerArtifact[], args: string) =>
             children.flatMap((n) => [`<CONTRACT:${n.contractName}(${args})>`, "OP_DROP"]);
 
         it("derives the keys of children's children", async () => {
@@ -1240,7 +1240,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             const mid = covenantArtifact("Mid", pay([SINGLE_SIG], "<k>"), [SINGLE_SIG]);
             const top = covenantArtifact("Top", pay([mid], "<k>"), [mid]);
             const k = xOnly();
-            const build = (artifact: arkade.ContractArtifact, args: Args) =>
+            const build = (artifact: arkade.CompilerArtifact, args: Args) =>
                 ark.contract(
                     arkade.programFromArtifact(artifact, { contracts: [mid, SINGLE_SIG] }),
                     args,
@@ -1252,8 +1252,8 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
 
         it("refuses a list whose shared children expand past the cap", () => {
             // Eight levels of two contracts, each instantiating both of the next: 510 paths.
-            const all: arkade.ContractArtifact[] = [];
-            let level: arkade.ContractArtifact[] = [];
+            const all: arkade.CompilerArtifact[] = [];
+            let level: arkade.CompilerArtifact[] = [];
             for (let depth = 8; depth >= 0; depth--) {
                 const next = level;
                 level = (depth ? [`A${depth}`, `B${depth}`] : ["Root"]).map((name) =>

@@ -152,7 +152,7 @@ describe("ExecutorContractHandler", () => {
         const p = params("renewal");
         expect(() =>
             ExecutorContractHandler.deserializeParams({ ...p, template: "renewal_watch" }),
-        ).toThrow(/unknown Executor template/);
+        ).toThrow(/unknown executor template/);
         expect(() =>
             ExecutorContractHandler.deserializeParams({ ...p, owner: vectors.owner.slice(2) }),
         ).toThrow(/compressed/);
@@ -168,7 +168,7 @@ describe("ExecutorContractHandler", () => {
     });
 
     it.each(["renewal", "boarding"] as const)(
-        "spends %s through forfeit with the operator and exit alone, never the emulator-enforced leaf",
+        "spends %s through the wallet's own functions, never the function with Arkade Script",
         (template) => {
             const contract = contractOf(template);
             const s = ExecutorContractHandler.createScript(contract.params);
@@ -250,9 +250,9 @@ describe("ExecutorContractHandler.discoverRange", () => {
         return {
             indexerProvider,
             onchainProvider: {
-                getCoins: vi.fn(async (address: string) =>
+                getTransactions: vi.fn(async (address: string) =>
                     found.boarding && address === vectors.boarding.address
-                        ? [{ txid: "aa".repeat(32), vout: 0, value: 1000, status: {} }]
+                        ? [{ txid: "aa".repeat(32), vout: [], status: { confirmed: true } }]
                         : [],
                 ),
             } as never,
@@ -266,7 +266,7 @@ describe("ExecutorContractHandler.discoverRange", () => {
 
     it.each([
         ["boarded coins at its renewal contract", { renewal: true }],
-        ["a deposit not boarded yet", { boarding: true }],
+        ["boarding history alone, no coin left and none boarded yet", { boarding: true }],
     ])("finds both contracts of a rotated key's watch from %s", async (_, found) => {
         const out = await ExecutorContractHandler.discoverRange!(entries, depsWith(found));
         expect(out.get(0)).toEqual([]);
