@@ -14,6 +14,11 @@ style and have not been backfilled.
 
 ### Breaking Changes
 
+- **Manual Bitcoin claim fees require a quote budget.** When
+  `claimFeeRateSatVb` is `null`, set `policy.rfq.onchainHtlcMaxNetworkFeeSat`
+  before requesting a new Arkade-to-Bitcoin quote. The unified HTLC commits
+  to this budget in its claim payout.
+
 - **Custom RFQ onchain claim callbacks receive two HTLC shapes.** Check
   `"covenant" in swap.htlc` before using the legacy `leaves` or `controlBlocks`.
   The default client claim implementation handles both.

@@ -17,6 +17,7 @@ import { UNIFIED_HTLC_V1 } from "../src/rfq-contract";
 import { covenantOnchainHtlc } from "../src/unifiedOnchainHtlc";
 import { onchainSendProfile } from "../src/rfqCorridors";
 import {
+    isUnifiedLockup,
     lockupContractParams,
     registerLockupContract,
     type LockupContractWriter,
@@ -164,6 +165,20 @@ function unifiedArkadeLockup(amount: bigint) {
 }
 
 describe("rebuildRfqSwap", () => {
+    it("distinguishes a unified lockup from programs using the same HTLC arguments", () => {
+        const script = unifiedArkadeLockup(25_000n);
+        const functions = { ...script.program.functions };
+        functions.claim = functions.refundWithoutReceiver;
+        const different = new arkade.ArkadeProgramScript(
+            { ...script.program, functions },
+            script.args,
+            script.keys,
+        );
+
+        expect(isUnifiedLockup(script)).toBe(true);
+        expect(isUnifiedLockup(different)).toBe(false);
+    });
+
     it("registers and restores unified HTLC lockups", async () => {
         const script = unifiedArkadeLockup(25_000n);
         const address = script.address("tark", OPERATOR_PUBKEY).encode();

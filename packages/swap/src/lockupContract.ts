@@ -8,6 +8,7 @@ import { hex } from "@scure/base";
 import {
     ArkAddress,
     ArkadeContractHandler,
+    UnifiedHTLC,
     VHTLCV2ContractHandler,
     arkade,
     type IContractManager,
@@ -21,9 +22,27 @@ export type SwapLockupScript =
     | InstanceType<typeof arkade.ArkadeProgramScript>;
 
 export function isUnifiedLockup(script: SwapLockupScript): boolean {
-    return (
-        script instanceof arkade.ArkadeProgramScript && Object.hasOwn(script.args, "claimFeeCapSat")
-    );
+    if (!(script instanceof arkade.ArkadeProgramScript)) return false;
+    if (script.program === UnifiedHTLC.program) return true;
+
+    try {
+        const expected = new arkade.ArkadeProgramScript(
+            UnifiedHTLC.program,
+            script.args,
+            script.keys,
+        );
+        return (
+            hex.encode(script.pkScript) === hex.encode(expected.pkScript) &&
+            expected.compiled.every(({ name, leafScript }) => {
+                const actual = script.functionByName(name);
+                return (
+                    actual !== undefined && hex.encode(actual.leafScript) === hex.encode(leafScript)
+                );
+            })
+        );
+    } catch {
+        return false;
+    }
 }
 
 export function lockupTerms(script: SwapLockupScript) {

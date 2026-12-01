@@ -197,6 +197,7 @@ export function verifyCovenantOnchainWindow(input: {
     if (input.htlc.refundLocktime + ONCHAIN_CLAIM_MARGIN_SECONDS >= input.now + refundDelay) {
         throw new Error("L1 refund locktime would outlast the operator's co-sign window");
     }
+    // Reserve time for late Bitcoin funding through the L1 refund locktime, even after the quote expires.
     const fundingWindow = Math.max(
         0,
         Math.max(input.validUntil, input.htlc.refundLocktime) - input.now,
