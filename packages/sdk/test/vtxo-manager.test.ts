@@ -214,6 +214,19 @@ describe("selectTopUpForRecovery", () => {
         expect(ids(picked!.topUp)).toEqual(["b"]);
     });
 
+    it("combines smaller coins when every coin that suffices alone breaches vtxoMaxAmount", () => {
+        const recovery = [coin("r", 300)];
+        const pool = [coin("a", 5000), coin("b", 400), coin("c", 400)];
+        const picked = selectTopUpForRecovery(
+            recovery,
+            pool,
+            netOf(...recovery, ...pool),
+            clearsDust,
+            1200n,
+        );
+        expect(ids(picked!.topUp)).toEqual(["b", "c"]);
+    });
+
     it("drops the smallest recovery input when the batch is full", () => {
         const recovery = Array.from({ length: MAX_VTXOS_PER_SETTLEMENT }, (_, i) =>
             coin(`r${i}`, 10),

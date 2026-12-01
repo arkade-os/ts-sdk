@@ -1637,9 +1637,13 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
         dustAmount: bigint,
     ): Promise<void> {
         // Only swept or subdust VTXOs can be recovered; a re-run after a
-        // partial/complete recovery sees the rest already spent.
+        // partial/complete recovery sees the rest already spent. Asset-bearing
+        // ones stay put: claimCash reports them unclaimed, not recovering.
         const recoverable = vtxos.filter(
-            (vtxo) => (vtxo.isSwept || isSubdust(vtxo, dustAmount)) && !isVtxoSpent(vtxo),
+            (vtxo) =>
+                (vtxo.isSwept || isSubdust(vtxo, dustAmount)) &&
+                !isVtxoSpent(vtxo) &&
+                !vtxo.assets?.length,
         );
 
         // Price against the intent-fee policy BEFORE capping, so an input that
@@ -1703,10 +1707,13 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
             const totalAmount = deductOffchainOutputFee(subtotal, estimator, arkAddress);
             if (totalAmount < dustAmount) return;
 
-            const settledTxid = await wallet.settle({
-                inputs: [...batch, ...topUp],
-                outputs: [{ address: arkAddress, amount: totalAmount }],
-            });
+            // Marked so settle refuses a top-up coin reserved since selection.
+            const settledTxid = await wallet.settle(
+                markSdkPicked({
+                    inputs: [...batch, ...topUp],
+                    outputs: [{ address: arkAddress, amount: totalAmount }],
+                }),
+            );
             // Bookkeeping only: the settle already succeeded, so a failed
             // write must not skip the purge below. A top-up returns the
             // wallet's own coins, so only the voucher's share is recorded.

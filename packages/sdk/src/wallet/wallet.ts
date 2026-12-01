@@ -6695,9 +6695,10 @@ export class Wallet
                 // Before the dust/swept checks: no offchain spend reaches it whatever its state.
                 unclaimed.push(cashReport(vtxo, "exited"));
             } else if (vtxo.assets && vtxo.assets.length > 0) {
-                // The thin sweep and the recovery settle build BTC-only outputs,
-                // which would burn the assets. Checked before the subdust and
-                // swept cases, so an asset VTXO never rides the recovery import.
+                // The thin sweep builds a BTC-only output, which would burn the
+                // assets. Checked before the subdust and swept cases, and the
+                // recovery pass skips asset VTXOs too, so one never rides the
+                // recovery import.
                 unclaimed.push(cashReport(vtxo, "has-assets"));
             } else if (vtxo.isSwept || isSubdust(vtxo, this.dustAmount)) {
                 // Swept at batch expiry, or subdust (no spendable leaf): only a

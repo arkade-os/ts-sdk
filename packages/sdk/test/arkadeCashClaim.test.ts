@@ -16,6 +16,7 @@ import { CSVMultisigTapscript } from "../src/script/tapscript";
 import { buildOffchainTx } from "../src/utils/arkTransaction";
 import { timelockToSequence } from "../src/utils/timelock";
 import type { VirtualCoin } from "../src/wallet";
+import { isSdkPicked } from "../src/wallet/utils";
 
 // claimCash's accounting across the drain-pending path: a claim interrupted
 // between submitTx and finalizeTx leaves a pending sweep on the server, and the
@@ -988,6 +989,7 @@ describe("claimCash import-for-recovery", () => {
 
             expect(settle).toHaveBeenCalledOnce();
             const params = settle.mock.calls[0][0]!;
+            expect(isSdkPicked(params)).toBe(true);
             expect(params.inputs.map((i) => i.txid)).toEqual([CASH_TXID, "2".repeat(64)]);
             expect(params.outputs).toEqual([
                 { address: await wallet.getAddress(), amount: BigInt(SUBDUST + 800) },
@@ -1008,6 +1010,35 @@ describe("claimCash import-for-recovery", () => {
             expect(await cm.getContracts({ script: cashPkScript })).toHaveLength(1);
             expect(keyringOf(wallet).hasKey(`tr(${hex.encode(cash.publicKey)})`)).toBe(true);
         });
+    });
+
+    it("leaves an asset-bearing VTXO at the voucher script out of recovery", async () => {
+        const cash = makeCash();
+        const cashPkScript = hex.encode(cash.vtxoScript.pkScript);
+        const withAssets: VirtualCoin = {
+            ...sweptCashVtxo(cashPkScript),
+            vout: 1,
+            assets: [{ assetId: "e".repeat(64), amount: 1n }],
+        };
+        const wallet = await makeWallet(
+            cashIndexer(cashPkScript, [sweptCashVtxo(cashPkScript), withAssets]),
+            { getPendingTxs: vi.fn(async () => []) },
+        );
+        const manager = await wallet.getVtxoManager();
+        const kick = vi.spyOn(manager, "recoverImportedContracts").mockResolvedValue();
+        const result = await wallet.claimCash(cash.toString());
+        kick.mockRestore();
+        expect(result.unclaimed.vtxos).toEqual([
+            { txid: CASH_TXID, vout: 1, value: CASH_VALUE, reason: "has-assets" },
+        ]);
+        const settle = vi.spyOn(wallet, "settle").mockResolvedValue("recovery-txid");
+
+        await manager.recoverImportedContracts();
+
+        expect(settle).toHaveBeenCalledOnce();
+        expect(settle.mock.calls[0][0]!.inputs.map((i) => `${i.txid}:${i.vout}`)).toEqual([
+            `${CASH_TXID}:0`,
+        ]);
     });
 
     it("settles net of intent fees", async () => {
