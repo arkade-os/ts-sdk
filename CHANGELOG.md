@@ -62,11 +62,11 @@ style and have not been backfilled.
 
 - **Unified HTLC for Arkade and Bitcoin.** `UnifiedHTLC` derives both lockups from one nine-leaf
   artifact, with rail-specific exit delays, capped covenant claims and full covenant refunds.
-  Set `policy.rfq.preferUnifiedHtlc` to request `unified-htlc-v1` on Lightning quotes, or set
-  `onchainHtlcMaxNetworkFeeSat` to request it on directed Arkade-to-Bitcoin quotes. The client
-  verifies the derived addresses and refund windows, records the terms before funding and
-  falls back to baseline quotes when a solver does not support the version. Existing VHTLC
-  and two-leaf Bitcoin lockups retain their original derivations and recovery paths.
+  The swap client requires `unified-htlc-v1` for new Lightning and Arkade-to-Bitcoin HTLC quotes.
+  It rejects an unavailable version before funding and verifies the derived addresses and
+  refund windows. Bitcoin quotes use the configured claim rate to price the payout.
+  `onchainHtlcMaxNetworkFeeSat` optionally overrides that claim budget. Existing VHTLC and
+  two-leaf Bitcoin lockups retain their original derivations and recovery paths.
   `RfqAuctionPolicy.windowMs` is optional and defaults to 3,000 ms on open RFQs.
 
 - **New contracts name the operator key only tweaked when it is the emulator

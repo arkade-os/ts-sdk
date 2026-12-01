@@ -13,7 +13,9 @@ import {
     type IWallet,
 } from "@arkade-os/sdk";
 import { collectSwapRecords, type AssetSwapRepository } from "../repository";
+import { l1ScriptForAddress, taprootProgram } from "../onchainHtlc";
 import { resolveReceivePkScript } from "../offer";
+import { l1NetworkFromArk } from "../rfq";
 import type { SwapOperator } from "../refund";
 import { walletOperator } from "../refund";
 import { corridorSet, type CorridorSet } from "./corridors/registry";
@@ -511,7 +513,6 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                 transport,
                 feed,
                 ...(config.policy === undefined ? {} : { policy: config.policy }),
-                ...(auction === undefined ? {} : { auction: true }),
                 now,
             });
             ensureLive("quote");
@@ -578,6 +579,13 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                 };
             }
             const routed = await withSnapshot(captured, snapshot);
+            const payout = routed.take.instrument;
+            if (routed.pair === "arkade->onchain" && payout?.kind === "address") {
+                taprootProgram(
+                    l1ScriptForAddress(payout.address, l1NetworkFromArk(base.networkName)),
+                    "payout_pk_script (payout_not_taproot)",
+                );
+            }
             if (
                 routed.pair !== "arkade->arkade" &&
                 (!isBtcAsset(routed.give.asset) || !isBtcAsset(routed.take.asset))
@@ -618,6 +626,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                 routed.pair,
                 routed.amount,
                 corridors,
+                config.policy,
             );
             const windowMs = options.windowMs ?? config.policy?.rfq?.windowMs ?? 3_000;
             if (!Number.isSafeInteger(windowMs) || windowMs < 1 || windowMs > 30_000)

@@ -112,15 +112,17 @@ artifact is an invoice whose claim secret has to be durable before a payer can a
 off it would show a payer an invoice this client could not yet claim; the verb removes the
 ordering from the caller.
 
-An `arkade -> onchain` withdrawal claims the solver's L1 HTLC itself, and that claim's miner fee
-comes out of the HTLC output — so the client grosses the take leg up by the claim's cost and the
-recipient nets exactly the `amount` written, with the estimate folded into the reported `fee`. The
-claim is built and broadcast by the client itself once the fill is claimable, signed by the
-wallet's payout key and priced off a per-network fee-rate floor. A routing UI should raise it in
-congestion — the claim has a consensus deadline — via
-`corridors: { onchain: { claimFeeRateSatVb } }`; set it to `null` to take the claim over manually
-(the drive then reports the L1 half as your job rather than blocking it). Wire your own builder
-with `corridors: { onchain: { claim } }` and it wins over the default.
+New Lightning and Arkade-to-Bitcoin HTLC quotes require `unified-htlc-v1`. A solver that
+doesn't offer it refuses the quote before funding. The client claims incoming Lightning
+swaps using their stored preimage.
+
+Bitcoin withdrawal quotes bind a claim fee budget in sats. With a fixed receive amount, the
+client asks the solver to lock the payout plus that budget. The default claim uses the full
+budget as miner fee and arkd co-signs it once the fill is claimable. Configure
+`corridors.onchain.claimFeeRateSatVb` to price the budget or set
+`policy.rfq.onchainHtlcMaxNetworkFeeSat` to specify it directly. For manual claim mode, set the
+rate to `null` and supply an explicit budget. A custom `corridors.onchain.claim` builder takes
+precedence over the built-in claim.
 
 ### One call instead of two
 

@@ -83,12 +83,11 @@ export interface CorridorOverrides {
          * Sat/vB the trader's L1 claim is built at, and the rate the take leg is grossed up by so the
          * recipient nets the requested amount. Default: {@link ONCHAIN_CLAIM_FEE_RATE_SATVB}.
          *
-         * `null` is NOT a refusal here: it is "no default claim" — manual mode. The corridor still
-         * quotes (take leg verbatim) and drives the lockup; the L1 claim is the caller's to make.
+         * `null` selects manual claim mode. Set a Bitcoin claim budget in the RFQ policy to quote
+         * in this mode.
          */
         claimFeeRateSatVb?: number | null;
-        /** The vsize the recipient-exact gross-up prices the claim at. Default
-         * {@link ONCHAIN_CLAIM_VSIZE}; `null` reads as `undefined`. The claim build measures its own. */
+        /** Raise the size used to derive the unified Bitcoin claim fee budget. */
         claimVsize?: number | null;
     };
 }
@@ -143,8 +142,7 @@ export interface OnchainCorridorDeps {
      */
     readonly claimFeeRateSatVb?: number;
     /**
-     * The vsize the gross-up prices the claim at; the claim build measures its
-     * own transaction and never reads this. Default {@link ONCHAIN_CLAIM_VSIZE}.
+     * The configured claim-size estimate. Unified quotes use at least their measured claim size.
      */
     readonly claimVsize?: number;
 }

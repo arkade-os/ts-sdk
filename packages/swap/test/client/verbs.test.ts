@@ -16,6 +16,7 @@ import { InMemoryAssetSwapRepository, type AssetSwapRepository } from "../../src
 import type { FeeCeiling } from "../../src/client/verbs";
 import type { SwapPolicy } from "../../src/client/policy";
 import {
+    BITCOIN_PAYOUT_ADDRESS,
     EMULATOR_PUBKEY_HEX,
     NETWORK,
     OPERATOR_PUBKEY,
@@ -93,7 +94,7 @@ describe("pay", () => {
 
     it("compiles a bitcoin address to the onchain send, pinning what the recipient gets", async () => {
         const { client } = await harness();
-        const result = await client.pay(BCRT1, { amount: 99_000n });
+        const result = await client.pay(BITCOIN_PAYOUT_ADDRESS, { amount: 99_000n });
 
         expect(result.kind).toBe("swap");
         if (result.kind !== "swap") return;

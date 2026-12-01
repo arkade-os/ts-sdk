@@ -15,6 +15,7 @@ import { collectSwapRecords } from "../../src/repository";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { hex } from "@scure/base";
 import {
+    ArkadeContractHandler,
     DefaultVtxo,
     SendDeadlineExceededError,
     VtxoReservedError,
@@ -30,7 +31,6 @@ import {
     QuoteExpired,
 } from "../../src/client/errors";
 import { OFFER_PACKET_TYPE, decodeOffer, restoreOfferCoverage } from "../../src/offer";
-import { SWAP_LOCKUP_CONTRACT_TYPE } from "../../src/lockupContract";
 import { offerFactsOf } from "../../src/client/driveRecords";
 import { promoteOfferContract, retireOfferContract } from "../../src/coverage";
 import { retireUnsubmittedFunding } from "../../src/client/fundingNotSubmitted";
@@ -49,6 +49,7 @@ import {
     type OfferSwapRecord,
 } from "../../src/client/record";
 import {
+    BITCOIN_PAYOUT_ADDRESS,
     EMULATOR_PUBKEY_HEX,
     FUNDING_TXID,
     OPERATOR_PUBKEY,
@@ -69,7 +70,6 @@ import {
 
 const NOW = 1_700_000_000;
 const CLOCK = clockAt(NOW);
-const BCRT1 = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
 
 interface Harness {
     client: SwapClient;
@@ -102,7 +102,11 @@ const ROUTES = {
     spot: (): QuoteInput => ({ give: "BTC", take: "USD", amount: 100_000n, amountOn: "give" }),
     lightningSend: (): QuoteInput => ({ to: invoiceFor(PAYMENT_HASH, CLOCK) }),
     lightningReceive: (): QuoteInput => ({ via: "lightning", amount: 5_000n, amountOn: "give" }),
-    onchainSend: (): QuoteInput => ({ to: BCRT1, amount: 100_000n, amountOn: "give" }),
+    onchainSend: (): QuoteInput => ({
+        to: BITCOIN_PAYOUT_ADDRESS,
+        amount: 100_000n,
+        amountOn: "give",
+    }),
 } as const;
 
 type RouteName = keyof typeof ROUTES;
@@ -875,7 +879,8 @@ describe("accept() — what the record carries", () => {
         await h.client.accept(quote);
 
         const [row] = h.wallet.contracts;
-        expect(row?.type).toBe(SWAP_LOCKUP_CONTRACT_TYPE);
+        expect(row?.type).toBe(ArkadeContractHandler.type);
+        expect(row?.metadata?.contractVersion).toBe("unified-htlc-v1");
         // The row is the only place the covenant tree lives — the record
         // deliberately stores none — so a rebuild reads its params from here.
         expect(Object.keys(row?.params ?? {}).length).toBeGreaterThan(0);
@@ -1783,7 +1788,7 @@ it.each(["spot", "lightningSend"] as const)(
     },
 );
 
-it("keeps an outstanding legacy Lightning address when its native twin was not sent", async () => {
+it("keeps an outstanding legacy Lightning address when the unified lockup was not sent", async () => {
     const h = await setup();
     const quote = await quoteFor(h, "lightningSend");
     let release = () => {};
@@ -1833,15 +1838,20 @@ it("keeps an outstanding legacy Lightning address when its native twin was not s
         );
         const stopped = (await h.repository.getSwapRecord(quote.id)) as CorridorSwapRecord;
         expect(legacy).toBeDefined();
-        expect(hex.encode(legacy!.swapPkScript)).toBe(stopped.lockupPkScript);
+        const legacyScript = hex.encode(legacy!.swapPkScript);
+        expect(legacyScript).not.toBe(stopped.lockupPkScript);
         expect(stopped.createdAt * 1000).toBeLessThan(NOW * 1000 + 537);
         expect(save).toHaveBeenCalledTimes(1);
         expect(await h.repository.getRfqSwap(legacy!.rfqId)).toBeUndefined();
-        expect(h.wallet.watched).not.toContainEqual([stopped.lockupPkScript, "retained"]);
+        expect(h.wallet.watched).not.toContainEqual([legacyScript, "retained"]);
         release();
         await writing;
         await retireUnsubmittedFunding(h.wallet.wallet, h.repository, stopped);
-        expect(h.wallet.watched).not.toContainEqual([stopped.lockupPkScript, "retained"]);
+        await retireUnsubmittedFunding(h.wallet.wallet, h.repository, {
+            ...stopped,
+            lockupPkScript: legacyScript,
+        });
+        expect(h.wallet.watched).not.toContainEqual([legacyScript, "retained"]);
     } finally {
         release();
         await writing;

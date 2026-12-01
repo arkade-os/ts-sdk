@@ -3,6 +3,8 @@
  * swap, a second exit, an Arkade send and a Lightning swap funding all fail coin selection or
  * queue behind it. With `concurrentSpending` they each take one free VTXO and go through.
  */
+import { UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
+import { unifiedLightningSend } from "./unifiedLightningLockup";
 import { describe, expect, it } from "vitest";
 import { execSync } from "child_process";
 import { hex } from "@scure/base";
@@ -19,12 +21,7 @@ import {
     Wallet,
 } from "@arkade-os/sdk";
 import type { DiscoveredMarket } from "@arkade-os/solver-discovery";
-import {
-    LIGHTNING_SEND_PAIR,
-    lightningSendContract,
-    unilateralClaimDelay,
-    type RfqQuote,
-} from "../../src/protocol";
+import { LIGHTNING_SEND_PAIR, unilateralClaimDelay, type RfqQuote } from "../../src/protocol";
 import { createSwapClient, InMemoryAssetSwapRepository } from "../../src";
 import type { AttestingRfqTransport } from "../../src/client/transport";
 import { encodeInvoice } from "../helpers/bolt11";
@@ -98,28 +95,30 @@ const stubTransport = async (wallet: Wallet): Promise<AttestingRfqTransport> => 
     const operatorPubkey = xOnly(hex.decode(info.signerPubkey));
     const claimDelay = unilateralClaimDelay(Number(info.unilateralExitDelay));
     const hrp = ArkAddress.decode(await wallet.getAddress()).hrp;
-    const emulatorPubkey = operatorPubkey;
     return {
         attestedResponder: DISCOVERY_KEY,
         async requestQuote(payload) {
             const profile = (payload as { profile: Record<string, unknown> }).profile;
             const refundLocktime = NOW() + 200 * 3600;
             const refundWithoutReceiverDelay = Math.ceil((refundLocktime - NOW()) / 512) * 512;
-            const contract = lightningSendContract({
-                solverPubkey: SOLVER,
-                refundLocktime,
-                refundWithoutReceiverDelay,
-                operatorPubkey,
-                paymentHash: PAYMENT_HASH,
-                claimDelay,
-                emulatorPubkey,
-                senderPubkey: hex.decode(profile.client_refund_pubkey as string),
-                receiverPkScript: RECEIVER_PK_SCRIPT,
-                refundPkScript: ArkAddress.decode(profile.refund_address as string).pkScript,
-            });
+            const contract = unifiedLightningSend(
+                {
+                    solverPubkey: SOLVER,
+                    refundLocktime,
+                    refundWithoutReceiverDelay,
+                    operatorPubkey,
+                    paymentHash: PAYMENT_HASH,
+                    claimDelay,
+                    senderPubkey: hex.decode(profile.client_refund_pubkey as string),
+                    receiverPkScript: RECEIVER_PK_SCRIPT,
+                    refundPkScript: ArkAddress.decode(profile.refund_address as string).pkScript,
+                },
+                LOCKUP_SATS,
+            );
             return {
                 v: 1,
                 type: "rfq_quote",
+                contract_version: UNIFIED_HTLC_V1,
                 rfq_id: payload.rfq_id as string,
                 pair: LIGHTNING_SEND_PAIR,
                 from_amount: LOCKUP_SATS,
@@ -128,6 +127,7 @@ const stubTransport = async (wallet: Wallet): Promise<AttestingRfqTransport> => 
                 valid_until: NOW() + 3600,
                 refund_locktime: refundLocktime,
                 profile: {
+                    amount: String(LOCKUP_SATS),
                     receiver_pk_script: hex.encode(RECEIVER_PK_SCRIPT),
                     lockup_address: contract.address(hrp, operatorPubkey).encode(),
                     refund_without_receiver_delay: refundWithoutReceiverDelay,

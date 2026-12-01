@@ -5,12 +5,15 @@ import {
     Transaction,
     UnifiedHTLC,
     type IWallet,
+    type OperatorInfo,
 } from "@arkade-os/sdk";
 import { hex } from "@scure/base";
 import {
     claimCovenantOnchainFill,
     covenantOnchainHtlc,
     deriveCovenantOnchainSend,
+    UNIFIED_ONCHAIN_CLAIM_VSIZE,
+    verifyCovenantClaimFee,
     verifyCovenantOnchainWindow,
 } from "../src/unifiedOnchainHtlc";
 import { paymentHashOf, type ChainSource } from "../src/onchainHtlc";
@@ -19,6 +22,19 @@ const now = 1_800_000_000;
 const preimage = new Uint8Array(32).fill(4);
 const pubkey = (value: number) =>
     SingleKey.fromHex(value.toString(16).padStart(64, "0")).xOnlyPublicKey();
+const operatorInfo = (server: Uint8Array) =>
+    ({
+        network: "regtest",
+        signerPubkey: "02" + hex.encode(server),
+        unilateralExitDelay: 8192n,
+        forfeitPubkey: "02" + hex.encode(server),
+        checkpointTapscript: hex.encode(
+            CSVMultisigTapscript.encode({
+                timelock: { type: "blocks", value: 10n },
+                pubkeys: [server],
+            }).script,
+        ),
+    }) as OperatorInfo;
 
 async function quoteTerms() {
     const [sender, receiver, server] = await Promise.all([pubkey(1), pubkey(2), pubkey(3)]);
@@ -117,6 +133,27 @@ describe("unified HTLC Bitcoin leg", () => {
         ).toThrow(/co-sign window/);
     });
 
+    it("budgets the serialized claim at the maximum ScriptNum amount and fee widths", async () => {
+        const quote = await quoteTerms();
+        const takeAmount = 2_100_000_000_000_000n;
+        const maxNetworkFee = 1_000_000_000_000_000n;
+        const { htlc } = deriveCovenantOnchainSend({
+            ...quote,
+            takeAmount,
+            maxNetworkFee,
+            profile: { ...quote.profile, max_network_fee: maxNetworkFee.toString() },
+        });
+        const info = operatorInfo(quote.serverKey);
+        const rateAtBudget = Math.floor(Number(maxNetworkFee) / UNIFIED_ONCHAIN_CLAIM_VSIZE);
+
+        await expect(
+            verifyCovenantClaimFee(info, htlc, takeAmount, rateAtBudget),
+        ).resolves.toBeUndefined();
+        await expect(
+            verifyCovenantClaimFee(info, htlc, takeAmount, rateAtBudget + 1),
+        ).rejects.toThrow(/below the minimum claim budget/);
+    });
+
     it("builds the negotiated L1 covenant spend and checks fees before handing over P", async () => {
         const quote = await quoteTerms();
         const { htlc } = deriveCovenantOnchainSend(quote);
@@ -126,18 +163,7 @@ describe("unified HTLC Bitcoin leg", () => {
         fund.updateInput(0, { finalScriptWitness: [new Uint8Array(64)] });
         const cosignOnchainTx = vi.fn(async (_tx: Transaction) => "claim-txid");
         const wallet = {
-            getOperatorInfo: vi.fn(async () => ({
-                network: "regtest",
-                signerPubkey: "02" + hex.encode(quote.serverKey),
-                unilateralExitDelay: 8192n,
-                forfeitPubkey: "02" + hex.encode(quote.serverKey),
-                checkpointTapscript: hex.encode(
-                    CSVMultisigTapscript.encode({
-                        timelock: { type: "blocks", value: 10n },
-                        pubkeys: [quote.serverKey],
-                    }).script,
-                ),
-            })),
+            getOperatorInfo: vi.fn(async () => operatorInfo(quote.serverKey)),
             cosignOnchainTx,
         } as unknown as IWallet;
         const chain = {

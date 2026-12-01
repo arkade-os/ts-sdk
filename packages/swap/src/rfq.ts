@@ -258,9 +258,6 @@ export class SwapRefusal extends Error {
     readonly reason: string;
     readonly rfqId: string | undefined;
     readonly errorCode: RfqRefusalErrorCode | undefined;
-    /** Whether the refusal carried an error code, including codes this client does not recognize.
-     * `errorCode` exposes only recognized codes. */
-    readonly hasErrorCode: boolean;
     readonly field: string | undefined;
     readonly actual: number | undefined;
     readonly expected: number | undefined;
@@ -272,7 +269,6 @@ export class SwapRefusal extends Error {
         this.reason = reason;
         this.rfqId = rfqId;
         this.errorCode = safeDetail.errorCode;
-        this.hasErrorCode = detail.errorCode !== undefined;
         this.field = safeDetail.field;
         this.actual = safeDetail.actual;
         this.expected = safeDetail.expected;
@@ -816,7 +812,6 @@ async function exchangeVersionedQuote(
     transport: RfqTransport,
     request: VersionedRequest,
     fallback: false | (() => VersionedRequest | Promise<VersionedRequest>),
-    fallbackOnUnsupportedVersion = false,
 ): Promise<{ quote: RfqQuote; rfqId: string; usedFallback: boolean }> {
     try {
         return {
@@ -828,9 +823,7 @@ async function exchangeVersionedQuote(
         const retryable =
             error instanceof SwapRefusal &&
             error.reason === "unsupported_payload" &&
-            (fallbackOnUnsupportedVersion
-                ? !error.hasErrorCode || error.errorCode === RFQ_CONTRACT_VERSION_UNSUPPORTED
-                : error.errorCode === undefined);
+            error.errorCode === undefined;
         if (!fallback || !retryable) throw error;
         const baseline = await fallback();
         return {
@@ -841,32 +834,22 @@ async function exchangeVersionedQuote(
     }
 }
 
-export async function requestHtlcVersionedQuote(
+export async function requestUnifiedHtlcQuote(
     transport: RfqTransport,
-    makeRequest: (rfqId: string, version?: string) => Promise<Record<string, unknown>>,
-    preferredVersion?: string,
-): Promise<{ quote: RfqQuote; rfqId: string; contractVersion?: string }> {
-    const requestFor = async (version?: string) => {
-        const rfqId = newRfqId();
-        return {
-            ...(await makeRequest(rfqId, version)),
-            rfq_id: rfqId,
-            ...(version === undefined ? {} : { [RFQ_CONTRACT_VERSIONS_KEY]: [version] }),
-        };
-    };
-    const { quote, rfqId, usedFallback } = await exchangeVersionedQuote(
-        transport,
-        await requestFor(preferredVersion),
-        preferredVersion !== undefined && (() => requestFor()),
-        true,
-    );
-    const expected = usedFallback ? undefined : preferredVersion;
-    if (quote[RFQ_CONTRACT_VERSION_KEY] !== expected) {
+    makeRequest: (rfqId: string) => Record<string, unknown>,
+): Promise<{ quote: RfqQuote; rfqId: string; contractVersion: typeof UNIFIED_HTLC_V1 }> {
+    const rfqId = newRfqId();
+    const quote = await transport.requestQuote({
+        ...makeRequest(rfqId),
+        rfq_id: rfqId,
+        [RFQ_CONTRACT_VERSIONS_KEY]: [UNIFIED_HTLC_V1],
+    });
+    if (quote[RFQ_CONTRACT_VERSION_KEY] !== UNIFIED_HTLC_V1) {
         throw new SolverResponseInvalid(
-            `solver chose contract version ${String(quote[RFQ_CONTRACT_VERSION_KEY])}; expected ${expected ?? "the baseline"}`,
+            `solver chose contract version ${String(quote[RFQ_CONTRACT_VERSION_KEY])}; expected ${UNIFIED_HTLC_V1}`,
         );
     }
-    return { quote, rfqId, ...(expected === undefined ? {} : { contractVersion: expected }) };
+    return { quote, rfqId, contractVersion: UNIFIED_HTLC_V1 };
 }
 
 /** The pair of a request we built, when it named one. */

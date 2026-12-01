@@ -18,9 +18,7 @@ export interface RfqAuctionPolicy {
     readonly windowMs?: number;
     /** Default relays for explicit openRfq calls; absent means the current cards or public defaults. */
     readonly relays?: readonly string[];
-    /** Request the unified HTLC on Lightning send and receive quotes. */
-    readonly preferUnifiedHtlc?: boolean;
-    /** Request the unified HTLC on directed BTC onchain sends with this Bitcoin claim fee cap. */
+    /** Override the Bitcoin claim fee budget in sats. Defaults to the configured L1 claim rate. */
     readonly onchainHtlcMaxNetworkFeeSat?: bigint;
 }
 
