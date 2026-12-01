@@ -142,7 +142,7 @@ describe("renewProgramContractOutputs", () => {
         expect(deleteIntent).toHaveBeenCalledTimes(1);
     });
 
-    it("refuses a covenant leaf that needs a key besides the server's", async () => {
+    it("refuses a function with Arkade Script that needs a key besides the operator's", async () => {
         const { ark, registerIntent } = await keeper(() => {
             throw new Error("no stream expected");
         });
@@ -167,7 +167,7 @@ describe("renewProgramContractOutputs", () => {
         } as unknown as VirtualCoin;
 
         await expect(arkade.renewProgramContractOutputs(ark, [{ contract, coin }])).rejects.toThrow(
-            /needs a signature besides the server's/,
+            /needs a signature besides the operator's/,
         );
         expect(registerIntent).not.toHaveBeenCalled();
     });

@@ -98,7 +98,7 @@ type SwapProgramBinding = {
     version: AssetSwapContractVersion;
     program: ConstructorParameters<typeof arkade.ArkadeProgramScript>[0];
     args: ConstructorParameters<typeof arkade.ArkadeProgramScript>[1];
-    keys: ConstructorParameters<typeof arkade.ArkadeProgramScript>[2];
+    keys: arkade.ProgramKeys;
 };
 
 /**
@@ -190,7 +190,7 @@ function bindSwapProgram(
             ...(offer.nonce && { nonce: offer.nonce }),
         }),
         keys: {
-            serverKey: operatorPubkey,
+            operatorKey: operatorPubkey,
             userKey: user,
             emulatorKey: offer.emulatorPubkey,
         },
@@ -1173,7 +1173,7 @@ export async function prepareOfferCancel(
     let rebuilt: InstanceType<typeof arkade.ArkadeProgramScript>;
     try {
         binding = decoded
-            ? swapProgramBinding(decoded, pinned?.serverPubKey ?? client.serverKey)
+            ? swapProgramBinding(decoded, pinned?.serverPubKey ?? client.operatorKey)
             : bindingProgram(offerHex as OfferBinding);
         rebuilt = compileSwapBinding(binding);
     } catch (cause) {
@@ -1348,7 +1348,7 @@ export async function connectFillContract(
     // a binding pins its own key, so there the funded address is only what it must compile to
     const binding = isOfferBinding(offer)
         ? bindingProgram(offer)
-        : swapProgramBinding(offer, pinned?.serverPubKey ?? client.serverKey);
+        : swapProgramBinding(offer, pinned?.serverPubKey ?? client.operatorKey);
     const funded = isOfferBinding(offer) ? pinned?.pkScript : offer.swapPkScript;
     const rebuilt = compileSwapBinding(binding);
     if (funded && hex.encode(rebuilt.pkScript) !== hex.encode(funded)) {

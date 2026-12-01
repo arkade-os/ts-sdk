@@ -102,12 +102,12 @@ const makeOffer = (wantAsset: boolean, exitDelay?: RelativeTimelock): Offer => {
         ...(exitDelay && { exitDelay }),
     };
     // A v0 row's script is the previous leaf. Its constructor names are that leaf's.
-    const serverKey = hex.decode(SERVER_KEY);
+    const operatorKey = hex.decode(SERVER_KEY);
     const deposited = wantAsset ? asset.AssetId.fromString("aa".repeat(32) + "0000") : undefined;
     const args = {
         makerWP: binding.makerPkScript.subarray(2),
         wantAmount: binding.wantAmount,
-        server: serverKey,
+        server: operatorKey,
         user: binding.makerPublicKey,
         ...(deposited && {
             wantAssetTxid: deposited.txid.slice().reverse(),
@@ -116,7 +116,7 @@ const makeOffer = (wantAsset: boolean, exitDelay?: RelativeTimelock): Offer => {
         ...(exitDelay && { exitDelay: exitDelay.value }),
     };
     const keys = {
-        serverKey,
+        operatorKey,
         userKey: binding.makerPublicKey,
         emulatorKey: binding.emulatorPubkey,
     };

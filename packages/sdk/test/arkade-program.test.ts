@@ -19,7 +19,7 @@ function xOnly(): Uint8Array {
 
 const server = xOnly();
 const user = xOnly();
-const keys = { serverKey: server };
+const keys = { operatorKey: server };
 
 describe("Native scalar validation", () => {
     it.each([
@@ -350,7 +350,7 @@ describe("Typed program params — authoritative when present", () => {
         const stored = arkade.serializeArkadeContractParams({
             program: { ...program, version: 0 },
             args: {},
-            serverKey: server,
+            operatorKey: server,
         });
         expect(() => arkade.deserializeArkadeContractParams(stored)).toThrow(
             /unsupported program version 0/,
@@ -460,7 +460,7 @@ describe("Type-directed persistence", () => {
         const stored = arkade.serializeArkadeContractParams({
             program,
             args: { user, exit: 144n },
-            serverKey: server,
+            operatorKey: server,
         });
         expect(JSON.parse(stored.args).exit).toBe("144"); // persisted as decimal string
         const typed = arkade.deserializeArkadeContractParams(stored);
@@ -495,7 +495,7 @@ describe("Type-directed persistence", () => {
         ]);
         program.functions.exit.tapscript.asm = ["$__proto__", "DROP", 1];
         const args = { user, exit: 144n, ["__proto__"]: new Uint8Array([1, 2, 3]) };
-        const stored = arkade.serializeArkadeContractParams({ program, args, serverKey: server });
+        const stored = arkade.serializeArkadeContractParams({ program, args, operatorKey: server });
         const recovered = arkade.deserializeArkadeContractParams(stored);
         expect(Object.hasOwn(JSON.parse(stored.args), "__proto__")).toBe(true);
         expect(Object.hasOwn(recovered.args, "__proto__")).toBe(true);
@@ -512,10 +512,23 @@ describe("Type-directed persistence", () => {
                 { name: "exit", type: "int" },
             ]),
             args: { user, exit: 144n, unknown: 1n },
-            serverKey: server,
+            operatorKey: server,
         });
         expect(() => arkade.deserializeArkadeContractParams(stored)).toThrow(
             /undeclared argument 'unknown'/,
+        );
+    });
+
+    it("accepts the operator key under its deprecated name, serverKey", () => {
+        const program = baseProgram([
+            { name: "user", type: "pubkey" },
+            { name: "exit", type: "int" },
+        ]);
+        const args = { user, exit: 144n };
+        const legacy = new arkade.ArkadeProgramScript(program, args, { serverKey: server });
+        expect(legacy.keys).toEqual({ operatorKey: server });
+        expect(arkade.serializeArkadeContractParams({ program, args, serverKey: server })).toEqual(
+            arkade.serializeArkadeContractParams({ program, args, operatorKey: server }),
         );
     });
 });
@@ -730,7 +743,7 @@ describe("Program name & full-feature artifact round-trip", () => {
         // The canonicalization is semantics-preserving: both forms compile to
         // the same taproot tree.
         const args = { user, server, hash, amount: 10_000n, exit: 144n };
-        const fullKeys = { serverKey: server, userKey: user, emulatorKey: xOnly() };
+        const fullKeys = { operatorKey: server, userKey: user, emulatorKey: xOnly() };
         const a = new arkade.ArkadeProgramScript(program, args, fullKeys);
         const b = new arkade.ArkadeProgramScript(rt, args, fullKeys);
         expect(hex.encode(b.pkScript)).toBe(hex.encode(a.pkScript));

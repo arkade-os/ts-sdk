@@ -92,7 +92,7 @@ const handBuilt = (name: string, terms: Terms, taker: Uint8Array) => {
             taker,
         },
         {
-            serverKey: operatorPubkey,
+            operatorKey: operatorPubkey,
             userKey: terms.makerPublicKey,
             emulatorKey: terms.emulatorPubkey,
         },
@@ -114,7 +114,7 @@ const registered = (terms: Terms, taker: Uint8Array | undefined) => {
             taker,
         }),
         {
-            serverKey: operatorPubkey,
+            operatorKey: operatorPubkey,
             userKey: terms.makerPublicKey,
             emulatorKey: terms.emulatorPubkey,
         },

@@ -169,7 +169,7 @@ async function connectArkade(contractManager?: any) {
 
 function handlerKeys() {
     return {
-        serverKey: TEST_SERVER_PUB_KEY,
+        operatorKey: TEST_SERVER_PUB_KEY,
         userKey: TEST_PUB_KEY,
         emulatorKey: EMULATOR_KEY,
     };
@@ -194,7 +194,7 @@ describe("ArkadeContractHandler", () => {
         }
 
         const typed = ArkadeContractHandler.deserializeParams(params);
-        expect(typed.serverKey).toEqual(TEST_SERVER_PUB_KEY);
+        expect(typed.operatorKey).toEqual(TEST_SERVER_PUB_KEY);
         expect(typed.userKey).toEqual(TEST_PUB_KEY);
         expect(typed.emulatorKey).toEqual(EMULATOR_KEY);
         expect(typed.args.amount).toBe(10_000n);

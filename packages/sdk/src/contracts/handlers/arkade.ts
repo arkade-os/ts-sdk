@@ -54,7 +54,7 @@ function pathsFor(
     opts: { checkTimelocks: boolean },
 ): PathSelection[] {
     const walletKey = walletKeyFrom(context);
-    const serverHex = hex.encode(script.keys.serverKey);
+    const operatorHex = hex.encode(script.keys.operatorKey);
     const paths: PathSelection[] = [];
 
     for (const fn of script.compiled) {
@@ -64,12 +64,12 @@ function pathsFor(
         if (witness === null) continue;
 
         const signerHexes = fn.signerKeys.map((s) => hex.encode(s));
-        const requiresServer = signerHexes.includes(serverHex);
-        const nonServer = signerHexes.filter((s) => s !== serverHex);
+        const requiresOperator = signerHexes.includes(operatorHex);
+        const otherSigners = signerHexes.filter((s) => s !== operatorHex);
 
-        // If we know who the wallet is and the path needs non-server
-        // signatures, the wallet must be one of those signers.
-        if (walletKey && nonServer.length > 0 && !nonServer.includes(walletKey)) {
+        // If we know who the wallet is and the function needs signers besides the operator,
+        // the wallet must be one of them.
+        if (walletKey && otherSigners.length > 0 && !otherSigners.includes(walletKey)) {
             continue;
         }
 
@@ -95,7 +95,7 @@ function pathsFor(
         }
 
         // Outside a collaborative context, the operator won't cosign.
-        if (requiresServer) continue;
+        if (requiresOperator) continue;
         const sequence = csv ? Number(timelockToSequence(csv)) : undefined;
         if (opts.checkTimelocks && csv && !isCsvSpendable(context, sequence)) continue;
         if (opts.checkTimelocks && cltv !== undefined && !isCltvSatisfied(context, cltv)) {
@@ -128,7 +128,7 @@ export const ArkadeContractHandler: ContractHandler<ArkadeContractParams, Arkade
     createScript(params: Record<string, string>): ArkadeProgramScript {
         const typed = this.deserializeParams(params);
         return new ArkadeProgramScript(typed.program, typed.args, {
-            serverKey: typed.serverKey,
+            operatorKey: typed.operatorKey,
             userKey: typed.userKey,
             emulatorKey: typed.emulatorKey,
         });
