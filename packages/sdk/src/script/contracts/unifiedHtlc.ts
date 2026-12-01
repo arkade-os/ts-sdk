@@ -103,7 +103,7 @@ export namespace UnifiedHTLC {
             claimFeeCapSat: options.claimFeeCapSat,
             "asset.txid": asset ? Uint8Array.from(asset.txid).reverse() : new Uint8Array(32),
             "asset.gidx": asset?.groupIndex ?? 0,
-            assetAmount: asset?.amount ?? 0n,
+            minAssetAmount: asset?.amount ?? 0n,
         };
     }
 

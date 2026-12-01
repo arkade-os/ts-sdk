@@ -13,7 +13,7 @@ contract UnifiedHTLC(
   int minClaimSat,
   int claimFeeCapSat,
   AssetId asset,
-  int assetAmount
+  int minAssetAmount
 ) {
   @allow(unsigned-spend-path, "nonInteractiveClaim also needs the preimage, and pays the receiver")
   function payReceiver() {
@@ -23,8 +23,8 @@ contract UnifiedHTLC(
     require(paid.program == receiverScript);
     require(tx.outputs[i].value >= max(minClaimSat, tx.input.current.value - claimFeeCapSat));
     require(this.tunnel(i, {script: false, value: false, assets: true}));
-    if (assetAmount > 0) {
-      require(tx.outputs[i].assets.lookup(asset) >= assetAmount);
+    if (minAssetAmount > 0) {
+      require(tx.outputs[i].assets.lookup(asset) >= minAssetAmount);
     }
   }
 

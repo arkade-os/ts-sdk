@@ -45,13 +45,13 @@ describe("UnifiedHTLC", () => {
         const source = readFileSync(
             new URL(`../src/script/contracts/${entry}`, import.meta.url),
             "utf8",
-        );
+        ).replace(/\r\n/g, "\n");
         const { artifact: fresh } = await compile({ entry, files: { [entry]: source } });
         expect(artifact.source.files[entry]).toBe(source);
-        expect(artifact.compiler.version).toBe("0.1.1");
+        expect(fresh?.compiler).toEqual(artifact.compiler);
         expect(fresh?.functions).toEqual(artifact.functions);
         expect(fresh?.codeHash).toBe(
-            "sha256:786f64c1bc799b3cff9f7561f332d68541e6ef78094a9dc98de5d4b049ae50a7",
+            "sha256:1280ba739012a5ff57a8dcd303edaf22082c8d3486334b58cf9766d3a7970919",
         );
         expect(fresh?.codeHash).toBe(artifact.codeHash);
     });
@@ -91,15 +91,24 @@ describe("UnifiedHTLC", () => {
         expect(UnifiedHTLC.args(arkade)).toMatchObject({
             "asset.txid": new Uint8Array(32),
             "asset.gidx": 0,
-            assetAmount: 0n,
+            minAssetAmount: 0n,
         });
         expect(
             UnifiedHTLC.args({ ...arkade, asset: { txid, groupIndex: 2, amount: 21n } }),
         ).toMatchObject({
             "asset.txid": txid.slice().reverse(),
             "asset.gidx": 2,
-            assetAmount: 21n,
+            minAssetAmount: 21n,
         });
+    });
+
+    it.each([0n, -1n, 1n << 63n])("rejects an invalid asset minimum %s", (amount) => {
+        expect(() =>
+            UnifiedHTLC.args({
+                ...arkade,
+                asset: { txid: new Uint8Array(32).fill(1), groupIndex: 2, amount },
+            }),
+        ).toThrow(/asset amount must be a positive script integer/);
     });
 
     it("refuses an unsafe or unencodable relative delay", () => {
