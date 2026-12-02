@@ -250,6 +250,7 @@ import {
     ExplorerTransaction,
 } from "./providers/onchain";
 import {
+    ELECTRUM_TCP_ENDPOINT,
     ELECTRUM_TCP_HOST,
     ELECTRUM_WS_URL,
     ElectrumOnchainProvider,
@@ -257,6 +258,7 @@ import {
 } from "./providers/electrum";
 import type {
     ElectrumSocket,
+    ElectrumTcpEndpoint,
     TransactionHistory as ElectrumTransactionHistory,
     BlockHeader as ElectrumBlockHeader,
     Unspent as ElectrumUnspent,
@@ -345,6 +347,7 @@ import {
     ConditionWitness,
     PrevArkTxField,
     PrevoutTxField,
+    OperatorKeyTweak,
     getArkPsbtFields,
     setArkPsbtField,
     ArkPsbtFieldCoder,
@@ -781,6 +784,7 @@ export {
     ESPLORA_URL,
     EsploraProvider,
     ELECTRUM_WS_URL,
+    ELECTRUM_TCP_ENDPOINT,
     ELECTRUM_TCP_HOST,
     ElectrumOnchainProvider,
     WsElectrumChainSource,
@@ -847,6 +851,7 @@ export {
     ConditionWitness,
     PrevArkTxField,
     PrevoutTxField,
+    OperatorKeyTweak,
     // Prevout tx resolution (emulator v0.0.7+)
     resolvePrevTxs,
     attachPrevArkTxs,
@@ -1127,6 +1132,7 @@ export type {
     SweepTxNotification,
     ExplorerTransaction,
     ElectrumSocket,
+    ElectrumTcpEndpoint,
     ElectrumTransactionHistory,
     ElectrumBlockHeader,
     ElectrumUnspent,

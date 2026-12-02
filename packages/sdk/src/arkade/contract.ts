@@ -62,7 +62,8 @@ import type { TransactionOutput } from "@scure/btc-signer/psbt.js";
 import { equalBytes } from "@scure/btc-signer/utils.js";
 
 import type { Network, NetworkName } from "../networks";
-import { DEFAULT_NETWORK, getNetwork, networks, resolveEmulatorPubkey } from "../networks";
+import { DEFAULT_NETWORK, getNetwork, networks } from "../networks";
+import { toXOnlySignerHex } from "../wallet/signerRotation";
 import type { OperatorInfo, OperatorProvider } from "../providers/ark";
 import type { EmulatorProvider } from "../providers/emulator";
 import type { IndexerProvider } from "../providers/indexer";
@@ -88,7 +89,12 @@ import {
     type ArkTxInput,
     type OffchainTxSubmitProvider,
 } from "../utils/arkTransaction";
-import { ConditionWitness, PrevArkTxField, setArkPsbtField } from "../utils/unknownFields";
+import {
+    ConditionWitness,
+    MAX_OPERATOR_KEY_TWEAKS,
+    PrevArkTxField,
+    setArkPsbtField,
+} from "../utils/unknownFields";
 import { attachPrevArkTxs, attachPrevoutTxs, PrevTxUnavailableError } from "../utils/prevoutTx";
 import { prepareOwnedInput, submitOnchainSpend } from "../contracts/onchainSpend";
 import { Transaction } from "../utils/transaction";
@@ -115,12 +121,14 @@ import {
 import type { ContractRepository } from "../repositories/contractRepository";
 import { InMemoryWalletRepository } from "../repositories/inMemory/walletRepository";
 import { resolveOperator, type OperatorConfig, type ResolvedOperator } from "./service";
-import { instantiatedContracts } from "./artifact";
+import { instantiatedContracts, rewriteInstantiatedToTweakedOperatorKey } from "./artifact";
+import { computeArkadeScriptPublicKey } from "./tweak";
 import {
     ArkadeProgramScript,
     declaredParamName,
     deserializeArkadeContractParams,
     serializeArkadeContractParams,
+    isOperatorKey,
     toProgramKeys,
     witnessRefToBytes,
     validateParamValue,
@@ -316,12 +324,8 @@ interface ArkadeConnectCommonOptions {
      */
     network?: Network;
     /**
-     * Co-sign with this emulator key (33-byte compressed hex) instead of the one pinned for
-     * `network`. Needed after a key rotation ahead of this SDK, for a self-hosted emulator, or on
-     * networks with no pinned key (signet, testnet, a hand-built `Network` — those throw without
-     * it). Setting it means trusting that operator as co-signer.
-     *
-     * @see resolveEmulatorPubkey
+     * Emulator key for the Arkade Script of new contracts (33-byte compressed hex), instead of
+     * the operator's `signerPubkey`.
      */
     emulatorPubkey?: string;
     /**
@@ -400,6 +404,16 @@ type EventHandle = {
     callback: (event: ArkadeContractEvent) => void | Promise<void>;
 };
 
+export function validateEmulatorPubkey(key: string): string {
+    if (!/^0[23][0-9a-f]{64}$/.test(key)) {
+        throw new Error(
+            `Emulator pubkey override must be 33-byte compressed secp256k1 hex ` +
+                `(66 lowercase chars, 02/03 prefix), got ${JSON.stringify(key)}.`,
+        );
+    }
+    return key;
+}
+
 /**
  * A connected Arkade client holding the providers and resolved network constants (operator key,
  * co-signer key, checkpoint closure), so creating contracts is synchronous.
@@ -407,7 +421,7 @@ type EventHandle = {
 export class Arkade {
     readonly arkProvider: PartialOperatorProvider;
     readonly onchain?: Pick<OnchainProvider, "getRawTransaction" | "broadcastTransaction">;
-    /** The co-signing service, or undefined for emulator-less (pure tapscript) usage. */
+    /** Needed only to spend contracts whose `emulatorKey` the operator does not hold. */
     readonly emulator: EmulatorProvider | undefined;
     readonly network: Network;
     /** The operator's signer key (x-only), from the operator's info. */
@@ -415,12 +429,12 @@ export class Arkade {
     /** Bare protocol delay (blocks below 512, seconds otherwise), resolved only when needed. */
     readonly operatorExitDelay?: bigint;
     /**
-     * The co-signer key covenants are built against (33-byte compressed), present only when an
-     * emulator is configured. Resolved from the network or `emulatorPubkey`, never the emulator's
-     * own report. If a claim is refused, compare it with the emulator's `/v1/info` `signerPubkey`:
-     * a difference means the network rotated and this SDK's pin is stale.
+     * Emulator key for new contracts' Arkade Script: `emulatorPubkey`, else the operator's
+     * `signerPubkey`. Never read from the emulator's own report.
      */
-    readonly emulatorKey: Uint8Array | undefined;
+    readonly emulatorKey: Uint8Array;
+    /** Every signer key the operator advertises, current and deprecated, as x-only hex. */
+    readonly operatorKeys: ReadonlySet<string>;
     readonly checkpoint: CSVMultisigTapscript.Type;
     readonly indexer?: Pick<IndexerProvider, "getVtxos" | "getVirtualTxs">;
     readonly identity?: Identity;
@@ -444,7 +458,8 @@ export class Arkade {
         network: Network;
         operatorKey: Uint8Array;
         operatorExitDelay?: bigint;
-        emulatorKey: Uint8Array | undefined;
+        emulatorKey: Uint8Array;
+        operatorKeys: ReadonlySet<string>;
         checkpoint: CSVMultisigTapscript.Type;
         indexer?: Pick<IndexerProvider, "getVtxos" | "getVirtualTxs">;
         identity?: Identity;
@@ -460,6 +475,7 @@ export class Arkade {
         this.operatorKey = fields.operatorKey;
         this.operatorExitDelay = fields.operatorExitDelay;
         this.emulatorKey = fields.emulatorKey;
+        this.operatorKeys = fields.operatorKeys;
         this.checkpoint = fields.checkpoint;
         this.indexer = fields.indexer;
         this.identity = fields.identity;
@@ -479,8 +495,33 @@ export class Arkade {
         return this.operatorExitDelay;
     }
 
+    /** Whether the operator itself runs Arkade Script for contracts built on `emulatorKey`. */
+    operatorCosigns(emulatorKey: Uint8Array | undefined): boolean {
+        return (
+            emulatorKey !== undefined &&
+            this.operatorKeys.has(toXOnlySignerHex(hex.encode(emulatorKey)))
+        );
+    }
+
     /**
-     * Connect and resolve the operator key, checkpoint closure and (if present) the cosigner key.
+     * Whether the selected leaf names a key the operator holds, tweaked by its own Arkade Script.
+     * @throws If the compiled leaf is invalid, so caller routing stops before submitting a spend.
+     */
+    operatorCosignsFunction(
+        fn: Pick<CompiledProgramFunction, "arkadeScript" | "leafScript"> | undefined,
+    ): boolean {
+        if (!fn?.arkadeScript) return false;
+        const script = fn.arkadeScript;
+        const leafKeys: Uint8Array[] = decodeTapscript(fn.leafScript).params.pubkeys;
+        for (const key of this.operatorKeys) {
+            const tweaked = computeArkadeScriptPublicKey(hex.decode(key), script);
+            if (leafKeys.some((leafKey) => equalBytes(leafKey, tweaked))) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Connect and resolve the operator key, checkpoint closure and emulator key.
      *
      * @example
      * ```typescript
@@ -527,13 +568,19 @@ export class Arkade {
             info.forfeitPubkey ? toXOnly(hex.decode(info.forfeitPubkey), "forfeit key") : undefined,
         );
 
-        // Pinned key, NOT the emulator's own /v1/info: otherwise whatever answers that URL picks
-        // the key covenants commit to. A rotation is invisible until the pin ships;
-        // `emulatorPubkey` covers that window.
-        let emulatorKey: Uint8Array | undefined;
-        if (emulator) {
-            emulatorKey = hex.decode(resolveEmulatorPubkey(network, opts.emulatorPubkey));
-        }
+        // A caller-supplied provider may predate `deprecatedSigners`. Keys past their cutoff stay:
+        // the operator no longer signs with them, but neither does the emulator, so routing one to
+        // the operator only changes whose refusal the caller sees.
+        const operatorKeys = new Set(
+            [info.signerPubkey, ...(info.deprecatedSigners ?? []).map((s) => s.pubkey)]
+                .filter(Boolean)
+                .map(toXOnlySignerHex),
+        );
+        const emulatorKey = hex.decode(
+            opts.emulatorPubkey === undefined
+                ? info.signerPubkey
+                : validateEmulatorPubkey(opts.emulatorPubkey),
+        );
 
         // Up-front so contract instantiation stays synchronous.
         let userKey: Uint8Array | undefined;
@@ -568,6 +615,7 @@ export class Arkade {
             operatorKey,
             operatorExitDelay: info.unilateralExitDelay,
             emulatorKey,
+            operatorKeys,
             checkpoint,
             indexer,
             identity: opts.identity,
@@ -652,6 +700,9 @@ export class Arkade {
      * (see {@link ArkadeContract}'s constructor). A program built by SDK 0.5.15 or earlier
      * declares `server` and `SERVER_EXIT_DELAY`, and `args` may pass either name.
      * Struct and array params are passed whole by name (see {@link ArkadeNestedValue}).
+     * When the emulator key is the operator's own, a function that names the operator key beside
+     * the emulator key names the operator key only tweaked by its Arkade Script instead.
+     * The result's `program` is that rewritten one, which `register()` stores.
      */
     contract<const P extends Program>(
         program: P,
@@ -677,7 +728,23 @@ export class Arkade {
             }
             args = { ...args, [exitDelay]: sequence };
         }
-        return new ArkadeContract(this, program, args);
+        const keys = { operatorKey: this.operatorKey, emulatorKey: this.emulatorKey };
+        // Only creation rewrites; a restore compiles the stored program, keeping its address.
+        const contract = new ArkadeContract(
+            this,
+            rewriteInstantiatedToTweakedOperatorKey(program, keys),
+            args,
+        );
+        const { vtxoScript } = contract;
+        for (const fn of vtxoScript.compiled) {
+            const count = vtxoScript.operatorKeyTweaks(fn).length;
+            if (count > MAX_OPERATOR_KEY_TWEAKS) {
+                throw new Error(
+                    `${fn.name}: a spend would reveal ${count} Arkade Script hashes; the operator accepts at most ${MAX_OPERATOR_KEY_TWEAKS}`,
+                );
+            }
+        }
+        return contract;
     }
 
     /**
@@ -1108,6 +1175,7 @@ export class ArkadeTransactionBuilder {
                     value: coin.value,
                     tapLeafScript: unlocker.fn.tapLeafScript,
                     tapTree: unlocker.contract.tapTree,
+                    operatorKeyTweaks: unlocker.contract.vtxoScript.operatorKeyTweaks(unlocker.fn),
                 })),
                 ...this.fundingCoins,
             ],
@@ -1189,9 +1257,13 @@ export class ArkadeTransactionBuilder {
         }
         const { coin, unlocker } = this.inputs[0];
         const { contract, fn } = unlocker;
-        if (fn.arkadeScript && this.operatorSigns(unlocker)) {
+        if (
+            fn.arkadeScript &&
+            this.operatorSigns(unlocker) &&
+            !this.client.operatorCosignsFunction(fn)
+        ) {
             throw new Error(
-                "an onchain spend with Arkade Script needs a function without the operator key (the emulator's onchain endpoint refuses a function that contains it)",
+                "Emulator-cosigned onchain spends require a function without the operator key as a plain signer",
             );
         }
         const outputsSum = this.outputs.reduce((s, o) => s + (o.amount ?? 0n), 0n);
@@ -1224,7 +1296,11 @@ export class ArkadeTransactionBuilder {
         prepareOwnedInput(tx, {
             index: 0,
             coin: { value: coin.value, script: hex.encode(contract.pkScript) },
-            path: { leaf: fn.tapLeafScript, extraWitness: condition },
+            path: {
+                leaf: fn.tapLeafScript,
+                extraWitness: condition,
+                operatorKeyTweaks: contract.vtxoScript.operatorKeyTweaks(fn),
+            },
             tapTree: contract.tapTree,
         });
         if (fn.arkadeScript) {
@@ -1250,6 +1326,7 @@ export class ArkadeTransactionBuilder {
         return submitOnchainSpend(signed, this.operatorSigns(unlocker) ? new Set([0]) : new Set(), {
             arkProvider: client.arkProvider,
             emulator: client.emulator,
+            viaOperator: client.operatorCosignsFunction(unlocker.fn),
             onchainProvider: client.onchain!,
         });
     }
@@ -1278,20 +1355,24 @@ export class ArkadeTransactionBuilder {
         const client = this.client;
         const userKey = client.userKey;
         for (const { contract, fn } of this.unlockers()) {
+            const { operatorKey } = contract.keys;
             if (
                 fn.def.tapscript.signers.some(
-                    (signer) => typeof signer === "object" && "tweak" in signer,
+                    (signer, i) =>
+                        typeof signer === "object" &&
+                        "tweak" in signer &&
+                        !isOperatorKey(fn, operatorKey, fn.signerKeys[i]),
                 )
             ) {
                 throw new Error(
                     `${fn.name}: covenant-tweaked leaf signing is not supported by Identity; use a signer that supports the covenant tweak with build()`,
                 );
             }
-            const { operatorKey } = contract.keys;
             if (
                 fn.signerKeys.some(
                     (key) =>
-                        !equalBytes(key, operatorKey) && (!userKey || !equalBytes(key, userKey)),
+                        !isOperatorKey(fn, operatorKey, key) &&
+                        (!userKey || !equalBytes(key, userKey)),
                 )
             ) {
                 throw new Error(
@@ -1321,22 +1402,37 @@ export class ArkadeTransactionBuilder {
             }
         });
 
-        if (inputs.some(({ unlocker }) => unlocker.fn.arkadeScript)) {
+        const emulated = inputs.find(
+            ({ unlocker }) =>
+                unlocker.fn.arkadeScript && !client.operatorCosignsFunction(unlocker.fn),
+        );
+        if (emulated) {
+            const operated = inputs.find(({ unlocker }) =>
+                client.operatorCosignsFunction(unlocker.fn),
+            );
+            if (operated) {
+                throw new Error(
+                    `${emulated.unlocker.fn.name}, ${operated.unlocker.fn.name}: inputs that need the emulator and inputs the operator cosigns itself cannot share a transaction; spend them separately`,
+                );
+            }
             // Covenant path: the emulator runs the arkade script, adds the remaining
             // co-signatures (incl. the contract checkpoint) and finalizes with arkd.
             if (!client.emulator) {
-                throw new Error("covenant spends require an `emulator` on the Arkade client");
+                throw new Error(
+                    `${emulated.unlocker.fn.name}: the operator does not hold this contract's emulator key, so the spend needs an \`emulator\` on the Arkade client`,
+                );
             }
             return submitViaEmulator(client.emulator, { arkTx, checkpoints }, client.identity, {
                 inputIndexes: userInputs,
             });
         }
 
-        // Pure-tapscript path → arkd directly.
+        // Straight to the operator: no Arkade Script, or Arkade Script on a key the operator holds.
         const identity = client.identity;
-        if (!identity) {
-            throw new Error("a signing identity is required for non-covenant spends");
+        if (!identity && userInputs.length > 0) {
+            throw new Error("a signing identity is required to sign the user's inputs");
         }
+        const userCheckpoints = new Set(userInputs.map((i) => checkpoints[i].id));
         // Checked before anything is signed.
         const ark = client.arkProvider;
         if (!ark.submitTx || !ark.finalizeTx) {
@@ -1349,10 +1445,22 @@ export class ArkadeTransactionBuilder {
             { arkTx, checkpoints },
             {
                 signArkTx: async (tx) => ({ arkTx: await this.signArk(tx, userInputs) }),
-                signCheckpoint: (checkpoint) => identity.sign(checkpoint, [0]),
+                signCheckpoint: async (checkpoint) => {
+                    if (!userCheckpoints.has(checkpoint.id)) return checkpoint;
+                    if (!identity) {
+                        throw new Error("a signing identity is required to sign the user's inputs");
+                    }
+                    return identity.sign(checkpoint, [0]);
+                },
             },
             undefined,
-            { oneShot: client.oneShotSubmit },
+            // A checkpoint the operator signs alone stays two-step: no client signature
+            // selects one-shot.
+            {
+                oneShot:
+                    !inputs.some(({ unlocker }) => unlocker.fn.arkadeScript) &&
+                    client.oneShotSubmit,
+            },
         );
         return {
             txid: res.arkTxid,
