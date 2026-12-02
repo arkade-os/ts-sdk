@@ -232,12 +232,18 @@ describe("requestVersionedQuote", () => {
 });
 
 describe("offer contract version default", () => {
-    it("derives the legacy tree when createOffer is given no contract version", async () => {
+    it("derives asset-swap-v3 when createOffer is given no contract version", async () => {
         const f = await acceptWallet();
         const created = await createOffer(f.wallet, {
             wantAmount: 50_000n,
             wantAsset,
             emulatorPubkey,
+        });
+        const current = await deriveOffer(f.wallet, {
+            wantAmount: 50_000n,
+            wantAsset,
+            emulatorPubkey,
+            contractVersion: "asset-swap-v3",
         });
         const previous = await deriveOffer(f.wallet, {
             wantAmount: 50_000n,
@@ -245,25 +251,28 @@ describe("offer contract version default", () => {
             emulatorPubkey,
             contractVersion: "asset-swap-v2",
         });
-        expect(created.address).toBe(previous.address);
-        expect(hex.encode(offerContract(previous.binding, previous.operatorPubkey).pkScript)).toBe(
+        expect(created.address).toBe(current.address);
+        expect(created.address).not.toBe(previous.address);
+        // a v2 deposit still rebinds from its funded script
+        const funded = { ...previous.binding, swapPkScript: previous.swapPkScript };
+        expect(hex.encode(offerContract(funded, previous.operatorPubkey).pkScript)).toBe(
             hex.encode(previous.swapPkScript),
         );
     });
 
-    it("refuses asset-swap-v3 as an unknown version, and registers nothing", async () => {
+    it("refuses asset-swap-v4 as an unknown version, and registers nothing", async () => {
         const f = await acceptWallet();
         const params = {
             wantAmount: 50_000n,
             wantAsset,
             emulatorPubkey,
-            contractVersion: "asset-swap-v3" as never,
+            contractVersion: "asset-swap-v4" as never,
         };
         await expect(deriveOffer(f.wallet, params)).rejects.toThrow(
-            "unknown contract version asset-swap-v3",
+            "unknown contract version asset-swap-v4",
         );
         await expect(createOffer(f.wallet, params)).rejects.toThrow(
-            "unknown contract version asset-swap-v3",
+            "unknown contract version asset-swap-v4",
         );
         expect(f.contracts).toHaveLength(0);
     });

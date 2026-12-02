@@ -551,7 +551,7 @@ describe("requests", () => {
     it("resolves a contract version, defaulting to asset-swap-v2", () => {
         expect(assetSwapContractVersion(ASSET_SWAP_V2)).toBe(ASSET_SWAP_V2);
         expect(assetSwapContractVersion(undefined)).toBe(ASSET_SWAP_V2);
-        for (const unknown of ["asset-swap-v3", "asset-swap-v999"]) {
+        for (const unknown of ["asset-swap-v4", "asset-swap-v999"]) {
             expect(() => assetSwapContractVersion(unknown)).toThrow(
                 `unknown contract version ${unknown}`,
             );

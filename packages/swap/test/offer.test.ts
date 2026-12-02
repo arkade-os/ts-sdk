@@ -49,13 +49,16 @@ const directionlessPayload = () =>
         rec(0x08, keys.emulatorPubkey),
     );
 
-const goldens: [Omit<Offer, "swapPkScript">, string][] = [
+// [terms, the asset-swap-v3 address a fresh offer derives, the asset-swap-v2 address]
+const goldens: [Omit<Offer, "swapPkScript">, string, string][] = [
     [
         { wantAmount: BigInt(50_000), wantAsset: testAsset, ...keys },
+        "tark1qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc65p9nuw7ax6smcyx0cu5ftrgttu7qw7c7s9af0nrm7ga504ph6qs4c4p7zf",
         "tark1qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc65wq0wnmwgr4nglzx999xqx7xahllp4gfh6638wkrjt5tl3k7c8vy6frzj2",
     ],
     [
         { wantAmount: BigInt(50_000), offerAsset: testAsset, ...keys },
+        "tark1qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc6440gseh0ur2r8xek73p2urxqxdvhldlyqsft8kuc9h92uz45kehqvxnzsr",
         "tark1qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc65qz8884545l2ka5mps383ntsennz3csywl5t33gghnu9rxjlg5wfv467cj",
     ],
 ];
@@ -73,7 +76,31 @@ describe("swap offer", () => {
         }
     });
 
+    it("derives the golden asset-swap-v2 addresses for both directions", () => {
+        for (const [offer, , golden] of goldens) {
+            const contract = offerContract(offer, operatorPubkey, "asset-swap-v2");
+            const address = new ArkAddress(
+                operatorPubkey,
+                contract.tweakedPublicKey,
+                "tark",
+            ).encode();
+            expect(address).toBe(golden);
+        }
+    });
+
     it.each([
+        [
+            "asset-swap",
+            "asset-swap-v3",
+            0,
+            "512004b3e3bdd36a1bc10cfc728958d0b5f3c077b1e817a97cc7bf23b47d437d0215",
+        ],
+        [
+            "sats-swap",
+            "asset-swap-v3",
+            1,
+            "5120d5e8866efe0d4339b36f442ae0cc033597fb7e40412b3db982dcaae0ab4b66e0",
+        ],
         [
             "asset-swap",
             "asset-swap-v2",
@@ -96,20 +123,17 @@ describe("swap offer", () => {
         },
     );
 
-    it.each([["asset-swap-v2", "asset-swap-directed"]] as const)(
-        "rebinds an offer funded on %s from its swapPkScript alone",
-        (funded, asked) => {
-            const [offer] = goldens[0];
-            const swapPkScript = offerContract(offer, operatorPubkey, funded).pkScript;
-            const rebound = swapProgramBinding({ ...offer, swapPkScript }, operatorPubkey, asked);
-            const script = new arkade.ArkadeProgramScript(
-                rebound.program,
-                rebound.args,
-                rebound.keys,
-            );
-            expect(hex.encode(script.pkScript)).toBe(hex.encode(swapPkScript));
-        },
-    );
+    it.each([
+        ["asset-swap-v3", "asset-swap-v2"],
+        ["asset-swap-v2", "asset-swap-v3"],
+        ["asset-swap-v2", "asset-swap-directed"],
+    ] as const)("rebinds an offer funded on %s from its swapPkScript alone", (funded, asked) => {
+        const [offer] = goldens[0];
+        const swapPkScript = offerContract(offer, operatorPubkey, funded).pkScript;
+        const rebound = swapProgramBinding({ ...offer, swapPkScript }, operatorPubkey, asked);
+        const script = new arkade.ArkadeProgramScript(rebound.program, rebound.args, rebound.keys);
+        expect(hex.encode(script.pkScript)).toBe(hex.encode(swapPkScript));
+    });
 
     it.each([31, 33])("rejects a %s-byte asset txid in the bundled v1 program", (length) => {
         const {
@@ -119,6 +143,7 @@ describe("swap offer", () => {
         } = swapProgramBinding(
             { wantAmount: 50_000n, wantAsset: testAsset, ...keys },
             operatorPubkey,
+            "asset-swap-v2",
         );
         expect(
             () =>
@@ -153,6 +178,7 @@ describe("swap offer", () => {
         const { program } = swapProgramBinding(
             { wantAmount: BigInt(50_000), offerAsset: testAsset, ...keys, exitDelay: EXIT_BLOCKS },
             operatorPubkey,
+            "asset-swap-v2",
         );
         expect(arkade.stringifyProgram(program)).toBe(
             '{"version":1,"name":"banco-asset-to-btc","params":[{"name":"makerWP","type":"pubkey"},' +
@@ -166,10 +192,16 @@ describe("swap offer", () => {
         );
     });
 
-    it("compiles a fresh offer from swapPrograms, the asset-swap-v2 programs", () => {
+    it("compiles a fresh offer on asset-swap-v3, and asset-swap-v2 from swapPrograms", () => {
         const [[wantAsset], [wantBtc]] = goldens;
-        expect(swapProgramBinding(wantAsset, operatorPubkey).program).toBe(swapPrograms.wantAsset);
-        expect(swapProgramBinding(wantBtc, operatorPubkey).program).toBe(swapPrograms.wantBtc);
+        expect(swapProgramBinding(wantAsset, operatorPubkey).version).toBe("asset-swap-v3");
+        expect(swapProgramBinding(wantBtc, operatorPubkey).version).toBe("asset-swap-v3");
+        expect(swapProgramBinding(wantAsset, operatorPubkey, "asset-swap-v2").program).toBe(
+            swapPrograms.wantAsset,
+        );
+        expect(swapProgramBinding(wantBtc, operatorPubkey, "asset-swap-v2").program).toBe(
+            swapPrograms.wantBtc,
+        );
     });
 
     it("leaves the base programs untouched when it appends the exit", () => {
@@ -180,6 +212,7 @@ describe("swap offer", () => {
         swapProgramBinding(
             { wantAmount: BigInt(50_000), offerAsset: testAsset, ...keys, exitDelay: EXIT_BLOCKS },
             operatorPubkey,
+            "asset-swap-v2",
         );
         expect(arkade.stringifyProgram(swapPrograms.wantBtc)).toBe(before);
         expect(Object.keys(swapPrograms.wantBtc.functions)).toEqual(["fulfill", "cancel"]);
@@ -240,24 +273,25 @@ describe("swap offer", () => {
                 const { args } = swapProgramBinding(
                     { wantAmount: BigInt(50_000), wantAsset: assetId, ...keys },
                     operatorPubkey,
+                    "asset-swap-v3",
                 );
 
                 // Serialization order in the covenant, display order in the id.
                 // Getting this backwards makes the lookup report the asset
                 // absent, which the VERIFY turns into an unspendable contract.
-                expect(hex.encode(args.wantAssetTxid as Uint8Array), drift(v.label)).toBe(
+                expect(hex.encode(args.assetTxid as Uint8Array), drift(v.label)).toBe(
                     V.script_txid_hex,
                 );
-                expect(hex.encode(args.wantAssetTxid as Uint8Array), drift(v.label)).not.toBe(
+                expect(hex.encode(args.assetTxid as Uint8Array), drift(v.label)).not.toBe(
                     V.txid_hex,
                 );
 
                 // ...and the index travels as a number, so ArkadeScript encodes
                 // it as a script number -- not as the 2-byte wire blob, which
                 // coincides only at group 258 and reads as -32767 at 65535.
-                expect(args.wantAssetGroupIndex, drift(v.label)).toBe(v.group_index);
+                expect(args.assetGroupIndex, drift(v.label)).toBe(v.group_index);
                 expect(
-                    hex.encode(arkade.ArkadeScript.encode([args.wantAssetGroupIndex as number])),
+                    hex.encode(arkade.ArkadeScript.encode([args.assetGroupIndex as number])),
                     drift(v.label),
                 ).toBe(framed(v.script_group_index_item_hex));
             });
@@ -271,8 +305,8 @@ describe("swap offer", () => {
 
     // Emitted by solverd's own encoder (`pkg/swap/contract`) against the keys
     // above, so these pin the wire format and the taproot tree to the reference
-    // rather than to ourselves. The two exit-less vectors reproduce the goldens
-    // at the top of this file — which is what says they share the same inputs.
+    // rather than to ourselves. The two exit-less vectors reproduce the asset-swap-v2
+    // goldens at the top of this file — which is what says they share the same inputs.
     describe("solverd reference vectors", () => {
         const vectors: {
             label: string;
@@ -390,8 +424,8 @@ describe("swap offer", () => {
             // list), so an exit inserted anywhere else derives a different swap
             const withExit = decodeOffer(hex.decode(vectors[1].offerHex));
             const { exitDelay: _unused, ...withoutExit } = withExit;
-            const before = offerContract(withoutExit, operatorPubkey);
-            const after = offerContract(withExit, operatorPubkey);
+            const before = offerContract(withoutExit, operatorPubkey, "asset-swap-v2");
+            const after = offerContract(withExit, operatorPubkey, "asset-swap-v2");
             expect(after.scripts.slice(0, 2).map((s) => hex.encode(s))).toEqual(
                 before.scripts.map((s) => hex.encode(s)),
             );

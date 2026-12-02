@@ -4,13 +4,16 @@ import { hex } from "@scure/base";
 
 import assetSwapDirectedNonceArtifact from "./contracts/asset-swap-directed-nonce.json";
 import assetSwapDirectedArtifact from "./contracts/asset-swap-directed.json";
+import assetSwapArtifact from "./contracts/asset-swap.json";
 import satsSwapDirectedNonceArtifact from "./contracts/sats-swap-directed-nonce.json";
 import satsSwapDirectedArtifact from "./contracts/sats-swap-directed.json";
+import satsSwapArtifact from "./contracts/sats-swap.json";
 import wantAssetProgramV1 from "./legacy/swap-want-asset.program.v1.json";
 import wantBtcProgramV1 from "./legacy/swap-want-btc.program.v1.json";
 import {
     ASSET_SWAP_BASELINE,
     ASSET_SWAP_V2,
+    ASSET_SWAP_V3,
     ASSET_SWAP_DIRECTED,
     ASSET_SWAP_DIRECTED_NONCE,
     ASSET_SWAP_DIRECTED_NONCE_V2,
@@ -19,6 +22,7 @@ import {
 export {
     ASSET_SWAP_BASELINE,
     ASSET_SWAP_V2,
+    ASSET_SWAP_V3,
     ASSET_SWAP_DIRECTED,
     ASSET_SWAP_DIRECTED_NONCE,
     ASSET_SWAP_DIRECTED_NONCE_V2,
@@ -28,7 +32,7 @@ export {
 type ProgramJson = Parameters<typeof arkade.parseProgram>[0];
 type CompilerArtifact = Parameters<typeof arkade.programFromArtifact>[0];
 
-/** The `asset-swap-v2` programs a fresh offer compiles. Exit is appended later; it is in neither.
+/** The `asset-swap-v2` programs. Exit is appended later; it is in neither.
  *
  * @deprecated Internal to `accept()`; no replacement. Moved off the package root to `@arkade-os/swap/protocol`.
  */
@@ -38,6 +42,11 @@ export const swapPrograms: Record<
 > = {
     wantAsset: arkade.parseProgram(wantAssetProgramV1 as ProgramJson),
     wantBtc: arkade.parseProgram(wantBtcProgramV1 as ProgramJson),
+};
+
+const v3SwapPrograms: typeof swapPrograms = {
+    wantAsset: arkade.programFromArtifact(assetSwapArtifact as CompilerArtifact),
+    wantBtc: arkade.programFromArtifact(satsSwapArtifact as CompilerArtifact),
 };
 
 const directedSwapPrograms: typeof swapPrograms = {
@@ -72,6 +81,7 @@ export const assetRfqNonce = (rfqId: string): Uint8Array => {
 
 export type AssetSwapContractVersion =
     | typeof ASSET_SWAP_V2
+    | typeof ASSET_SWAP_V3
     | typeof ASSET_SWAP_DIRECTED
     | typeof ASSET_SWAP_DIRECTED_NONCE
     | typeof ASSET_SWAP_DIRECTED_NONCE_V2;
@@ -100,18 +110,19 @@ const sharedArgs = ({ user, server, exitDelay }: AssetSwapArgInputs) => ({
     ...(exitDelay && { exitDelay }),
 });
 
+const v3Args = (inputs: AssetSwapArgInputs) => ({
+    receiver: inputs.receiver,
+    amount: inputs.amount,
+    ...(inputs.asset && {
+        assetTxid: inputs.asset.txid,
+        assetGroupIndex: inputs.asset.groupIndex,
+    }),
+    ...sharedArgs(inputs),
+});
+
 const directedArgs = (inputs: AssetSwapArgInputs, version: string = ASSET_SWAP_DIRECTED) => {
     if (inputs.taker === undefined) throw new Error(`${version} needs a taker key`);
-    return {
-        receiver: inputs.receiver,
-        amount: inputs.amount,
-        ...(inputs.asset && {
-            assetTxid: inputs.asset.txid,
-            assetGroupIndex: inputs.asset.groupIndex,
-        }),
-        ...sharedArgs(inputs),
-        taker: inputs.taker,
-    };
+    return { ...v3Args(inputs), taker: inputs.taker };
 };
 
 const nonceArgs = (version: string) => (inputs: AssetSwapArgInputs) => {
@@ -134,6 +145,14 @@ export const ASSET_SWAP_CONTRACTS: Readonly<Record<AssetSwapContractVersion, Ass
                 }),
                 ...sharedArgs(inputs),
             };
+        },
+    },
+    [ASSET_SWAP_V3]: {
+        programs: v3SwapPrograms,
+        args: (inputs) => {
+            // v3 declares no `taker` either.
+            if (inputs.taker !== undefined) throw new Error(`${ASSET_SWAP_V3} binds no taker key`);
+            return v3Args(inputs);
         },
     },
     [ASSET_SWAP_DIRECTED]: {
@@ -164,6 +183,7 @@ export const bindsNonce = (version: string): boolean =>
 /** Every version this build derives: the registry's keys, not a preference. */
 export const ASSET_SWAP_DERIVABLE_VERSIONS = [
     ...ASSET_SWAP_CONTRACT_VERSIONS,
+    ASSET_SWAP_V3,
     ASSET_SWAP_V2,
 ] as const;
 

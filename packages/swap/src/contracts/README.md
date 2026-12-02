@@ -1,5 +1,10 @@
 # Swap contracts
 
+`asset-swap.ark` and `sats-swap.ark` are contract version `asset-swap-v3`, the covenant a
+public offer derives. They are the directed swaps below without `taker`: `fulfill` pays the output
+at the deposit's own input index, and any filler can complete a funded deposit through it. The
+artifacts are byte-identical to the ones swap 0.1.11 removed.
+
 `asset-swap-directed.ark` and `sats-swap-directed.ark` are the directed asset swaps: only
 `taker`, the key of the solver that quoted the swap, can complete a funded deposit through
 `fulfill`. Each declares a `fulfill` tapscript that replaces the leaf the compiler would otherwise

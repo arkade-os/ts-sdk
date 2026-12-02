@@ -427,8 +427,8 @@ describe("cancel() — the pinned operator key", () => {
     });
 });
 
-describe("cancel() — a deposit funded on the removed asset-swap-v3", () => {
-    // OFFER's terms as a 0.1.8 client stored them on v3, which this build no longer compiles.
+describe("cancel() — a deposit funded on asset-swap-v3", () => {
+    // OFFER's terms as a 0.1.8 client stored them on v3.
     const v3 = {
         offerHex:
             "0100225120ef465a053b7f0ad8e1c6f7099cccbf0f3853274d6949775e6d7c7d37a98971860200080000000000001388030022f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1050022512062c0a046dacce86ddd0343c6d3c7c79c2208ba0d9c9cf24a6d046d21d21f90f7070020a8397a935f0dfceba6ba9618f6451ef4d80637abf4e6af2669fbc9de6a8fd2ac08002056b328b30c8bf5839e24058747879408bdb36241dc9c2e7c619faa12b2920967",
@@ -437,13 +437,13 @@ describe("cancel() — a deposit funded on the removed asset-swap-v3", () => {
         swapPkScript: "5120ef465a053b7f0ad8e1c6f7099cccbf0f3853274d6949775e6d7c7d37a9897186",
     };
 
-    it("still lists it, and names the mismatch before any broadcast", async () => {
+    it("lists it and cancels it", async () => {
         const h = await build({ record: record(v3) });
         expect(h.drive.swap("o1")?.outcome).toBe("open");
 
-        await expect(h.cancel()).rejects.toBeInstanceOf(OfferCovenantMismatchError);
-        expect(state.sends).toBe(0);
-        expect((await h.stored()).status).toBe("pending");
+        await expect(h.cancel()).resolves.toEqual({ outcome: "cancelled" });
+        expect(state.sends).toBe(1);
+        expect((await h.stored()).status).toBe("cancelled");
         await h.drive.dispose();
     });
 });

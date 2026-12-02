@@ -4,8 +4,8 @@
  * The user funds the contract; a solver fills it through `fulfill`, or `cancel` refunds it. The
  * `maker*` fields name the funding side's position in the script, not a product role (see the
  * README's Roles section). `fulfill` pays the receiver at least the wanted amount and never
- * inspects the deposit: at output 0 on `asset-swap-v2`, and on `asset-swap-directed` at the output
- * with the spending input's index. `program.ts` loads both.
+ * inspects the deposit: at output 0 on `asset-swap-v2`, and on `asset-swap-v3` and the directed
+ * versions at the output with the spending input's index. `program.ts` loads them all.
  */
 import { hex } from "@scure/base";
 import { concatBytes } from "@scure/btc-signer/utils.js";
@@ -28,9 +28,10 @@ import {
 } from "@arkade-os/sdk";
 
 import {
-    ASSET_SWAP_BASELINE,
     ASSET_SWAP_CONTRACTS,
     ASSET_SWAP_DERIVABLE_VERSIONS,
+    ASSET_SWAP_V2,
+    ASSET_SWAP_V3,
     ASSET_SWAP_DIRECTED,
     ASSET_SWAP_DIRECTED_NONCE,
     type AssetSwapContractVersion,
@@ -133,6 +134,8 @@ export function withExitClosure(
 }
 
 const NONCE_SHAPES = ASSET_SWAP_DERIVABLE_VERSIONS.filter(bindsNonce);
+/** An undirected offer derives v3. A deposit funded on v2 keeps that version. */
+const UNDIRECTED_SHAPES = [ASSET_SWAP_V3, ASSET_SWAP_V2] as const;
 
 /** Exported for the asset-id vector tests (the args are the only place both asset-id forms are
  * visible). Deliberately absent from the package index -- not public API.
@@ -155,13 +158,13 @@ export function swapProgramBinding(
             ? ASSET_SWAP_DIRECTED_NONCE
             : directed
               ? ASSET_SWAP_DIRECTED
-              : ASSET_SWAP_BASELINE;
+              : ASSET_SWAP_V3;
     const version = contractVersion ?? candidate;
     const expected = offer.swapPkScript;
     if (!expected?.length) return bindSwapProgram(offer, operatorPubkey, version);
     const nonced = offer.nonce !== undefined;
     // the nonce versions carry the same fields, so only the script they compile to tells them apart
-    for (const shape of nonced ? NONCE_SHAPES : [candidate]) {
+    for (const shape of nonced ? NONCE_SHAPES : directed ? [candidate] : UNDIRECTED_SHAPES) {
         try {
             const binding = bindSwapProgram(offer, operatorPubkey, shape);
             if (pkOf(binding) === hex.encode(expected)) return binding;

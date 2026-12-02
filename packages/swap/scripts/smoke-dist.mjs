@@ -208,18 +208,20 @@ const offer = {
 };
 
 const contract = offerContract(offer, operatorPubkey);
+const v2 = offerContract(offer, operatorPubkey, "asset-swap-v2");
 const removed = (() => {
     try {
-        offerContract(offer, operatorPubkey, "asset-swap-v3");
+        offerContract(offer, operatorPubkey, "asset-swap-v4");
     } catch (error) {
         return String(error);
     }
 })();
-if (!removed?.includes("unknown contract version asset-swap-v3")) {
-    throw new Error(`asset-swap-v3 still compiles: ${removed}`);
+if (!removed?.includes("unknown contract version asset-swap-v4")) {
+    throw new Error(`asset-swap-v4 still compiles: ${removed}`);
 }
 offer.swapPkScript = contract.pkScript;
 const address = new ArkAddress(operatorPubkey, contract.tweakedPublicKey, "tark").encode();
+const v2Address = new ArkAddress(operatorPubkey, v2.tweakedPublicKey, "tark").encode();
 
 const payload = encodeOffer(offer);
 const roundtripped = encodeOffer(decodeOffer(payload));
@@ -227,7 +229,10 @@ if (hex.encode(payload) !== hex.encode(roundtripped)) {
     throw new Error("TLV round-trip is not byte-identical");
 }
 const golden =
-    "tark1qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc65wq0wnmwgr4nglzx999xqx7xahllp4gfh6638wkrjt5tl3k7c8vy6frzj2";
+    "tark1qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc65p9nuw7ax6smcyx0cu5ftrgttu7qw7c7s9af0nrm7ga504ph6qs4c4p7zf";
 if (address !== golden) throw new Error(`address drift: ${address}`);
+const v2Golden =
+    "tark1qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc65wq0wnmwgr4nglzx999xqx7xahllp4gfh6638wkrjt5tl3k7c8vy6frzj2";
+if (v2Address !== v2Golden) throw new Error(`asset-swap-v2 address drift: ${v2Address}`);
 
-console.log("smoke OK:", payload.length, "byte payload,", address);
+console.log("smoke OK:", payload.length, "byte payload,", address, v2Address);

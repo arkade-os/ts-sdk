@@ -39,6 +39,7 @@ import {
     ASSET_SWAP_CONTRACT_VERSIONS,
     ASSET_SWAP_DERIVABLE_VERSIONS,
     ASSET_SWAP_V2,
+    ASSET_SWAP_V3,
     ASSET_SWAP_DIRECTED,
 } from "../src/program";
 import {
@@ -411,14 +412,18 @@ describe("the taker record (0x04)", () => {
 
 describe("which tree an offer compiles", () => {
     const [, terms] = directions[0];
-    const v2Script = offerContract(terms, operatorPubkey).pkScript;
+    const v2Script = offerContract(terms, operatorPubkey, ASSET_SWAP_V2).pkScript;
     const directedScript = offerContract({ ...terms, taker: TAKER }, operatorPubkey).pkScript;
     const versionOf = (offer: Parameters<typeof swapProgramBinding>[0]) =>
         swapProgramBinding(offer, operatorPubkey).version;
 
     it("never compiles the directed tree without a taker", () => {
-        expect(versionOf(terms)).toBe(ASSET_SWAP_V2);
-        expect(versionOf({ ...terms, swapPkScript: directedScript })).toBe(ASSET_SWAP_V2);
+        expect(versionOf(terms)).toBe(ASSET_SWAP_V3);
+        expect(versionOf({ ...terms, swapPkScript: directedScript })).toBe(ASSET_SWAP_V3);
+    });
+
+    it("keeps v2 for a deposit funded on it", () => {
+        expect(versionOf({ ...terms, swapPkScript: v2Script })).toBe(ASSET_SWAP_V2);
     });
 
     it("never compiles v2 with a taker", () => {
@@ -475,6 +480,18 @@ describe("which tree an offer compiles", () => {
 describe("the offer binding", () => {
     // offer.test.ts's goldens, pinned before the binding existed
     const undirected: [string, Omit<Offer, "swapPkScript">, string, string][] = [
+        [
+            "a v3 asset-want",
+            { wantAmount: BigInt(50_000), wantAsset: testAsset, ...keys },
+            ASSET_SWAP_V3,
+            "512004b3e3bdd36a1bc10cfc728958d0b5f3c077b1e817a97cc7bf23b47d437d0215",
+        ],
+        [
+            "a v3 sats-want",
+            { wantAmount: BigInt(50_000), offerAsset: testAsset, ...keys },
+            ASSET_SWAP_V3,
+            "5120d5e8866efe0d4339b36f442ae0cc033597fb7e40412b3db982dcaae0ab4b66e0",
+        ],
         [
             "a v2 asset-want",
             { wantAmount: BigInt(50_000), wantAsset: testAsset, ...keys },
@@ -535,7 +552,6 @@ describe("a recorded binding", () => {
 
     it.each([
         ["an unknown version", { version: "asset-swap-v9" }],
-        ["the removed asset-swap-v3", { version: "asset-swap-v3" }],
         ["0.1.10's name for the directed covenant", { version: "asset-swap-v4" }],
         ["no version", { version: undefined }],
         ["a negative amount", { amount: "-1" }],
