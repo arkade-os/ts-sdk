@@ -239,11 +239,27 @@ describe("unified HTLC Bitcoin RFQ negotiation", () => {
         await client[Symbol.asyncDispose]();
     });
 
-    it.each([
-        ["an explicit cap", { feeCap: 1_000n }],
-        ["manual mode", { feeRate: null, feeCap: 1_000n }],
-    ])("does not read the live rate with %s", async (_, options) => {
+    it("does not re-price an explicit cap at the live rate", async () => {
+        stubFeeEstimate().mockResolvedValue(2);
+        const { client, transport } = await clientWith(unifiedHtlcAnswer, { feeCap: 1_000n });
+        await client.quote(ONCHAIN);
+
+        expect(transport.sent[0]).toMatchObject({ profile: { max_network_fee: "1000" } });
+        await client[Symbol.asyncDispose]();
+    });
+
+    it("refuses an explicit cap the live rate has outgrown", async () => {
+        stubFeeEstimate().mockResolvedValue(50);
+        const { client, transport } = await clientWith(unifiedHtlcAnswer, { feeCap: 1_000n });
+
+        await expect(client.quote(ONCHAIN)).rejects.toThrow(/below the minimum claim budget/);
+        expect(transport.sent[0]).toMatchObject({ profile: { max_network_fee: "1000" } });
+        await client[Symbol.asyncDispose]();
+    });
+
+    it("does not read the live rate in manual mode", async () => {
         const fee = stubFeeEstimate().mockResolvedValue(50);
+        const options = { feeRate: null, feeCap: 1_000n };
         const { client, transport } = await clientWith(unifiedHtlcAnswer, options);
         await client.quote(ONCHAIN);
 

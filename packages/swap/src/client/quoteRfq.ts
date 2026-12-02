@@ -990,11 +990,12 @@ const quoteOnchainSend = async (
         },
     });
     if (!onchain.claim && onchain.claimFeeRateSatVb !== undefined) {
+        // Read again: an auction's or the policy's budget was not priced at today's rate.
         await verifyCovenantClaimFee(
             input.info,
             derived.htlc,
             parsed.take,
-            onchain.claimFeeRateSatVb,
+            await claimBudgetRate(onchain.claimFeeRateSatVb, onchain.chain),
         );
     }
     try {

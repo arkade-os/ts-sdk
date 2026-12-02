@@ -125,8 +125,9 @@ Bitcoin withdrawals require a Taproot destination. Quotes bind a claim fee budge
 With a fixed receive amount, the
 client asks the solver to lock the payout plus that budget. The default claim uses the full
 budget as miner fee and arkd co-signs it once the fill is claimable. The budget is priced from
-the higher of `corridors.onchain.claimFeeRateSatVb` and the L1 source's live estimate, and the
-built-in claim refuses to reveal the preimage while the budget is below that rate.
+the higher of `corridors.onchain.claimFeeRateSatVb` and the L1 source's live estimate. With the
+built-in claim, a quote whose budget is already below that rate is refused before funding, and
+the claim itself refuses to reveal the preimage while the budget is below it.
 `policy.rfq.onchainHtlcMaxNetworkFeeSat` sets the budget directly, for headroom against fees that
 rise after the quote. For manual claim mode, set the rate to `null` and supply an explicit budget.
 A custom `corridors.onchain.claim` builder takes precedence over the built-in claim.

@@ -827,21 +827,29 @@ describe("open RFQ onchain sends with a fixed take amount", () => {
             await client[Symbol.asyncDispose]();
         },
     );
-    it("quotes a bid on the auction's claim budget after the live rate moves", async () => {
+    const auctionAfterRateMove = async (movedTo: number) => {
         const fee = stubFeeEstimate().mockResolvedValue(2);
         const answer = vi.fn(pricing(1_000));
         const { client } = await setup({ answer });
         bidsAtSpread();
         const auction = await client.openRfq({ ...send, amountOn: "take" }, options);
-        fee.mockResolvedValue(5);
-        const quote = await client.quoteBid(auction, auction.bids[0]);
-        expect(answer).toHaveBeenCalledWith(
-            expect.objectContaining({
-                amount: String(net + 738n),
-                profile: expect.objectContaining({ max_network_fee: "738" }),
-            }),
-        );
-        expect(quote.take.amount).toBe(net);
+        fee.mockResolvedValue(movedTo);
+        return { client, answer, quoted: client.quoteBid(auction, auction.bids[0]) };
+    };
+    const auctionBudget = expect.objectContaining({
+        amount: String(net + 738n),
+        profile: expect.objectContaining({ max_network_fee: "738" }),
+    });
+    it("quotes a bid on the auction's claim budget after the live rate falls", async () => {
+        const { client, answer, quoted } = await auctionAfterRateMove(1);
+        expect((await quoted).take.amount).toBe(net);
+        expect(answer).toHaveBeenCalledWith(auctionBudget);
+        await client[Symbol.asyncDispose]();
+    });
+    it("refuses a bid whose auction budget the live rate has outgrown", async () => {
+        const { client, answer, quoted } = await auctionAfterRateMove(5);
+        await expect(quoted).rejects.toThrow(/below the minimum claim budget/);
+        expect(answer).toHaveBeenCalledWith(auctionBudget);
         await client[Symbol.asyncDispose]();
     });
     it("still refuses a directed quote asking more than the bid", async () => {
