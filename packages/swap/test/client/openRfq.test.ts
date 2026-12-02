@@ -827,6 +827,24 @@ describe("open RFQ onchain sends with a fixed take amount", () => {
             await client[Symbol.asyncDispose]();
         },
     );
+    it("drops a give-pinned bid whose payout the claim budget leaves under dust", async () => {
+        const { client } = await setup({ claimFeeCap: 10_000n });
+        vi.mocked(collectOpenRfqBids).mockImplementation(async (r) =>
+            [10_100n, 60_000n].map((toAmount, i) => ({
+                ...bid(),
+                id: (i === 0 ? "a" : "b").repeat(64),
+                openId: r.openId,
+                pair: r.pair,
+                amountSide: "from" as const,
+                card: rawCard(onchainCard),
+                fromAmount: r.amount,
+                toAmount,
+            })),
+        );
+        const auction = await client.openRfq({ ...send, amountOn: "give" }, options);
+        expect(auction.bids.map((offer) => offer.toAmount)).toEqual([50_000n]);
+        await client[Symbol.asyncDispose]();
+    });
     const auctionAfterRateMove = async (movedTo: number) => {
         const fee = stubFeeEstimate().mockResolvedValue(2);
         const answer = vi.fn(pricing(1_000));

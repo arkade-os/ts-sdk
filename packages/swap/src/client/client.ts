@@ -13,7 +13,7 @@ import {
     type IWallet,
 } from "@arkade-os/sdk";
 import { collectSwapRecords, type AssetSwapRepository } from "../repository";
-import { l1ScriptForAddress, taprootProgram } from "../onchainHtlc";
+import { l1ScriptForAddress, ONCHAIN_DUST_SATS, taprootProgram } from "../onchainHtlc";
 import { resolveReceivePkScript } from "../offer";
 import { l1NetworkFromArk } from "../rfq";
 import type { SwapOperator } from "../refund";
@@ -672,6 +672,9 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                         (request.amountSide === "from" ? bid.fromAmount : bid.toAmount) !==
                             request.amount
                     )
+                        continue;
+                    // The directed quote refuses a payout under dust once the claim budget is out.
+                    if (claimFee !== undefined && bid.toAmount - claimFee < ONCHAIN_DUST_SATS)
                         continue;
                     let checked: ReturnType<typeof openBidCandidates>;
                     try {
