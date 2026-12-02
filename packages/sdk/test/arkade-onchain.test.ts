@@ -279,6 +279,34 @@ describe("ArkadeTransactionBuilder onchain mode", () => {
         expect(cosignOnchainTx).toHaveBeenCalledTimes(1);
     });
 
+    it("refuses a leaf that needs both co-signers, before any provider call", async () => {
+        const { ark, userKey, ...providers } = await setup();
+        const contract = new arkade.ArkadeContract(
+            ark,
+            {
+                ...program,
+                functions: {
+                    // The operator key tweaked by the function's script, beside the emulator splice.
+                    mixed: {
+                        tapscript: { signers: [{ tweak: "$server", fn: "mixed" }] },
+                        arkadeScript: { asm: payTo },
+                    },
+                },
+            } satisfies arkade.Program,
+            { receiver, amount: AMOUNT, server: ark.operatorKey, user: userKey },
+        );
+        const spend = contract.functions.mixed().from(COIN).to(out, AMOUNT).onchainFee(FEE);
+        const refusal =
+            "mixed: the leaf needs the operator's and the emulator's co-signatures, and no submit path collects both";
+
+        await expect(spend.buildOnchain()).rejects.toThrow(refusal);
+        await expect(spend.sendOnchain()).rejects.toThrow(refusal);
+        expect(providers.getRawTransaction).not.toHaveBeenCalled();
+        expect(providers.cosignOnchainTx).not.toHaveBeenCalled();
+        expect(providers.submitOnchainTx).not.toHaveBeenCalled();
+        expect(providers.broadcastTransaction).not.toHaveBeenCalled();
+    });
+
     it("rejects a covenant leaf containing the server key", async () => {
         const { contract } = await setup();
         await expect(
@@ -319,9 +347,9 @@ describe("ArkadeTransactionBuilder onchain mode", () => {
             },
             { receiver, amount: AMOUNT },
         );
-        expect(
-            ark.usesOperatorKeyForArkadeScript(contract.vtxoScript.functionByName("plain")),
-        ).toBe(false);
+        expect(ark.cosignRoute(contract, contract.vtxoScript.functionByName("plain")!)).toBe(
+            "emulator",
+        );
         await expect(
             contract.functions.plain().from(COIN).to(out, AMOUNT).onchainFee(FEE).sendOnchain(),
         ).rejects.toThrow(/without the operator key/);
