@@ -130,6 +130,7 @@ export interface OnchainSendProfile extends Record<string, unknown> {
     claimAttempts?: OnchainSendSwap["claimAttempts"];
     claimFeeRateSatVb?: number;
     claimBroadcastAt?: number;
+    claimSubmittedAt?: number;
 }
 
 /**
@@ -181,6 +182,9 @@ const OnchainSendCorridor: RfqCorridorHandler<OnchainSendProfile> = {
             ...(send.claimBroadcastAt === undefined
                 ? {}
                 : { claimBroadcastAt: send.claimBroadcastAt }),
+            ...(send.claimSubmittedAt === undefined
+                ? {}
+                : { claimSubmittedAt: send.claimSubmittedAt }),
         };
     },
 
@@ -259,6 +263,9 @@ const OnchainSendCorridor: RfqCorridorHandler<OnchainSendProfile> = {
                 : {}),
             ...(typeof profile.claimBroadcastAt === "number"
                 ? { claimBroadcastAt: profile.claimBroadcastAt }
+                : {}),
+            ...(typeof profile.claimSubmittedAt === "number"
+                ? { claimSubmittedAt: profile.claimSubmittedAt }
                 : {}),
         };
     },

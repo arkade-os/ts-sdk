@@ -5408,4 +5408,42 @@ describe("RfqSwapManager — manager-owned persistence", () => {
             expect(store.records.get(RFQ_ID)?.settlementPreimageHex).toBeUndefined();
         });
     });
+
+    it("records a covenant claim before it leaves, and re-publishes it after a lost response", async () => {
+        const store = fakeStore();
+        const s = spies();
+        const calls: { beforeSubmit?: unknown }[] = [];
+        let responseLost = true;
+        s.callbacks.claimOnchain = async (_swap, _utxo, options) => {
+            calls.push({ ...options });
+            await options?.beforeSubmit?.();
+            if (responseLost) {
+                responseLost = false;
+                throw new Error("co-sign response lost after the broadcast");
+            }
+            return { txid: "dd".repeat(32) };
+        };
+        const swap = onchainSwap({
+            htlc: { ...htlcOf(), covenant: {} } as unknown as OnchainSendSwap["htlc"],
+        });
+        const chain = { utxos: [FILL], mtp: SAFE_NOW };
+        const m = manager({ chain: fakeChain(chain), repository: store, now: SAFE_NOW, spies: s });
+        await m.addSwap(swap, sendOrigin({ kind: "onchain_send" }));
+        await m.poll();
+
+        expect(calls[0].beforeSubmit).toEqual(expect.any(Function));
+        expect(swap.claimTxid).toBeUndefined();
+        expect(swap.claimSubmittedAt).toBe(SAFE_NOW);
+        expect(store.records.get(RFQ_ID)?.profile).toMatchObject({
+            claimSubmittedAt: SAFE_NOW,
+            funding: { txid: FILL.txid, vout: FILL.vout },
+        });
+
+        // Past the refund leaf a first claim stops; this one may have published P.
+        chain.mtp = HTLC_LOCKTIME + 1;
+        await m.poll();
+
+        expect(calls).toHaveLength(2);
+        expect(swap.claimTxid).toBe("dd".repeat(32));
+    });
 });

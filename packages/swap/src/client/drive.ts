@@ -546,7 +546,10 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
                         utxo,
                         preimage,
                         feeRateSatVb: Math.max(feeRateSatVb, (await liveFeeRate(chain)) ?? 0),
-                        ...(swap.claimTxid ? { republish: true } : {}),
+                        ...(swap.claimTxid || swap.claimSubmittedAt !== undefined
+                            ? { republish: true }
+                            : {}),
+                        ...(options?.beforeSubmit ? { beforeSubmit: options.beforeSubmit } : {}),
                     }),
                 );
             }

@@ -184,6 +184,9 @@ export interface OnchainSendSwap extends RfqSwapCommon {
     claimTxid?: string;
     claimFeeRateSatVb?: number;
     claimBroadcastAt?: number;
+    /** When a covenant claim of ours may have left this process, unix seconds. Recorded before
+     * submission: a lost response leaves no {@link claimTxid}, yet `P` may be public. */
+    claimSubmittedAt?: number;
     /** Whether the chain reports {@link claimTxid} confirmed; `undefined` when it cannot
      * say. Read fresh each pass, never persisted: a stale `true` is what loses money. */
     claimConfirmed?: boolean;
@@ -279,6 +282,10 @@ export function nextOnchainAction(input: {
     }
 }
 
+/** A claim of ours is out, or may be: either way `P` may be public. */
+const claimMayBeOut = (swap: OnchainSendSwap): boolean =>
+    swap.claimTxid !== undefined || swap.claimSubmittedAt !== undefined;
+
 // ── Callbacks, events, configuration ─────────────────────────────────────────
 
 /** What the trader's own `refundWithoutReceiver` push returned, or `null` when
@@ -303,11 +310,15 @@ export interface RfqSwapManagerCallbacks {
     /** Build and broadcast the L1 claim (see `claimOnchainFill`). Called again while a
      * claim of ours is unconfirmed: to re-publish one the chain dropped, and with `bump`
      * to REPLACE one that is not confirming — return `feeRateSatVb` so the next bump can
-     * clear BIP125's floor over it, as `nextClaimFeeRate` does. */
+     * clear BIP125's floor over it, as `nextClaimFeeRate` does.
+     *
+     * For a covenant HTLC, await `beforeSubmit` right before the claim can leave this process:
+     * it records that `P` may be public, so a claim whose response is lost is retried as a
+     * re-publication. It throws when that record cannot be saved; do not submit then. */
     claimOnchain: (
         swap: OnchainSendSwap,
         utxo: ChainUtxo,
-        options?: { bump?: boolean },
+        options?: { bump?: boolean; beforeSubmit?: () => Promise<void> },
     ) => Promise<{ txid: string; feeRateSatVb?: number }>;
     /**
      * Claim the solver-funded lockup on a receive leg, revealing `P`. Wire it to
@@ -1605,7 +1616,7 @@ export class RfqSwapManager {
                 htlc: swap.htlc,
                 minConfirmations: swap.minConfirmations,
                 funding: swap.funding,
-                claimSubmitted: swap.claimTxid !== undefined,
+                claimSubmitted: claimMayBeOut(swap),
                 expectedAmount: swap.expectedAmount,
             });
         } catch {
@@ -1632,12 +1643,13 @@ export class RfqSwapManager {
 
         // A claim of ours is out, yet the fill is unspent: it is not in this backend's
         // mempool, whatever `getTxStatus` answers, and the `claimed` phase that would bump
-        // it never comes. Past the claim window too, where `P` is already public.
-        if (swap.claimTxid && (phase.phase === "claimable" || phase.phase === "refundable")) {
+        // it never comes. Past the claim window too, where `P` is already public. A submission
+        // whose response was lost has no txid to look up, so it is re-published outright.
+        if (claimMayBeOut(swap) && (phase.phase === "claimable" || phase.phase === "refundable")) {
             const due =
                 this.reportsConfirmations &&
                 this.config.now() - (swap.claimBroadcastAt ?? 0) >= ONCHAIN_CLAIM_BUMP_SECONDS;
-            if (due || (await this.claimVanished(swap.claimTxid))) {
+            if (due || swap.claimTxid === undefined || (await this.claimVanished(swap.claimTxid))) {
                 await this.pushOnchainClaim(swap, phase.utxo, due);
             }
             return "continue";
@@ -1688,7 +1700,7 @@ export class RfqSwapManager {
         }
         const amount = Number(utxo.amount);
         if (!Number.isSafeInteger(amount) || amount < swap.expectedAmount) {
-            if (!swap.claimTxid) {
+            if (!claimMayBeOut(swap)) {
                 this.block(
                     swap,
                     `fill holds ${amount} sats, below the agreed ${swap.expectedAmount} — refusing to publish the preimage`,
@@ -1734,11 +1746,25 @@ export class RfqSwapManager {
             this.dirty.delete(swap.rfqId);
         }
 
+        // Saved before a covenant claim leaves, or a lost response forgets that `P` may be out.
+        const beforeSubmit = async () => {
+            swap.funding = { txid: fundingTxid, vout, amount };
+            swap.claimSubmittedAt ??= this.config.now();
+            this.touch(swap);
+            if (!(await this.save(swap))) {
+                throw new Error("could not record the claim submission; not submitting");
+            }
+            this.dirty.delete(swap.rfqId);
+        };
+        const options = {
+            ...(bump ? { bump } : {}),
+            ...("covenant" in swap.htlc ? { beforeSubmit } : {}),
+        };
         try {
             const { txid, feeRateSatVb } = await callbacks.claimOnchain(
                 swap,
                 utxo,
-                bump ? { bump } : undefined,
+                Object.keys(options).length === 0 ? undefined : options,
             );
             swap.funding = { txid: fundingTxid, vout, amount };
             swap.claimTxid = txid;

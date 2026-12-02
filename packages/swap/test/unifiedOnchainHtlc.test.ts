@@ -217,6 +217,56 @@ describe("unified HTLC Bitcoin leg", () => {
         });
     });
 
+    it("records a submission right before co-signing, and never for a refused claim", async () => {
+        const quote = await quoteTerms();
+        const { htlc } = deriveCovenantOnchainSend(quote);
+        const fund = new Transaction();
+        fund.addInput({ txid: new Uint8Array(32), index: 0 });
+        fund.addOutput({ script: htlc.pkScript, amount: quote.takeAmount });
+        fund.updateInput(0, { finalScriptWitness: [new Uint8Array(64)] });
+        const order: string[] = [];
+        const wallet = {
+            getOperatorInfo: vi.fn(async () => operatorInfo(quote.serverKey)),
+            cosignOnchainTx: vi.fn(async (_tx: Transaction) => {
+                order.push("cosign");
+                return "claim-txid";
+            }),
+        } as unknown as IWallet;
+        const chain = {
+            getRawTransaction: vi.fn(async () => fund.toBytes(true, true)),
+        } as unknown as ChainSource;
+        const args = {
+            chain,
+            wallet,
+            htlc,
+            utxo: { txid: fund.id, vout: 0, amount: quote.takeAmount },
+            preimage,
+            feeRateSatVb: 1,
+            now,
+            beforeSubmit: vi.fn(async () => {
+                order.push("recorded");
+            }),
+        };
+
+        await expect(claimCovenantOnchainFill({ ...args, feeRateSatVb: 1000 })).rejects.toThrow(
+            /feerate/,
+        );
+        expect(args.beforeSubmit).not.toHaveBeenCalled();
+
+        await expect(
+            claimCovenantOnchainFill({
+                ...args,
+                beforeSubmit: async () => {
+                    throw new Error("store unavailable");
+                },
+            }),
+        ).rejects.toThrow(/store unavailable/);
+        expect(order).toEqual([]);
+
+        await claimCovenantOnchainFill(args);
+        expect(order).toEqual(["recorded", "cosign"]);
+    });
+
     it("checks the refund margin again before co-signing", async () => {
         const quote = await quoteTerms();
         const { htlc } = deriveCovenantOnchainSend(quote);

@@ -291,6 +291,8 @@ export async function claimCovenantOnchainFill(input: {
     preimage: Uint8Array;
     feeRateSatVb: number;
     republish?: boolean;
+    /** Awaited right before co-signing, which may broadcast: see `claimOnchain`. */
+    beforeSubmit?: () => Promise<void>;
     now?: number;
 }): Promise<{ txid: string; feeRateSatVb: number }> {
     const { wallet, chain, htlc, utxo, preimage } = input;
@@ -333,6 +335,7 @@ export async function claimCovenantOnchainFill(input: {
     }
     // Again after the reads and the build, which have no time bound.
     assertMargin();
+    await input.beforeSubmit?.();
     const txid = await wallet.cosignOnchainTx(tx);
     return { txid, feeRateSatVb };
 }
