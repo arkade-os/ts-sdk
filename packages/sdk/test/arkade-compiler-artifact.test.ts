@@ -4,6 +4,7 @@ import { hex } from "@scure/base";
 import { schnorr } from "@noble/curves/secp256k1.js";
 
 import {
+    instantiatedContracts,
     programFromArtifact,
     type CompilerArtifact,
     type ContractDebugInfo,
@@ -1420,5 +1421,139 @@ describe("rewriteToTweakedOperatorKey", () => {
         expect(() => new ArkadeProgramScript(rewritten, { server }, asOperator)).toThrow(
             /invalid emulator covenant 'b'/,
         );
+    });
+});
+
+describe("singleOperatorKey", () => {
+    const operatorKey = schnorr.getPublicKey(new Uint8Array(32).fill(0x11));
+    const asOperator = { operatorKey, emulatorKey: hex.decode(`03${hex.encode(operatorKey)}`) };
+    const claimLeaf = (operands: string[], timelock: string[] = []) =>
+        demo({
+            constructorInputs: [{ name: "owner", type: "pubkey" }],
+            functions: [
+                {
+                    name: "claim",
+                    arkade: { inputs: [], asm: ["OP_1"] },
+                    leaves: [
+                        {
+                            name: "claim",
+                            asm: [
+                                ...timelock,
+                                ...operands.flatMap((operand, i) => [
+                                    operand,
+                                    i === operands.length - 1 ? "OP_CHECKSIG" : "OP_CHECKSIGVERIFY",
+                                ]),
+                            ],
+                        },
+                    ],
+                },
+            ],
+        });
+
+    it.each([
+        ["alone", ["<OPERATOR_KEY:claim>"]],
+        ["beside a constructor key", ["<owner>", "<OPERATOR_KEY:claim>"]],
+    ])("reads an operator key %s as the program the operator key rewrite gives", (_label, keys) => {
+        const art = claimLeaf(keys);
+        expect(programFromArtifact(art, { singleOperatorKey: true })).toEqual(
+            rewriteToTweakedOperatorKey(programFromArtifact(art), asOperator),
+        );
+    });
+
+    it("keeps a plain operator key where it stands, which the operator key rewrite merges away", () => {
+        const art = claimLeaf(["<OPERATOR_KEY>", "<owner>", "<OPERATOR_KEY:claim>"]);
+        const tweak = { tweak: "$operatorKey", fn: "claim" };
+        expect(
+            programFromArtifact(art, { singleOperatorKey: true }).functions.claim.tapscript.signers,
+        ).toEqual(["$operatorKey", "$owner", tweak]);
+        expect(
+            rewriteToTweakedOperatorKey(programFromArtifact(art), asOperator).functions.claim
+                .tapscript.signers,
+        ).toEqual([tweak, "$owner"]);
+    });
+
+    it("reads an operator key in a CSV leaf as the operator key tweaked by its function", () => {
+        const art = claimLeaf(
+            ["<owner>", "<OPERATOR_KEY:claim>"],
+            ["144", "OP_CHECKSEQUENCEVERIFY", "OP_DROP"],
+        );
+        const { tapscript } = programFromArtifact(art, { singleOperatorKey: true }).functions.claim;
+        expect(tapscript.signers).toEqual(["$owner", { tweak: "$operatorKey", fn: "claim" }]);
+        expect(tapscript.emulator).toBeNull();
+    });
+
+    it("refuses an operator key tweak in a leaf without a covenant, as the default read does", () => {
+        const art = demo({
+            functions: [
+                {
+                    name: "spend",
+                    leaves: [{ name: "spend", asm: ["<OPERATOR_KEY:spend>", "OP_CHECKSIG"] }],
+                },
+            ],
+        });
+        expect(() => programFromArtifact(art)).toThrow(/needs a covenant/);
+        expect(() => programFromArtifact(art, { singleOperatorKey: true })).toThrow(
+            /needs a covenant/,
+        );
+    });
+
+    it.each([
+        ["names another function's covenant", ["<OPERATOR_KEY:other>"], /must match group 'claim'/],
+        ["names no function", ["<OPERATOR_KEY:nope>"], /must match group 'claim'/],
+        [
+            "repeats a covenant",
+            ["<OPERATOR_KEY:claim>", "<OPERATOR_KEY:claim>"],
+            /duplicate emulator signer/,
+        ],
+        [
+            "precedes the emulator key",
+            ["<OPERATOR_KEY:claim>", "<EMULATOR_KEY:claim>"],
+            /duplicate emulator signer/,
+        ],
+        [
+            "follows the emulator key",
+            ["<EMULATOR_KEY:claim>", "<OPERATOR_KEY:claim>"],
+            /duplicate emulator signer/,
+        ],
+    ])("refuses an operator key that %s, as the default read does", (_label, keys, error) => {
+        const art = claimLeaf(keys);
+        expect(() => programFromArtifact(art)).toThrow(error);
+        expect(() => programFromArtifact(art, { singleOperatorKey: true })).toThrow(error);
+    });
+
+    it("reads a linked child contract's operator keys the same way", () => {
+        const fixture = (name: string): CompilerArtifact =>
+            JSON.parse(
+                readFileSync(
+                    new URL(`./fixtures/arkadec/${name}.artifact.json`, import.meta.url),
+                    "utf8",
+                ),
+            );
+        const parent = programFromArtifact(fixture("htlc"), {
+            contracts: [fixture("single_sig")],
+            singleOperatorKey: true,
+        });
+        const children = Object.values(instantiatedContracts(parent));
+        expect(children).not.toHaveLength(0);
+        for (const { program } of children) {
+            expect(program).toEqual(
+                programFromArtifact(fixture("single_sig"), { singleOperatorKey: true }),
+            );
+        }
+    });
+
+    it("signs a covenant leaf with the operator key tweaked by its function alone", () => {
+        const program = programFromArtifact(claimLeaf(["<OPERATOR_KEY:claim>"]), {
+            singleOperatorKey: true,
+        });
+        const owner = schnorr.getPublicKey(new Uint8Array(32).fill(0x22));
+        const compiled = new ArkadeProgramScript(
+            program,
+            { operatorKey, owner },
+            asOperator,
+        ).functionByName("claim")!;
+        expect(MultisigTapscript.decode(compiled.leafScript).params.pubkeys).toEqual([
+            computeArkadeScriptPublicKey(operatorKey, compiled.arkadeScript!),
+        ]);
     });
 });
