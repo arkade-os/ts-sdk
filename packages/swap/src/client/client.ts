@@ -305,7 +305,9 @@ const mintQuoteId = (): QuoteId => hex.encode(crypto.getRandomValues(new Uint8Ar
 export const createSwapClient = (config: SwapClientConfig): SwapClient => {
     const { wallet } = config;
     const operator = config.operator ?? walletOperator(wallet);
-    const feed: FeedFetch = feedFetch(config.fetchImpl ?? fetch);
+    const fetchImpl = config.fetchImpl ?? fetch;
+    const feed: FeedFetch = feedFetch(fetchImpl);
+    const nostrFeed = feedFetch((input, init) => fetchImpl(input, { ...init, redirect: "error" }));
     const preparations = new Map<QuoteId, QuotePreparation>();
     const activeQuotes = new Set<() => Promise<void>>();
     const activeAuctions = new Set<AbortController>();
@@ -509,7 +511,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                 info,
                 corridors,
                 transport,
-                feed,
+                feed: market.card.sourceType === "nostr" ? nostrFeed : feed,
                 ...(config.policy === undefined ? {} : { policy: config.policy }),
                 now,
             });

@@ -1,7 +1,7 @@
 /**
  * Discovery, separating the three states `discoverMarkets` collapses into one array:
  *
- * - **No data at all** (no registry, unindexed network, or unreachable with nothing
+ * - **No data at all** (no source, unindexed network, or unreachable with nothing
  *   cached) is {@link DiscoverySnapshotUnavailable}.
  * - **A stale cache** resolves and prices, but is `live: false` and cannot supply the
  *   key an addressed RFQ's responder is checked against.
@@ -22,6 +22,7 @@ import {
     type DiscoveredMarket,
     type LocalCardInput,
     type Network as IndexedNetwork,
+    type NostrCardSource,
     type TransportCardFetcher,
 } from "@arkade-os/solver-discovery";
 import type { NetworkName } from "@arkade-os/sdk";
@@ -58,14 +59,21 @@ export const REGISTRY_URL: Record<IndexedNetwork, string> = {
 export interface DiscoveryConfig {
     /**
      * The network's solver registry index URL. Absent means {@link REGISTRY_URL}; `null`
-     * opts out, which without an injected snapshot is the unavailable case, not an empty
-     * market set.
+     * opts out. Set `nostr` to discover solvers directly from relays.
      */
     readonly registryUrl?: string | null;
     /** Locally pinned solver cards, merged with the registry's. */
     readonly localCards?: readonly LocalCardInput[];
     /** Reads listed solvers' own cards. Absent means Nostr; `null` none. */
     readonly transportCards?: TransportCardFetcher | null;
+    /** Discover self-published solver cards on these relays, without an author allowlist. */
+    readonly nostr?: {
+        /** Relays to scan for signed cards and to use for their directed quotes. */
+        readonly relays: readonly string[];
+        readonly timeoutMs?: number;
+        /** Exact feed URLs permitted for relay-discovered Arkade asset swaps. */
+        readonly allowedPriceFeeds?: readonly string[];
+    };
     /**
      * Markets to resolve against without touching the network. Trusted like config: an
      * injected snapshot can pin an RFQ responder, a cached one cannot.
@@ -194,35 +202,41 @@ export const discoveryIndex = (input: DiscoveryIndexInput): DiscoveryIndex => {
         markets: config.snapshot,
         ref: { fetchedAt: Date.now(), live: true, source: "injected" },
     };
+    const nostrOptions = config.nostr;
+    const allowedPriceFeeds = new Set(nostrOptions?.allowedPriceFeeds);
+    const nostrCards: NostrCardSource | undefined = nostrOptions && {
+        relays: [...nostrOptions.relays],
+        async fetch(network, relays, signal) {
+            const { nostrDiscoveryFetcher } = await import("../nostr");
+            return nostrDiscoveryFetcher({ timeoutMs: nostrOptions.timeoutMs })(
+                network,
+                relays,
+                signal,
+            );
+        },
+    };
 
     let held: DiscoverySnapshot | undefined;
-    /** Until when `load()` reuses a live `held` rather than asking the registry again. */
     let revalidateAt = 0;
+    let nostrExpiresAt = Infinity;
+    let pending: Promise<DiscoverySnapshot> | undefined;
 
     const unavailable = (detail: string): never => {
         throw new DiscoverySnapshotUnavailable(input.network, detail);
     };
 
-    /** Everything a snapshot needs before a registry can be asked at all. */
-    const sources = ():
-        | { network: IndexedNetwork; registry: string }
-        | { network?: undefined; registry?: undefined } => {
-        if (!isIndexedNetwork(network)) return {};
-        if (!registry) return {};
-        return { network, registry };
-    };
-
     const whyUnavailable = (): string => {
         if (!isIndexedNetwork(network)) return `no market index is published for ${network}`;
+        if (nostrCards && !registry) return "the configured Nostr relays did not answer";
+        if (nostrCards) return "the registry and configured Nostr relays did not answer";
         if (!registry)
             return "the registry was disabled and no snapshot was injected (registryUrl: null)";
         return `the registry ${registry} could not be reached and nothing is cached`;
     };
 
     const fromCache = async (): Promise<DiscoverySnapshot | undefined> => {
-        const { network: indexed, registry: url } = sources();
-        if (!indexed || !url || !input.repository) return undefined;
-        const cached = await readCache(input.repository, indexed, url);
+        if (!isIndexedNetwork(network) || !registry || !input.repository) return undefined;
+        const cached = await readCache(input.repository, network, registry);
         if (!cached) return undefined;
         return {
             markets: cached.markets,
@@ -231,26 +245,26 @@ export const discoveryIndex = (input: DiscoveryIndexInput): DiscoveryIndex => {
                 // Whatever its age: nothing attests a registry ever served these cards.
                 live: false,
                 source: "cache",
-                registry: url,
+                registry,
             },
         };
     };
 
     const peek = async (): Promise<DiscoverySnapshot> => {
         if (injected) return injected;
-        if (held) return held;
+        if (held && Date.now() < nostrExpiresAt) return held;
         const cached = await fromCache();
         if (cached) {
             held = cached;
+            nostrExpiresAt = Infinity;
             return cached;
         }
         // Pins are config, in hand offline; not held, so the next `load()` still asks the registry.
-        const { network: indexed, registry: url } = sources();
-        if (indexed && url && config.localCards?.length) {
+        if (isIndexedNetwork(network) && (registry || nostrCards) && config.localCards?.length) {
             const { markets } = await discover({
                 registries: [],
                 localCards: [...config.localCards],
-                network: indexed,
+                network,
             });
             if (markets.length > 0) {
                 return { markets, ref: { fetchedAt: Date.now(), live: true, source: "local" } };
@@ -259,77 +273,100 @@ export const discoveryIndex = (input: DiscoveryIndexInput): DiscoveryIndex => {
         return unavailable(whyUnavailable());
     };
 
-    const load = async (opts: { refresh?: boolean } = {}): Promise<DiscoverySnapshot> => {
-        if (injected) return injected;
-        const fresh = held?.ref.live === true && Date.now() < revalidateAt;
-        if (fresh && !opts.refresh) return held as DiscoverySnapshot;
-
-        const { network: indexed, registry: url } = sources();
-        if (!indexed || !url) {
-            // The cache is keyed by registry, so there is no fallback either.
-            return unavailable(whyUnavailable());
-        }
-
+    const loadFresh = async (indexed: IndexedNetwork): Promise<DiscoverySnapshot> => {
         const delivery = trackDelivery(transportCardsOf(config.transportCards));
         const result = await discover({
-            registries: [url],
+            registries: registry ? [registry] : [],
             localCards: [...(config.localCards ?? [])],
             network: indexed,
             fetchImpl: config.fetchImpl,
             transportCards: delivery.fetcher,
+            nostrCards,
         });
         if (result.warnings.length) config.logger?.("solver discovery:", ...result.warnings);
-
-        // A registry answering with an empty index is authoritative about there being no
-        // market, unlike one that did not answer.
-        if (registryAnswered(result.sources)) {
-            const fetchedAt = Date.now();
-            // What arrived is held as is: a cached card's key is unvalidated, so the markets of a
-            // solver whose card did not arrive never join a live snapshot.
+        const nostrReport = result.sources.find((source) => source.sourceType === "nostr");
+        const fetchedAt = Date.now();
+        const listedMarkets = result.markets.filter((market) => market.sourceType !== "nostr");
+        const holdLive = (source: "live" | "nostr", retryMs: number): DiscoverySnapshot => {
+            const now = Date.now();
+            nostrExpiresAt = Infinity;
+            const markets = result.markets.filter((market) => {
+                if (market.sourceType !== "nostr") return true;
+                if (!market.discovery_pubkey) return false;
+                const expiresAt =
+                    (nostrReport?.cardExpiresAt?.[market.discovery_pubkey] ?? 0) * 1000;
+                if (now >= expiresAt) return false;
+                if (
+                    !isRfqMarket(market) &&
+                    (market.price_feed === undefined || !allowedPriceFeeds.has(market.price_feed))
+                )
+                    return false;
+                nostrExpiresAt = Math.min(nostrExpiresAt, expiresAt);
+                return true;
+            });
             held = {
-                markets: result.markets,
-                ref: { fetchedAt, live: true, source: "live", registry: url },
+                markets,
+                ref: { fetchedAt, live: true, source, ...(source === "live" ? { registry } : {}) },
             };
-            // Nor may it replace a cache that still holds such a solver's markets.
+            revalidateAt = fetchedAt + retryMs;
+            return held;
+        };
+
+        if (registry && registryAnswered(result.sources)) {
             const undelivered = delivery.undelivered();
             const keepsCache =
                 undelivered.size > 0 &&
                 input.repository !== undefined &&
                 undeliveredCarry(
-                    result.markets,
+                    listedMarkets,
                     undelivered,
-                    await readCache(input.repository, indexed, url),
+                    await readCache(input.repository, indexed, registry),
                 ).length > 0;
-            // Retried soon only while the cache is kept for it, so within the carry window: a
-            // solver whose card never arrives otherwise waits out the TTL like any other gap.
-            revalidateAt = fetchedAt + (keepsCache ? DEGRADED_RETRY_MS : MARKETS_CACHE_TTL_MS);
+            const degraded = keepsCache || nostrReport?.ok === false;
             if (input.repository && !keepsCache) {
                 try {
-                    await input.repository.saveCachedMarkets(indexed, url, {
-                        markets: result.markets,
+                    await input.repository.saveCachedMarkets(indexed, registry, {
+                        markets: listedMarkets,
                         fetchedAt,
                     });
                 } catch {
                     // Best effort: a lost cache write costs one refetch.
                 }
             }
-            return held;
+            return holdLive("live", degraded ? DEGRADED_RETRY_MS : MARKETS_CACHE_TTL_MS);
+        }
+
+        if (nostrReport?.ok) {
+            return holdLive("nostr", registry ? DEGRADED_RETRY_MS : MARKETS_CACHE_TTL_MS);
         }
 
         const cached = await fromCache();
         if (cached) {
             held = cached;
+            nostrExpiresAt = Infinity;
             return cached;
         }
         // Nothing cached to prefer: the pins still answer, without replacing any cache, and
         // only until the registry can be asked again.
-        if (result.markets.length > 0) {
-            const fetchedAt = Date.now();
-            held = { markets: result.markets, ref: { fetchedAt, live: true, source: "local" } };
+        if (listedMarkets.length > 0) {
+            held = { markets: listedMarkets, ref: { fetchedAt, live: true, source: "local" } };
+            nostrExpiresAt = Infinity;
             revalidateAt = fetchedAt + DEGRADED_RETRY_MS;
             return held;
         }
+        if (nostrCards) held = undefined;
         return unavailable(whyUnavailable());
+    };
+
+    const load = async (opts: { refresh?: boolean } = {}): Promise<DiscoverySnapshot> => {
+        if (injected) return injected;
+        if (held?.ref.live && Date.now() < Math.min(revalidateAt, nostrExpiresAt) && !opts.refresh)
+            return held;
+        if (!isIndexedNetwork(network) || (!registry && !nostrCards))
+            return unavailable(whyUnavailable());
+        return (pending ??= loadFresh(network).finally(() => {
+            pending = undefined;
+        }));
     };
 
     return { peek, load };

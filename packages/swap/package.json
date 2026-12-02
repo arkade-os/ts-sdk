@@ -122,7 +122,7 @@
     "license": "MIT",
     "dependencies": {
         "@arkade-os/sdk": "workspace:*",
-        "@arkade-os/solver-discovery": "0.4.0",
+        "@arkade-os/solver-discovery": "file:../../vendor/arkade-os-solver-discovery-0.4.0-nostr-43801962.tgz",
         "@noble/ciphers": "2.1.1",
         "@noble/curves": "2.4.0",
         "@noble/hashes": "2.4.0",

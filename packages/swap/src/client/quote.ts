@@ -16,6 +16,7 @@ export type {
  * act on or be able to audit. Nothing internal rides along (no covenant, secret or transport).
  */
 import type { AssetPaymentInput, AssetPaymentTerms } from "./assetPayment";
+import type { SourceType } from "@arkade-os/solver-discovery";
 import type { AssetId } from "./assetId";
 import type { AmountOn } from "./rfqAmount";
 import type { Corridor, CorridorId } from "./corridor";
@@ -71,12 +72,12 @@ export interface SnapshotRef {
      */
     readonly live: boolean;
     /**
-     * How the markets were obtained: `live` from the registry, `cache` from local storage,
-     * `injected` from `DiscoveryConfig.snapshot`, `local` from pinned cards alone while the
-     * registry was unreachable and nothing was cached.
+     * Which source answered: `live` when a registry answered, `nostr` for direct relay
+     * discovery, `cache` for persisted markets, `injected` for a configured snapshot, or
+     * `local` for pinned cards alone.
      */
-    readonly source: "live" | "cache" | "injected" | "local";
-    /** The registry URL behind it; `undefined` for an injected or local snapshot. */
+    readonly source: "live" | "nostr" | "cache" | "injected" | "local";
+    /** The registry URL when it supplied the snapshot. */
     readonly registry?: string;
 }
 
@@ -95,9 +96,9 @@ export interface CardMarketRef {
      */
     readonly key: string;
     readonly backend: MarketBackend;
-    /** The registry URL, or the label a locally pinned card was loaded under. */
+    /** Registry URL, pinned card label, or `nostr:<pubkey>`. */
     readonly source: string;
-    readonly sourceType: "registry" | "local";
+    readonly sourceType: SourceType;
     /** The solver's name, as the card publishes it. Display, never identity. */
     readonly solver: string;
     /** The card's signing key. Absent on spot cards, which need no rendezvous. */
