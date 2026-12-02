@@ -300,10 +300,13 @@ export async function claimCovenantOnchainFill(input: {
     if (preimage.length !== 32 || paymentHashOf(preimage) !== htlc.paymentHash) {
         throw new Error("preimage does not match the HTLC");
     }
-    const now = input.now ?? Math.floor(Date.now() / 1000);
-    if (!input.republish && htlc.refundLocktime - now < ONCHAIN_CLAIM_MARGIN_SECONDS) {
-        throw new Error("L1 refund opens too soon to claim safely");
-    }
+    const assertMargin = () => {
+        const now = input.now ?? Math.floor(Date.now() / 1000);
+        if (!input.republish && htlc.refundLocktime - now < ONCHAIN_CLAIM_MARGIN_SECONDS) {
+            throw new Error("L1 refund opens too soon to claim safely");
+        }
+    };
+    assertMargin();
     const { covenant } = htlc;
     const payout = utxo.amount - covenant.claimFeeCapSat;
     if (payout < covenant.minClaimSat) throw new Error("HTLC funding is below the quoted amount");
@@ -328,6 +331,8 @@ export async function claimCovenantOnchainFill(input: {
     if (!input.republish && feeRateSatVb < input.feeRateSatVb) {
         throw new Error("negotiated L1 fee is below the required claim feerate");
     }
+    // Again after the reads and the build, which have no time bound.
+    assertMargin();
     const txid = await wallet.cosignOnchainTx(tx);
     return { txid, feeRateSatVb };
 }

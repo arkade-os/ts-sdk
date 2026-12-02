@@ -16,7 +16,7 @@ import {
     verifyCovenantClaimFee,
     verifyCovenantOnchainWindow,
 } from "../src/unifiedOnchainHtlc";
-import { paymentHashOf, type ChainSource } from "../src/onchainHtlc";
+import { ONCHAIN_CLAIM_MARGIN_SECONDS, paymentHashOf, type ChainSource } from "../src/onchainHtlc";
 
 const now = 1_800_000_000;
 const preimage = new Uint8Array(32).fill(4);
@@ -215,5 +215,44 @@ describe("unified HTLC Bitcoin leg", () => {
             script: quote.payoutPkScript,
             amount: 11_000n,
         });
+    });
+
+    it("checks the refund margin again before co-signing", async () => {
+        const quote = await quoteTerms();
+        const { htlc } = deriveCovenantOnchainSend(quote);
+        const fund = new Transaction();
+        fund.addInput({ txid: new Uint8Array(32), index: 0 });
+        fund.addOutput({ script: htlc.pkScript, amount: quote.takeAmount });
+        fund.updateInput(0, { finalScriptWitness: [new Uint8Array(64)] });
+        const cosignOnchainTx = vi.fn(async (_tx: Transaction) => "claim-txid");
+        vi.useFakeTimers();
+        // The entry check passes with no second to spare; the operator read takes one.
+        vi.setSystemTime((htlc.refundLocktime - ONCHAIN_CLAIM_MARGIN_SECONDS) * 1000);
+        try {
+            const wallet = {
+                getOperatorInfo: vi.fn(async () => {
+                    vi.advanceTimersByTime(1000);
+                    return operatorInfo(quote.serverKey);
+                }),
+                cosignOnchainTx,
+            } as unknown as IWallet;
+            const chain = {
+                getRawTransaction: vi.fn(async () => fund.toBytes(true, true)),
+            } as unknown as ChainSource;
+            await expect(
+                claimCovenantOnchainFill({
+                    chain,
+                    wallet,
+                    htlc,
+                    utxo: { txid: fund.id, vout: 0, amount: quote.takeAmount },
+                    preimage,
+                    feeRateSatVb: 1,
+                }),
+            ).rejects.toThrow(/too soon/);
+            expect(wallet.getOperatorInfo).toHaveBeenCalledOnce();
+            expect(cosignOnchainTx).not.toHaveBeenCalled();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });
