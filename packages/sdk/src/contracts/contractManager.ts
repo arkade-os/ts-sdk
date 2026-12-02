@@ -32,7 +32,7 @@ import {
 import { ContractWatcher, ContractWatcherConfig } from "./contractWatcher";
 import { ArkadeContractHandler, contractHandlers, ExecutorContractHandler } from "./handlers";
 import { equalBytes } from "@scure/btc-signer/utils.js";
-import { proofTapLeafScriptOf, type TapLeafScript } from "../script/base";
+import { proofTapLeafScriptOf, scriptFromTapLeafScript, type TapLeafScript } from "../script/base";
 import { speculativeReceiveMetadata } from "./handlers/helpers";
 import { Coin, ExtendedVirtualCoin, Outpoint, VirtualCoin } from "../wallet";
 import {
@@ -108,6 +108,20 @@ const carriesOperatorKeyTweaks = (contract: Contract): boolean =>
     contract.type === ArkadeContractHandler.type;
 
 const sameLeaf = (a: TapLeafScript, b: TapLeafScript): boolean => equalBytes(a[1], b[1]);
+
+/** The hashes `derived` holds for the leaves `coin` carries, if it holds any. */
+function operatorKeyTweaksFor(coin: ExtendedVirtualCoin, derived: ContractTapscripts) {
+    const forfeit = coin.forfeitTapLeafScript;
+    const proof = proofTapLeafScriptOf(coin);
+    if (
+        sameLeaf(forfeit, derived.forfeitTapLeafScript) &&
+        sameLeaf(proof, derived.proofTapLeafScript)
+    ) {
+        return derived.operatorKeyTweaks;
+    }
+    if (!sameLeaf(forfeit, proof)) return undefined;
+    return derived.operatorKeyTweaksByLeaf?.get(hex.encode(scriptFromTapLeafScript(forfeit)));
+}
 
 /** Deriving a contract's script is pure in this key, so memoized verdicts are keyed by it. */
 function contractKey(contract: Contract): string {
@@ -396,7 +410,8 @@ export interface IContractManager extends Disposable {
      *
      * The field is never persisted, so a coin read other than through this manager (the service
      * worker's repository read, a caller's own store) arrives without it, and the operator refuses
-     * the spend. Coins that already carry tweaks or spend another leaf are returned unchanged.
+     * the spend. Coins that already carry tweaks, or leaves the contract derives none for, are
+     * returned unchanged.
      *
      * Optional so embedders' own `IContractManager`s keep compiling.
      */
@@ -1850,15 +1865,9 @@ export class ContractManager implements IContractManager {
         );
         return vtxos.map((vtxo) => {
             const derived = cache.get(vtxo.script);
-            if (vtxo.operatorKeyTweaks || !derived?.operatorKeyTweaks) return vtxo;
-            // The tweaks belong to the derived leaf.
-            if (
-                !sameLeaf(vtxo.forfeitTapLeafScript, derived.forfeitTapLeafScript) ||
-                !sameLeaf(proofTapLeafScriptOf(vtxo), derived.proofTapLeafScript)
-            ) {
-                return vtxo;
-            }
-            return { ...vtxo, operatorKeyTweaks: derived.operatorKeyTweaks.map((h) => h.slice()) };
+            if (vtxo.operatorKeyTweaks || !derived) return vtxo;
+            const tweaks = operatorKeyTweaksFor(vtxo, derived);
+            return tweaks ? { ...vtxo, operatorKeyTweaks: tweaks.map((h) => h.slice()) } : vtxo;
         });
     }
 

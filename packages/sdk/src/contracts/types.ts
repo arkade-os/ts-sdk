@@ -403,6 +403,11 @@ export interface DerivedContractTapscripts {
     tapTree: Bytes;
     /** Arkade Script hashes that a spend through the chosen function reveals; absent when none. */
     operatorKeyTweaks?: Bytes[];
+    /**
+     * The same for each leaf a wallet may spend through, keyed by leaf script hex, for a coin
+     * carrying another leaf than the chosen one. Never stamped onto a coin.
+     */
+    operatorKeyTweaksByLeaf?: ReadonlyMap<string, Bytes[]>;
 }
 
 /**
