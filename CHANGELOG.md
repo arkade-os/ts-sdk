@@ -23,6 +23,8 @@ style and have not been backfilled.
 
 ### Features
 
+- **`@arkade-os/swap` discovers solvers directly from configured Nostr relays.** Set `discovery.nostr.relays` to include signed solver cards published by unlisted solvers. Set `discovery.registryUrl: null` for relay-only discovery. Directed quotes use the card's authenticated key and the relays shared by the card and the client configuration.
+
 - **New contracts name the operator key only tweaked when it is the emulator key.** `Arkade.contract()` replaces a function's plain operator signer and emulator splice with the operator key tweaked by that function's Arkade Script. Linked child artifacts receive the same rewrite. Stored programs, swap offers, `new ArkadeContract`, and `ArkadeProgramScript` compile as before. Applications re-deriving a contract through `contract()` must upgrade all sides together because its address changes.
 
 - **Spends reveal the Arkade Script hashes of a contract's other functions.** When a collaborative function names only a tweaked operator key, the `OperatorKeyTweak` PSBT input field carries the hashes the operator needs to recognize the other functions, up to 16. Contract builders, renewals and wallet spends attach it; exit paths and contracts whose functions all name the plain operator key do not. Wallet coins re-derive the hashes rather than persisting them, and `send` or an explicit `settle({ inputs })` re-derives them for a coin that arrives without them, such as one read through the service worker; a custom `IContractManager` opts in with `withOperatorKeyTweaks`. `Arkade.contract()` rejects programs that exceed the disclosure limit.

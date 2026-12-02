@@ -133,8 +133,8 @@ importers:
         specifier: workspace:*
         version: link:../sdk
       '@arkade-os/solver-discovery':
-        specifier: 0.4.0
-        version: 0.4.0
+        specifier: file:../../vendor/arkade-os-solver-discovery-0.4.0-nostr-43801962.tgz
+        version: file:vendor/arkade-os-solver-discovery-0.4.0-nostr-43801962.tgz
       '@noble/ciphers':
         specifier: 2.1.1
         version: 2.1.1
@@ -167,8 +167,9 @@ packages:
     resolution: {integrity: sha512-GNiltjTqAvIGclUSGbgIvb+OkpDY5c7hrml5WvhSH5oJv7zrytTVqvDmplOp+nrWpMpnl9rfQs2j/sAI902J3g==}
     engines: {node: '>=22.12.0'}
 
-  '@arkade-os/solver-discovery@0.4.0':
-    resolution: {integrity: sha512-oIKsS4lt8yXbUDKzo2uLd4cbZZLEN6/iGQlaOaW72mA7dvtLCznylVEpUTvpdIggQIIRd6DpvFzN/DlJXecBRg==}
+  '@arkade-os/solver-discovery@file:vendor/arkade-os-solver-discovery-0.4.0-nostr-43801962.tgz':
+    resolution: {integrity: sha512-REm0AsMSgcwv8TLM5x1aGLZDFCWETY7v3EoaKA47BMafMcm81RsLJuiepntVXyZi2Kj7Pz+aeqRmWp8XzpvYLw==, tarball: file:vendor/arkade-os-solver-discovery-0.4.0-nostr-43801962.tgz}
+    version: 0.4.0
     engines: {node: '>=20.19'}
 
   '@babel/code-frame@7.10.4':
@@ -3616,7 +3617,7 @@ snapshots:
 
   '@arkade-os/compiler@0.1.0': {}
 
-  '@arkade-os/solver-discovery@0.4.0':
+  '@arkade-os/solver-discovery@file:vendor/arkade-os-solver-discovery-0.4.0-nostr-43801962.tgz':
     dependencies:
       '@noble/curves': 2.4.0
       '@noble/hashes': 2.4.0

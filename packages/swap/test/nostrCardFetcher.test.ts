@@ -6,8 +6,12 @@ import {
     SimplePool,
     type Event,
 } from "nostr-tools";
-import { SOLVER_CARD_KIND, type IndexSolver } from "@arkade-os/solver-discovery";
-import { nostrCardFetcher } from "../src/nostr";
+import {
+    MAX_CARD_AGE_SECONDS,
+    SOLVER_CARD_KIND,
+    type IndexSolver,
+} from "@arkade-os/solver-discovery";
+import { nostrCardFetcher, nostrDiscoveryFetcher } from "../src/nostr";
 
 interface Params {
     onevent: (event: Event) => void;
@@ -37,6 +41,8 @@ const relayStub = () => {
     };
 };
 
+const DISCOVERY_RELAYS = ["wss://one.example", "wss://two.example"];
+
 const solverKey = () => {
     const secret = generateSecretKey();
     return { secret, pubkey: getPublicKey(secret) };
@@ -46,15 +52,15 @@ const solverKey = () => {
 const cardEvent = (
     secret: Uint8Array,
     createdAt: number,
-    over: { d?: string | null; content?: string } = {},
+    over: { d?: string | null; content?: string; tags?: string[][]; kind?: number } = {},
 ): Event =>
     JSON.parse(
         JSON.stringify(
             finalizeEvent(
                 {
-                    kind: SOLVER_CARD_KIND,
+                    kind: over.kind ?? SOLVER_CARD_KIND,
                     created_at: createdAt,
-                    tags: over.d === null ? [] : [["d", over.d ?? "mutinynet"]],
+                    tags: over.tags ?? (over.d === null ? [] : [["d", over.d ?? "mutinynet"]]),
                     content: over.content ?? JSON.stringify({ name: "solver", at: createdAt }),
                 },
                 secret,
@@ -70,6 +76,152 @@ const listed = (pubkey: string, relays = ["wss://relay.example"]): IndexSolver =
 
 afterEach(() => {
     vi.restoreAllMocks();
+});
+
+describe("nostrDiscoveryFetcher", () => {
+    it("asks configured relays for recent cards on the requested network without an author filter", async () => {
+        const now = 1_700_000_000;
+        vi.spyOn(Date, "now").mockReturnValue(now * 1000);
+        const relay = relayStub();
+        const fetchCards = nostrDiscoveryFetcher({ pool: relay.pool });
+        const pending = fetchCards("mutinynet", [DISCOVERY_RELAYS[0]!, ...DISCOVERY_RELAYS]);
+        expect(relay.reqs.map((req) => req.relays)).toEqual(DISCOVERY_RELAYS.map((url) => [url]));
+        for (const { filter, params } of relay.reqs) {
+            expect(filter).toEqual({
+                kinds: [SOLVER_CARD_KIND],
+                "#d": ["mutinynet"],
+                since: now - MAX_CARD_AGE_SECONDS,
+                limit: expect.any(Number),
+            });
+            params.oneose?.();
+        }
+        await expect(pending).resolves.toEqual([]);
+        expect(relay.subscriptionClose).toHaveBeenCalledTimes(2);
+        expect(relay.poolClose).not.toHaveBeenCalled();
+    });
+
+    it("uses the freshest authenticated event for each author across relays", async () => {
+        const now = 1_700_000_000;
+        vi.spyOn(Date, "now").mockReturnValue(now * 1000);
+        const a = solverKey();
+        const b = solverKey();
+        const relay = relayStub();
+        const pending = nostrDiscoveryFetcher({ pool: relay.pool })("mutinynet", DISCOVERY_RELAYS);
+        const [low, high] = [
+            cardEvent(a.secret, now, { content: '{"name":"one"}' }),
+            cardEvent(a.secret, now, { content: '{"name":"two"}' }),
+        ].sort((x, y) => (x.id < y.id ? -1 : 1));
+        const forged = { ...cardEvent(a.secret, now + 1), sig: "00".repeat(64) };
+        relay.deliver(
+            high!,
+            forged,
+            cardEvent(a.secret, now + MAX_CARD_AGE_SECONDS + 1),
+            cardEvent(b.secret, now - MAX_CARD_AGE_SECONDS - 1),
+            cardEvent(b.secret, now, { d: "bitcoin" }),
+            cardEvent(b.secret, now, { d: null }),
+            cardEvent(b.secret, now, { kind: 1 }),
+            cardEvent(b.secret, now, {
+                tags: [
+                    ["d", "mutinynet"],
+                    ["d", "bitcoin"],
+                ],
+            }),
+            cardEvent(b.secret, now, { content: JSON.stringify("x".repeat(100_001)) }),
+        );
+        relay.reqs[1]!.params.onevent(low!);
+        for (const { params } of relay.reqs) params.oneose?.();
+        await expect(pending).resolves.toEqual([
+            { pubkey: a.pubkey, createdAt: now, card: JSON.parse(low!.content) },
+        ]);
+    });
+
+    it("discards a replaced card when the newest signed content is malformed and never fills a miss", async () => {
+        const now = Math.floor(Date.now() / 1000);
+        const a = solverKey();
+        const relay = relayStub();
+        const fetchCards = nostrDiscoveryFetcher({ pool: relay.pool });
+        const first = fetchCards("mutinynet", DISCOVERY_RELAYS.slice(0, 1));
+        relay.deliver(cardEvent(a.secret, now - 1));
+        relay.eose();
+        await expect(first).resolves.toHaveLength(1);
+
+        const missing = fetchCards("mutinynet", DISCOVERY_RELAYS.slice(0, 1));
+        relay.reqs[1]!.params.oneose?.();
+        await expect(missing).resolves.toEqual([]);
+
+        const replaced = fetchCards("mutinynet", DISCOVERY_RELAYS.slice(0, 1));
+        const { params } = relay.reqs[2]!;
+        params.onevent(cardEvent(a.secret, now - 1));
+        params.onevent(cardEvent(a.secret, now, { content: "{" }));
+        params.oneose?.();
+        await expect(replaced).resolves.toEqual([{ pubkey: a.pubkey, createdAt: now, card: null }]);
+    });
+
+    it("bounds the number of returned authors when the relay ignores the filter limit", async () => {
+        const now = Math.floor(Date.now() / 1000);
+        const relay = relayStub();
+        const pending = nostrDiscoveryFetcher({ pool: relay.pool })(
+            "mutinynet",
+            DISCOVERY_RELAYS.slice(0, 1),
+        );
+        const { limit } = relay.reqs[0]!.filter as { limit: number };
+        relay.deliver(
+            ...Array.from({ length: limit + 1 }, () => cardEvent(solverKey().secret, now)),
+        );
+        relay.eose();
+        await expect(pending).resolves.toHaveLength(limit);
+    });
+
+    it("distinguishes an actual EOSE from a failed relay's synthetic EOSE", async () => {
+        const relay = relayStub();
+        const fetchCards = nostrDiscoveryFetcher({ pool: relay.pool });
+        const partial = fetchCards("mutinynet", DISCOVERY_RELAYS);
+        relay.eose();
+        relay.dropEveryRelay();
+        relay.reqs[1]!.params.oneose?.();
+        await expect(partial).resolves.toEqual([]);
+
+        const failed = fetchCards("mutinynet", DISCOVERY_RELAYS);
+        for (const { params } of relay.reqs.slice(2)) {
+            params.oneose?.();
+            params.onclose?.([{ reason: "connection failed" }]);
+        }
+        await expect(failed).rejects.toThrow(/relay/i);
+        expect(relay.subscriptionClose).toHaveBeenCalledTimes(4);
+    });
+
+    it("reports an unavailable source through the real pool when every connection is refused", async () => {
+        const pool = new SimplePool();
+        pool.allowConnectingToRelay = () => false;
+        const fetchCards = nostrDiscoveryFetcher({ pool });
+        await expect(fetchCards("mutinynet", DISCOVERY_RELAYS)).rejects.toThrow(/relay/i);
+    });
+
+    it("rejects an unanswered timeout and returns authenticated cards received before the deadline", async () => {
+        const relay = relayStub();
+        const fetchCards = nostrDiscoveryFetcher({ pool: relay.pool, timeoutMs: 20 });
+        await expect(fetchCards("mutinynet", DISCOVERY_RELAYS)).rejects.toThrow(/relay/i);
+
+        const received = fetchCards("mutinynet", DISCOVERY_RELAYS);
+        relay.reqs[2]!.params.onevent(cardEvent(solverKey().secret, Math.floor(Date.now() / 1000)));
+        await expect(received).resolves.toHaveLength(1);
+        expect(relay.subscriptionClose).toHaveBeenCalledTimes(4);
+    });
+
+    it("closes every read when cancelled and refuses to open an already aborted scan", async () => {
+        const relay = relayStub();
+        const fetchCards = nostrDiscoveryFetcher({ pool: relay.pool });
+        const controller = new AbortController();
+        const reason = new Error("cancelled");
+        const pending = fetchCards("mutinynet", DISCOVERY_RELAYS, controller.signal);
+        controller.abort(reason);
+        await expect(pending).rejects.toBe(reason);
+        await expect(fetchCards("mutinynet", DISCOVERY_RELAYS, controller.signal)).rejects.toBe(
+            reason,
+        );
+        expect(relay.reqs).toHaveLength(2);
+        expect(relay.subscriptionClose).toHaveBeenCalledTimes(2);
+    });
 });
 
 describe("nostrCardFetcher", () => {
