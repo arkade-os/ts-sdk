@@ -29,7 +29,7 @@ style and have not been backfilled.
   `{ singleOperatorKey: true }`, a compiled `<OPERATOR_KEY:f>` reads as
   `{ tweak: "$operatorKey", fn: f }` alone, the program `Arkade.contract()`'s rewrite
   gives for a leaf that does not also name the plain `<OPERATOR_KEY>`, so
-  `new ArkadeContract(...)` derives it too, whatever the client's co-signer key.
+  `new ArkadeContract(...)` derives it too, whatever the client's emulator key.
   A leaf that names both keeps each where it stands, where the rewrite puts the
   tweaked key in the plain one's place. Without the option every artifact reads
   as before.
