@@ -89,12 +89,7 @@ import {
     type ArkTxInput,
     type OffchainTxSubmitProvider,
 } from "../utils/arkTransaction";
-import {
-    ConditionWitness,
-    MAX_OPERATOR_KEY_TWEAKS,
-    PrevArkTxField,
-    setArkPsbtField,
-} from "../utils/unknownFields";
+import { ConditionWitness, PrevArkTxField, setArkPsbtField } from "../utils/unknownFields";
 import { attachPrevArkTxs, attachPrevoutTxs, PrevTxUnavailableError } from "../utils/prevoutTx";
 import { prepareOwnedInput, submitOnchainSpend } from "../contracts/onchainSpend";
 import { Transaction } from "../utils/transaction";
@@ -125,6 +120,7 @@ import { instantiatedContracts, rewriteInstantiatedToTweakedOperatorKey } from "
 import { computeArkadeScriptPublicKey } from "./tweak";
 import {
     ArkadeProgramScript,
+    assertOperatorKeyTweakLimit,
     declaredParamName,
     deserializeArkadeContractParams,
     serializeArkadeContractParams,
@@ -746,16 +742,12 @@ export class Arkade {
             rewriteInstantiatedToTweakedOperatorKey(program, keys),
             args,
         );
-        const { vtxoScript } = contract;
-        for (const fn of vtxoScript.compiled) {
-            // Throws for a leaf no spend can serve, before the contract is funded.
-            this.cosignRoute(contract, fn);
-            const count = vtxoScript.operatorKeyTweaks(fn).length;
-            if (count > MAX_OPERATOR_KEY_TWEAKS) {
-                throw new Error(
-                    `${fn.name}: a spend would reveal ${count} Arkade Script hashes; the operator accepts at most ${MAX_OPERATOR_KEY_TWEAKS}`,
-                );
-            }
+        // Throws for a leaf no spend can serve, before the contract is funded.
+        for (const fn of contract.vtxoScript.compiled) this.cosignRoute(contract, fn);
+        assertOperatorKeyTweakLimit(contract.vtxoScript);
+        // A child's address is embedded in a covenant above it, which funds it unchecked.
+        for (const { name, script } of linkedContracts.get(contract)!) {
+            assertOperatorKeyTweakLimit(script, name);
         }
         return contract;
     }
@@ -770,6 +762,9 @@ export class Arkade {
 }
 
 // --- Contract --------------------------------------------------------------
+
+/** The contracts each {@link ArkadeContract} instantiates, for the creation checks. */
+const linkedContracts = new WeakMap<ArkadeContract<any>, LinkedContract[]>();
 
 /** A resolved, instantiated Arkade contract. */
 export class ArkadeContract<P extends Program = Program> {
@@ -806,7 +801,10 @@ export class ArkadeContract<P extends Program = Program> {
                 emulatorKey: client.emulatorKey,
             },
         );
-        instantiate(program, this.args, this.keys, client.operatorExitDelay);
+        linkedContracts.set(
+            this,
+            instantiate(program, this.args, this.keys, client.operatorExitDelay),
+        );
         this.vtxoScript = new ArkadeProgramScript(program, this.args, this.keys);
         this.tapTree = this.vtxoScript.encode();
         this.compiled = this.vtxoScript.compiled;
@@ -1588,17 +1586,25 @@ function exitDelaySequence(delay: bigint | undefined): bigint {
     return BigInt(timelockToSequence(typed));
 }
 
+/** A contract instantiated by another, compiled, under its program's name. */
+interface LinkedContract {
+    name: string;
+    script: ArkadeProgramScript;
+}
+
 /**
  * Bind each contract `program` instantiates, in the flat `args`, to its witness program: the child
  * compiled with `keys` and the operator's exit delay, from only the values its placeholder passes.
  * A value passed by hand must equal it. `programFromArtifact` caps how many children this compiles.
+ * Returns every contract compiled, children's children included.
  */
 function instantiate(
     program: Program,
     args: Record<string, ArkadeParamValue>,
     keys: Pick<ProgramKeys, "operatorKey" | "emulatorKey">,
     exitDelay: bigint | undefined,
-): void {
+): LinkedContract[] {
+    const linked: LinkedContract[] = [];
     const defs = new Map((program.params ?? []).map((def) => [def.name, def]));
     for (const [param, child] of Object.entries(instantiatedContracts(program))) {
         const childArgs: Record<string, ArkadeParamValue> = {
@@ -1619,8 +1625,10 @@ function instantiate(
         }
         const delayName = declaredParamName(child.program, "OPERATOR_EXIT_DELAY");
         if (delayName) childArgs[delayName] = exitDelaySequence(exitDelay);
-        instantiate(child.program, childArgs, keys, exitDelay);
-        const key = new ArkadeProgramScript(child.program, childArgs, keys).tweakedPublicKey;
+        linked.push(...instantiate(child.program, childArgs, keys, exitDelay));
+        const script = new ArkadeProgramScript(child.program, childArgs, keys);
+        linked.push({ name: child.program.name ?? param, script });
+        const key = script.tweakedPublicKey;
         const passed = args[param];
         if (passed !== undefined && !(passed instanceof Uint8Array && equalBytes(passed, key))) {
             throw new Error(
@@ -1629,6 +1637,7 @@ function instantiate(
         }
         args[param] = key;
     }
+    return linked;
 }
 
 /**

@@ -41,6 +41,7 @@ import {
 import { VtxoScript, type TapLeafScript } from "../script/base";
 import { toXOnly } from "../utils/keys";
 import { sequenceToCanonicalTimelock } from "../utils/timelock";
+import { MAX_OPERATOR_KEY_TWEAKS } from "../utils/unknownFields";
 import { ArkadeScript } from "./script";
 import { ARKADE_OP } from "./opcodes";
 import { arkadeScriptHash, computeArkadeScriptPublicKey } from "./tweak";
@@ -749,6 +750,22 @@ export class ArkadeProgramScript extends VtxoScript {
         }
         if (spent.arkadeScript) needed.delete(hex.encode(spent.arkadeScript));
         return [...needed.values()].map((s) => arkadeScriptHash(s));
+    }
+}
+
+/**
+ * @throws If a spend through a function of `script` would reveal more Arkade Script hashes than
+ * the operator accepts. `contract` names a linked child in the error.
+ */
+export function assertOperatorKeyTweakLimit(script: ArkadeProgramScript, contract?: string): void {
+    for (const fn of script.compiled) {
+        const count = script.operatorKeyTweaks(fn).length;
+        if (count > MAX_OPERATOR_KEY_TWEAKS) {
+            const label = contract === undefined ? fn.name : `${contract}.${fn.name}`;
+            throw new Error(
+                `${label}: a spend would reveal ${count} Arkade Script hashes; the operator accepts at most ${MAX_OPERATOR_KEY_TWEAKS}`,
+            );
+        }
     }
 }
 

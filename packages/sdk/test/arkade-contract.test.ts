@@ -1552,6 +1552,52 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             expect(covenant(child, "go")).toContain(key(build(SINGLE_SIG, { user: k })));
         });
 
+        // `count` functions, each naming only the operator key tweaked by its own Arkade Script.
+        const tweakedOnly = (count: number): arkade.CompilerArtifact => ({
+            contractName: "Wide",
+            constructorInputs: [{ name: "k", type: "pubkey" }],
+            functions: Array.from({ length: count }, (_, i) => ({
+                name: `f${i}`,
+                arkade: { inputs: [], asm: [`${i + 2}`, "OP_DROP", "OP_1"] },
+                leaves: [{ name: `f${i}`, asm: [`<TWEAK:operatorKey:f${i}>`, "OP_CHECKSIG"] }],
+            })),
+        });
+        const overChild = (count: number) => {
+            const child = tweakedOnly(count);
+            const top = covenantArtifact("Top", pay([child], "<k>"), [child]);
+            return arkade.programFromArtifact(top, { contracts: [child] });
+        };
+        const overGrandchild = (count: number) => {
+            const child = tweakedOnly(count);
+            const mid = covenantArtifact("Mid", pay([child], "<k>"), [child]);
+            const top = covenantArtifact("Top", pay([mid], "<k>"), [mid]);
+            return arkade.programFromArtifact(top, { contracts: [mid, child] });
+        };
+
+        it.each([
+            ["child", overChild],
+            ["grandchild", overGrandchild],
+        ])(
+            "refuses at creation a %s whose spend would reveal more than 16 hashes",
+            async (_, build) => {
+                const ark = await client();
+                expect(() => ark.contract(build(18), { k: receiver })).toThrow(
+                    "Wide.f0: a spend would reveal 17 Arkade Script hashes; the operator accepts at most 16",
+                );
+                expect(() => ark.contract(build(17), { k: receiver })).not.toThrow();
+            },
+        );
+
+        it("restores a parent of such a child, whose address may already be funded", async () => {
+            const ark = await client();
+            const restore = () =>
+                new arkade.ArkadeContract(ark, overChild(18), {
+                    k: receiver,
+                    server: ark.operatorKey,
+                });
+            expect(restore).not.toThrow();
+        });
+
         it("matches arkadec 0.2.0's name-free code hash, so renamed children still link", () => {
             // What arkadec 0.2.0 pins for these builds, whose scripts it compiles unchanged.
             const pins = {
