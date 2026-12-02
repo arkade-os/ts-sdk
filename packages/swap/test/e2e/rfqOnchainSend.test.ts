@@ -3,12 +3,13 @@
  * L1 HTLC itself. Every case pins the no-double-payment invariants: the solver funds the HTLC
  * once, the recipient is paid once, and the solver takes no more of the lockup than it quoted.
  */
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { execSync } from "child_process";
 import {
     EsploraProvider,
     InMemoryContractRepository,
     InMemoryWalletRepository,
+    REGTEST_EMULATOR_PUBKEY,
     RestIndexerProvider,
     RestOperatorProvider,
     SingleKey,
@@ -26,6 +27,7 @@ import {
 } from "../../src";
 import { attesting } from "../../src/client/transport";
 import { ONCHAIN_CLAIM_BUMP_SECONDS } from "../../src/onchainHtlc";
+import { restartRegtestSolver } from "./regtestSolver";
 
 const OPERATOR_URL = "http://localhost:7070";
 const ESPLORA_API_URL = "http://localhost:3000/api";
@@ -106,27 +108,6 @@ const confirmed = async (txid: string): Promise<boolean> =>
 const receivedBy = (address: string): bigint =>
     BigInt(Math.round(Number(sh(`${bccli} getreceivedbyaddress ${address} 1`)) * 1e8));
 
-const solverHealthy = async (): Promise<boolean> => {
-    try {
-        return (await fetch(`${SOLVER_URL}/healthz`)).ok;
-    } catch {
-        return false;
-    }
-};
-
-/** `whileDown` runs with the solver stopped, so what it reads cannot race the solver. */
-const restartSolver = async (whileDown?: () => Promise<void>): Promise<void> => {
-    sh(`docker stop ${SOLVER}`);
-    try {
-        await whileDown?.();
-    } finally {
-        sh(`docker start ${SOLVER}`);
-    }
-    await waitFor("the solver to come back", solverHealthy, {
-        timeout: 120_000,
-    });
-};
-
 const indexer = new RestIndexerProvider(OPERATOR_URL);
 const repository = new InMemoryAssetSwapRepository();
 let wallet: Wallet;
@@ -139,6 +120,8 @@ const clientOn = (): SwapClient => {
     const client = createSwapClient({
         wallet,
         repository,
+        // This RFQ stack uses the standalone emulator for covenant spends.
+        emulatorPubkey: REGTEST_EMULATOR_PUBKEY,
         discovery: { snapshot: [market] },
         corridors: { onchain: { chain: { esploraUrl: ESPLORA_API_URL } } },
         transportFor: () => attesting(httpTransport(SOLVER_URL), responder),
@@ -157,8 +140,7 @@ const lockupVtxos = async (record: CorridorSwapRecord) =>
 const htlcOutputs = async (record: CorridorSwapRecord) =>
     outputsPaying(record.profile.htlcAddress as string);
 
-/** Quote and accept a payout to a fresh bitcoind address. */
-const send = async (client: SwapClient) => {
+const quotePayout = async (client: SwapClient) => {
     const destination = sh(`${bccli} getnewaddress "" bech32m`);
     let quote: Awaited<ReturnType<SwapClient["quote"]>> | undefined;
     await waitFor(
@@ -181,12 +163,15 @@ const send = async (client: SwapClient) => {
     if (!quote) throw new Error("unreachable");
     expect(quote.take.amount).toBe(PAYOUT_SATS);
     const balanceBefore = BigInt((await wallet.getBalance()).available);
-    const swap = await client.accept(quote);
+    return { quote, destination, balanceBefore };
+};
+
+const send = async (client: SwapClient, payout?: Awaited<ReturnType<typeof quotePayout>>) => {
+    payout ??= await quotePayout(client);
+    const swap = await client.accept(payout.quote);
     return {
-        quote,
+        ...payout,
         swap,
-        destination,
-        balanceBefore,
         record: await recordOf(swap),
     };
 };
@@ -217,6 +202,11 @@ const settles = async (
 };
 
 describe("arkade -> onchain against the real solver (regtest)", () => {
+    // Each case gets its own quote budget because HTTP shares the runner's IP.
+    beforeEach(async () => {
+        await restartRegtestSolver(SOLVER_URL);
+    }, 120_000);
+
     beforeAll(async () => {
         wallet = await Wallet.create({
             identity: SingleKey.fromRandomBytes(),
@@ -303,15 +293,19 @@ describe("arkade -> onchain against the real solver (regtest)", () => {
     }, 600_000);
 
     it("funds the HTLC once across solver restarts before and after funding", async () => {
-        const s = await send(clientOn());
-        await restartSolver(async () => {
-            expect(await htlcOutputs(s.record)).toHaveLength(0);
+        const client = clientOn();
+        const payout = await quotePayout(client);
+        const s = await restartRegtestSolver(SOLVER_URL, async () => {
+            const sent = await send(client, payout);
+            expect(await htlcOutputs(sent.record)).toHaveLength(0);
+            return sent;
         });
+        if (!s) throw new Error("failed to accept the quote while the solver was stopped");
         await waitFor(
             "the solver's HTLC funding",
             async () => (await htlcOutputs(s.record)).length > 0,
         );
-        await restartSolver();
+        await restartRegtestSolver(SOLVER_URL);
 
         await settles(s);
     }, 900_000);

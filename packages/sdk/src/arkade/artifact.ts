@@ -11,6 +11,7 @@ import { ARKADE_OPS } from "./script";
 import {
     SUPPORTED_PROGRAM_VERSION,
     ARKADE_TYPE_ENCODINGS,
+    rewriteToTweakedOperatorKey,
     stringifyProgram,
     validateParamValue,
     type ArkadeArgType,
@@ -19,6 +20,7 @@ import {
     type AsmToken,
     type InputDef,
     type Program,
+    type ProgramKeys,
     type SignerRef,
     type SourceRange,
     type TapscriptSegment,
@@ -105,6 +107,26 @@ const INSTANTIATED = Symbol("instantiated contracts");
  */
 export function instantiatedContracts(program: Program): Record<string, Instantiation> {
     return (program as { [INSTANTIATED]?: Record<string, Instantiation> })[INSTANTIATED] ?? {};
+}
+
+/** {@link rewriteToTweakedOperatorKey} for `program` and each contract it instantiates. */
+export function rewriteInstantiatedToTweakedOperatorKey<P extends Program>(
+    program: P,
+    keys: ProgramKeys,
+): P {
+    const tweaked = rewriteToTweakedOperatorKey(program, keys);
+    if (tweaked === program) return program;
+    const children = Object.entries(instantiatedContracts(program));
+    if (children.length === 0) return tweaked;
+    return {
+        ...tweaked,
+        [INSTANTIATED]: Object.fromEntries(
+            children.map(([name, child]) => [
+                name,
+                { ...child, program: rewriteInstantiatedToTweakedOperatorKey(child.program, keys) },
+            ]),
+        ),
+    };
 }
 
 /** The compiler's debug file: each covenant's source map, keyed by spend group. */

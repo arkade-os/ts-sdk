@@ -261,6 +261,8 @@ import {
     exitCsvOf,
     emulatorInputIndexes,
     estimateOnchainCosignFee,
+    operatorCosignedInputs,
+    assertOperatorPacketSignatures,
     prepareOwnedInput,
     submitOnchainSpend,
 } from "../contracts/onchainSpend";
@@ -517,6 +519,18 @@ export function filterFlatVtxos(
         }
         return true;
     });
+}
+
+/** `inputs` with their virtual coins' never-persisted `operatorKeyTweaks` re-derived. */
+async function withOperatorKeyTweaks<T extends ExtendedCoin>(
+    wallet: Pick<ReadonlyWallet, "getContractManager">,
+    inputs: T[],
+): Promise<T[]> {
+    const cm = await wallet.getContractManager();
+    if (!cm.withOperatorKeyTweaks) return inputs;
+    const tweaked = await cm.withOperatorKeyTweaks(inputs.filter(isVirtualCoin));
+    let k = 0;
+    return inputs.map((input) => (isVirtualCoin(input) ? (tweaked[k++] as T) : input));
 }
 
 /**
@@ -5032,6 +5046,11 @@ export class Wallet
             signingPublicKeys.push(hex.encode(await session.getPublicKey()));
         }
 
+        // SDK picks were read through the contract manager, so they already carry the tweaks.
+        if (!picked) {
+            params = { ...params, inputs: await withOperatorKeyTweaks(this, params.inputs) };
+        }
+
         const [intent, deleteIntent] = await Promise.all([
             this.makeRegisterIntentSignature(
                 params.inputs,
@@ -5823,18 +5842,31 @@ export class Wallet
         let outSum = 0n;
         for (let i = 0; i < tx.outputsLength; i++) outSum += tx.getOutput(i).amount ?? 0n;
         if (outSum > inSum) throw new Error(`outputs ${outSum} exceed inputs ${inSum}`);
-        if (arkInputs.size > 0 && tx.inputsLength > MAX_COSIGN_INPUTS) {
+
+        // Includes deprecated keys past their cutoff, which the operator no longer signs with; the
+        // emulator can't sign them either, so routing one to the operator only changes the refusal.
+        const operated = operatorCosignedInputs(tx, [
+            this._operatorPubkey,
+            ...[...this._deprecatedSigners.keys()].map((k) => hex.decode(k)),
+        ]);
+        const viaOperator = emulated.size > 0 && operated.size === emulated.size;
+        if ((arkInputs.size > 0 || viaOperator) && tx.inputsLength > MAX_COSIGN_INPUTS) {
             throw new OnchainCosignPreflightError(
                 `${tx.inputsLength} inputs exceed arkd's limit of ${MAX_COSIGN_INPUTS}`,
             );
         }
-
-        if (emulated.size > 0) await attachPrevoutTxs(tx, this.onchainProvider);
+        if (operated.size > 0 && !viaOperator) {
+            throw new OnchainCosignPreflightError(
+                "inputs that need the emulator and inputs the operator cosigns itself cannot share a transaction; spend them separately",
+            );
+        }
+        if (emulated.size > 0 && !viaOperator) await attachPrevoutTxs(tx, this.onchainProvider);
         const signed = (await this._signerRouter.sign(
             tx,
             this.inputSigningJobsFromWitnessUtxos(tx, ownedIndexes),
             { onUnknownScript: "sign" },
         )) as Transaction;
+        if (viaOperator) assertOperatorPacketSignatures(signed, operated);
         const markPending = async (txid: string) => {
             try {
                 // The preflight tip: a fresh fetch failing here would leave the spend unmarked.
@@ -5853,6 +5885,7 @@ export class Wallet
                     arkProvider: this.arkProvider,
                     emulator: this._emulator,
                     onchainProvider: this.onchainProvider,
+                    viaOperator,
                 });
             } catch (e) {
                 // Segwit txids ignore witnesses, so the unsigned id is the one arkd may have broadcast.
@@ -7557,6 +7590,7 @@ export class Wallet
         // the tapscripts stored on each coin, and only `updateDbAfterOffchainTx`
         // would fail — after the broadcast. @see IContractManager.assertAnnotatable
         await (await this.getContractManager()).assertAnnotatable(inputs);
+        inputs = await withOperatorKeyTweaks(this, inputs);
         const offchainTx = buildOffchainTx(
             inputs.map((input) => {
                 return {

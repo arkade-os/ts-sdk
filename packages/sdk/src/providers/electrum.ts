@@ -50,18 +50,22 @@ export const ELECTRUM_WS_URL: Record<NetworkName, string> = {
     regtest: "ws://localhost:50003",
 };
 
-/**
- * Hostnames for Electrum endpoints reachable over raw TCP. Provided as
- * a reference for Node-side consumers — the SDK's
- * {@link ElectrumOnchainProvider} only speaks WebSocket because it has
- * to run in browsers, so this map is informational only and not
- * consumed by any built-in provider.
- *
- * Public Ark Labs Fulcrum instances expose:
- *   - port 50001 — plain TCP (Electrum protocol)
- *   - port 50002 — TCP + TLS (Electrum protocol)
- *   - port 50003 — WebSocket (Electrum-over-WS, see {@link ELECTRUM_WS_URL})
- */
+export interface ElectrumTcpEndpoint {
+    host: string;
+    port: number;
+    tls: boolean;
+}
+
+/** Native Electrum settings by network. For TLS, use the hostname as SNI. */
+export const ELECTRUM_TCP_ENDPOINT: Record<NetworkName, ElectrumTcpEndpoint | null> = {
+    bitcoin: { host: "tcp.electrum.arkade.sh", port: 443, tls: true },
+    testnet: null,
+    signet: { host: "tcp.electrum.signet.arkade.sh", port: 443, tls: true },
+    mutinynet: { host: "tcp.electrum.mutinynet.arkade.sh", port: 443, tls: true },
+    regtest: { host: "localhost", port: 50001, tls: false },
+};
+
+/** @deprecated Use {@link ELECTRUM_TCP_ENDPOINT} for native client settings. */
 export const ELECTRUM_TCP_HOST: Record<NetworkName, string | null> = {
     bitcoin: "electrum.arkade.sh",
     testnet: null,
