@@ -119,11 +119,12 @@ before funding. The client claims incoming Lightning swaps using their stored pr
 Bitcoin withdrawals require a Taproot destination. Quotes bind a claim fee budget in sats.
 With a fixed receive amount, the
 client asks the solver to lock the payout plus that budget. The default claim uses the full
-budget as miner fee and arkd co-signs it once the fill is claimable. Configure
-`corridors.onchain.claimFeeRateSatVb` to price the budget or set
-`policy.rfq.onchainHtlcMaxNetworkFeeSat` to specify it directly. For manual claim mode, set the
-rate to `null` and supply an explicit budget. A custom `corridors.onchain.claim` builder takes
-precedence over the built-in claim.
+budget as miner fee and arkd co-signs it once the fill is claimable. The budget is priced from
+the higher of `corridors.onchain.claimFeeRateSatVb` and the L1 source's live estimate, and the
+built-in claim refuses to reveal the preimage while the budget is below that rate.
+`policy.rfq.onchainHtlcMaxNetworkFeeSat` sets the budget directly, for headroom against fees that
+rise after the quote. For manual claim mode, set the rate to `null` and supply an explicit budget.
+A custom `corridors.onchain.claim` builder takes precedence over the built-in claim.
 
 ### One call instead of two
 

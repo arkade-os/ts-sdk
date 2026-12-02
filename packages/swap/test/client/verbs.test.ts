@@ -33,6 +33,7 @@ import {
     solverTransport,
     spotCard,
     type AcceptWallet,
+    stubFeeEstimate,
 } from "./fixtures";
 
 const NOW = 1_700_000_000;
@@ -46,6 +47,7 @@ const ARKADE_BTC = "arkade:regtest/slip44:1" as const;
 const USD = `arkade:regtest/asset:${USD_ASSET_ID}` as const;
 
 beforeEach(() => {
+    stubFeeEstimate();
     vi.useFakeTimers();
     vi.setSystemTime(NOW * 1000);
 });

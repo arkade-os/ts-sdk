@@ -36,6 +36,7 @@ import { BTC_ASSET_ID } from "../store";
 import { l1ScriptForAddress, taprootProgram } from "../onchainHtlc";
 import {
     ONCHAIN_DUST_SATS,
+    type ChainSource,
     type OnchainHtlc,
     type OnchainHtlcParams,
     type OnchainNetwork,
@@ -230,6 +231,8 @@ export interface RfqQuoteInput {
     readonly policy?: SwapPolicy;
     /** Unix seconds. */
     readonly now: number;
+    /** An open auction's claim budget: bids were priced against it, so it is not re-priced. */
+    readonly onchainClaimFee?: bigint;
 }
 
 /** Everything the covenant derivations read off the trader's own connection. */
@@ -818,22 +821,35 @@ const quoteLightningReceive = async (
  * A give pin is unchanged and the recipient
  * gets the quoted Bitcoin amount less the claim budget.
  */
-export const solverFacingAmount = (
+export const solverFacingAmount = async (
     route: RfqQuoteInput["route"],
     pinned: PinnedAmount,
     corridors: CorridorSet,
     policy?: SwapPolicy,
-): { quoted: PinnedAmount; claimFee?: bigint } => {
+): Promise<{ quoted: PinnedAmount; claimFee?: bigint }> => {
     if (route !== "arkade->onchain") return { quoted: pinned };
     return onchainQuoteAmounts(pinned, corridors.get("onchain").deps, policy);
 };
 
-function onchainQuoteAmounts(
+/** The higher of the configured and live rates: the covenant fixes the budget, and the claim
+ * refuses a budget under the live rate. */
+async function claimBudgetRate(configuredSatVb: number, chain: ChainSource): Promise<number> {
+    let live: number | undefined;
+    try {
+        live = await chain.getFeeRate?.();
+    } catch {
+        live = undefined;
+    }
+    return Number.isFinite(live) ? Math.max(configuredSatVb, live!) : configuredSatVb;
+}
+
+async function onchainQuoteAmounts(
     pinned: PinnedAmount,
     deps: OnchainCorridorDeps,
     policy?: SwapPolicy,
-): { quoted: PinnedAmount; claimFee: bigint } {
-    let claimFee = policy?.rfq?.onchainHtlcMaxNetworkFeeSat;
+    auctionClaimFee?: bigint,
+): Promise<{ quoted: PinnedAmount; claimFee: bigint }> {
+    let claimFee = auctionClaimFee ?? policy?.rfq?.onchainHtlcMaxNetworkFeeSat;
     if (claimFee === undefined) {
         if (deps.claimFeeRateSatVb === undefined) {
             throw new RangeError(
@@ -841,7 +857,7 @@ function onchainQuoteAmounts(
             );
         }
         claimFee = claimFeeSats({
-            claimFeeRateSatVb: deps.claimFeeRateSatVb,
+            claimFeeRateSatVb: await claimBudgetRate(deps.claimFeeRateSatVb, deps.chain),
             claimVsize: Math.max(deps.claimVsize ?? 0, UNIFIED_ONCHAIN_CLAIM_VSIZE),
         });
     }
@@ -873,7 +889,12 @@ const quoteOnchainSend = async (
 
     taprootProgram(payoutPkScript, "payout_pk_script (payout_not_taproot)");
     const onchain = input.corridors.get("onchain").deps;
-    const { quoted, claimFee } = onchainQuoteAmounts(pinned, onchain, input.policy);
+    const { quoted, claimFee } = await onchainQuoteAmounts(
+        pinned,
+        onchain,
+        input.policy,
+        input.onchainClaimFee,
+    );
 
     // Two wallet keys: the claim secret (P, covenant sender role) and the L1 HTLC claim key.
     // Asking twice keeps them distinct; minting one here is what key provisioning forbids.

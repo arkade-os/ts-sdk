@@ -45,6 +45,7 @@ import {
     spotCard,
     type SolverAnswer,
     type SolverTransport,
+    stubFeeEstimate,
 } from "./fixtures";
 
 const NOW = 1_700_000_000;
@@ -81,6 +82,7 @@ const setup = async (
 const sendInput = (): QuoteInput => ({ to: invoiceFor(PAYMENT_HASH, CLOCK) });
 
 beforeEach(() => {
+    stubFeeEstimate();
     vi.useFakeTimers();
     vi.setSystemTime(NOW * 1000);
 });

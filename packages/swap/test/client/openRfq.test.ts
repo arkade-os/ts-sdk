@@ -31,6 +31,7 @@ import {
     USD_ASSET_ID,
     WALLET_ADDRESS,
     type SolverAnswer,
+    stubFeeEstimate,
 } from "./fixtures";
 
 vi.mock("../../src/openRfqTransport", () => ({ collectOpenRfqBids: vi.fn() }));
@@ -163,6 +164,7 @@ const setup = async (
     return { client, attempted, wallet };
 };
 beforeEach(() => {
+    stubFeeEstimate();
     vi.useFakeTimers();
     vi.setSystemTime(NOW * 1000);
 });
@@ -825,6 +827,23 @@ describe("open RFQ onchain sends with a fixed take amount", () => {
             await client[Symbol.asyncDispose]();
         },
     );
+    it("quotes a bid on the auction's claim budget after the live rate moves", async () => {
+        const fee = stubFeeEstimate().mockResolvedValue(2);
+        const answer = vi.fn(pricing(1_000));
+        const { client } = await setup({ answer });
+        bidsAtSpread();
+        const auction = await client.openRfq({ ...send, amountOn: "take" }, options);
+        fee.mockResolvedValue(5);
+        const quote = await client.quoteBid(auction, auction.bids[0]);
+        expect(answer).toHaveBeenCalledWith(
+            expect.objectContaining({
+                amount: String(net + 738n),
+                profile: expect.objectContaining({ max_network_fee: "738" }),
+            }),
+        );
+        expect(quote.take.amount).toBe(net);
+        await client[Symbol.asyncDispose]();
+    });
     it("still refuses a directed quote asking more than the bid", async () => {
         const { client } = await setup({ answer: pricing(2_000) });
         bidsAtSpread();

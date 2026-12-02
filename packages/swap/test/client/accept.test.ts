@@ -66,6 +66,7 @@ import {
     solverTransport,
     spotCard,
     type AcceptWallet,
+    stubFeeEstimate,
 } from "./fixtures";
 
 const NOW = 1_700_000_000;
@@ -125,6 +126,7 @@ const evictPreparationFor = async (h: Harness, id: string): Promise<void> => {
 };
 
 beforeEach(() => {
+    stubFeeEstimate();
     vi.useFakeTimers();
     vi.setSystemTime(NOW * 1000);
 });

@@ -12,10 +12,12 @@ import { Address } from "@scure/btc-signer";
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
 import { ripemd160 } from "@noble/hashes/legacy.js";
 import { sha256 } from "@noble/hashes/sha2.js";
+import { vi } from "vitest";
 import {
     ArkAddress,
     CSVMultisigTapscript,
     DescriptorIdentity,
+    EsploraProvider,
     HDDescriptorProvider,
     InMemoryWalletRepository,
     MnemonicIdentity,
@@ -308,6 +310,11 @@ export const pointedSolver = (
         index: { ...indexOf([]), solvers: [solver] },
     };
 };
+
+/** Answers the default L1 chain's fee estimate without a network, as unavailable until a
+ * test gives it a rate: a regtest stack on this host must not price a unit quote. */
+export const stubFeeEstimate = () =>
+    vi.spyOn(EsploraProvider.prototype, "getFeeRate").mockClear().mockResolvedValue(undefined);
 
 /** A feed answering a fixed price, and a count of how often it was asked. */
 export const feedServing = (price = 100_000): { fetch: typeof fetch; calls: () => number } => {

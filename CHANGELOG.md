@@ -37,7 +37,7 @@ style and have not been backfilled.
   Batch proof payouts require offchain registration with the HTLC as the first spent input.
   The swap client requires `unified-htlc-v1` for new Lightning and Arkade-to-Bitcoin HTLC quotes.
   It rejects an unavailable version before funding and verifies the derived addresses and
-  refund windows. Bitcoin quotes use the configured claim rate to price the payout.
+  refund windows. Bitcoin quotes price the claim budget from the higher of the configured and live fee rates.
   `onchainHtlcMaxNetworkFeeSat` optionally overrides that claim budget. Existing VHTLC and
   two-leaf Bitcoin lockups retain their original derivations and recovery paths.
   `RfqAuctionPolicy.windowMs` is optional and defaults to 3,000 ms on open RFQs.

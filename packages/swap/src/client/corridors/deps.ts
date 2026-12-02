@@ -80,8 +80,9 @@ export interface CorridorOverrides {
          * {@link claimFeeRateSatVb} when resolvable (see {@link OnchainCorridorDeps.claim}). */
         claim?: OnchainClaim | null;
         /**
-         * Sat/vB the trader's L1 claim is built at, and the rate the take leg is grossed up by so the
-         * recipient nets the requested amount. Default: {@link ONCHAIN_CLAIM_FEE_RATE_SATVB}.
+         * Floor, sat/vB, for the trader's L1 claim and for the claim budget a quote grosses the take
+         * leg up by; a higher live estimate raises both. Default:
+         * {@link ONCHAIN_CLAIM_FEE_RATE_SATVB}.
          *
          * `null` selects manual claim mode. Set a Bitcoin claim budget in the RFQ policy to quote
          * in this mode.
@@ -96,9 +97,9 @@ export interface CorridorOverrides {
 export type OnchainClaim = RfqSwapManagerCallbacks["claimOnchain"];
 
 /**
- * Per-network default L1 claim fee rate, sat/vB — deliberately the RELAY FLOOR, since it both builds
- * the claim and prices the gross-up. On mainnet override UPWARD in congestion: the claim has a
- * consensus deadline (`htlc.refundLocktime`). `Partial`: an absent network means manual mode.
+ * Per-network default L1 claim fee rate, sat/vB — deliberately the RELAY FLOOR: live estimates raise
+ * it. Override UPWARD for headroom in congestion: the claim has a consensus deadline
+ * (`htlc.refundLocktime`). `Partial`: an absent network means manual mode.
  */
 export const ONCHAIN_CLAIM_FEE_RATE_SATVB: Partial<Record<NetworkName, number>> = {
     bitcoin: 1,
@@ -137,8 +138,8 @@ export interface OnchainCorridorDeps {
      * still driven and refunded. */
     readonly claim?: OnchainClaim;
     /**
-     * The one fee rate both recipient-exact halves share: the quote's gross-up (`claimFeeSats`) and
-     * the default claim build. Two numbers would short the recipient. `undefined` = manual mode.
+     * The one rate floor both recipient-exact halves share: the quote's gross-up (`claimFeeSats`)
+     * and the default claim build, each raised by the live estimate. `undefined` = manual mode.
      */
     readonly claimFeeRateSatVb?: number;
     /**

@@ -24,6 +24,7 @@ import {
     solverFor,
     solverTransport,
     spotCard,
+    stubFeeEstimate,
 } from "./fixtures";
 import {
     BEFORE,
@@ -68,6 +69,7 @@ const setup = async (
 };
 
 beforeEach(() => {
+    stubFeeEstimate();
     vi.useFakeTimers();
     vi.setSystemTime(NOW * 1000);
 });

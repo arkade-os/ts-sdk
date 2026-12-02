@@ -25,6 +25,7 @@ import {
     solverFor,
     solverTransport,
     type SolverAnswer,
+    stubFeeEstimate,
 } from "./fixtures";
 
 const NOW = 1_700_000_000;
@@ -61,6 +62,7 @@ const clientWith = async (
 };
 
 beforeEach(() => {
+    stubFeeEstimate();
     vi.useFakeTimers();
     vi.setSystemTime(NOW * 1000);
 });
@@ -214,6 +216,41 @@ describe("unified HTLC Bitcoin RFQ negotiation", () => {
             await client[Symbol.asyncDispose]();
         },
     );
+
+    it.each([
+        ["a live estimate above the configured rate", 1, async () => 2.5, 923n],
+        ["a live estimate below the configured rate", 3, async () => 2, 1_107n],
+        ["a failed fee read", 1, async () => Promise.reject(new Error("offline")), 369n],
+        ["an unusable estimate", 1, async () => Number.NaN, 369n],
+    ])("budgets the claim from %s", async (_, feeRate, estimate, cap) => {
+        stubFeeEstimate().mockImplementation(estimate);
+        const { client, transport } = await clientWith(unifiedHtlcAnswer, { feeRate });
+        const quote = await client.quote(ONCHAIN);
+
+        expect(quote.take.amount).toBe(90_000n);
+        expect(transport.sent[0]).toMatchObject({
+            amount: (90_000n + cap).toString(),
+            profile: { max_network_fee: cap.toString() },
+        });
+        expect(client.preparationOf(quote.id)).toMatchObject({
+            expectedAmount: 90_000n + cap,
+            htlc: { covenant: { claimFeeCapSat: cap } },
+        });
+        await client[Symbol.asyncDispose]();
+    });
+
+    it.each([
+        ["an explicit cap", { feeCap: 1_000n }],
+        ["manual mode", { feeRate: null, feeCap: 1_000n }],
+    ])("does not read the live rate with %s", async (_, options) => {
+        const fee = stubFeeEstimate().mockResolvedValue(50);
+        const { client, transport } = await clientWith(unifiedHtlcAnswer, options);
+        await client.quote(ONCHAIN);
+
+        expect(fee).not.toHaveBeenCalled();
+        expect(transport.sent[0]).toMatchObject({ profile: { max_network_fee: "1000" } });
+        await client[Symbol.asyncDispose]();
+    });
 
     it("stops before requesting a Bitcoin quote when no claim fee budget is configured", async () => {
         const { client, transport } = await clientWith(unifiedHtlcAnswer, { feeRate: null });

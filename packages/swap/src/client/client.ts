@@ -319,6 +319,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
             route: ResolvedRoute;
             offers: Map<OpenRfqOffer, MarketCandidate>;
             receiveAddress?: string;
+            onchainClaimFee?: bigint;
         }
     >();
     const health =
@@ -416,6 +417,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
         market: MarketCandidate,
         assetPayment?: ReturnType<typeof captureAssetPayment>,
         auction?: AuctionProvenance,
+        onchainClaimFee?: bigint,
     ): Promise<Quote> => {
         const { base, corridors } = await resolved();
         corridors.get(resolvedRoute.legs.give.corridor);
@@ -513,6 +515,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                 transport,
                 feed,
                 ...(config.policy === undefined ? {} : { policy: config.policy }),
+                ...(onchainClaimFee === undefined ? {} : { onchainClaimFee }),
                 now,
             });
             ensureLive("quote");
@@ -622,7 +625,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
             });
             if (routed.amount === undefined) throw new Error("open RFQ needs a positive amount");
             // Bids price what the directed quote will ask; offers report the recipient's net.
-            const { quoted, claimFee = 0n } = solverFacingAmount(
+            const { quoted, claimFee } = await solverFacingAmount(
                 routed.pair,
                 routed.amount,
                 corridors,
@@ -712,7 +715,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                             market: candidate.card,
                             signedCard: checked.signedCard,
                             fromAmount: bid.fromAmount,
-                            toAmount: bid.toAmount - claimFee,
+                            toAmount: bid.toAmount - (claimFee ?? 0n),
                             expiresAt: bid.validUntil,
                         });
                     if (cached === undefined) owned.set(bid.id, { offer, candidate });
@@ -780,6 +783,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                     route: routed,
                     offers: new Map(offers.map((offer) => [offer, owned.get(offer.id)!.candidate])),
                     ...(receiveAddress === undefined ? {} : { receiveAddress }),
+                    ...(claimFee === undefined ? {} : { onchainClaimFee: claimFee }),
                 });
                 if (auctions.size > 16) auctions.delete(auctions.keys().next().value!);
                 return auction;
@@ -852,6 +856,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                         losers: auction.bids.filter((other) => other !== bid).map(ranked),
                         closedAt: auction.closedAt,
                     },
+                    session.onchainClaimFee,
                 );
                 ensureLive("quoteBid");
                 checkExpiry();

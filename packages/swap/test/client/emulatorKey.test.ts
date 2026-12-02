@@ -21,6 +21,7 @@ import {
     solverFor,
     solverTransport,
     type SolverAnswer,
+    stubFeeEstimate,
 } from "./fixtures";
 
 const NOW = 1_700_000_000;
@@ -56,6 +57,7 @@ const clientOn = async (over: { override?: string; answer?: SolverAnswer } = {})
 };
 
 beforeEach(() => {
+    stubFeeEstimate();
     vi.useFakeTimers();
     vi.setSystemTime(NOW * 1000);
 });
