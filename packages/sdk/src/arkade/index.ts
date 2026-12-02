@@ -123,6 +123,7 @@ export {
     parseProgram,
     parseArtifact,
     validateProgram,
+    validateEmulatorPubkey,
     SUPPORTED_PROGRAM_VERSION,
     type AssetSpec,
     type ArkadeNestedValue,

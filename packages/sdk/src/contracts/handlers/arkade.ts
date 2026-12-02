@@ -12,6 +12,7 @@ import { timelockToSequence } from "../../utils/timelock";
 import { extractPubKey } from "../../identity/descriptor";
 import {
     ArkadeProgramScript,
+    type CompiledProgramFunction,
     deserializeArkadeContractParams,
     resolveTimelockValue,
     resolveCsvTimelock,
@@ -31,6 +32,15 @@ function walletKeyFrom(context: PathContext): string | undefined {
     } catch {
         return undefined;
     }
+}
+
+/** The `arkadetweak` field of a spend through `fn`, omitted when no function needs one. */
+function tweaksOf(
+    script: ArkadeProgramScript,
+    fn: CompiledProgramFunction,
+): { operatorKeyTweaks?: Uint8Array[] } {
+    const operatorKeyTweaks = script.operatorKeyTweaks(fn);
+    return operatorKeyTweaks.length > 0 ? { operatorKeyTweaks } : {};
 }
 
 /**
@@ -90,6 +100,7 @@ function pathsFor(
             paths.push({
                 leaf: fn.tapLeafScript,
                 ...(witness.length > 0 ? { extraWitness: witness } : {}),
+                ...tweaksOf(script, fn),
             });
             continue;
         }
@@ -101,6 +112,7 @@ function pathsFor(
         if (opts.checkTimelocks && cltv !== undefined && !isCltvSatisfied(context, cltv)) {
             continue;
         }
+        // No operatorKeyTweaks: the operator never sees a spend it doesn't cosign.
         paths.push({
             leaf: fn.tapLeafScript,
             ...(sequence !== undefined ? { sequence } : {}),
@@ -187,19 +199,22 @@ export const ArkadeContractHandler: ContractHandler<ArkadeContractParams, Arkade
      * operator cosigns during a batch swap. Failing both, it is the first declared function.
      */
     deriveTapscripts(script: ArkadeProgramScript, _contract: Contract): DerivedContractTapscripts {
-        const collaborative = pathsFor(
+        let [selection] = pathsFor(
             script,
             { collaborative: true, currentTime: 0 },
             { checkTimelocks: false },
         );
-        const leaf =
-            collaborative[0]?.leaf ??
-            script.compiled.find((f) => f.arkadeScript)?.tapLeafScript ??
-            script.compiled[0].tapLeafScript;
+        if (!selection) {
+            const fn = script.compiled.find((f) => f.arkadeScript) ?? script.compiled[0];
+            selection = { leaf: fn.tapLeafScript, ...tweaksOf(script, fn) };
+        }
         return {
-            forfeitTapLeafScript: leaf,
-            proofTapLeafScript: leaf,
+            forfeitTapLeafScript: selection.leaf,
+            proofTapLeafScript: selection.leaf,
             tapTree: script.encode(),
+            ...(selection.operatorKeyTweaks
+                ? { operatorKeyTweaks: selection.operatorKeyTweaks }
+                : {}),
         };
     },
 };
