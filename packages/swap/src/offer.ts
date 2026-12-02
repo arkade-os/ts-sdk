@@ -159,13 +159,19 @@ export function swapProgramBinding(
     const version = contractVersion ?? candidate;
     const expected = offer.swapPkScript;
     if (!expected?.length) return bindSwapProgram(offer, operatorPubkey, version);
+    const nonced = offer.nonce !== undefined;
     // the nonce versions carry the same fields, so only the script they compile to tells them apart
-    for (const shape of offer.nonce !== undefined ? NONCE_SHAPES : [candidate]) {
-        const binding = bindSwapProgram(offer, operatorPubkey, shape);
-        if (pkOf(binding) === hex.encode(expected)) return binding;
+    for (const shape of nonced ? NONCE_SHAPES : [candidate]) {
+        try {
+            const binding = bindSwapProgram(offer, operatorPubkey, shape);
+            if (pkOf(binding) === hex.encode(expected)) return binding;
+        } catch {
+            // a key only one shape uses (v1 tweaks `emulatorPubkey`) must not end the probe
+        }
     }
     // No match (usually a rotated operator key): callers throw with that diagnosis.
-    return bindSwapProgram(offer, operatorPubkey, directed ? candidate : version);
+    const keepsVersion = nonced ? bindsNonce(version) : !directed;
+    return bindSwapProgram(offer, operatorPubkey, keepsVersion ? version : candidate);
 }
 
 function bindSwapProgram(

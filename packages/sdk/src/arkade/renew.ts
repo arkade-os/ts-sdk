@@ -67,8 +67,8 @@ export async function renewProgramContractOutputs(
         return { contract, coin, fn, compiled, arkadeScript: compiled.arkadeScript };
     });
     // The operator signs the proof and the forfeits itself when it holds every leg's co-signer key.
-    const operated = renewals.filter(({ compiled }) =>
-        client.operatorCosignsFunction(compiled),
+    const operated = renewals.filter(
+        ({ contract, compiled }) => client.cosignRoute(contract, compiled) === "operator",
     ).length;
     const viaOperator = operated === targets.length;
     if (operated > 0 && !viaOperator) {

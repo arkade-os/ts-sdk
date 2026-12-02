@@ -1505,6 +1505,16 @@ describe("singleOperatorKey", () => {
             ["<OPERATOR_KEY:claim>", "<OPERATOR_KEY:claim>"],
             /duplicate emulator signer/,
         ],
+        [
+            "precedes the emulator key",
+            ["<OPERATOR_KEY:claim>", "<EMULATOR_KEY:claim>"],
+            /duplicate emulator signer/,
+        ],
+        [
+            "follows the emulator key",
+            ["<EMULATOR_KEY:claim>", "<OPERATOR_KEY:claim>"],
+            /duplicate emulator signer/,
+        ],
     ])("refuses an operator key that %s, as the default read does", (_label, keys, error) => {
         const art = claimLeaf(keys);
         expect(() => programFromArtifact(art)).toThrow(error);

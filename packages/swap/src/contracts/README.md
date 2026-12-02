@@ -19,7 +19,7 @@ so existing deposits keep their addresses.
 Contract version `asset-swap-directed-nonce-v2` reads the same artifacts with
 `{ singleOperatorKey: true }`. Its `fulfill` takes `takerSig` and a single co-signature from arkd
 on the operator key tweaked by `fulfill`, with no emulator key, so its address does not depend on
-the co-signer key. `cancel` and `exit` are the leaves below. Its address differs from the
+the emulator key. `cancel` and `exit` are the leaves below. Its address differs from the
 `asset-swap-directed-nonce` one, and deposits funded under that version keep the three-key
 `fulfill`.
 

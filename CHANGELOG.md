@@ -44,16 +44,11 @@ style and have not been backfilled.
 
 - **New contracts name the operator key only tweaked when it is the emulator key.** `Arkade.contract()` replaces a function's plain operator signer and emulator splice with the operator key tweaked by that function's Arkade Script. Linked child artifacts receive the same rewrite. Stored programs, swap offers, `new ArkadeContract`, and `ArkadeProgramScript` compile as before. Applications re-deriving a contract through `contract()` must upgrade all sides together because its address changes.
 
-- **`programFromArtifact` reads arkd's single co-signer key on request.** With
-  `{ singleOperatorKey: true }`, a compiled `<OPERATOR_KEY:f>` reads as
-  `{ tweak: "$operatorKey", fn: f }` alone, the program `Arkade.contract()`'s rewrite
-  gives for a leaf that does not also name the plain `<OPERATOR_KEY>`, so
-  `new ArkadeContract(...)` derives it too, whatever the client's co-signer key.
-  A leaf that names both keeps each where it stands, where the rewrite puts the
-  tweaked key in the plain one's place. Without the option every artifact reads
-  as before.
+- **`programFromArtifact` reads arkd's single co-signer key on request.** With `{ singleOperatorKey: true }`, a compiled `<OPERATOR_KEY:f>` reads as `{ tweak: "$operatorKey", fn: f }` alone, the program `Arkade.contract()`'s rewrite gives for a leaf that does not also name the plain `<OPERATOR_KEY>`, so `new ArkadeContract(...)` derives it too, whatever the client's emulator key. A leaf that names both keeps each where it stands, where the rewrite puts the tweaked key in the plain one's place. A leaf with both `<OPERATOR_KEY:f>` and `<EMULATOR_KEY:f>` is refused as a duplicate emulator signer, as the default read refuses it. Without the option every artifact reads as before.
 
-- **Spends reveal the Arkade Script hashes of a contract's other functions.** When a collaborative function names only a tweaked operator key, the `OperatorKeyTweak` PSBT input field carries the hashes the operator needs to recognize the other functions, up to 16. Contract builders, renewals and wallet spends attach it; exit paths and contracts whose functions all name the plain operator key do not. Wallet coins re-derive the hashes rather than persisting them, and `send` or an explicit `settle({ inputs })` re-derives them for a coin that arrives without them, such as one read through the service worker; a custom `IContractManager` opts in with `withOperatorKeyTweaks`. `Arkade.contract()` rejects programs that exceed the disclosure limit.
+- **`@arkade-os/swap` adds contract version `asset-swap-directed-nonce-v2`.** It is the nonce covenant on arkd's single co-signer: `fulfill` needs `taker` and the operator key tweaked by `fulfill`, with no emulator key, so its address does not depend on the emulator key. `ASSET_SWAP_DIRECTED_NONCE_V2` names it in `@arkade-os/swap/rfq-contract` and `/protocol`. RFQ requests list it last, after `asset-swap-directed-nonce` (and `asset-swap-directed`, except for two-asset swaps), so a solver that picks the first version it serves keeps choosing the existing ones. Both nonce versions carry the same offer fields, so a deposit's version is the one whose script it was funded to: deposits under `asset-swap-directed-nonce` still restore, cancel and fill as before, and a binding records which version it is. A version that cannot compile for an offer, as v1 cannot under an `emulatorPubkey` that is no curve point, does not stop the other being tried. A spend of a v2 deposit through another operator-co-signed leaf carries the `fulfill` script hash in `OperatorKeyTweak`.
+
+- **Spends reveal the Arkade Script hashes of a contract's other functions.** When a collaborative function names only a tweaked operator key, the `OperatorKeyTweak` PSBT input field carries the hashes the operator needs to recognize the other functions, up to 16. Contract builders, renewals and wallet spends attach it; exit paths and contracts whose functions all name the plain operator key do not. Wallet coins re-derive the hashes rather than persisting them, and `send` or an explicit `settle({ inputs })` re-derives them for a coin that arrives without them, such as one read through the service worker, on any collaborative leaf the wallet may spend through (`DerivedContractTapscripts.operatorKeyTweaksByLeaf`); a custom `IContractManager` opts in with `withOperatorKeyTweaks`. `Arkade.contract()` rejects programs that exceed the disclosure limit, whether in their own functions or in those of a contract they instantiate.
 
 - **`parseArtifact` is renamed `parseProgram`, and `stringifyArtifact` is renamed `stringifyProgram`.** "Artifact" now means only the JSON `arkadec` writes, which `programFromArtifact` reads. These two functions read and write the SDK's own Program JSON instead, the format a saved contract stores. The compiler artifact's type and check follow: `ContractArtifact` is renamed `CompilerArtifact`, the name `@arkade-os/compiler` uses, and `isContractArtifact` is renamed `isCompilerArtifact`. Every old name stays as a deprecated alias, so existing code keeps working. Errors from `parseProgram` now start with `parseProgram:`.
 - **`ReadonlyWallet` and `Wallet` name the operator's signer key `operatorPubkey`.** The `arkServerPublicKey` getter stays as a deprecated alias. A subclass reads the protected field as `_operatorPubkey`, and the internal `setArkServerPublicKeyForRotation` is now `setOperatorPubkeyForRotation`.
@@ -65,7 +60,9 @@ style and have not been backfilled.
 
 ### Bug Fixes
 
-- **Covenant spends route by the selected function's signing keys.** Renewals validate the function before routing, and onchain spends recognize the operator key tweaked by that function even when its plain key is also present. The operator route enforces its input limit and requires other cosigners' PSBT signatures. Linked children are rewritten consistently, and exit paths do not disclose operator key tweaks.
+- **Native Electrum connection settings include the public TLS port.** Use `ELECTRUM_TCP_ENDPOINT` for the host, port, and TLS setting. The hostname-only `ELECTRUM_TCP_HOST` export is deprecated.
+
+- **Covenant spends route by the selected function's signing keys.** Renewals validate the function before routing, and onchain spends recognize the operator key tweaked by that function even when its plain key is also present. The operator route enforces its input limit and requires other cosigners' PSBT signatures. Linked children are rewritten consistently, and exit paths do not disclose operator key tweaks. A leaf that names the operator's tweaked key beside an emulator key the operator does not hold needs both co-signers, and no submit path collects both: `Arkade.contract()` refuses such a program before it is funded, and `send`, onchain spends and renewals of a stored one throw before submitting. `Arkade.cosignRoute` names the co-signer a function's spend goes to.
 - **Signer classification accepts operator info without deprecated signers.** Providers omitting the list advertise only the active signer.
 - **Onchain cosign replaces malformed Ark PSBT fields on owned inputs.** Taptree, condition witness and `arkadetweak` fields are replaced by key even if their previous values are malformed.
 
@@ -78,6 +75,8 @@ style and have not been backfilled.
 - **An HD wallet no longer carries a retired emulator key onto new keys.** A rotated boarding key or a new receive twin copied the emulator key of the watch it extended, as if the app had trusted it explicitly, so after a network pin rotation new deposits landed under the retired key for as long as the Executor kept it. New keys now register under the current pin unless the stored key was the app's own override. A watch registered again at its own address keeps its key. No pin has rotated yet.
 
 ### Internal
+
+- **The nonce swap pair compiles with `arkadec` 0.1.1.** `fulfill` names `taker` and the operator key tweaked by `fulfill`, `cancel` names `user` and the operator key, and the asset lookup takes an `AssetId`. The default read of these artifacts is the program the 0.1.0-rc.1 ones gave, so no deposit moves; a test pins both addresses.
 
 - **`getVirtualTxs` calls `GET /v1/indexer/virtualTxs?txids=…`.** It called the comma-joined `GET /v1/indexer/virtualTx/{txids}` path, which arkd is phasing out. arkd first serves the query-param route in v0.9.27; on an older server it answers 404, and the provider then uses the legacy path for its lifetime, as `getUtxos` remembers a missing route. (#1211)
 - **`VtxoManager` tests a wallet for `renewalAddress` through a type guard.** It checked the method inline, where it checks every other optional wallet capability with a named guard such as `isMigrationCapable`. `isRenewalAddressCapable` names the check, next to `RenewalAddressWallet`. Behaviour is unchanged: the wallet still decides where a renewal pays, and a wallet without `renewalAddress` is paid at `getAddress()`.
@@ -116,20 +115,6 @@ style and have not been backfilled.
 
 - **Two-asset RFQ swaps can pay a specified recipient.** Set `assetPayment.receiveAddress` on a directed quote or an exact-payout open RFQ. Explicit carrier modes require a BTC deposit.
 
-- **`@arkade-os/swap` adds contract version `asset-swap-directed-nonce-v2`.**
-  It is the nonce covenant on arkd's single co-signer: `fulfill` needs `taker`
-  and the operator key tweaked by `fulfill`, with no emulator key, so its
-  address does not depend on the co-signer key. `ASSET_SWAP_DIRECTED_NONCE_V2`
-  names it in `@arkade-os/swap/rfq-contract` and `/protocol`. RFQ requests
-  list it last, after `asset-swap-directed-nonce` (and `asset-swap-directed`,
-  except for two-asset swaps), so a solver that picks the first version it
-  serves keeps choosing the existing ones. Both nonce versions carry the same
-  offer fields, so a deposit's version is the one whose script it was funded
-  to: deposits under `asset-swap-directed-nonce` still restore, cancel and
-  fill as before, and a binding records which version it is. A spend of a v2
-  deposit through another operator-co-signed leaf carries the `fulfill` script
-  hash in `OperatorKeyTweak`.
-
 - **`programFromArtifact` reads 0.1.0 nested arrays and asset group records.** It refused them as `invalid array type 'int[2][3]'` and `unknown type 'AssetGroupOutput'`. A nested array, as a constructor or Arkade Script input or a struct field, flattens outer index first (`grid.1.2`) and binds whole (`{ grid: [[1n, 2n, 3n], [4n, 5n, 6n]] }`) or by those names; `AssetGroupInput` and `AssetGroupOutput` flatten to `type`, `index` and `amount`.
 
 ### Bug Fixes
@@ -145,12 +130,6 @@ style and have not been backfilled.
 - **The Executor script cache is capped.** It held one script per contract row, for every wallet in the process and past `dispose()`, and an HD wallet adds a row per receipt. It now keeps the 512 most recently built, first in first out. The set of restored watches already warned about is capped the same way.
 
 ### Internal
-
-- **The nonce swap pair compiles with `arkadec` 0.1.1.** `fulfill` names
-  `taker` and the operator key tweaked by `fulfill`, `cancel` names `user`
-  and the operator key, and the asset lookup takes an `AssetId`. The default
-  read of these artifacts is the program the 0.1.0-rc.1 ones gave, so no
-  deposit moves; a test pins both addresses.
 
 - **The legacy delegator provider is marked `@deprecated`.** `DelegateProvider`, `RestDelegateProvider`, `DelegateInfo` and `DelegateOptions` talk to the retired delegator; `ExecutorProvider` and `RestExecutorProvider` replace them. Nothing is removed.
 

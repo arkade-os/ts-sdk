@@ -41,6 +41,7 @@ import {
 import { VtxoScript, type TapLeafScript } from "../script/base";
 import { toXOnly } from "../utils/keys";
 import { sequenceToCanonicalTimelock } from "../utils/timelock";
+import { MAX_OPERATOR_KEY_TWEAKS } from "../utils/unknownFields";
 import { ArkadeScript } from "./script";
 import { ARKADE_OP } from "./opcodes";
 import { arkadeScriptHash, computeArkadeScriptPublicKey } from "./tweak";
@@ -700,6 +701,8 @@ export class ArkadeProgramScript extends VtxoScript {
     readonly keys: ProgramKeys;
     /** The constructor args, with each reserved param under the name `program` declares. */
     readonly args: Record<string, ArkadeParamValue>;
+    /** {@link scriptsToReveal}, memoized: finding them takes an EC tweak per Arkade Script. */
+    private revealed?: ReadonlyMap<string, Uint8Array>;
 
     constructor(
         readonly program: Program,
@@ -731,24 +734,49 @@ export class ArkadeProgramScript extends VtxoScript {
      */
     operatorKeyTweaks(spent: CompiledProgramFunction): Uint8Array[] {
         if (spent.def.tapscript.csv) return [];
+        const own = spent.arkadeScript && hex.encode(spent.arkadeScript);
+        return [...this.scriptsToReveal()]
+            .filter(([id]) => id !== own)
+            .map(([, script]) => arkadeScriptHash(script));
+    }
+
+    /** The Arkade Scripts a collaborative spend must make known to the operator, by script hex. */
+    private scriptsToReveal(): ReadonlyMap<string, Uint8Array> {
+        if (this.revealed) return this.revealed;
         const { operatorKey } = this.keys;
         const scripts = new Map<string, Uint8Array>();
         for (const { arkadeScript } of this.compiled) {
             if (arkadeScript) scripts.set(hex.encode(arkadeScript), arkadeScript);
         }
         // A function that names the plain operator key needs no tweak revealed.
+        const unnamed = this.compiled
+            .filter(({ def }) => !def.tapscript.csv)
+            .map(({ leafScript }): Uint8Array[] => decodeTapscript(leafScript).params.pubkeys)
+            .filter((keys) => !keys.some((k) => equalBytes(k, operatorKey)));
         const needed = new Map<string, Uint8Array>();
-        for (const { def, leafScript } of this.compiled) {
-            if (def.tapscript.csv) continue;
-            const keys: Uint8Array[] = decodeTapscript(leafScript).params.pubkeys;
-            if (keys.some((k) => equalBytes(k, operatorKey))) continue;
-            for (const [id, script] of scripts) {
-                const key = computeArkadeScriptPublicKey(operatorKey, script);
-                if (keys.some((k) => equalBytes(k, key))) needed.set(id, script);
-            }
+        for (const [id, script] of unnamed.length > 0 ? scripts : []) {
+            const key = computeArkadeScriptPublicKey(operatorKey, script);
+            if (unnamed.some((keys) => keys.some((k) => equalBytes(k, key))))
+                needed.set(id, script);
         }
-        if (spent.arkadeScript) needed.delete(hex.encode(spent.arkadeScript));
-        return [...needed.values()].map((s) => arkadeScriptHash(s));
+        this.revealed = needed;
+        return needed;
+    }
+}
+
+/**
+ * @throws If a spend through a function of `script` would reveal more Arkade Script hashes than
+ * the operator accepts. `contract` names a linked child in the error.
+ */
+export function assertOperatorKeyTweakLimit(script: ArkadeProgramScript, contract?: string): void {
+    for (const fn of script.compiled) {
+        const count = script.operatorKeyTweaks(fn).length;
+        if (count > MAX_OPERATOR_KEY_TWEAKS) {
+            const label = contract === undefined ? fn.name : `${contract}.${fn.name}`;
+            throw new Error(
+                `${label}: a spend would reveal ${count} Arkade Script hashes; the operator accepts at most ${MAX_OPERATOR_KEY_TWEAKS}`,
+            );
+        }
     }
 }
 

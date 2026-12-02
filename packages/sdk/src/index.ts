@@ -251,6 +251,7 @@ import {
     ExplorerTransaction,
 } from "./providers/onchain";
 import {
+    ELECTRUM_TCP_ENDPOINT,
     ELECTRUM_TCP_HOST,
     ELECTRUM_WS_URL,
     ElectrumOnchainProvider,
@@ -258,6 +259,7 @@ import {
 } from "./providers/electrum";
 import type {
     ElectrumSocket,
+    ElectrumTcpEndpoint,
     TransactionHistory as ElectrumTransactionHistory,
     BlockHeader as ElectrumBlockHeader,
     Unspent as ElectrumUnspent,
@@ -783,6 +785,7 @@ export {
     ESPLORA_URL,
     EsploraProvider,
     ELECTRUM_WS_URL,
+    ELECTRUM_TCP_ENDPOINT,
     ELECTRUM_TCP_HOST,
     ElectrumOnchainProvider,
     WsElectrumChainSource,
@@ -1131,6 +1134,7 @@ export type {
     SweepTxNotification,
     ExplorerTransaction,
     ElectrumSocket,
+    ElectrumTcpEndpoint,
     ElectrumTransactionHistory,
     ElectrumBlockHeader,
     ElectrumUnspent,

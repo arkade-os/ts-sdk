@@ -711,7 +711,9 @@ function parseLeaf(
         else if (inner.startsWith("OPERATOR_KEY:")) {
             if (!hasCovenant) fail(`leaf '${leaf.name}': ${key} needs a covenant`);
             // The checks the default read makes on the `<EMULATOR_KEY:f>` it rewrites this to.
-            if (operatorTweaked) fail(`leaf '${leaf.name}': duplicate emulator signer`);
+            if (operatorTweaked || emulator !== undefined) {
+                fail(`leaf '${leaf.name}': duplicate emulator signer`);
+            }
             operatorTweaked = true;
             const fn = inner.slice("OPERATOR_KEY:".length);
             if (fn !== group) {
@@ -724,7 +726,9 @@ function parseLeaf(
             signers.push({ tweak: `$${base}`, fn });
         } else if (inner.startsWith("EMULATOR_KEY:")) {
             if (!hasCovenant) fail(`leaf '${leaf.name}': ${key} needs a covenant`);
-            if (emulator !== undefined) fail(`leaf '${leaf.name}': duplicate emulator signer`);
+            if (emulator !== undefined || operatorTweaked) {
+                fail(`leaf '${leaf.name}': duplicate emulator signer`);
+            }
             emulator = inner.slice("EMULATOR_KEY:".length);
             emulatorIndex = signers.length;
         } else signers.push(`$${inner}`);

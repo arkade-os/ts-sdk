@@ -8,6 +8,7 @@ import {
     TapscriptDeriving,
 } from "../types";
 import { isCltvSatisfied, isCsvSpendable } from "./helpers";
+import { scriptFromTapLeafScript } from "../../script/base";
 import { timelockToSequence } from "../../utils/timelock";
 import { extractPubKey } from "../../identity/descriptor";
 import {
@@ -197,13 +198,22 @@ export const ArkadeContractHandler: ContractHandler<ArkadeContractParams, Arkade
      * first function a `collaborative` context offers, like `forfeit()` on the built-in scripts.
      * Without one, it is the first function with Arkade Script, whose forfeit transaction the
      * operator cosigns during a batch swap. Failing both, it is the first declared function.
+     * Tweaks by leaf cover the `collaborative` functions only, so no other spend reveals them.
      */
     deriveTapscripts(script: ArkadeProgramScript, _contract: Contract): DerivedContractTapscripts {
-        let [selection] = pathsFor(
+        const collaborative = pathsFor(
             script,
             { collaborative: true, currentTime: 0 },
             { checkTimelocks: false },
         );
+        const byLeaf = new Map(
+            collaborative.flatMap(({ leaf, operatorKeyTweaks }) =>
+                operatorKeyTweaks
+                    ? [[hex.encode(scriptFromTapLeafScript(leaf)), operatorKeyTweaks] as const]
+                    : [],
+            ),
+        );
+        let [selection] = collaborative;
         if (!selection) {
             const fn = script.compiled.find((f) => f.arkadeScript) ?? script.compiled[0];
             selection = { leaf: fn.tapLeafScript, ...tweaksOf(script, fn) };
@@ -215,6 +225,7 @@ export const ArkadeContractHandler: ContractHandler<ArkadeContractParams, Arkade
             ...(selection.operatorKeyTweaks
                 ? { operatorKeyTweaks: selection.operatorKeyTweaks }
                 : {}),
+            ...(byLeaf.size > 0 ? { operatorKeyTweaksByLeaf: byLeaf } : {}),
         };
     },
 };
