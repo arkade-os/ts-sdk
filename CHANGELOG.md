@@ -45,9 +45,11 @@ style and have not been backfilled.
   serves keeps choosing the existing ones. Both nonce versions carry the same
   offer fields, so a deposit's version is the one whose script it was funded
   to: deposits under `asset-swap-directed-nonce` still restore, cancel and
-  fill as before, and a binding records which version it is. A spend of a v2
-  deposit through another operator-co-signed leaf carries the `fulfill` script
-  hash in `OperatorKeyTweak`.
+  fill as before, and a binding records which version it is. A version that
+  cannot compile for an offer, as v1 cannot under an `emulatorPubkey` that is
+  no curve point, does not stop the other being tried. A spend of a v2 deposit
+  through another operator-co-signed leaf carries the `fulfill` script hash in
+  `OperatorKeyTweak`.
 
 - **Spends reveal the Arkade Script hashes of a contract's other functions.** When a collaborative function names only a tweaked operator key, the `OperatorKeyTweak` PSBT input field carries the hashes the operator needs to recognize the other functions, up to 16. Contract builders, renewals and wallet spends attach it; exit paths and contracts whose functions all name the plain operator key do not. Wallet coins re-derive the hashes rather than persisting them, and `send` or an explicit `settle({ inputs })` re-derives them for a coin that arrives without them, such as one read through the service worker; a custom `IContractManager` opts in with `withOperatorKeyTweaks`. `Arkade.contract()` rejects programs that exceed the disclosure limit.
 

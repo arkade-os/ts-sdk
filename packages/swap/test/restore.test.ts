@@ -1070,9 +1070,10 @@ describe("restoreAssetSwaps — reopening records the scan left pending", () => 
 
 describe("a nonce deposit of either shape", () => {
     const shapes = [ASSET_SWAP_DIRECTED_NONCE, ASSET_SWAP_DIRECTED_NONCE_V2] as const;
-    const nonceBound = (version: AssetSwapContractVersion) => {
+    const nonceBound = (version: AssetSwapContractVersion, emulatorPubkey = EMULATOR_KEY) => {
         const { swapPkScript: _, ...terms } = makeOffer("want-asset", BigInt(992));
-        const bound = { ...terms, taker: key("66"), nonce: assetRfqNonce("cd".repeat(32)) };
+        const nonce = assetRfqNonce("cd".repeat(32));
+        const bound = { ...terms, emulatorPubkey, taker: key("66"), nonce };
         const script = offerContract(bound, OPERATOR_KEY, version);
         const offer: Offer = { ...bound, swapPkScript: script.pkScript };
         return { offer, script };
@@ -1110,6 +1111,24 @@ describe("a nonce deposit of either shape", () => {
         },
     );
 
+    it("restores a v2 deposit whose emulator key is no curve point", async () => {
+        const { offer, script } = nonceBound(ASSET_SWAP_DIRECTED_NONCE_V2, new Uint8Array(32));
+        const funding = fundingPsbt(offer);
+        const cancel = spendPsbt([
+            { offer, deposit: { txid: funding.txid, vout: 0 }, via: "cancel", script },
+        ]);
+        const indexer = makeIndexer(
+            [funding, cancel],
+            [spentVtxo(offer, funding.txid, cancel.txid)],
+        );
+
+        const { restored } = await scan(indexer, [walletTx(funding.txid, "sent")]);
+
+        expect(restored).toMatchObject([
+            { status: "cancelled", binding: { version: ASSET_SWAP_DIRECTED_NONCE_V2 } },
+        ]);
+    });
+
     it.each(shapes)("re-answers a %s record from its binding or its offerHex", async (version) => {
         const { offer, script } = nonceBound(version);
         const funding = fundingPsbt(offer);
@@ -1143,7 +1162,7 @@ describe("a nonce deposit of either shape", () => {
     });
 
     it("reads one shape's fill as no spend of the other's deposit", () => {
-        const [old, v2] = shapes.map(nonceBound);
+        const [old, v2] = shapes.map((version) => nonceBound(version));
         const deposit = { txid: "ab".repeat(32), vout: 0 };
         const fillOf = ({ offer, script }: ReturnType<typeof nonceBound>) =>
             Transaction.fromPSBT(

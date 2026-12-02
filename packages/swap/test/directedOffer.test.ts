@@ -309,6 +309,19 @@ describe("the nonce pair on arkd's single co-signer (asset-swap-directed-nonce-v
         const old: Offer = { ...offer, swapPkScript: hex.decode(NONCE_GOLDEN[name]) };
         expect(bindingFromOffer(old, operatorPubkey).version).toBe(ASSET_SWAP_DIRECTED_NONCE);
     });
+
+    it.each(directions)("reads %s past an emulator key that is no curve point", (name, terms) => {
+        const offer: Offer = {
+            ...nonceTerms(terms, new Uint8Array(32)),
+            swapPkScript: hex.decode(NONCE_V2_GOLDEN[name]),
+        };
+        const binding = bindingFromOffer(decodeOffer(encodeOffer(offer)), operatorPubkey);
+        expect(binding.version).toBe(ASSET_SWAP_DIRECTED_NONCE_V2);
+        const stored = JSON.parse(JSON.stringify(recordOfferBinding(binding)));
+        expect(hex.encode(offerFromBinding(offerBindingOf(stored)).swapPkScript)).toBe(
+            NONCE_V2_GOLDEN[name],
+        );
+    });
 });
 
 describe("a directed deposit bound to an RFQ nonce", () => {
@@ -447,6 +460,15 @@ describe("which tree an offer compiles", () => {
         expect(() =>
             offerContract({ ...terms, taker: TAKER }, operatorPubkey, ASSET_SWAP_DIRECTED_NONCE_V2),
         ).toThrow(/asset-swap-directed-nonce-v2 needs a nonce/);
+    });
+
+    it("keeps the asked-for nonce version when neither tree compiles to the script", () => {
+        const nonced = { ...terms, taker: TAKER, nonce: assetRfqNonce(RFQ_ID) };
+        const stray = { ...nonced, swapPkScript: directedScript };
+        expect(
+            swapProgramBinding(stray, operatorPubkey, ASSET_SWAP_DIRECTED_NONCE_V2).version,
+        ).toBe(ASSET_SWAP_DIRECTED_NONCE_V2);
+        expect(versionOf(stray)).toBe(ASSET_SWAP_DIRECTED_NONCE);
     });
 });
 
