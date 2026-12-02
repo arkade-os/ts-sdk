@@ -5446,4 +5446,49 @@ describe("RfqSwapManager — manager-owned persistence", () => {
         expect(calls).toHaveLength(2);
         expect(swap.claimTxid).toBe("dd".repeat(32));
     });
+
+    it("rolls back a claim marker whose save failed, over the copy the store already took", async () => {
+        const store = fakeStore();
+        const s = spies();
+        let failMarkedSave = true;
+        s.callbacks.saveSwap = async (saved) => {
+            // The repository has already written this record when the callback fails.
+            if ((saved as OnchainSendSwap).claimSubmittedAt !== undefined && failMarkedSave) {
+                failMarkedSave = false;
+                throw new Error("saveSwap unavailable");
+            }
+        };
+        const atEntry: { live?: number; stored?: unknown }[] = [];
+        s.callbacks.claimOnchain = async (swap, _utxo, options) => {
+            atEntry.push({
+                live: swap.claimSubmittedAt,
+                stored: store.records.get(RFQ_ID)?.profile.claimSubmittedAt,
+            });
+            await options?.beforeSubmit?.();
+            return { txid: "dd".repeat(32) };
+        };
+        const swap = onchainSwap({
+            htlc: { ...htlcOf(), covenant: {} } as unknown as OnchainSendSwap["htlc"],
+        });
+        const m = manager({
+            chain: fakeChain({ utxos: [FILL], mtp: SAFE_NOW }),
+            repository: store,
+            now: SAFE_NOW,
+            spies: s,
+        });
+        await m.addSwap(swap, sendOrigin({ kind: "onchain_send" }));
+        await m.poll();
+
+        expect(swap.claimTxid).toBeUndefined();
+        expect(swap.claimSubmittedAt).toBeUndefined();
+
+        await m.poll();
+
+        // The retry is a fresh claim: no marker in memory or in the store.
+        expect(atEntry).toEqual([
+            { live: undefined, stored: undefined },
+            { live: undefined, stored: undefined },
+        ]);
+        expect(swap.claimTxid).toBe("dd".repeat(32));
+    });
 });

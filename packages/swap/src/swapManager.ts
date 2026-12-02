@@ -1748,10 +1748,17 @@ export class RfqSwapManager {
 
         // Saved before a covenant claim leaves, or a lost response forgets that `P` may be out.
         const beforeSubmit = async () => {
+            const prior = swap.claimSubmittedAt;
             swap.funding = { txid: fundingTxid, vout, amount };
             swap.claimSubmittedAt ??= this.config.now();
             this.touch(swap);
             if (!(await this.save(swap))) {
+                // Nothing was submitted, and a marker left behind would skip the fee gate on the
+                // next attempt. The rollback stays dirty, so it is saved before that attempt, over
+                // a marker the failed save may already have written.
+                if (prior === undefined) delete swap.claimSubmittedAt;
+                else swap.claimSubmittedAt = prior;
+                this.touch(swap);
                 throw new Error("could not record the claim submission; not submitting");
             }
             this.dirty.delete(swap.rfqId);

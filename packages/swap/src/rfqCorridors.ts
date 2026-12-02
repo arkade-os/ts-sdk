@@ -182,9 +182,8 @@ const OnchainSendCorridor: RfqCorridorHandler<OnchainSendProfile> = {
             ...(send.claimBroadcastAt === undefined
                 ? {}
                 : { claimBroadcastAt: send.claimBroadcastAt }),
-            ...(send.claimSubmittedAt === undefined
-                ? {}
-                : { claimSubmittedAt: send.claimSubmittedAt }),
+            // Always written: the profile merges, and a rolled-back marker must clear the stored one.
+            claimSubmittedAt: send.claimSubmittedAt,
         };
     },
 
