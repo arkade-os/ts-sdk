@@ -411,7 +411,7 @@ export interface IContractManager extends Disposable {
      * The field is never persisted, so a coin read other than through this manager (the service
      * worker's repository read, a caller's own store) arrives without it, and the operator refuses
      * the spend. Coins that already carry tweaks, or leaves the contract derives none for, are
-     * returned unchanged.
+     * returned unchanged. The result keeps the order and length of `vtxos`.
      *
      * Optional so embedders' own `IContractManager`s keep compiling.
      */
