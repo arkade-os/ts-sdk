@@ -114,12 +114,14 @@ ordering from the caller.
 
 New Lightning and Arkade-to-Bitcoin HTLC quotes require `unified-htlc-v1` and an operator
 whose signer runs Arkade Script. A solver that doesn't offer the version refuses the quote
-before funding. The client claims incoming Lightning swaps using their stored preimage, so it
-must run before `refund_locktime`; `corridors.lightning.covclaimd` is deprecated and ignored.
+(`contract_version_unsupported`); one that predates contract versions answers with an unversioned
+quote, which the client rejects. Either way nothing is funded. The client claims incoming
+Lightning swaps using their stored preimage, so it must run before `refund_locktime`;
+`corridors.lightning.covclaimd` is deprecated and ignored.
 
 Arkade-to-Bitcoin withdrawals through the client are currently unavailable: no released solver
-serves unified Bitcoin quotes yet, so they are refused with `contract_version_unsupported`. The
-rest of this section applies once one does.
+serves unified Bitcoin quotes yet, so they are refused before funding, as above. The rest of
+this section applies once one does.
 
 Bitcoin withdrawals require a Taproot destination. Quotes bind a claim fee budget in sats.
 With a fixed receive amount, the
