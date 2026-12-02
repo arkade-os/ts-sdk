@@ -476,7 +476,7 @@ export async function restoreAssetSwaps(
             if (hrp !== undefined) {
                 const { program, args, keys } = bindingProgram(source);
                 const compiled = new arkade.ArkadeProgramScript(program, args, keys);
-                swapAddress = compiled.address(hrp, source.serverPublicKey).encode();
+                swapAddress = compiled.address(hrp, source.operatorPublicKey).encode();
             }
         } catch {
             unresolved.add(fundingTx.redeemTxid);
