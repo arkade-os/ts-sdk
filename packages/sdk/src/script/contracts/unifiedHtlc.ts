@@ -1,14 +1,11 @@
-import { hex } from "@scure/base";
 import { type ContractArtifact, programFromArtifact } from "../../arkade/artifact";
 import { ArkadeProgramScript, type ArkadeParamValue, type Program } from "../../arkade/program";
-import { AssetId } from "../../extension/asset/assetId";
 import { timelockToSequence } from "../../utils/timelock";
 import type { RelativeTimelock } from "../tapscript";
 import artifact from "./unified-htlc.json";
 
 const LOCKTIME_THRESHOLD = 500_000_000n;
 const MAX_SATOSHIS = 2_100_000_000_000_000n;
-const MAX_SCRIPT_INTEGER = (1n << 63n) - 1n;
 
 /** A nine-leaf HTLC with rail-specific timing validation and a shared Taproot tree. */
 export namespace UnifiedHTLC {
@@ -26,6 +23,9 @@ export namespace UnifiedHTLC {
         receiverScript: Uint8Array;
         minClaimSat: bigint;
         claimFeeCapSat: bigint;
+        /** Refused by {@link args}: the contract does not yet restrict a held asset group's
+         * other outputs, and adding that rule changes every asset lockup's address
+         * (arkade-os/compiler#322). */
         asset?: { txid: Uint8Array; groupIndex: number; amount: bigint };
     }
 
@@ -37,7 +37,7 @@ export namespace UnifiedHTLC {
     });
 
     export function args(options: Options): Record<string, ArkadeParamValue> {
-        const { asset, refundLocktime, claimDelay, jointRefundDelay, soloRefundDelay } = options;
+        const { refundLocktime, claimDelay, jointRefundDelay, soloRefundDelay } = options;
         if (refundLocktime <= 0n || refundLocktime > 0xffff_ffffn) {
             throw new Error("UnifiedHTLC: refundLocktime must be a positive uint32");
         }
@@ -47,11 +47,10 @@ export namespace UnifiedHTLC {
         if (options.claimFeeCapSat < 0n || options.claimFeeCapSat > MAX_SATOSHIS) {
             throw new Error("UnifiedHTLC: claimFeeCapSat must be a nonnegative Bitcoin amount");
         }
-        if (asset) {
-            AssetId.create(hex.encode(asset.txid), asset.groupIndex);
-            if (asset.amount <= 0n || asset.amount > MAX_SCRIPT_INTEGER) {
-                throw new Error("UnifiedHTLC: asset amount must be a positive script integer");
-            }
+        if (options.asset) {
+            throw new Error(
+                "UnifiedHTLC: asset lockups wait on the asset-group rule (arkade-os/compiler#322)",
+            );
         }
         if (claimDelay.type !== jointRefundDelay.type || claimDelay.type !== soloRefundDelay.type) {
             throw new Error("UnifiedHTLC: all relative delays must use the same unit");
@@ -101,9 +100,9 @@ export namespace UnifiedHTLC {
             receiverScript: options.receiverScript,
             minClaimSat: options.minClaimSat,
             claimFeeCapSat: options.claimFeeCapSat,
-            "asset.txid": asset ? Uint8Array.from(asset.txid).reverse() : new Uint8Array(32),
-            "asset.gidx": asset?.groupIndex ?? 0,
-            minAssetAmount: asset?.amount ?? 0n,
+            "asset.txid": new Uint8Array(32),
+            "asset.gidx": 0,
+            minAssetAmount: 0n,
         };
     }
 

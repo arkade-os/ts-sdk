@@ -485,7 +485,7 @@ flowchart LR
   refund --> sender["Pinned sender program<br/>at least the full input value"]
 ```
 
-The covenant payouts carry the input's assets. A claim can also require a minimum asset quantity.
+The covenant payouts carry the input's assets. The `asset` option, a minimum asset quantity for a claim, is refused until the asset-group rule is settled upstream ([compiler#322](https://github.com/arkade-os/compiler/pull/322)).
 
 ### Checking Balance
 

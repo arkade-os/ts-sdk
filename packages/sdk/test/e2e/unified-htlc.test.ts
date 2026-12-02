@@ -203,7 +203,8 @@ it("enforces the Arkade timestamp refund against median time past", {
     );
 });
 
-it("carries Arkade assets across either payout and enforces the minimum on claims", {
+// Skipped while `UnifiedHTLC` refuses `asset` (arkade-os/compiler#322).
+it.skip("carries Arkade assets across either payout and enforces the minimum on claims", {
     timeout: 180_000,
 }, async () => {
     const minimum = 500n;

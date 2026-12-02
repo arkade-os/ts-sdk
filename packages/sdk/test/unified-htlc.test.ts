@@ -86,29 +86,19 @@ describe("UnifiedHTLC", () => {
         expect(paid.pkScript).not.toEqual(full.pkScript);
     });
 
-    it("binds the asset id in lookup order when an asset is required", () => {
-        const txid = Uint8Array.from({ length: 32 }, (_, i) => i);
+    it("zeroes the asset arguments of a Bitcoin-only lockup", () => {
         expect(UnifiedHTLC.args(arkade)).toMatchObject({
             "asset.txid": new Uint8Array(32),
             "asset.gidx": 0,
             minAssetAmount: 0n,
         });
-        expect(
-            UnifiedHTLC.args({ ...arkade, asset: { txid, groupIndex: 2, amount: 21n } }),
-        ).toMatchObject({
-            "asset.txid": txid.slice().reverse(),
-            "asset.gidx": 2,
-            minAssetAmount: 21n,
-        });
     });
 
-    it.each([0n, -1n, 1n << 63n])("rejects an invalid asset minimum %s", (amount) => {
-        expect(() =>
-            UnifiedHTLC.args({
-                ...arkade,
-                asset: { txid: new Uint8Array(32).fill(1), groupIndex: 2, amount },
-            }),
-        ).toThrow(/asset amount must be a positive script integer/);
+    it.each([21n, 0n])("refuses an asset lockup with minimum %s", (amount) => {
+        const asset = { txid: new Uint8Array(32).fill(1), groupIndex: 2, amount };
+        for (const options of [arkade, bitcoin]) {
+            expect(() => UnifiedHTLC.script({ ...options, asset })).toThrow(/compiler#322/);
+        }
     });
 
     it("refuses an unsafe or unencodable relative delay", () => {
