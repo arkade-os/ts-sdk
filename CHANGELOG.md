@@ -69,6 +69,8 @@ style and have not been backfilled.
 
 ### Internal
 
+- **`unified-htlc.ark` says why a registration proof must spend the HTLC at input 1.** The artifact was recompiled for the embedded source; its `codeHash` is unchanged. `UnifiedHTLC` and the swap client also drop two deprecated names (`ContractArtifact`, the `serverKey` program key).
+
 - **The nonce swap pair compiles with `arkadec` 0.1.1.** `fulfill` names `taker` and the operator key tweaked by `fulfill`, `cancel` names `user` and the operator key, and the asset lookup takes an `AssetId`. The default read of these artifacts is the program the 0.1.0-rc.1 ones gave, so no deposit moves; a test pins both addresses.
 
 - **`getVirtualTxs` calls `GET /v1/indexer/virtualTxs?txids=…`.** It called the comma-joined `GET /v1/indexer/virtualTx/{txids}` path, which arkd is phasing out. arkd first serves the query-param route in v0.9.27; on an older server it answers 404, and the provider then uses the legacy path for its lifetime, as `getUtxos` remembers a missing route. (#1211)

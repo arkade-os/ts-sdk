@@ -1,4 +1,4 @@
-import { type ContractArtifact, programFromArtifact } from "../../arkade/artifact";
+import { type CompilerArtifact, programFromArtifact } from "../../arkade/artifact";
 import { ArkadeProgramScript, type ArkadeParamValue, type Program } from "../../arkade/program";
 import { timelockToSequence } from "../../utils/timelock";
 import type { RelativeTimelock } from "../tapscript";
@@ -32,7 +32,7 @@ export namespace UnifiedHTLC {
     export type Options = Terms &
         ({ rail: "arkade" } | { rail: "bitcoin"; minExitDelay: RelativeTimelock });
 
-    export const program: Program = programFromArtifact(artifact as ContractArtifact, {
+    export const program: Program = programFromArtifact(artifact as CompilerArtifact, {
         singleOperatorKey: true,
     });
 

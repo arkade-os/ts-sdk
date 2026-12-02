@@ -18,7 +18,8 @@ export interface RfqAuctionPolicy {
     readonly windowMs?: number;
     /** Default relays for explicit openRfq calls; absent means the current cards or public defaults. */
     readonly relays?: readonly string[];
-    /** Override the Bitcoin claim fee budget in sats. Defaults to the configured L1 claim rate. */
+    /** Override the Bitcoin claim fee budget in sats. Default: priced from the higher of the
+     * configured and live L1 claim rates. */
     readonly onchainHtlcMaxNetworkFeeSat?: bigint;
 }
 

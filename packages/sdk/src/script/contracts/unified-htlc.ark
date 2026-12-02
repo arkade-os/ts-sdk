@@ -20,6 +20,7 @@ contract UnifiedHTLC(
     if (tx.intent.has("type")) {
       require(tx.intent.field("type") == "register");
       require(!tx.intent.has("onchain_output_indexes.0"));
+      // Input 0 of a registration proof is its message input, so the first spent input is 1.
       require(i == 1);
       i = 0;
     }

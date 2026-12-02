@@ -235,7 +235,7 @@ async function buildCovenantOnchainClaim(
         runtime,
         UnifiedHTLC.program,
         UnifiedHTLC.args(covenant),
-        { serverKey: covenant.operatorKey },
+        { operatorKey: covenant.operatorKey },
     );
     const tx = await contract.functions
         .nonInteractiveClaim({ tapscript: [preimage] })
