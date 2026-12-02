@@ -491,8 +491,11 @@ export class Arkade {
         return this.operatorExitDelay;
     }
 
-    /** Whether the operator itself runs Arkade Script for contracts built on `emulatorKey`. */
-    operatorCosigns(emulatorKey: Uint8Array | undefined): boolean {
+    /**
+     * Whether `emulatorKey` is one of the operator's signer keys, current or deprecated, so the
+     * operator itself runs Arkade Script for contracts built on it.
+     */
+    isOperatorKey(emulatorKey: Uint8Array | undefined): boolean {
         return (
             emulatorKey !== undefined &&
             this.operatorKeys.has(toXOnlySignerHex(hex.encode(emulatorKey)))
@@ -516,10 +519,7 @@ export class Arkade {
             return leafKeys.some((leafKey) => equalBytes(leafKey, tweaked));
         });
         if (!operatorTweaked) return "emulator";
-        if (
-            fn.def.tapscript.emulator !== null &&
-            !this.operatorCosigns(contract.keys.emulatorKey)
-        ) {
+        if (fn.def.tapscript.emulator !== null && !this.isOperatorKey(contract.keys.emulatorKey)) {
             throw new Error(
                 `${fn.name}: the leaf needs the operator's and the emulator's co-signatures, and no submit path collects both`,
             );
