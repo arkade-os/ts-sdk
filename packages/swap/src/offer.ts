@@ -241,7 +241,7 @@ export interface OfferBinding {
     /** The funder's x-only key: `cancel`'s and `exit`'s signer. */
     readonly userPublicKey: Uint8Array;
     /** The operator's x-only key that the contract was funded under. */
-    readonly serverPublicKey: Uint8Array;
+    readonly operatorPublicKey: Uint8Array;
     readonly emulatorPublicKey: Uint8Array;
     /** Omitted removes the exit leaf, which changes the address. */
     readonly exitDelay?: RelativeTimelock;
@@ -273,7 +273,7 @@ export function bindingProgram(binding: OfferBinding): SwapProgramBinding {
     if (Boolean(binding.wantAsset) === Boolean(binding.offerAsset)) {
         throw new Error("an offer binding names exactly one of wantAsset or offerAsset");
     }
-    return swapProgramBinding(termsOf(binding), binding.serverPublicKey, binding.version);
+    return swapProgramBinding(termsOf(binding), binding.operatorPublicKey, binding.version);
 }
 
 /**
@@ -292,7 +292,7 @@ export function bindingFromOffer(offer: Offer, operatorPubkey: Uint8Array): Offe
         ...(offer.wantAsset && { wantAsset: offer.wantAsset }),
         ...(offer.offerAsset && { offerAsset: offer.offerAsset }),
         userPublicKey: offer.makerPublicKey,
-        serverPublicKey: operatorPubkey,
+        operatorPublicKey: operatorPubkey,
         emulatorPublicKey: offer.emulatorPubkey,
         ...(offer.exitDelay && { exitDelay: offer.exitDelay }),
         ...(offer.taker && { taker: offer.taker }),
@@ -313,6 +313,7 @@ export interface RecordedOfferBinding {
     readonly wantAsset?: string;
     readonly offerAsset?: string;
     readonly userPublicKey: string;
+    /** {@link OfferBinding.operatorPublicKey}; earlier releases read the record by this name. */
     readonly serverPublicKey: string;
     readonly emulatorPublicKey: string;
     readonly exitDelay?: { readonly type: RelativeTimelock["type"]; readonly value: string };
@@ -327,7 +328,7 @@ export const recordOfferBinding = (binding: OfferBinding): RecordedOfferBinding 
     ...(binding.wantAsset && { wantAsset: binding.wantAsset.toString() }),
     ...(binding.offerAsset && { offerAsset: binding.offerAsset.toString() }),
     userPublicKey: hex.encode(binding.userPublicKey),
-    serverPublicKey: hex.encode(binding.serverPublicKey),
+    serverPublicKey: hex.encode(binding.operatorPublicKey),
     emulatorPublicKey: hex.encode(binding.emulatorPublicKey),
     ...(binding.exitDelay && {
         exitDelay: { type: binding.exitDelay.type, value: binding.exitDelay.value.toString() },
@@ -362,7 +363,7 @@ export const offerBindingOf = (recorded: RecordedOfferBinding): OfferBinding => 
         ...(wantAsset !== undefined && { wantAsset: asset.AssetId.fromString(wantAsset) }),
         ...(offerAsset !== undefined && { offerAsset: asset.AssetId.fromString(offerAsset) }),
         userPublicKey: hex.decode(recorded.userPublicKey),
-        serverPublicKey: hex.decode(recorded.serverPublicKey),
+        operatorPublicKey: hex.decode(recorded.serverPublicKey),
         emulatorPublicKey: hex.decode(recorded.emulatorPublicKey),
         ...(exitDelay && {
             exitDelay: { type: exitDelay.type, value: decimal(exitDelay.value, "exitDelay") },
@@ -770,13 +771,13 @@ export async function restoreOfferCoverage(
  * 512 it is blocks, otherwise seconds. A missing value arrives as `0` (`RestOperatorProvider` defaults
  * it) and is refused: an offer claiming an exit it does not have is worse than one that never did.
  */
-function serverExitDelay(delay: bigint): RelativeTimelock {
+function operatorExitDelay(delay: bigint): RelativeTimelock {
     // `typeof` too: a provider predating the field omits it, and comparing that to a bigint throws a
     // TypeError naming neither the field nor the way out
     if (typeof delay !== "bigint" || delay <= BigInt(0)) {
         throw new Error(
-            "the server reports no usable unilateralExitDelay; pass `exitDelay` to set the offer's " +
-                "exit closure explicitly, or `noExit: true` to publish without one",
+            "the operator reports no usable unilateralExitDelay; pass `exitDelay` to set the offer's " +
+                "exit path explicitly, or `noExit: true` to publish without one",
         );
     }
     return assertExitDelay({ value: delay, type: delay < BigInt(512) ? "blocks" : "seconds" });
@@ -974,7 +975,7 @@ export async function deriveOffer(wallet: IWallet, params: OfferParams): Promise
             ? undefined
             : params.exitDelay
               ? assertExitDelay(params.exitDelay)
-              : serverExitDelay(info.unilateralExitDelay),
+              : operatorExitDelay(info.unilateralExitDelay),
         ...(params.taker && { taker: params.taker }),
         ...(params.nonce && { nonce: params.nonce }),
     });

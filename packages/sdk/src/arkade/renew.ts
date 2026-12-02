@@ -86,7 +86,7 @@ export async function renewProgramContractOutputs(
     const missing = SERVER_METHODS.filter((m) => typeof arkProvider[m] !== "function");
     if (missing.length > 0) {
         throw new Error(
-            `renewProgramContractOutputs: the server provider lacks ${missing.join(", ")}`,
+            `renewProgramContractOutputs: the operator provider lacks ${missing.join(", ")}`,
         );
     }
     if (targets.length === 0) throw new Error("renewProgramContractOutputs: nothing to renew");
@@ -149,7 +149,7 @@ export async function renewProgramContractOutputs(
     );
     if (fee.satoshis > 0) {
         throw new Error(
-            `renewProgramContractOutputs: the server charges ${fee.satoshis} sats, which a covenant renewal cannot pay`,
+            `renewProgramContractOutputs: the operator charges ${fee.satoshis} sats, which a covenant renewal cannot pay`,
         );
     }
 

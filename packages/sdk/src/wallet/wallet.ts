@@ -1322,7 +1322,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
         const boardingTimelock: RelativeTimelock =
             config.boardingTimelock ?? toTimelock(info.boardingExitDelay);
 
-        const serverPubKey = toXOnly(hex.decode(info.signerPubkey), "ark signer key");
+        const serverPubKey = toXOnly(hex.decode(info.signerPubkey), "operator signer key");
 
         const delegatePubKey = await delegatePubKeyPromise;
 
@@ -3745,7 +3745,7 @@ export class Wallet
      * the stable public API.
      */
     async rotateServerSigner(newServerPubKey: Bytes, checkpointTapscript: string): Promise<void> {
-        const xonly = toXOnly(newServerPubKey, "ark signer key");
+        const xonly = toXOnly(newServerPubKey, "operator signer key");
 
         // Validate the operator-controlled checkpoint script FIRST (the provider defaults it to ""
         // when omitted), as `Wallet.create` does, so a bad rotation is side-effect-free and the
@@ -4210,7 +4210,10 @@ export class Wallet
 
         // Current and deprecated signers from one fresh snapshot so they're mutually consistent
         // (NArk parity), rather than mixing a stale instance signer with fresh history.
-        const currentSignerPubKey = toXOnly(hex.decode(arkInfo.signerPubkey), "ark signer key");
+        const currentSignerPubKey = toXOnly(
+            hex.decode(arkInfo.signerPubkey),
+            "operator signer key",
+        );
         const deprecatedSignerPubKeys = arkInfo.deprecatedSigners.map((s) =>
             toXOnly(hex.decode(s.pubkey), "deprecated signer key"),
         );
