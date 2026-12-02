@@ -194,14 +194,14 @@ describe("Arkade.connect with service", () => {
             deprecatedSigners: [{ pubkey: deprecated, cutoffDate: 0n }],
         });
         const ark = await arkade.Arkade.connect({ service: { network: "bitcoin" } });
-        expect(ark.operatorCosigns(ark.emulatorKey)).toBe(true);
-        expect(ark.operatorCosigns(hex.decode(deprecated))).toBe(true);
+        expect(ark.isOperatorKey(ark.emulatorKey)).toBe(true);
+        expect(ark.isOperatorKey(hex.decode(deprecated))).toBe(true);
 
         const own = await arkade.Arkade.connect({
             service: { network: "bitcoin" },
             emulatorPubkey: "02" + TEST_PUB_KEY_HEX,
         });
-        expect(own.operatorCosigns(own.emulatorKey)).toBe(false);
+        expect(own.isOperatorKey(own.emulatorKey)).toBe(false);
     });
 
     it("keeps an explicit emulatorPubkey without an emulator provider", async () => {

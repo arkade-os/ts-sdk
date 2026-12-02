@@ -495,8 +495,11 @@ export class Arkade {
         return this.operatorExitDelay;
     }
 
-    /** Whether the operator itself runs Arkade Script for contracts built on `emulatorKey`. */
-    operatorCosigns(emulatorKey: Uint8Array | undefined): boolean {
+    /**
+     * Whether `emulatorKey` is one of the operator's signer keys, current or deprecated, so the
+     * operator itself runs Arkade Script for contracts built on it.
+     */
+    isOperatorKey(emulatorKey: Uint8Array | undefined): boolean {
         return (
             emulatorKey !== undefined &&
             this.operatorKeys.has(toXOnlySignerHex(hex.encode(emulatorKey)))
@@ -504,10 +507,12 @@ export class Arkade {
     }
 
     /**
-     * Whether the selected leaf names a key the operator holds, tweaked by its own Arkade Script.
-     * @throws If the compiled leaf is invalid, so caller routing stops before submitting a spend.
+     * Whether the function's Tapscript needs one of the operator's signer keys, tweaked by the
+     * function's Arkade Script. If not, a separate emulator key signs for that Arkade Script, so
+     * spends through the function go to the emulator. False for a function with no Arkade Script.
+     * @throws If the compiled Tapscript doesn't decode, so routing stops before any spend.
      */
-    operatorCosignsFunction(
+    usesOperatorKeyForArkadeScript(
         fn: Pick<CompiledProgramFunction, "arkadeScript" | "leafScript"> | undefined,
     ): boolean {
         if (!fn?.arkadeScript) return false;
@@ -1260,7 +1265,7 @@ export class ArkadeTransactionBuilder {
         if (
             fn.arkadeScript &&
             this.operatorSigns(unlocker) &&
-            !this.client.operatorCosignsFunction(fn)
+            !this.client.usesOperatorKeyForArkadeScript(fn)
         ) {
             throw new Error(
                 "Emulator-cosigned onchain spends require a function without the operator key as a plain signer",
@@ -1326,7 +1331,7 @@ export class ArkadeTransactionBuilder {
         return submitOnchainSpend(signed, this.operatorSigns(unlocker) ? new Set([0]) : new Set(), {
             arkProvider: client.arkProvider,
             emulator: client.emulator,
-            viaOperator: client.operatorCosignsFunction(unlocker.fn),
+            viaOperator: client.usesOperatorKeyForArkadeScript(unlocker.fn),
             onchainProvider: client.onchain!,
         });
     }
@@ -1404,11 +1409,11 @@ export class ArkadeTransactionBuilder {
 
         const emulated = inputs.find(
             ({ unlocker }) =>
-                unlocker.fn.arkadeScript && !client.operatorCosignsFunction(unlocker.fn),
+                unlocker.fn.arkadeScript && !client.usesOperatorKeyForArkadeScript(unlocker.fn),
         );
         if (emulated) {
             const operated = inputs.find(({ unlocker }) =>
-                client.operatorCosignsFunction(unlocker.fn),
+                client.usesOperatorKeyForArkadeScript(unlocker.fn),
             );
             if (operated) {
                 throw new Error(

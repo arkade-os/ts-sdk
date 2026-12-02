@@ -319,9 +319,9 @@ describe("ArkadeTransactionBuilder onchain mode", () => {
             },
             { receiver, amount: AMOUNT },
         );
-        expect(ark.operatorCosignsFunction(contract.vtxoScript.functionByName("plain"))).toBe(
-            false,
-        );
+        expect(
+            ark.usesOperatorKeyForArkadeScript(contract.vtxoScript.functionByName("plain")),
+        ).toBe(false);
         await expect(
             contract.functions.plain().from(COIN).to(out, AMOUNT).onchainFee(FEE).sendOnchain(),
         ).rejects.toThrow(/without the operator key/);
