@@ -1598,6 +1598,49 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             expect(restore).not.toThrow();
         });
 
+        // `go` names the operator's tweaked key beside the emulator's.
+        const mixed = (): arkade.CompilerArtifact => {
+            const artifact = covenantArtifact("Mixed", []);
+            artifact.functions[0].leaves[0].asm[0] = "<TWEAK:operatorKey:go>";
+            return artifact;
+        };
+        const overMixedChild = () => {
+            const child = mixed();
+            const top = covenantArtifact("Top", pay([child], "<k>"), [child]);
+            return arkade.programFromArtifact(top, { contracts: [child] });
+        };
+        const overMixedGrandchild = () => {
+            const child = mixed();
+            const mid = covenantArtifact("Mid", pay([child], "<k>"), [child]);
+            const top = covenantArtifact("Top", pay([mid], "<k>"), [mid]);
+            return arkade.programFromArtifact(top, { contracts: [mid, child] });
+        };
+
+        it.each([
+            ["child", overMixedChild],
+            ["grandchild", overMixedGrandchild],
+        ])("refuses at creation a %s needing both co-signers", async (_, build) => {
+            const ark = await client();
+            expect(() => ark.contract(build(), { k: receiver })).toThrow(
+                "Mixed.go: the leaf needs the operator's and the emulator's co-signatures",
+            );
+        });
+
+        it("accepts such a child when the operator holds the emulator key", async () => {
+            const ark = await client(false);
+            expect(() => ark.contract(overMixedChild(), { k: receiver })).not.toThrow();
+        });
+
+        it("restores a parent of a child needing both co-signers", async () => {
+            const ark = await client();
+            const restore = () =>
+                new arkade.ArkadeContract(ark, overMixedChild(), {
+                    k: receiver,
+                    server: ark.operatorKey,
+                });
+            expect(restore).not.toThrow();
+        });
+
         it("matches arkadec 0.2.0's name-free code hash, so renamed children still link", () => {
             // What arkadec 0.2.0 pins for these builds, whose scripts it compiles unchanged.
             const pins = {

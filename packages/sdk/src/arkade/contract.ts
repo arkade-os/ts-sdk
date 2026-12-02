@@ -745,8 +745,11 @@ export class Arkade {
         // Throws for a leaf no spend can serve, before the contract is funded.
         for (const fn of contract.vtxoScript.compiled) this.cosignRoute(contract, fn);
         assertOperatorKeyTweakLimit(contract.vtxoScript);
-        // A child's address is embedded in a covenant above it, which funds it unchecked.
+        // A covenant above funds a child's address unchecked, so children pass the same checks.
         for (const { name, script } of linkedContracts.get(contract)!) {
+            for (const fn of script.compiled) {
+                this.cosignRoute(contract, { ...fn, name: `${name}.${fn.name}` });
+            }
             assertOperatorKeyTweakLimit(script, name);
         }
         return contract;
