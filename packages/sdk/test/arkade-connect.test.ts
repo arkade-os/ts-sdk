@@ -148,6 +148,13 @@ describe("resolveOperator", () => {
         );
     });
 
+    it("throws when the operator's network has no default Esplora URL", async () => {
+        vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info("testnet4"));
+        await expect(
+            arkade.resolveOperator({ operatorUrl: "http://localhost:7070" }),
+        ).rejects.toThrow("No default Esplora URL for the operator's network 'testnet4'");
+    });
+
     it("server arm yields an emulator only with emulatorUrl", async () => {
         vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info("regtest"));
         const bare = await arkade.resolveOperator({ operatorUrl: "http://localhost:7070" });
