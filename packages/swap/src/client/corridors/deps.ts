@@ -81,8 +81,8 @@ export interface CorridorOverrides {
         claim?: OnchainClaim | null;
         /**
          * Floor, sat/vB, for the trader's L1 claim and for the claim budget a quote grosses the take
-         * leg up by; a higher live estimate raises both. Default:
-         * {@link ONCHAIN_CLAIM_FEE_RATE_SATVB}.
+         * leg up by. A higher live estimate raises the claim's rate, and the budget is priced 50%
+         * over that estimate. Default: {@link ONCHAIN_CLAIM_FEE_RATE_SATVB}.
          *
          * `null` selects manual claim mode. Set a Bitcoin claim budget in the RFQ policy to quote
          * in this mode.
@@ -98,7 +98,7 @@ export type OnchainClaim = RfqSwapManagerCallbacks["claimOnchain"];
 
 /**
  * Per-network default L1 claim fee rate, sat/vB — deliberately the RELAY FLOOR: live estimates raise
- * it. Override UPWARD for headroom in congestion: the claim has a consensus deadline
+ * it. Override UPWARD where the chain source gives none: the claim has a consensus deadline
  * (`htlc.refundLocktime`). `Partial`: an absent network means manual mode.
  */
 export const ONCHAIN_CLAIM_FEE_RATE_SATVB: Partial<Record<NetworkName, number>> = {
@@ -136,7 +136,8 @@ export interface OnchainCorridorDeps {
     readonly claim?: OnchainClaim;
     /**
      * The one rate floor both recipient-exact halves share: the quote's gross-up (`claimFeeSats`)
-     * and the default claim build, each raised by the live estimate. `undefined` = manual mode.
+     * and the default claim build, each raised by the live estimate (the gross-up with headroom).
+     * `undefined` = manual mode.
      */
     readonly claimFeeRateSatVb?: number;
     /**

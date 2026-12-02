@@ -837,11 +837,14 @@ describe("open RFQ onchain sends with a fixed take amount", () => {
         return { client, answer, quoted: client.quoteBid(auction, auction.bids[0]) };
     };
     const auctionBudget = expect.objectContaining({
-        amount: String(net + 738n),
-        profile: expect.objectContaining({ max_network_fee: "738" }),
+        amount: String(net + 1_107n),
+        profile: expect.objectContaining({ max_network_fee: "1107" }),
     });
-    it("quotes a bid on the auction's claim budget after the live rate falls", async () => {
-        const { client, answer, quoted } = await auctionAfterRateMove(1);
+    it.each([
+        ["falls", 1],
+        ["rises within the headroom", 3],
+    ])("quotes a bid on the auction's claim budget after the live rate %s", async (_, rate) => {
+        const { client, answer, quoted } = await auctionAfterRateMove(rate);
         expect((await quoted).take.amount).toBe(net);
         expect(answer).toHaveBeenCalledWith(auctionBudget);
         await client[Symbol.asyncDispose]();

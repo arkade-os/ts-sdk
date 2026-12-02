@@ -218,8 +218,14 @@ describe("unified HTLC Bitcoin RFQ negotiation", () => {
     );
 
     it.each([
-        ["a live estimate above the configured rate", 1, async () => 2.5, 923n],
-        ["a live estimate below the configured rate", 3, async () => 2, 1_107n],
+        ["a live estimate above the configured rate, with headroom", 1, async () => 2.5, 1_384n],
+        [
+            "headroom that lifts a lower estimate over the configured rate",
+            3,
+            async () => 2.5,
+            1_384n,
+        ],
+        ["a configured rate above the estimate and its headroom", 3, async () => 1.5, 1_107n],
         ["a failed fee read", 1, async () => Promise.reject(new Error("offline")), 369n],
         ["an unusable estimate", 1, async () => Number.NaN, 369n],
     ])("budgets the claim from %s", async (_, feeRate, estimate, cap) => {

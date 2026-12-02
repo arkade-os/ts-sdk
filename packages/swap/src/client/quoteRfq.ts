@@ -831,16 +831,18 @@ export const solverFacingAmount = async (
     return onchainQuoteAmounts(pinned, corridors.get("onchain").deps, policy);
 };
 
-/** The higher of the configured and live rates: the covenant fixes the budget, and the claim
- * refuses a budget under the live rate. */
-async function claimBudgetRate(configuredSatVb: number, chain: ChainSource): Promise<number> {
-    let live: number | undefined;
+/** Priced over the live estimate: the covenant fixes the budget at quote time, and the claim, at
+ * least one confirmation later, refuses a budget under the rate it then reads. */
+const CLAIM_BUDGET_HEADROOM = 1.5;
+
+/** Sat/vB, or 0 where the chain gives no estimate, so the configured rate stands. */
+async function liveClaimRate(chain: ChainSource): Promise<number> {
     try {
-        live = await chain.getFeeRate?.();
+        const live = await chain.getFeeRate?.();
+        return Number.isFinite(live) ? live! : 0;
     } catch {
-        live = undefined;
+        return 0;
     }
-    return Number.isFinite(live) ? Math.max(configuredSatVb, live!) : configuredSatVb;
 }
 
 async function onchainQuoteAmounts(
@@ -856,8 +858,9 @@ async function onchainQuoteAmounts(
                 "a Bitcoin claim fee rate or onchainHtlcMaxNetworkFeeSat is required",
             );
         }
+        const padded = (await liveClaimRate(deps.chain)) * CLAIM_BUDGET_HEADROOM;
         claimFee = claimFeeSats({
-            claimFeeRateSatVb: await claimBudgetRate(deps.claimFeeRateSatVb, deps.chain),
+            claimFeeRateSatVb: Math.max(deps.claimFeeRateSatVb, padded),
             claimVsize: Math.max(deps.claimVsize ?? 0, UNIFIED_ONCHAIN_CLAIM_VSIZE),
         });
     }
@@ -995,7 +998,7 @@ const quoteOnchainSend = async (
             input.info,
             derived.htlc,
             parsed.take,
-            await claimBudgetRate(onchain.claimFeeRateSatVb, onchain.chain),
+            Math.max(onchain.claimFeeRateSatVb, await liveClaimRate(onchain.chain)),
         );
     }
     try {
