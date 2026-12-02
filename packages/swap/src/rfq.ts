@@ -18,9 +18,9 @@
  *
  * Trust model: from a quote the user uses only the binding fields (`solver_pubkey`,
  * `refund_locktime`, `valid_until`, the amounts, and `profile.refund_without_receiver_delay` on
- * sends). Everything else is the user's own data or a trusted constant (the emulator key
- * defaults to the operator's signer key). Anything address-shaped from the solver is compare-only:
- * a mismatch means refuse-to-fund, never "use theirs".
+ * sends and unified receives). The remaining inputs come from the user or a trusted source
+ * (the emulator key defaults to the operator's signer key). The solver's quoted address
+ * must match the one derived locally.
  *
  * @deprecated Internal to `client.quote()` and `client.accept()`. Moved off the package root to `@arkade-os/swap/protocol`.
  */
@@ -41,6 +41,7 @@ import {
 } from "@arkade-os/sdk";
 
 import {
+    LOCKTIME_THRESHOLD,
     MAX_MIN_CONFIRMATIONS,
     ONCHAIN_CLAIM_MARGIN_SECONDS,
     ONCHAIN_ORDER_MARGIN_SECONDS,
@@ -1245,6 +1246,23 @@ const quotedSoloRefundDelay = (
     return delay;
 };
 
+const requireSoloRefundDelay = (
+    quote: RfqQuote,
+    claimDelay: number,
+    refundLocktime: number,
+    now: number,
+    corridor: string,
+): number => {
+    const delay = quotedSoloRefundDelay(quote, claimDelay, corridor);
+    if (delay === undefined) {
+        throw new Error(`${corridor} quote is missing profile.refund_without_receiver_delay`);
+    }
+    if (delay < refundLocktime - now) {
+        throw new Error(`${corridor} quote lets the solo refund open before refund_locktime`);
+    }
+    return delay;
+};
+
 /**
  * The pure core of {@link requestLightningSend}: derive the Arkade lockup from
  * the quote's binding fields plus the trader's own data, and refuse on a
@@ -1294,17 +1312,13 @@ export function deriveLightningSend(
     if (quote.refund_locktime === undefined) {
         throw new Error("lightning-send quote is missing refund_locktime");
     }
-    const refundWithoutReceiverDelay = quotedSoloRefundDelay(
+    const refundWithoutReceiverDelay = requireSoloRefundDelay(
         quote,
         input.claimDelay,
+        quote.refund_locktime,
+        input.now,
         "lightning-send",
     );
-    if (refundWithoutReceiverDelay === undefined) {
-        throw new Error("lightning-send quote is missing profile.refund_without_receiver_delay");
-    }
-    if (refundWithoutReceiverDelay < quote.refund_locktime - input.now) {
-        throw new Error("lightning-send quote lets the solo refund open before refund_locktime");
-    }
     const receiverPkScriptHex = quote.profile?.receiver_pk_script as string | undefined;
     if (receiverPkScriptHex === undefined) {
         throw new Error("lightning-send quote is missing profile.receiver_pk_script");
@@ -2256,6 +2270,7 @@ export function lightningReceiveContract(params: {
     paymentHash: string;
     /** From {@link unilateralClaimDelay} over the trader's OWN operator info. */
     claimDelay: number;
+    refundWithoutReceiverDelay?: number;
     /** Emulator x-only key — see {@link requestLightningSend}'s parameter. */
     emulatorPubkey: Uint8Array;
     /** The solver's covenant refund destination, from the quote
@@ -2276,6 +2291,7 @@ export function lightningReceiveContract(params: {
         receiver: params.payoutPubkey,
         senderPkScript: params.solverRefundPkScript,
         receiverPkScript: params.payoutPkScript,
+        refundWithoutReceiverDelay: params.refundWithoutReceiverDelay,
     });
 }
 
@@ -2297,6 +2313,7 @@ const matchReceiveLockup = (
         emulatorPubkey: Uint8Array;
         claimDelay: number;
         hrp: string;
+        refundWithoutReceiverDelay?: number;
     },
     refundLocktime: number,
     solverRefundPkScriptHex: string,
@@ -2312,6 +2329,9 @@ const matchReceiveLockup = (
         solverRefundPkScript: solverHex(solverRefundPkScriptHex, "profile.solver_refund_pk_script"),
         payoutPubkey: input.payoutPubkey,
         payoutPkScript: ArkAddress.decode(input.payoutAddress).pkScript,
+        ...(input.refundWithoutReceiverDelay !== undefined && {
+            refundWithoutReceiverDelay: input.refundWithoutReceiverDelay,
+        }),
     };
     const matched = matchVersionedLockup(
         input.quote,
@@ -2322,6 +2342,7 @@ const matchReceiveLockup = (
             receiver: contractParams.payoutPubkey,
             senderPkScript: contractParams.solverRefundPkScript,
             receiverPkScript: contractParams.payoutPkScript,
+            refundWithoutReceiverDelay: contractParams.refundWithoutReceiverDelay,
         },
         "to_amount",
         contractVersion,
@@ -2358,13 +2379,14 @@ interface DerivedLightningReceive {
 }
 export function deriveLightningReceive(
     input: DeriveLightningReceiveInput,
+    contractVersion?: undefined,
 ): DerivedLightningReceive & { script: InstanceType<typeof VHTLC.ScriptV2> };
 export function deriveLightningReceive(
-    input: DeriveLightningReceiveInput,
+    input: DeriveLightningReceiveInput & { now: number },
     contractVersion: string | undefined,
 ): DerivedLightningReceive;
 export function deriveLightningReceive(
-    input: DeriveLightningReceiveInput,
+    input: DeriveLightningReceiveInput & { now?: number },
     contractVersion?: string,
 ): DerivedLightningReceive {
     const { quote } = input;
@@ -2380,9 +2402,26 @@ export function deriveLightningReceive(
         throw new Error("lightning-receive quote is missing a binding field");
     }
 
+    let refundWithoutReceiverDelay: number | undefined;
+    if (contractVersion === UNIFIED_HTLC_V1) {
+        if (refundLocktime < LOCKTIME_THRESHOLD) {
+            throw new Error("unified lightning-receive quote requires a timestamp refund_locktime");
+        }
+        if (input.now === undefined || !Number.isSafeInteger(input.now)) {
+            throw new Error("unified lightning-receive quote requires a Unix seconds clock");
+        }
+        refundWithoutReceiverDelay = requireSoloRefundDelay(
+            quote,
+            input.claimDelay,
+            refundLocktime,
+            input.now,
+            "lightning-receive",
+        );
+    }
+
     // `contractParams` echoes the MATCHED build, so a persisted record rebuilds the funded lockup.
     const { contractParams, matched } = matchReceiveLockup(
-        input,
+        { ...input, refundWithoutReceiverDelay },
         refundLocktime,
         solverRefundPkScriptHex,
         contractVersion,

@@ -151,8 +151,9 @@ const stubTransport = (
     async requestQuote(payload) {
         const profile = (payload as { profile: Record<string, unknown> }).profile;
         // Far enough out to clear both legs' headroom gates.
-        const refundLocktime = NOW() + 200 * 3600;
-        const refundWithoutReceiverDelay = Math.ceil((refundLocktime - NOW()) / 512) * 512;
+        const now = NOW();
+        const refundLocktime = now + 200 * 3600;
+        const refundWithoutReceiverDelay = Math.ceil((refundLocktime - now) / 512) * 512;
         const base = {
             v: 1 as const,
             type: "rfq_quote" as const,
@@ -170,6 +171,7 @@ const stubTransport = (
                     operatorPubkey,
                     paymentHash,
                     claimDelay,
+                    refundWithoutReceiverDelay,
                     solverRefundPkScript: SOLVER_PK_SCRIPT,
                     payoutPubkey: hex.decode(profile.payout_pubkey as string),
                     payoutPkScript: ArkAddress.decode(profile.payout_address as string).pkScript,
@@ -188,6 +190,7 @@ const stubTransport = (
                     invoice: invoiceFor(paymentHash, amounts.from),
                     lockup_address: contract.address(hrp, operatorPubkey).encode(),
                     solver_refund_pk_script: hex.encode(SOLVER_PK_SCRIPT),
+                    refund_without_receiver_delay: refundWithoutReceiverDelay,
                 },
             } satisfies RfqQuote;
         }

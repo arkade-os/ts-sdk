@@ -197,7 +197,9 @@ describe("unified HTLC Bitcoin leg", () => {
 
         const first = await claimCovenantOnchainFill(args);
         expect(first.txid).toBe("claim-txid");
-        expect(cosignOnchainTx).toHaveBeenCalledOnce();
+        expect(cosignOnchainTx).toHaveBeenNthCalledWith(1, expect.any(Transaction), {
+            validUntil: htlc.refundLocktime - ONCHAIN_CLAIM_MARGIN_SECONDS + 1,
+        });
         expect(cosignOnchainTx.mock.calls[0]?.[0].getOutput(0)).toMatchObject({
             script: quote.payoutPkScript,
             amount: 11_000n,
@@ -210,7 +212,7 @@ describe("unified HTLC Bitcoin leg", () => {
         });
         expect(retry).toEqual(first);
         expect(retry.feeRateSatVb).toBeLessThan(1000);
-        expect(cosignOnchainTx).toHaveBeenCalledTimes(2);
+        expect(cosignOnchainTx).toHaveBeenNthCalledWith(2, expect.any(Transaction), undefined);
         expect(cosignOnchainTx.mock.calls[1]?.[0].getOutput(0)).toMatchObject({
             script: quote.payoutPkScript,
             amount: 11_000n,
@@ -267,42 +269,47 @@ describe("unified HTLC Bitcoin leg", () => {
         expect(order).toEqual(["recorded", "cosign"]);
     });
 
-    it("checks the refund margin again before co-signing", async () => {
-        const quote = await quoteTerms();
-        const { htlc } = deriveCovenantOnchainSend(quote);
-        const fund = new Transaction();
-        fund.addInput({ txid: new Uint8Array(32), index: 0 });
-        fund.addOutput({ script: htlc.pkScript, amount: quote.takeAmount });
-        fund.updateInput(0, { finalScriptWitness: [new Uint8Array(64)] });
-        const cosignOnchainTx = vi.fn(async (_tx: Transaction) => "claim-txid");
-        vi.useFakeTimers();
-        // The entry check passes with no second to spare; the operator read takes one.
-        vi.setSystemTime((htlc.refundLocktime - ONCHAIN_CLAIM_MARGIN_SECONDS) * 1000);
-        try {
-            const wallet = {
-                getOperatorInfo: vi.fn(async () => {
-                    vi.advanceTimersByTime(1000);
-                    return operatorInfo(quote.serverKey);
-                }),
-                cosignOnchainTx,
-            } as unknown as IWallet;
-            const chain = {
-                getRawTransaction: vi.fn(async () => fund.toBytes(true, true)),
-            } as unknown as ChainSource;
-            await expect(
-                claimCovenantOnchainFill({
-                    chain,
-                    wallet,
-                    htlc,
-                    utxo: { txid: fund.id, vout: 0, amount: quote.takeAmount },
-                    preimage,
-                    feeRateSatVb: 1,
-                }),
-            ).rejects.toThrow(/too soon/);
-            expect(wallet.getOperatorInfo).toHaveBeenCalledOnce();
-            expect(cosignOnchainTx).not.toHaveBeenCalled();
-        } finally {
-            vi.useRealTimers();
-        }
-    });
+    it.each(["getOperatorInfo", "beforeSubmit"] as const)(
+        "checks the refund margin after waiting for %s",
+        async (delayAt) => {
+            const quote = await quoteTerms();
+            const { htlc } = deriveCovenantOnchainSend(quote);
+            const fund = new Transaction();
+            fund.addInput({ txid: new Uint8Array(32), index: 0 });
+            fund.addOutput({ script: htlc.pkScript, amount: quote.takeAmount });
+            fund.updateInput(0, { finalScriptWitness: [new Uint8Array(64)] });
+            const cosignOnchainTx = vi.fn(async (_tx: Transaction) => "claim-txid");
+            vi.useFakeTimers();
+            vi.setSystemTime((htlc.refundLocktime - ONCHAIN_CLAIM_MARGIN_SECONDS) * 1000);
+            try {
+                const wallet = {
+                    getOperatorInfo: vi.fn(async () => {
+                        if (delayAt === "getOperatorInfo") vi.advanceTimersByTime(1000);
+                        return operatorInfo(quote.serverKey);
+                    }),
+                    cosignOnchainTx,
+                } as unknown as IWallet;
+                const chain = {
+                    getRawTransaction: vi.fn(async () => fund.toBytes(true, true)),
+                } as unknown as ChainSource;
+                await expect(
+                    claimCovenantOnchainFill({
+                        chain,
+                        wallet,
+                        htlc,
+                        utxo: { txid: fund.id, vout: 0, amount: quote.takeAmount },
+                        preimage,
+                        feeRateSatVb: 1,
+                        beforeSubmit: async () => {
+                            if (delayAt === "beforeSubmit") vi.advanceTimersByTime(1000);
+                        },
+                    }),
+                ).rejects.toThrow(/deadline .* expired/);
+                expect(wallet.getOperatorInfo).toHaveBeenCalledOnce();
+                expect(cosignOnchainTx).not.toHaveBeenCalled();
+            } finally {
+                vi.useRealTimers();
+            }
+        },
+    );
 });

@@ -4,7 +4,7 @@ import { createSwapClient } from "../../src/client/client";
 import type { QuoteInput } from "../../src/client/quote";
 import { onchainHtlcScript } from "../../src/onchainHtlc";
 import { UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
-import { SwapRefusal, expectQuote } from "../../src/rfq";
+import { SwapRefusal, expectQuote, unilateralRefundWithoutReceiverDelay } from "../../src/rfq";
 import {
     ARK_INFO,
     BITCOIN_CLAIM_DELAY,
@@ -21,6 +21,7 @@ import {
     hdWallet,
     invoiceFor,
     lightningCard,
+    lightningReceiveAnswer,
     onchainCard,
     solverFor,
     solverTransport,
@@ -162,6 +163,27 @@ describe("unified HTLC Lightning RFQ negotiation", () => {
         });
         await client[Symbol.asyncDispose]();
     });
+
+    it.each([
+        [undefined, /missing profile\.refund_without_receiver_delay/],
+        [CLAIM_DELAY + 1, /invalid refund_without_receiver_delay/],
+        [unilateralRefundWithoutReceiverDelay(CLAIM_DELAY), /before refund_locktime/],
+    ] as const)(
+        "refuses a lightning receive with an unsafe solo refund delay of %s",
+        async (delay, message) => {
+            const { client } = await clientWith((payload) =>
+                lightningReceiveAnswer(payload, CLOCK, {
+                    refundWithoutReceiverDelay: unilateralRefundWithoutReceiverDelay(CLAIM_DELAY),
+                    profile: { refund_without_receiver_delay: delay },
+                }),
+            );
+
+            await expect(client.quote(RECEIVE)).rejects.toMatchObject({
+                actual: expect.stringMatching(message),
+            });
+            await client[Symbol.asyncDispose]();
+        },
+    );
 
     it("refuses a quote with a non-taproot covenant destination", async () => {
         const { client } = await clientWith(async (payload) => {

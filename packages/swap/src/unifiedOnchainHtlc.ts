@@ -1,4 +1,5 @@
 import {
+    SendDeadlineExceededError,
     Transaction,
     UnifiedHTLC,
     arkade,
@@ -302,10 +303,12 @@ export async function claimCovenantOnchainFill(input: {
     if (preimage.length !== 32 || paymentHashOf(preimage) !== htlc.paymentHash) {
         throw new Error("preimage does not match the HTLC");
     }
+    const validUntil = input.republish
+        ? undefined
+        : htlc.refundLocktime - ONCHAIN_CLAIM_MARGIN_SECONDS + 1;
     const assertMargin = () => {
-        const now = input.now ?? Math.floor(Date.now() / 1000);
-        if (!input.republish && htlc.refundLocktime - now < ONCHAIN_CLAIM_MARGIN_SECONDS) {
-            throw new Error("L1 refund opens too soon to claim safely");
+        if (validUntil !== undefined && (input.now ?? Date.now() / 1000) >= validUntil) {
+            throw new SendDeadlineExceededError(validUntil);
         }
     };
     assertMargin();
@@ -336,6 +339,10 @@ export async function claimCovenantOnchainFill(input: {
     // Again after the reads and the build, which have no time bound.
     assertMargin();
     await input.beforeSubmit?.();
-    const txid = await wallet.cosignOnchainTx(tx);
+    assertMargin();
+    const txid = await wallet.cosignOnchainTx(
+        tx,
+        validUntil === undefined ? undefined : { validUntil },
+    );
     return { txid, feeRateSatVb };
 }

@@ -22,6 +22,8 @@
 import { hex } from "@scure/base";
 import {
     ArkErrorName,
+    OnchainCosignNotSubmittedError,
+    SendDeadlineExceededError,
     assertTimerMs,
     isArkError,
     isContractVtxoEvent,
@@ -1767,6 +1769,7 @@ export class RfqSwapManager {
             ...(bump ? { bump } : {}),
             ...("covenant" in swap.htlc ? { beforeSubmit } : {}),
         };
+        const wasSubmitted = claimMayBeOut(swap);
         try {
             const { txid, feeRateSatVb } = await callbacks.claimOnchain(
                 swap,
@@ -1782,6 +1785,15 @@ export class RfqSwapManager {
             this.setOnchainState(swap, "claimed");
             this.emitAction(swap, "claimOnchain");
         } catch (error) {
+            if (
+                !wasSubmitted &&
+                swap.claimSubmittedAt !== undefined &&
+                (error instanceof SendDeadlineExceededError ||
+                    error instanceof OnchainCosignNotSubmittedError)
+            ) {
+                delete swap.claimSubmittedAt;
+                this.touch(swap);
+            }
             this.emitFailed(swap, error);
         }
         return "handled";

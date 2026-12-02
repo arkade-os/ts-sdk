@@ -141,6 +141,7 @@ import {
     Recipient,
     SendParams,
     InputExpiryFloor,
+    CosignOnchainOptions,
     SendOnchainParams,
     IssuanceParams,
     IssuanceResult,
@@ -482,6 +483,7 @@ import {
 import type { ProviderKind } from "./providers/errors";
 import { isRetryableProviderError } from "./providers/availability";
 import {
+    OnchainCosignNotSubmittedError,
     SendDeadlineExceededError,
     assertSendDeadline,
     captureSendDeadline,
@@ -968,6 +970,7 @@ export {
     HttpResponseError,
     ProviderUnavailableError,
     ServerResponseMismatchError,
+    OnchainCosignNotSubmittedError,
     SendDeadlineExceededError,
     assertSendDeadline,
     captureSendDeadline,
@@ -1199,6 +1202,7 @@ export type {
     Recipient,
     SendParams,
     InputExpiryFloor,
+    CosignOnchainOptions,
     SendOnchainParams,
     IssuanceParams,
     IssuanceResult,

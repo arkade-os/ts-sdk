@@ -462,10 +462,21 @@ export const lightningSendAnswer = (
 export const lightningReceiveAnswer = (
     payload: Payload,
     clock: SolverClock,
-    over: { quote?: Partial<RfqQuote>; profile?: Profile; invoice?: string } = {},
+    over: {
+        quote?: Partial<RfqQuote>;
+        profile?: Profile;
+        invoice?: string;
+        refundWithoutReceiverDelay?: number;
+    } = {},
 ): RfqQuote => {
     const profile = profileOf(payload);
     const paymentHash = profile.payment_hash as string;
+    const refundWithoutReceiverDelay =
+        over.refundWithoutReceiverDelay ??
+        Math.max(
+            unilateralRefundWithoutReceiverDelay(CLAIM_DELAY),
+            Math.ceil((clock.refundLocktime - clock.now) / 512) * 512,
+        );
     const terms = {
         solverPubkey: SOLVER_PUBKEY,
         refundLocktime: clock.refundLocktime,
@@ -486,6 +497,7 @@ export const lightningReceiveAnswer = (
                   solverPubkey: terms.payoutPubkey,
                   receiverPkScript: terms.payoutPkScript,
                   refundPkScript: terms.solverRefundPkScript,
+                  refundWithoutReceiverDelay,
               },
               amount,
           )
@@ -500,7 +512,10 @@ export const lightningReceiveAnswer = (
             invoice: over.invoice ?? invoiceFor(paymentHash, clock),
             lockup_address: script.address(NETWORK.hrp, OPERATOR_PUBKEY).encode(),
             solver_refund_pk_script: hex.encode(SOLVER_REFUND_PK_SCRIPT),
-            ...(unified && { amount: amount.toString() }),
+            ...(unified && {
+                amount: amount.toString(),
+                refund_without_receiver_delay: refundWithoutReceiverDelay,
+            }),
             ...over.profile,
         },
         ...over.quote,

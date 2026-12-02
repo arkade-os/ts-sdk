@@ -741,6 +741,7 @@ const quoteLightningReceive = async (
                 payoutPubkey: secrets.pubkey,
                 payoutAddress,
                 ...covenant,
+                now: input.now,
             },
             contractVersion,
         ),

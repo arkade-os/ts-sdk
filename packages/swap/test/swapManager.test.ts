@@ -18,6 +18,8 @@ import {
     ArkErrorName,
     CSVMultisigTapscript,
     ConditionWitness,
+    OnchainCosignNotSubmittedError,
+    SendDeadlineExceededError,
     VHTLCV2ContractHandler,
     buildOffchainTx,
     setArkPsbtField,
@@ -5491,4 +5493,45 @@ describe("RfqSwapManager — manager-owned persistence", () => {
         ]);
         expect(swap.claimTxid).toBe("dd".repeat(32));
     });
+
+    it.each(["expired", "preflight"] as const)(
+        "removes a first-claim rebroadcast marker after a local %s refusal",
+        async (reason) => {
+            const store = fakeStore();
+            const s = spies();
+            const deadline = HTLC_LOCKTIME - ONCHAIN_CLAIM_MARGIN_SECONDS + 1;
+            let now = deadline - 1;
+            const claim = vi.fn<RfqSwapManagerCallbacks["claimOnchain"]>(
+                async (_swap, _utxo, options) => {
+                    await options?.beforeSubmit?.();
+                    expect(store.records.get(RFQ_ID)?.profile.claimSubmittedAt).toBe(deadline - 1);
+                    now = deadline;
+                    if (reason === "preflight") {
+                        throw new OnchainCosignNotSubmittedError("wallet preflight failed");
+                    }
+                    throw new SendDeadlineExceededError(deadline);
+                },
+            );
+            s.callbacks.claimOnchain = claim;
+            const swap = onchainSwap({
+                htlc: { ...htlcOf(), covenant: {} } as unknown as OnchainSendSwap["htlc"],
+            });
+            const m = manager({
+                chain: fakeChain({ utxos: [FILL], mtp: now }),
+                repository: store,
+                now: () => now,
+                spies: s,
+            });
+            await m.addSwap(swap, sendOrigin({ kind: "onchain_send" }));
+
+            await m.poll();
+
+            expect(claim).toHaveBeenCalledOnce();
+            expect(swap.claimSubmittedAt).toBeUndefined();
+            expect((await store.getRfqSwap(RFQ_ID))?.profile.claimSubmittedAt).toBeUndefined();
+
+            await m.poll();
+            expect(claim).toHaveBeenCalledOnce();
+        },
+    );
 });

@@ -78,6 +78,7 @@ import {
     Outpoint,
     ReadonlyWalletConfig,
     Recipient,
+    CosignOnchainOptions,
     SendOnchainParams,
     SendParams,
     InputExpiryFloor,
@@ -89,7 +90,12 @@ import {
 } from ".";
 import { createAssetPacket, selectCoinsWithAsset, selectedCoinsToAssetInputs } from "./asset";
 import { providerFeeRate } from "./onchain";
-import { assertSendDeadline, captureSendDeadline } from "./sendDeadline";
+import {
+    assertSendDeadline,
+    captureSendDeadline,
+    OnchainCosignNotSubmittedError,
+    SendDeadlineExceededError,
+} from "./sendDeadline";
 import { captureInputExpiryFloor, meetsInputExpiryFloor } from "./sendInputExpiry";
 import { toBIP371TapTree, VtxoScript } from "../script/base";
 import { CSVMultisigTapscript, RelativeTimelock } from "../script/tapscript";
@@ -265,6 +271,7 @@ import {
     assertOperatorPacketSignatures,
     prepareOwnedInput,
     submitOnchainSpend,
+    type OnchainSpendDeps,
 } from "../contracts/onchainSpend";
 import { attachPrevoutTxs } from "../utils/prevoutTx";
 import { Transaction as SdkTransaction } from "../utils/transaction";
@@ -5663,12 +5670,40 @@ export class Wallet
     }
 
     /** @see IWallet.cosignOnchainTx */
-    async cosignOnchainTx(psbt: string | Transaction): Promise<string> {
-        const tx = typeof psbt === "string" ? SdkTransaction.fromPSBT(base64.decode(psbt)) : psbt;
-        return this._withTxLock(async () => {
-            await (await this.getContractManager()).syncOnchain();
-            return this._cosignOnchainTxImpl(tx);
-        });
+    async cosignOnchainTx(
+        psbt: string | Transaction,
+        options?: CosignOnchainOptions,
+    ): Promise<string> {
+        const validUntil = captureSendDeadline(options?.validUntil);
+        let handedToProvider = false;
+        const submission = {
+            validUntil,
+            beforeSubmit: () => {
+                handedToProvider = true;
+            },
+        };
+        try {
+            assertSendDeadline(validUntil);
+            const tx =
+                typeof psbt === "string" ? SdkTransaction.fromPSBT(base64.decode(psbt)) : psbt;
+            return await this._withTxLock(async () => {
+                await (await this.getContractManager()).syncOnchain();
+                return this._cosignOnchainTxImpl(tx, submission);
+            });
+        } catch (error) {
+            if (validUntil === undefined) throw error;
+            if (!handedToProvider) {
+                if (error instanceof SendDeadlineExceededError) throw error;
+                throw new OnchainCosignNotSubmittedError(error);
+            }
+            if (
+                error instanceof SendDeadlineExceededError ||
+                error instanceof OnchainCosignNotSubmittedError
+            ) {
+                throw new OnchainCosignAmbiguousError(error.message, { cause: error });
+            }
+            throw error;
+        }
     }
 
     /** @see IWallet.sendOnchain */
@@ -5792,7 +5827,10 @@ export class Wallet
         return tx;
     }
 
-    private async _cosignOnchainTxImpl(tx: Transaction): Promise<string> {
+    private async _cosignOnchainTxImpl(
+        tx: Transaction,
+        submission?: Pick<OnchainSpendDeps, "validUntil" | "beforeSubmit">,
+    ): Promise<string> {
         const manager = await this.getContractManager();
         const tip = await this.onchainProvider.getChainTip();
         const owned = new Map(
@@ -5883,6 +5921,7 @@ export class Wallet
                     emulator: this._emulator,
                     onchainProvider: this.onchainProvider,
                     viaOperator,
+                    ...submission,
                 });
             } catch (e) {
                 // Segwit txids ignore witnesses, so the unsigned id is the one arkd may have broadcast.

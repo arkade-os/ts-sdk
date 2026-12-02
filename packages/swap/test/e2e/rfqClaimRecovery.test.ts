@@ -113,7 +113,9 @@ const stubTransport = (): AttestingRfqTransport => ({
     attestedResponder: DISCOVERY_KEY,
     async requestQuote(payload) {
         const profile = (payload as { profile: Record<string, unknown> }).profile;
-        const refundLocktime = NOW() + 200 * 3600;
+        const now = NOW();
+        const refundLocktime = now + 200 * 3600;
+        const refundWithoutReceiverDelay = Math.ceil((refundLocktime - now) / 512) * 512;
         const paymentHash = profile.payment_hash as string;
         const contract = unifiedLightningReceive(
             {
@@ -122,6 +124,7 @@ const stubTransport = (): AttestingRfqTransport => ({
                 operatorPubkey,
                 paymentHash,
                 claimDelay,
+                refundWithoutReceiverDelay,
                 solverRefundPkScript: SOLVER_PK_SCRIPT,
                 payoutPubkey: hex.decode(profile.payout_pubkey as string),
                 payoutPkScript: ArkAddress.decode(profile.payout_address as string).pkScript,
@@ -151,6 +154,7 @@ const stubTransport = (): AttestingRfqTransport => ({
                 }),
                 lockup_address: contract.address(hrp, operatorPubkey).encode(),
                 solver_refund_pk_script: hex.encode(SOLVER_PK_SCRIPT),
+                refund_without_receiver_delay: refundWithoutReceiverDelay,
             },
         } satisfies RfqQuote;
     },

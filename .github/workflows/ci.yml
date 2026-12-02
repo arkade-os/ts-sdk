@@ -170,7 +170,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: arkade-os/intent-solver
-          ref: a397cb2a93b3ecdaabbb81db7cc0c187bf262f17
+          ref: 406553db0dfbad3eb4da082bdaf0cfdbf3865838
           path: .ci/intent-solver
           persist-credentials: false
 

@@ -28,6 +28,7 @@ import {
 } from "../utils/unknownFields";
 import { computeArkadeScriptPublicKey } from "../arkade/tweak";
 import type { VirtualCoin } from "../wallet";
+import { assertSendDeadline } from "../wallet/sendDeadline";
 import type { Contract, PathSelection } from "./types";
 import { exitSequence } from "./handlers/helpers";
 import { ExecutorContractHandler } from "./handlers/executor";
@@ -375,6 +376,8 @@ export type OnchainSpendDeps = {
     emulator?: Pick<EmulatorProvider, "submitOnchainTx">;
     /** The operator runs the contract inputs' Arkade Script, so they go to its cosign endpoint. */
     viaOperator?: boolean;
+    validUntil?: number;
+    beforeSubmit?: () => void;
     onchainProvider: Pick<OnchainProvider, "broadcastTransaction" | "getRawTransaction">;
 };
 
@@ -384,11 +387,18 @@ export async function submitOnchainSpend(
     deps: OnchainSpendDeps,
 ): Promise<string> {
     const emulated = emulatorInputIndexes(tx);
-    if (emulated.size > 0 && !deps.viaOperator) {
+    const viaEmulator = emulated.size > 0 && !deps.viaOperator;
+    const beforeFirstSubmit = () => {
+        assertSendDeadline(deps.validUntil);
+        deps.beforeSubmit?.();
+    };
+    if (viaEmulator) {
         if (!deps.emulator) {
             throw new Error("emulator inputs present but no emulator provider configured");
         }
-        const { signedTx } = await deps.emulator.submitOnchainTx(base64.encode(tx.toPSBT()));
+        const psbt = base64.encode(tx.toPSBT());
+        beforeFirstSubmit();
+        const { signedTx } = await deps.emulator.submitOnchainTx(psbt);
         tx = Transaction.fromPSBT(base64.decode(signedTx));
     }
     // arkd refuses a finalized input as unsigned, and finalizes every input itself.
@@ -400,10 +410,15 @@ export async function submitOnchainSpend(
         // The operator attaches its own prevout txs to a packet's tx without deduping, and its
         // signer then refuses the duplicate keys as "invalid tx".
         if (emulated.size > 0) dropPrevoutTxs(tx);
-        return deps.arkProvider.cosignOnchainTx(base64.encode(tx.toPSBT()));
+        const psbt = base64.encode(tx.toPSBT());
+        // A packet already sent to the emulator may have disclosed its witness.
+        if (!viaEmulator) beforeFirstSubmit();
+        return deps.arkProvider.cosignOnchainTx(psbt);
     }
     for (let i = 0; i < tx.inputsLength; i++) {
         if (!tx.getInput(i).finalScriptWitness) finalizeOwnedInput(tx, i);
     }
-    return deps.onchainProvider.broadcastTransaction(hex.encode(tx.extract()));
+    const raw = hex.encode(tx.extract());
+    if (!viaEmulator) beforeFirstSubmit();
+    return deps.onchainProvider.broadcastTransaction(raw);
 }
