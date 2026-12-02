@@ -54,6 +54,8 @@ describe("UnifiedHTLC", () => {
             "sha256:7083c06cdf430682c923fd759ef23bb114dd74a74285d84b54d33bd26ea13d1b",
         );
         expect(fresh?.codeHash).toBe(artifact.codeHash);
+        // Catches a hand edit the hash checks miss, such as the constructor widths the SDK enforces.
+        expect({ ...fresh, updatedAt: artifact.updatedAt }).toEqual(artifact);
     });
 
     it.each([arkade, bitcoin])("binds the shared nine-leaf tree on $rail", (options) => {
