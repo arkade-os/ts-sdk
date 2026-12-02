@@ -67,8 +67,9 @@ export interface CorridorOverrides {
     lightning?: {
         /** Default: the package's own {@link decodeBolt11}. */
         decode?: ((bolt11: string) => InvoiceFacts) | null;
-        /** @deprecated Ignored: unified receives send no claim packet, so covclaimd cannot claim
-         * them. The trader claims with its stored preimage, before `refund_locktime`. */
+        /** @deprecated A key is ignored: unified receives send no claim packet, so covclaimd cannot
+         * claim them, and the trader claims with its stored preimage before `refund_locktime`.
+         * `null` still disables the Lightning corridor. */
         covclaimd?: { pubkey: Pubkey } | null;
     };
     onchain?: {

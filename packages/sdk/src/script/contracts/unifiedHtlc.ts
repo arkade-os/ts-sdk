@@ -23,9 +23,9 @@ export namespace UnifiedHTLC {
         receiverScript: Uint8Array;
         minClaimSat: bigint;
         claimFeeCapSat: bigint;
-        /** Refused by {@link args}: the contract does not yet restrict a held asset group's
-         * other outputs, and adding that rule changes every asset lockup's address
-         * (arkade-os/compiler#322). */
+        /** Refused by {@link args} until the contract restricts a held asset group's other outputs
+         * (arkade-os/compiler#322). That rule changes the `codeHash`, and so the address of every
+         * lockup, Bitcoin-only ones included. */
         asset?: { txid: Uint8Array; groupIndex: number; amount: bigint };
     }
 
@@ -100,6 +100,7 @@ export namespace UnifiedHTLC {
             receiverScript: options.receiverScript,
             minClaimSat: options.minClaimSat,
             claimFeeCapSat: options.claimFeeCapSat,
+            // A bound asset passes its txid byte-reversed, the order the asset lookup reads.
             "asset.txid": new Uint8Array(32),
             "asset.gidx": 0,
             minAssetAmount: 0n,
