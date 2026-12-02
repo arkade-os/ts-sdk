@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { base64, hex } from "@scure/base";
@@ -1288,6 +1288,81 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
                 .to(new Uint8Array([0x51, 0x20, ...receiver]), AMOUNT)
                 .send();
             expect(toOperator.arkTx).toBeDefined();
+            expect(captured.arkTx).toBeUndefined();
+        });
+    });
+
+    describe("a leaf that needs both co-signers", () => {
+        const operator = xOnly();
+        const MIXED =
+            "claim: the leaf needs the operator's and the emulator's co-signatures, and no submit path collects both";
+        /** `claim` names the operator key tweaked by its own script beside the emulator splice. */
+        const mixed = () => {
+            const { claim } = htlcProgram().functions;
+            return {
+                ...htlcProgram(),
+                functions: {
+                    claim: {
+                        ...claim,
+                        tapscript: {
+                            ...claim.tapscript,
+                            signers: [{ tweak: "$server", fn: "claim" }],
+                        },
+                    },
+                },
+            };
+        };
+
+        async function connectWith(emulatorKey: Uint8Array) {
+            const { arkProvider, indexer, emulator, captured } = stubProviders(
+                operator,
+                emulatorKey,
+            );
+            const submitTx = vi.fn(async (arkTx: string, checkpointTxs: string[]) => ({
+                arkTxid: Transaction.fromPSBT(base64.decode(arkTx)).id,
+                finalArkTx: arkTx,
+                signedCheckpointTxs: checkpointTxs,
+            }));
+            const getVtxos = vi.spyOn(indexer, "getVtxos");
+            const ark = await arkade.Arkade.connect({
+                arkade: { ...arkProvider, submitTx },
+                emulator,
+                indexer,
+                network: networks.regtest,
+                emulatorPubkey: "02" + hex.encode(emulatorKey),
+            });
+            return { ark, captured, submitTx, getVtxos };
+        }
+
+        const claim = (contract: arkade.ArkadeContract<ReturnType<typeof mixed>>) =>
+            contract.functions
+                .claim({ tapscript: [new Uint8Array(32)] })
+                .to(new Uint8Array([0x51, 0x20, ...receiver]), AMOUNT)
+                .send();
+
+        it("is refused at creation, before the contract can be funded", async () => {
+            const { ark } = await connectWith(emulatorKey);
+            expect(() => ark.contract(mixed(), args)).toThrow(MIXED);
+        });
+
+        it("compiles from storage and refuses only the spend, before any provider call", async () => {
+            const { ark, captured, submitTx, getVtxos } = await connectWith(emulatorKey);
+            const restored = new arkade.ArkadeContract(ark, mixed(), {
+                ...args,
+                server: operator,
+            });
+
+            await expect(claim(restored)).rejects.toThrow(MIXED);
+            expect(getVtxos).not.toHaveBeenCalled();
+            expect(submitTx).not.toHaveBeenCalled();
+            expect(captured.arkTx).toBeUndefined();
+        });
+
+        it("goes through the operator when it holds the emulator key too", async () => {
+            const { ark, captured, submitTx } = await connectWith(operator);
+
+            await claim(ark.contract(mixed(), args));
+            expect(submitTx).toHaveBeenCalledTimes(1);
             expect(captured.arkTx).toBeUndefined();
         });
     });

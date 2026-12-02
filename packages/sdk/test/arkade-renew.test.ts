@@ -358,6 +358,43 @@ describe("renewProgramContractOutputs", () => {
         expect(registerIntent).not.toHaveBeenCalled();
     });
 
+    it("refuses a leaf that needs both co-signers, before signing", async () => {
+        const { ark, target, registerIntent } = await keeper(() => {
+            throw new Error("no stream expected");
+        });
+        const { renew } = renewable.functions;
+        // The operator key tweaked by `renew`'s script, beside the emulator splice.
+        const contract = new arkade.ArkadeContract(
+            ark,
+            {
+                ...renewable,
+                functions: {
+                    ...renewable.functions,
+                    renew: {
+                        ...renew,
+                        tapscript: {
+                            ...renew.tapscript,
+                            signers: [{ tweak: "$operatorKey", fn: "renew" }],
+                            emulator: "renew",
+                        },
+                    },
+                },
+            } as arkade.Program,
+            target.contract.args,
+        );
+        const coin = {
+            ...mintCoin(5000),
+            script: hex.encode(contract.pkScript),
+            status: { confirmed: true },
+        } as unknown as VirtualCoin;
+
+        await expect(arkade.renewProgramContractOutputs(ark, [{ contract, coin }])).rejects.toThrow(
+            "renew: the leaf needs the operator's and the emulator's co-signatures, and no submit path collects both",
+        );
+        expect(ark.emulator!.submitIntent).not.toHaveBeenCalled();
+        expect(registerIntent).not.toHaveBeenCalled();
+    });
+
     it("keeps each coin's assets at its output, grouped by asset", async () => {
         const { ark, target, registerIntent } = await keeper(() =>
             (async function* () {

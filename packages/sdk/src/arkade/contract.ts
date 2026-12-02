@@ -504,20 +504,31 @@ export class Arkade {
     }
 
     /**
-     * Whether the selected leaf names a key the operator holds, tweaked by its own Arkade Script.
-     * @throws If the compiled leaf is invalid, so caller routing stops before submitting a spend.
+     * Which co-signer runs `fn`'s Arkade Script: the operator when the leaf names a key it holds,
+     * tweaked by that script, else the emulator. `"none"` without Arkade Script.
+     * @throws If the leaf needs both co-signers, or is invalid, so callers stop before submitting.
      */
-    operatorCosignsFunction(
-        fn: Pick<CompiledProgramFunction, "arkadeScript" | "leafScript"> | undefined,
-    ): boolean {
-        if (!fn?.arkadeScript) return false;
+    cosignRoute(
+        contract: Pick<ArkadeContract, "keys">,
+        fn: Pick<CompiledProgramFunction, "name" | "def" | "arkadeScript" | "leafScript">,
+    ): "none" | "operator" | "emulator" {
         const script = fn.arkadeScript;
+        if (!script) return "none";
         const leafKeys: Uint8Array[] = decodeTapscript(fn.leafScript).params.pubkeys;
-        for (const key of this.operatorKeys) {
+        const operatorTweaked = [...this.operatorKeys].some((key) => {
             const tweaked = computeArkadeScriptPublicKey(hex.decode(key), script);
-            if (leafKeys.some((leafKey) => equalBytes(leafKey, tweaked))) return true;
+            return leafKeys.some((leafKey) => equalBytes(leafKey, tweaked));
+        });
+        if (!operatorTweaked) return "emulator";
+        if (
+            fn.def.tapscript.emulator !== null &&
+            !this.operatorCosigns(contract.keys.emulatorKey)
+        ) {
+            throw new Error(
+                `${fn.name}: the leaf needs the operator's and the emulator's co-signatures, and no submit path collects both`,
+            );
         }
-        return false;
+        return "operator";
     }
 
     /**
@@ -737,6 +748,8 @@ export class Arkade {
         );
         const { vtxoScript } = contract;
         for (const fn of vtxoScript.compiled) {
+            // Throws for a leaf no spend can serve, before the contract is funded.
+            this.cosignRoute(contract, fn);
             const count = vtxoScript.operatorKeyTweaks(fn).length;
             if (count > MAX_OPERATOR_KEY_TWEAKS) {
                 throw new Error(
@@ -1257,11 +1270,7 @@ export class ArkadeTransactionBuilder {
         }
         const { coin, unlocker } = this.inputs[0];
         const { contract, fn } = unlocker;
-        if (
-            fn.arkadeScript &&
-            this.operatorSigns(unlocker) &&
-            !this.client.operatorCosignsFunction(fn)
-        ) {
+        if (this.client.cosignRoute(contract, fn) === "emulator" && this.operatorSigns(unlocker)) {
             throw new Error(
                 "Emulator-cosigned onchain spends require a function without the operator key as a plain signer",
             );
@@ -1326,7 +1335,7 @@ export class ArkadeTransactionBuilder {
         return submitOnchainSpend(signed, this.operatorSigns(unlocker) ? new Set([0]) : new Set(), {
             arkProvider: client.arkProvider,
             emulator: client.emulator,
-            viaOperator: client.operatorCosignsFunction(unlocker.fn),
+            viaOperator: client.cosignRoute(unlocker.contract, unlocker.fn) === "operator",
             onchainProvider: client.onchain!,
         });
     }
@@ -1355,6 +1364,8 @@ export class ArkadeTransactionBuilder {
         const client = this.client;
         const userKey = client.userKey;
         for (const { contract, fn } of this.unlockers()) {
+            // Throws for a leaf needing both co-signers before anything is fetched.
+            client.cosignRoute(contract, fn);
             const { operatorKey } = contract.keys;
             if (
                 fn.def.tapscript.signers.some(
@@ -1402,14 +1413,13 @@ export class ArkadeTransactionBuilder {
             }
         });
 
-        const emulated = inputs.find(
-            ({ unlocker }) =>
-                unlocker.fn.arkadeScript && !client.operatorCosignsFunction(unlocker.fn),
-        );
-        if (emulated) {
-            const operated = inputs.find(({ unlocker }) =>
-                client.operatorCosignsFunction(unlocker.fn),
+        const routed = (route: "operator" | "emulator") =>
+            inputs.find(
+                ({ unlocker }) => client.cosignRoute(unlocker.contract, unlocker.fn) === route,
             );
+        const emulated = routed("emulator");
+        if (emulated) {
+            const operated = routed("operator");
             if (operated) {
                 throw new Error(
                     `${emulated.unlocker.fn.name}, ${operated.unlocker.fn.name}: inputs that need the emulator and inputs the operator cosigns itself cannot share a transaction; spend them separately`,

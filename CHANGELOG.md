@@ -63,7 +63,7 @@ style and have not been backfilled.
 
 ### Bug Fixes
 
-- **Covenant spends route by the selected function's signing keys.** Renewals validate the function before routing, and onchain spends recognize the operator key tweaked by that function even when its plain key is also present. The operator route enforces its input limit and requires other cosigners' PSBT signatures. Linked children are rewritten consistently, and exit paths do not disclose operator key tweaks.
+- **Covenant spends route by the selected function's signing keys.** Renewals validate the function before routing, and onchain spends recognize the operator key tweaked by that function even when its plain key is also present. The operator route enforces its input limit and requires other cosigners' PSBT signatures. Linked children are rewritten consistently, and exit paths do not disclose operator key tweaks. A leaf that names the operator's tweaked key beside an emulator key the operator does not hold needs both co-signers, and no submit path collects both: `Arkade.contract()` refuses such a program before it is funded, and `send`, onchain spends and renewals of a stored one throw before submitting. `Arkade.cosignRoute` names the co-signer a function's spend goes to.
 - **Signer classification accepts operator info without deprecated signers.** Providers omitting the list advertise only the active signer.
 - **Onchain cosign replaces malformed Ark PSBT fields on owned inputs.** Taptree, condition witness and `arkadetweak` fields are replaced by key even if their previous values are malformed.
 
