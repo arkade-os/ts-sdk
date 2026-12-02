@@ -852,7 +852,10 @@ export type TapLeaves = {
  * @see Coin
  * @see TapLeaves
  */
-export type ExtendedCoin = TapLeaves & EncodedVtxoScript & Coin & { extraWitness?: Bytes[] };
+export type ExtendedCoin = TapLeaves &
+    EncodedVtxoScript &
+    Coin &
+    OperatorKeyTweaks & { extraWitness?: Bytes[] };
 
 /**
  * Virtual output data enriched with tapscript and witness data.
@@ -862,7 +865,14 @@ export type ExtendedCoin = TapLeaves & EncodedVtxoScript & Coin & { extraWitness
  */
 export type ExtendedVirtualCoin = TapLeaves &
     EncodedVtxoScript &
-    VirtualCoin & { extraWitness?: Bytes[] };
+    VirtualCoin &
+    OperatorKeyTweaks & { extraWitness?: Bytes[] };
+
+/**
+ * The Arkade Script hashes a spend of this coin must reveal, so the operator can recognize its key,
+ * tweaked by them, in the functions the spend does not use. Absent when no function needs one.
+ */
+export type OperatorKeyTweaks = { operatorKeyTweaks?: Bytes[] };
 
 import type { NormalizedExtendedVirtualCoin, NormalizedVtxoPage } from "./vtxo";
 

@@ -18,7 +18,8 @@ import { ESPLORA_URL, EsploraProvider, type OnchainProvider } from "../providers
  *   that emulates Arkade Script ({@link DEFAULT_ARKADE_EMULATOR_URL}). Mainnet is the only network
  *   with a one-liner.
  * - `{ operatorUrl, emulatorUrl? }`: a specific operator. A custom operator does not imply the default
- *   emulator: without `emulatorUrl`, covenant (`arkadeScript`) paths stay disabled.
+ *   emulator: without `emulatorUrl`, Arkade Script runs only for contracts built on a key the
+ *   operator holds.
  */
 export type OperatorConfig = { network: "bitcoin" } | { operatorUrl: string; emulatorUrl?: string };
 

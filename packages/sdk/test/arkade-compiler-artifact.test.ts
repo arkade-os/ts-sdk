@@ -13,8 +13,10 @@ import {
     parseProgram,
     deserializeArkadeContractParams,
     serializeArkadeContractParams,
+    rewriteToTweakedOperatorKey,
     stringifyProgram,
     type ArkadeParamValue,
+    type Program,
 } from "../src/arkade/program";
 import { ArkadeScript } from "../src/arkade/script";
 import { computeArkadeScriptPublicKey } from "../src/arkade/tweak";
@@ -1301,4 +1303,122 @@ describe("reading a debug file", () => {
             expect(() => programFromArtifact(art, debug)).toThrow(pattern);
         },
     );
+});
+
+describe("rewriteToTweakedOperatorKey", () => {
+    const pub = (byte: number) => schnorr.getPublicKey(new Uint8Array(32).fill(byte));
+    const server = pub(0x11);
+    const asOperator = { operatorKey: server, emulatorKey: hex.decode(`03${hex.encode(server)}`) };
+    const leafKeys = (script: ArkadeProgramScript, name: string) =>
+        MultisigTapscript.decode(script.functionByName(name)!.leafScript).params.pubkeys.map(
+            hex.encode,
+        );
+    const sig = (key: string, last = false) => [
+        `<${key}>`,
+        last ? "OP_CHECKSIG" : "OP_CHECKSIGVERIFY",
+    ];
+
+    it("names the operator key only tweaked by its Arkade Script, in the operator key's place", () => {
+        const escrow = programFromArtifact(artifact);
+        const rewritten = rewriteToTweakedOperatorKey(escrow, asOperator);
+        const { emulatorIndex: _, ...complete } = escrow.functions.complete.tapscript;
+        expect(rewritten.functions.complete.tapscript).toEqual({
+            ...complete,
+            signers: [{ tweak: "$operatorKey", fn: "complete" }],
+            emulator: null,
+        });
+        expect(rewritten.functions.unilateral).toBe(escrow.functions.unilateral);
+        expect(rewriteToTweakedOperatorKey(rewritten, asOperator)).toEqual(rewritten);
+
+        const args = { ...ARGS, server };
+        const before = new ArkadeProgramScript(escrow, args, asOperator);
+        const after = new ArkadeProgramScript(rewritten, args, asOperator);
+        for (const name of ["complete", "cancel"]) {
+            const script = after.functionByName(name)!.arkadeScript!;
+            const tweaked = hex.encode(computeArkadeScriptPublicKey(server, script));
+            expect(leafKeys(before, name)).toEqual([hex.encode(server), tweaked]);
+            expect(leafKeys(after, name)).toEqual([tweaked]);
+        }
+        expect(after.functionByName("unilateral")!.leafScript).toEqual(
+            before.functionByName("unilateral")!.leafScript,
+        );
+    });
+
+    it("keeps every other key in order, across the functions of one group", () => {
+        const [user, owner] = [pub(0x12), pub(0x13)];
+        const program = programFromArtifact(
+            demo({
+                constructorInputs: [
+                    { name: "user", type: "pubkey" },
+                    { name: "owner", type: "pubkey" },
+                ],
+                functions: [
+                    {
+                        name: "g",
+                        arkade: { inputs: [], asm: ["OP_1"] },
+                        leaves: [
+                            {
+                                name: "a",
+                                asm: [
+                                    ...sig("user"),
+                                    ...sig("SERVER_KEY"),
+                                    ...sig("EMULATOR_KEY:g"),
+                                    ...sig("owner", true),
+                                ],
+                            },
+                            {
+                                name: "b",
+                                asm: [...sig("EMULATOR_KEY:g"), ...sig("SERVER_KEY", true)],
+                            },
+                        ],
+                    },
+                ],
+            }),
+        );
+        const rewritten = rewriteToTweakedOperatorKey(program, asOperator);
+        expect(rewritten.functions.a.tapscript.signers).toEqual([
+            "$user",
+            { tweak: "$operatorKey", fn: "g" },
+            "$owner",
+        ]);
+
+        const args = { user, owner, server };
+        const before = new ArkadeProgramScript(program, args, asOperator);
+        const after = new ArkadeProgramScript(rewritten, args, asOperator);
+        const [u, x, o] = [user, server, owner].map(hex.encode);
+        const t = leafKeys(before, "a")[2];
+        expect(leafKeys(before, "a")).toEqual([u, x, t, o]);
+        expect(leafKeys(after, "a")).toEqual([u, t, o]);
+        expect(leafKeys(before, "b")).toEqual([t, x]);
+        expect(leafKeys(after, "b")).toEqual([t]);
+    });
+
+    it("leaves the program alone when the emulator key is not the operator's", () => {
+        const escrow = programFromArtifact(artifact);
+        expect(
+            rewriteToTweakedOperatorKey(escrow, { operatorKey: server, emulatorKey: EMULATOR_KEY }),
+        ).toBe(escrow);
+        expect(rewriteToTweakedOperatorKey(escrow, { operatorKey: server })).toBe(escrow);
+    });
+
+    it("keeps a splice that names another function's Arkade Script, which compiling still refuses", () => {
+        const program = {
+            version: 1,
+            params: [{ name: "server", type: "pubkey" }],
+            functions: {
+                a: {
+                    group: "g",
+                    tapscript: { signers: ["$server"], emulator: "b" },
+                    arkadeScript: { asm: [1] },
+                },
+                b: { tapscript: { signers: ["$server"] }, arkadeScript: { asm: [2] } },
+            },
+        } satisfies Program;
+        const rewritten = rewriteToTweakedOperatorKey(program, asOperator);
+        expect(rewritten.functions.a).toBe(program.functions.a);
+        expect(rewritten.functions.b.tapscript.signers).toEqual([{ tweak: "$server", fn: "b" }]);
+        expect(() => new ArkadeProgramScript(rewritten, { server }, asOperator)).toThrow(
+            /invalid emulator covenant 'b'/,
+        );
+    });
 });

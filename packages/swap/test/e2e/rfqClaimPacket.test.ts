@@ -17,10 +17,12 @@ import {
     SingleKey,
     Transaction,
     Wallet,
+    REGTEST_EMULATOR_PUBKEY,
 } from "@arkade-os/sdk";
 import { CLAIM_PACKET_TYPE, claimPacketShape, type InvoiceFacts } from "../../src";
 import { covclaimdClient } from "../../src/advanced";
 import { httpTransport, requestLightningReceive } from "../../src/protocol";
+import { restartRegtestSolver } from "./regtestSolver";
 
 const OPERATOR_URL = "http://localhost:7070";
 const ESPLORA_API_URL = "http://localhost:3000/api";
@@ -86,6 +88,8 @@ let wallet: Wallet;
 let covclaimdPubkey: Uint8Array;
 
 beforeAll(async () => {
+    await restartRegtestSolver(SOLVER_URL);
+
     wallet = await Wallet.create({
         identity: SingleKey.fromRandomBytes(),
         arkProvider: new RestOperatorProvider(OPERATOR_URL),
@@ -114,6 +118,7 @@ describe("claim packet, end to end (regtest)", () => {
             amountSide: "to",
             covclaimdPubkey,
             decodeInvoice,
+            emulatorPubkey: REGTEST_EMULATOR_PUBKEY,
         });
         expect(receive.expectedAmount).toBe(RECEIVE_SATS);
 
