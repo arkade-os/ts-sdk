@@ -771,13 +771,13 @@ export async function restoreOfferCoverage(
  * 512 it is blocks, otherwise seconds. A missing value arrives as `0` (`RestOperatorProvider` defaults
  * it) and is refused: an offer claiming an exit it does not have is worse than one that never did.
  */
-function serverExitDelay(delay: bigint): RelativeTimelock {
+function operatorExitDelay(delay: bigint): RelativeTimelock {
     // `typeof` too: a provider predating the field omits it, and comparing that to a bigint throws a
     // TypeError naming neither the field nor the way out
     if (typeof delay !== "bigint" || delay <= BigInt(0)) {
         throw new Error(
-            "the server reports no usable unilateralExitDelay; pass `exitDelay` to set the offer's " +
-                "exit closure explicitly, or `noExit: true` to publish without one",
+            "the operator reports no usable unilateralExitDelay; pass `exitDelay` to set the offer's " +
+                "exit path explicitly, or `noExit: true` to publish without one",
         );
     }
     return assertExitDelay({ value: delay, type: delay < BigInt(512) ? "blocks" : "seconds" });
@@ -967,7 +967,7 @@ export async function deriveOffer(wallet: IWallet, params: OfferParams): Promise
             ? undefined
             : params.exitDelay
               ? assertExitDelay(params.exitDelay)
-              : serverExitDelay(info.unilateralExitDelay),
+              : operatorExitDelay(info.unilateralExitDelay),
         ...(params.taker && { taker: params.taker }),
         ...(params.nonce && { nonce: params.nonce }),
     });

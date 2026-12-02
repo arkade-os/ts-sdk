@@ -200,7 +200,7 @@ describe("renewProgramContractOutputs", () => {
         delete (ark.arkProvider as { deleteIntent?: unknown }).deleteIntent;
 
         await expect(arkade.renewProgramContractOutputs(ark, [target])).rejects.toThrow(
-            /server provider lacks deleteIntent/,
+            /operator provider lacks deleteIntent/,
         );
         expect(ark.emulator!.submitIntent).not.toHaveBeenCalled();
         expect(registerIntent).not.toHaveBeenCalled();
