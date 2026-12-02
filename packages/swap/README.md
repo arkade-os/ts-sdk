@@ -117,6 +117,10 @@ whose signer runs Arkade Script. A solver that doesn't offer the version refuses
 before funding. The client claims incoming Lightning swaps using their stored preimage, so it
 must run before `refund_locktime`; `corridors.lightning.covclaimd` is deprecated and ignored.
 
+Arkade-to-Bitcoin withdrawals through the client are currently unavailable: no released solver
+serves unified Bitcoin quotes yet, so they are refused with `contract_version_unsupported`. The
+rest of this section applies once one does.
+
 Bitcoin withdrawals require a Taproot destination. Quotes bind a claim fee budget in sats.
 With a fixed receive amount, the
 client asks the solver to lock the payout plus that budget. The default claim uses the full

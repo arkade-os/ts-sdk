@@ -16,14 +16,13 @@ style and have not been backfilled.
 
 - **`createSwapClient` no longer sends covclaimd claim packets for Lightning receives.** `corridors.lightning.covclaimd` is deprecated and ignored, with a warning when set; `null` still refuses the corridor. A receive is claimed only while the client runs; one that stays offline until `refund_locktime` lapses, and the payer is refunded. The legacy protocol helper `requestLightningReceive` still seals `P` to the `covclaimdPubkey` it is given.
 
-- **Manual Bitcoin claim fees require a quote budget.** When
-  `claimFeeRateSatVb` is `null`, set `policy.rfq.onchainHtlcMaxNetworkFeeSat`
-  before requesting a new Arkade-to-Bitcoin quote. The unified HTLC commits
-  to this budget in its claim payout.
+- **`createSwapClient` needs a solver serving `unified-htlc-v1` for Lightning sends and receives and for Arkade-to-Bitcoin withdrawals.** A solver that doesn't offer the version refuses the quote (`contract_version_unsupported`) before anything is funded. [intent-solver#441](https://github.com/arkade-os/intent-solver/pull/441) serves it for Lightning. No released solver serves unified Bitcoin quotes yet, so withdrawals through the client are refused until one ships. Deploy order: an arkd whose signer runs Arkade Script, with seconds-based exit delays, then a solver serving `unified-htlc-v1`, then this release. The protocol helper `requestOnchainSend` still builds the legacy two-leaf HTLC.
 
-- **Custom RFQ onchain claim callbacks receive two HTLC shapes.** Check
-  `"covenant" in swap.htlc` before using the legacy `leaves` or `controlBlocks`.
-  The default client claim implementation handles both.
+- **Bitcoin withdrawal destinations must be Taproot (P2TR).** The unified HTLC's covenant pins a v1 program, so bc1q (P2WPKH) and every other non-P2TR address is refused before quoting (`payout_not_taproot`).
+
+- **Manual Bitcoin claim fees require a quote budget.** When `claimFeeRateSatVb` is `null`, set `policy.rfq.onchainHtlcMaxNetworkFeeSat` before requesting a new Arkade-to-Bitcoin quote. The unified HTLC commits to this budget in its claim payout.
+
+- **Custom RFQ onchain claim callbacks receive two HTLC shapes.** Check `"covenant" in swap.htlc` before using the legacy `leaves` or `controlBlocks`. The default client claim implementation handles both.
 
 - **New contracts use the operator's signer key for Arkade Script.** `Arkade.connect` uses the operator's current `signerPubkey` unless an `emulatorPubkey` override is supplied, even without an emulator provider. `Arkade.emulatorKey` is always set. Spends route per function to the operator when it holds the emulator key, or to the standalone emulator otherwise; mixed transactions and renewals are refused. Stored contracts retain their original key. Against an operator without Arkade Script support, pass an explicit emulator key. The standalone emulator URLs and pinned keys remain available.
 
@@ -34,15 +33,7 @@ style and have not been backfilled.
 
 ### Features
 
-- **Unified HTLC for Arkade and Bitcoin.** `UnifiedHTLC` derives both lockups from one nine-leaf
-  artifact, with rail-specific exit delays, capped covenant claims and full covenant refunds.
-  Batch proof payouts require offchain registration with the HTLC as the first spent input.
-  The swap client requires `unified-htlc-v1` for new Lightning and Arkade-to-Bitcoin HTLC quotes.
-  It rejects an unavailable version before funding and verifies the derived addresses and
-  refund windows. Bitcoin quotes price the claim budget from the higher of the configured and live fee rates.
-  `onchainHtlcMaxNetworkFeeSat` optionally overrides that claim budget. Existing VHTLC and
-  two-leaf Bitcoin lockups retain their original derivations and recovery paths.
-  `RfqAuctionPolicy.windowMs` is optional and defaults to 3,000 ms on open RFQs.
+- **Unified HTLC for Arkade and Bitcoin.** `UnifiedHTLC` derives both lockups from one nine-leaf artifact, with rail-specific exit delays, capped covenant claims and full covenant refunds. Batch proof payouts require offchain registration with the HTLC as the first spent input. The swap client requires `unified-htlc-v1` for new Lightning and Arkade-to-Bitcoin HTLC quotes. It rejects an unavailable version before funding and verifies the derived addresses and refund windows. Bitcoin quotes price the claim budget from the higher of the configured and live fee rates. `onchainHtlcMaxNetworkFeeSat` optionally overrides that claim budget. Existing VHTLC and two-leaf Bitcoin lockups retain their original derivations and recovery paths. `RfqAuctionPolicy.windowMs` is optional and defaults to 3,000 ms on open RFQs.
 
 - **New contracts name the operator key only tweaked when it is the emulator key.** `Arkade.contract()` replaces a function's plain operator signer and emulator splice with the operator key tweaked by that function's Arkade Script. Linked child artifacts receive the same rewrite. Stored programs, swap offers, `new ArkadeContract`, and `ArkadeProgramScript` compile as before. Applications re-deriving a contract through `contract()` must upgrade all sides together because its address changes.
 
