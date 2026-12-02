@@ -14,6 +14,8 @@ style and have not been backfilled.
 
 ### Breaking Changes
 
+- **`createSwapClient` no longer sends covclaimd claim packets for Lightning receives.** `corridors.lightning.covclaimd` is deprecated and ignored, with a warning when set; `null` still refuses the corridor. A receive is claimed only while the client runs; one that stays offline until `refund_locktime` lapses, and the payer is refunded. The legacy protocol helper `requestLightningReceive` still seals `P` to the `covclaimdPubkey` it is given.
+
 - **Manual Bitcoin claim fees require a quote budget.** When
   `claimFeeRateSatVb` is `null`, set `policy.rfq.onchainHtlcMaxNetworkFeeSat`
   before requesting a new Arkade-to-Bitcoin quote. The unified HTLC commits

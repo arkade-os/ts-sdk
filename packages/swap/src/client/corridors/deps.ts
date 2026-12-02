@@ -67,9 +67,8 @@ export interface CorridorOverrides {
     lightning?: {
         /** Default: the package's own {@link decodeBolt11}. */
         decode?: ((bolt11: string) => InvoiceFacts) | null;
-        /** Default: none — nothing is sealed and no packet is sent, so the
-         * trader must claim its own lockup before `refund_locktime`. Set, only a
-         * take-pinned (exact-out) BTC receive is guaranteed one. */
+        /** @deprecated Ignored: unified receives send no claim packet, so covclaimd cannot claim
+         * them. The trader claims with its stored preimage, before `refund_locktime`. */
         covclaimd?: { pubkey: Pubkey } | null;
     };
     onchain?: {
@@ -124,9 +123,6 @@ export interface ArkadeCorridorDeps {
 export interface LightningCorridorDeps {
     readonly networkName: NetworkName;
     readonly decode: (bolt11: string) => InvoiceFacts;
-    /** `undefined` means no covclaimd is deployed — nothing is sealed and no
-     * packet is sent. Not a missing dep. */
-    readonly covclaimd: { pubkey: Pubkey } | undefined;
 }
 
 /** The onchain corridor's deps. */
@@ -178,6 +174,16 @@ const refusedIfMalformed = (value: number | null | undefined, dep: string) => {
     return value;
 };
 
+let covclaimdWarned = false;
+const warnCovclaimdIgnored = (): void => {
+    if (covclaimdWarned) return;
+    covclaimdWarned = true;
+    console.warn(
+        "[swap] corridors.lightning.covclaimd is deprecated and ignored: no claim packet is sent, " +
+            "so a Lightning receive is claimed only while this client runs",
+    );
+};
+
 /**
  * A corridor's deps, with `undefined` taking the default and `null` refused. Per corridor, never all
  * three at once: resolving an untouched corridor would turn its deliberate `null` into an error.
@@ -213,17 +219,19 @@ export function resolveCorridorDeps(
             };
         }
         case "lightning": {
-            return {
-                networkName: base.networkName,
-                decode:
-                    refusedIfNull(overrides?.lightning?.decode, "lightning", "bolt11 decoder") ??
-                    decodeBolt11,
-                covclaimd: refusedIfNull(
+            const decode =
+                refusedIfNull(overrides?.lightning?.decode, "lightning", "bolt11 decoder") ??
+                decodeBolt11;
+            if (
+                refusedIfNull(
                     overrides?.lightning?.covclaimd,
                     "lightning",
                     "covclaimd deployment key",
-                ),
-            };
+                ) !== undefined
+            ) {
+                warnCovclaimdIgnored();
+            }
+            return { networkName: base.networkName, decode };
         }
         case "onchain": {
             const chain = refusedIfNull(overrides?.onchain?.chain, "onchain", "chain source");

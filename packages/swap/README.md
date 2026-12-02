@@ -114,7 +114,8 @@ ordering from the caller.
 
 New Lightning and Arkade-to-Bitcoin HTLC quotes require `unified-htlc-v1` and an operator
 whose signer runs Arkade Script. A solver that doesn't offer the version refuses the quote
-before funding. The client claims incoming Lightning swaps using their stored preimage.
+before funding. The client claims incoming Lightning swaps using their stored preimage, so it
+must run before `refund_locktime`; `corridors.lightning.covclaimd` is deprecated and ignored.
 
 Bitcoin withdrawals require a Taproot destination. Quotes bind a claim fee budget in sats.
 With a fixed receive amount, the
