@@ -264,9 +264,9 @@ The SDK ships with reachable defaults for each network — bitcoin, signet, and 
 
 ```typescript
 import {
-  ESPLORA_URL,        // Record<NetworkName, string>
-  ELECTRUM_WS_URL,    // Record<NetworkName, string>
-  ELECTRUM_TCP_HOST,  // Record<NetworkName, string | null> — informational
+  ESPLORA_URL,           // Record<NetworkName, string>
+  ELECTRUM_WS_URL,       // Record<NetworkName, string>
+  ELECTRUM_TCP_ENDPOINT, // Record<NetworkName, ElectrumTcpEndpoint | null>
 } from '@arkade-os/sdk'
 
 ESPLORA_URL.bitcoin       // "https://mempool.arkade.sh/api"
@@ -276,7 +276,13 @@ ESPLORA_URL.mutinynet     // "https://mempool.mutinynet.arkade.sh/api"
 ELECTRUM_WS_URL.bitcoin   // "wss://electrum.arkade.sh"
 ELECTRUM_WS_URL.signet    // "wss://electrum.signet.arkade.sh"
 ELECTRUM_WS_URL.mutinynet // "wss://electrum.mutinynet.arkade.sh"
+
+ELECTRUM_TCP_ENDPOINT.bitcoin // { host: "tcp.electrum.arkade.sh", port: 443, tls: true }
 ```
+
+For native Electrum clients such as Sparrow, use the host, port, and TLS setting
+in `ELECTRUM_TCP_ENDPOINT[network]`. Use `ELECTRUM_WS_URL` with the SDK's
+WebSocket client.
 
 #### Using Esplora (default)
 

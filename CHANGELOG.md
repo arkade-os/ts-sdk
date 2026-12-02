@@ -37,6 +37,8 @@ style and have not been backfilled.
 
 ### Bug Fixes
 
+- **Native Electrum connection settings include the public TLS port.** Use `ELECTRUM_TCP_ENDPOINT` for the host, port, and TLS setting. The hostname-only `ELECTRUM_TCP_HOST` export is deprecated.
+
 - **Covenant spends route by the selected function's signing keys.** Renewals validate the function before routing, and onchain spends recognize the operator key tweaked by that function even when its plain key is also present. The operator route enforces its input limit and requires other cosigners' PSBT signatures. Linked children are rewritten consistently, and exit paths do not disclose operator key tweaks.
 - **Signer classification accepts operator info without deprecated signers.** Providers omitting the list advertise only the active signer.
 - **Onchain cosign replaces malformed Ark PSBT fields on owned inputs.** Taptree, condition witness and `arkadetweak` fields are replaced by key even if their previous values are malformed.
