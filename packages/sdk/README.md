@@ -280,9 +280,9 @@ ELECTRUM_WS_URL.mutinynet // "wss://electrum.mutinynet.arkade.sh"
 ELECTRUM_TCP_ENDPOINT.bitcoin // { host: "tcp.electrum.arkade.sh", port: 443, tls: true }
 ```
 
-For native Electrum clients such as Sparrow, use the host, port, and TLS setting
-in `ELECTRUM_TCP_ENDPOINT[network]`. Use `ELECTRUM_WS_URL` with the SDK's
-WebSocket client.
+For native Electrum clients, use the host, port, and TLS setting in
+`ELECTRUM_TCP_ENDPOINT[network]`. Use `ELECTRUM_WS_URL` with the SDK's WebSocket
+client.
 
 #### Using Esplora (default)
 
