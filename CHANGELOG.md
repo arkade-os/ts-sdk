@@ -25,31 +25,9 @@ style and have not been backfilled.
 
 - **New contracts name the operator key only tweaked when it is the emulator key.** `Arkade.contract()` replaces a function's plain operator signer and emulator splice with the operator key tweaked by that function's Arkade Script. Linked child artifacts receive the same rewrite. Stored programs, swap offers, `new ArkadeContract`, and `ArkadeProgramScript` compile as before. Applications re-deriving a contract through `contract()` must upgrade all sides together because its address changes.
 
-- **`programFromArtifact` reads arkd's single co-signer key on request.** With
-  `{ singleOperatorKey: true }`, a compiled `<OPERATOR_KEY:f>` reads as
-  `{ tweak: "$operatorKey", fn: f }` alone, the program `Arkade.contract()`'s rewrite
-  gives for a leaf that does not also name the plain `<OPERATOR_KEY>`, so
-  `new ArkadeContract(...)` derives it too, whatever the client's emulator key.
-  A leaf that names both keeps each where it stands, where the rewrite puts the
-  tweaked key in the plain one's place. A leaf with both `<OPERATOR_KEY:f>` and
-  `<EMULATOR_KEY:f>` is refused as a duplicate emulator signer, as the default
-  read refuses it. Without the option every artifact reads as before.
+- **`programFromArtifact` reads arkd's single co-signer key on request.** With `{ singleOperatorKey: true }`, a compiled `<OPERATOR_KEY:f>` reads as `{ tweak: "$operatorKey", fn: f }` alone, the program `Arkade.contract()`'s rewrite gives for a leaf that does not also name the plain `<OPERATOR_KEY>`, so `new ArkadeContract(...)` derives it too, whatever the client's emulator key. A leaf that names both keeps each where it stands, where the rewrite puts the tweaked key in the plain one's place. A leaf with both `<OPERATOR_KEY:f>` and `<EMULATOR_KEY:f>` is refused as a duplicate emulator signer, as the default read refuses it. Without the option every artifact reads as before.
 
-- **`@arkade-os/swap` adds contract version `asset-swap-directed-nonce-v2`.**
-  It is the nonce covenant on arkd's single co-signer: `fulfill` needs `taker`
-  and the operator key tweaked by `fulfill`, with no emulator key, so its
-  address does not depend on the emulator key. `ASSET_SWAP_DIRECTED_NONCE_V2`
-  names it in `@arkade-os/swap/rfq-contract` and `/protocol`. RFQ requests
-  list it last, after `asset-swap-directed-nonce` (and `asset-swap-directed`,
-  except for two-asset swaps), so a solver that picks the first version it
-  serves keeps choosing the existing ones. Both nonce versions carry the same
-  offer fields, so a deposit's version is the one whose script it was funded
-  to: deposits under `asset-swap-directed-nonce` still restore, cancel and
-  fill as before, and a binding records which version it is. A version that
-  cannot compile for an offer, as v1 cannot under an `emulatorPubkey` that is
-  no curve point, does not stop the other being tried. A spend of a v2 deposit
-  through another operator-co-signed leaf carries the `fulfill` script hash in
-  `OperatorKeyTweak`.
+- **`@arkade-os/swap` adds contract version `asset-swap-directed-nonce-v2`.** It is the nonce covenant on arkd's single co-signer: `fulfill` needs `taker` and the operator key tweaked by `fulfill`, with no emulator key, so its address does not depend on the emulator key. `ASSET_SWAP_DIRECTED_NONCE_V2` names it in `@arkade-os/swap/rfq-contract` and `/protocol`. RFQ requests list it last, after `asset-swap-directed-nonce` (and `asset-swap-directed`, except for two-asset swaps), so a solver that picks the first version it serves keeps choosing the existing ones. Both nonce versions carry the same offer fields, so a deposit's version is the one whose script it was funded to: deposits under `asset-swap-directed-nonce` still restore, cancel and fill as before, and a binding records which version it is. A version that cannot compile for an offer, as v1 cannot under an `emulatorPubkey` that is no curve point, does not stop the other being tried. A spend of a v2 deposit through another operator-co-signed leaf carries the `fulfill` script hash in `OperatorKeyTweak`.
 
 - **Spends reveal the Arkade Script hashes of a contract's other functions.** When a collaborative function names only a tweaked operator key, the `OperatorKeyTweak` PSBT input field carries the hashes the operator needs to recognize the other functions, up to 16. Contract builders, renewals and wallet spends attach it; exit paths and contracts whose functions all name the plain operator key do not. Wallet coins re-derive the hashes rather than persisting them, and `send` or an explicit `settle({ inputs })` re-derives them for a coin that arrives without them, such as one read through the service worker, on any collaborative leaf the wallet may spend through (`DerivedContractTapscripts.operatorKeyTweaksByLeaf`); a custom `IContractManager` opts in with `withOperatorKeyTweaks`. `Arkade.contract()` rejects programs that exceed the disclosure limit, whether in their own functions or in those of a contract they instantiate.
 
@@ -79,11 +57,7 @@ style and have not been backfilled.
 
 ### Internal
 
-- **The nonce swap pair compiles with `arkadec` 0.1.1.** `fulfill` names
-  `taker` and the operator key tweaked by `fulfill`, `cancel` names `user`
-  and the operator key, and the asset lookup takes an `AssetId`. The default
-  read of these artifacts is the program the 0.1.0-rc.1 ones gave, so no
-  deposit moves; a test pins both addresses.
+- **The nonce swap pair compiles with `arkadec` 0.1.1.** `fulfill` names `taker` and the operator key tweaked by `fulfill`, `cancel` names `user` and the operator key, and the asset lookup takes an `AssetId`. The default read of these artifacts is the program the 0.1.0-rc.1 ones gave, so no deposit moves; a test pins both addresses.
 
 - **`getVirtualTxs` calls `GET /v1/indexer/virtualTxs?txids=…`.** It called the comma-joined `GET /v1/indexer/virtualTx/{txids}` path, which arkd is phasing out. arkd first serves the query-param route in v0.9.27; on an older server it answers 404, and the provider then uses the legacy path for its lifetime, as `getUtxos` remembers a missing route. (#1211)
 - **`VtxoManager` tests a wallet for `renewalAddress` through a type guard.** It checked the method inline, where it checks every other optional wallet capability with a named guard such as `isMigrationCapable`. `isRenewalAddressCapable` names the check, next to `RenewalAddressWallet`. Behaviour is unchanged: the wallet still decides where a renewal pays, and a wallet without `renewalAddress` is paid at `getAddress()`.
