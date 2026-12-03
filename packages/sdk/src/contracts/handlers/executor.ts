@@ -155,7 +155,10 @@ export const ExecutorContractHandler: ContractHandler<ExecutorContractParams, Ex
         }
         const forfeit = derived.compiled.find(
             (fn) => hex.encode(fn.leafScript) === script.forfeitScript,
-        )!;
+        );
+        if (!forfeit) {
+            throw new Error(`delegated ${p.template} contract has no forfeit function`);
+        }
         return Object.assign(script, { operatorKeyTweaks: derived.operatorKeyTweaks(forfeit) });
     },
 
