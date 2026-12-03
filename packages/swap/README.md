@@ -112,15 +112,28 @@ artifact is an invoice whose claim secret has to be durable before a payer can a
 off it would show a payer an invoice this client could not yet claim; the verb removes the
 ordering from the caller.
 
-An `arkade -> onchain` withdrawal claims the solver's L1 HTLC itself, and that claim's miner fee
-comes out of the HTLC output — so the client grosses the take leg up by the claim's cost and the
-recipient nets exactly the `amount` written, with the estimate folded into the reported `fee`. The
-claim is built and broadcast by the client itself once the fill is claimable, signed by the
-wallet's payout key and priced off a per-network fee-rate floor. A routing UI should raise it in
-congestion — the claim has a consensus deadline — via
-`corridors: { onchain: { claimFeeRateSatVb } }`; set it to `null` to take the claim over manually
-(the drive then reports the L1 half as your job rather than blocking it). Wire your own builder
-with `corridors: { onchain: { claim } }` and it wins over the default.
+New Lightning and Arkade-to-Bitcoin HTLC quotes require `unified-htlc-v1` and an operator
+whose signer runs Arkade Script. A solver that doesn't offer the version refuses the quote
+(`contract_version_unsupported`); one that predates contract versions answers with an unversioned
+quote, which the client rejects. Either way nothing is funded. The client claims incoming
+Lightning swaps using their stored preimage, so it must run before `refund_locktime`;
+`corridors.lightning.covclaimd` is deprecated and ignored.
+
+Arkade-to-Bitcoin withdrawals through the client are currently unavailable: no released solver
+serves unified Bitcoin quotes yet, so they are refused before funding, as above. The rest of
+this section applies once one does.
+
+Bitcoin withdrawals require a Taproot destination. Quotes bind a claim fee budget in sats.
+With a fixed receive amount, the
+client asks the solver to lock the payout plus that budget. The default claim uses the full
+budget as miner fee and arkd co-signs it once the fill is claimable. The budget is priced from
+`corridors.onchain.claimFeeRateSatVb`, or from the L1 source's live estimate plus 50% where that
+is higher. The headroom covers fees that rise between quote and claim, and is paid whether or not
+they do. With the built-in claim, a quote whose budget is already below the higher of the
+configured and live rates is refused before funding, and the claim itself refuses to reveal the
+preimage while the budget is below it. `policy.rfq.onchainHtlcMaxNetworkFeeSat` sets the budget
+directly. For manual claim mode, set the rate to `null` and supply an explicit budget.
+A custom `corridors.onchain.claim` builder takes precedence over the built-in claim.
 
 ### One call instead of two
 

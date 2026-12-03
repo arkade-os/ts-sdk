@@ -190,6 +190,7 @@ export interface CorridorSwapRecord extends SwapRecordCommon {
     /** The Arkade address that was funded, and the swap's handle on its
      * covenant row. */
     readonly lockupAddress: string;
+    readonly contractVersion?: string;
     /** Its pkScript, hex — the row's key and the reconcile's match key. */
     readonly lockupPkScript: string;
     /** The hash both covenants commit to. `sha256(P)`, hex. */

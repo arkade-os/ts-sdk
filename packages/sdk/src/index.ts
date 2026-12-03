@@ -79,6 +79,7 @@ import type {
 } from "./wallet/hdWalletCapable";
 import { ArkAddress } from "./script/address";
 import { VHTLC } from "./script/vhtlc";
+import { UnifiedHTLC } from "./script/contracts/unifiedHtlc";
 import { DefaultVtxo } from "./script/default";
 import { DelegateVtxo } from "./script/delegate";
 import { MessageHandler, RequestEnvelope, ResponseEnvelope, MessageBus } from "./worker/messageBus";
@@ -140,6 +141,7 @@ import {
     Recipient,
     SendParams,
     InputExpiryFloor,
+    CosignOnchainOptions,
     SendOnchainParams,
     IssuanceParams,
     IssuanceResult,
@@ -481,6 +483,7 @@ import {
 import type { ProviderKind } from "./providers/errors";
 import { isRetryableProviderError } from "./providers/availability";
 import {
+    OnchainCosignNotSubmittedError,
     SendDeadlineExceededError,
     assertSendDeadline,
     captureSendDeadline,
@@ -808,6 +811,7 @@ export {
     DelegateVtxo,
     VtxoScript,
     VHTLC,
+    UnifiedHTLC,
     assembleBtcdTaprootTree,
     scriptFromTapLeafScript,
     // Enums
@@ -966,6 +970,7 @@ export {
     HttpResponseError,
     ProviderUnavailableError,
     ServerResponseMismatchError,
+    OnchainCosignNotSubmittedError,
     SendDeadlineExceededError,
     assertSendDeadline,
     captureSendDeadline,
@@ -1197,6 +1202,7 @@ export type {
     Recipient,
     SendParams,
     InputExpiryFloor,
+    CosignOnchainOptions,
     SendOnchainParams,
     IssuanceParams,
     IssuanceResult,

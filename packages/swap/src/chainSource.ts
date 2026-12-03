@@ -94,6 +94,8 @@ export const chainSourceFrom = (
             return { txHex: hex.encode(raw) };
         },
 
+        getRawTransaction: (txid) => provider.getRawTransaction(txid),
+
         broadcast(txHex: string): Promise<string> {
             return provider.broadcastTransaction(txHex);
         },

@@ -337,6 +337,9 @@ const corridorRecord = (
         kind: KIND_OF[preparation.route],
         rfqId: preparation.rfqId,
         lockupAddress: preparation.lockup.address,
+        ...(preparation.contractVersion === undefined
+            ? {}
+            : { contractVersion: preparation.contractVersion }),
         lockupPkScript: hex.encode(preparation.lockup.pkScript),
         lock: { hash: quote.lock.hash },
         refundLocktime: quote.refundLocktime,
@@ -375,6 +378,7 @@ const profileOf = (
                 ...onchainSendProfile({
                     htlc: preparation.htlc,
                     htlcParams: preparation.htlcParams,
+                    ...(preparation.onchainHtlc ? { onchainHtlc: preparation.onchainHtlc } : {}),
                     l1Network: preparation.l1Network,
                     minConfirmations: preparation.minConfirmations,
                     expectedAmount: toSafeNumber(preparation.expectedAmount, "expectedAmount"),

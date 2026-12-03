@@ -6,11 +6,12 @@ export async function restartRegtestSolver<T>(
     solverUrl: string,
     whileDown?: () => Promise<T>,
 ): Promise<T | undefined> {
-    execFileSync("docker", ["stop", "intent-solver"]);
+    const container = `${process.env.REGTEST_CONTAINER_PREFIX ?? ""}intent-solver`;
+    execFileSync("docker", ["stop", container]);
     try {
         return await whileDown?.();
     } finally {
-        execFileSync("docker", ["start", "intent-solver"]);
+        execFileSync("docker", ["start", container]);
         await vi.waitFor(
             async () => {
                 const response = await fetch(`${solverUrl}/healthz`, {

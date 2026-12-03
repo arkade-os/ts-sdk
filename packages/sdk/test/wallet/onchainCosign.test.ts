@@ -19,6 +19,10 @@ import {
     RestOperatorProvider,
 } from "../../src/providers/ark";
 import { Ramps } from "../../src/wallet/ramps";
+import {
+    OnchainCosignNotSubmittedError,
+    SendDeadlineExceededError,
+} from "../../src/wallet/sendDeadline";
 import { convertVtxo } from "../../src/wallet/vtxo";
 import { timelockToSequence } from "../../src/utils/timelock";
 import { saveVtxosForContract } from "../../src/contracts/vtxoOwnership";
@@ -627,6 +631,45 @@ describe("wallet.getBoardingUtxos", () => {
 });
 
 describe("wallet.cosignOnchainTx", () => {
+    it("refuses a first submission whose deadline passes during wallet preflight", async () => {
+        const { wallet, arkProvider, onchainProvider, externalScript } = await makeWallet();
+        const tx = arkadeScriptSpend(externalScript);
+        const validUntil = 1_700_000_001;
+        let now = (validUntil - 1) * 1000;
+        vi.spyOn(Date, "now").mockImplementation(() => now);
+        onchainProvider.getChainTip.mockImplementationOnce(async () => {
+            now = validUntil * 1000;
+            return tipAt(110);
+        });
+
+        await expect(wallet.cosignOnchainTx(tx, { validUntil })).rejects.toBeInstanceOf(
+            SendDeadlineExceededError,
+        );
+        expect(arkProvider.cosignOnchainTx).not.toHaveBeenCalled();
+        expect(onchainProvider.broadcastTransaction).not.toHaveBeenCalled();
+    });
+
+    it("distinguishes a timed preflight failure from a failure after provider handoff", async () => {
+        const { wallet, arkProvider, onchainProvider, externalScript } = await makeWallet();
+        const validUntil = 1_700_000_001;
+        vi.spyOn(Date, "now").mockReturnValue((validUntil - 1) * 1000);
+
+        const tipError = new Error("could not read chain tip");
+        onchainProvider.getChainTip.mockRejectedValueOnce(tipError);
+        const preflight = await wallet
+            .cosignOnchainTx(arkadeScriptSpend(externalScript), { validUntil })
+            .catch((error) => error);
+        expect(preflight).toBeInstanceOf(OnchainCosignNotSubmittedError);
+        expect(preflight.cause).toBe(tipError);
+        expect(arkProvider.cosignOnchainTx).not.toHaveBeenCalled();
+
+        arkProvider.cosignOnchainTx.mockRejectedValueOnce(preflight);
+        await expect(
+            wallet.cosignOnchainTx(arkadeScriptSpend(externalScript), { validUntil }),
+        ).rejects.toBeInstanceOf(OnchainCosignAmbiguousError);
+        expect(arkProvider.cosignOnchainTx).toHaveBeenCalledOnce();
+    });
+
     function arkadeScriptSpend(externalScript: Uint8Array, otherKeys: Uint8Array[] = []) {
         const script = new Uint8Array([0x51]);
         const tweakedKey = computeArkadeScriptPublicKey(

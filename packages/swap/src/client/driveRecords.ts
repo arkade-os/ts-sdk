@@ -62,6 +62,7 @@ export const splitRecords = (
 export const rfqRecordOf = (record: CorridorSwapRecord): RfqSwapRecord => ({
     kind: record.kind,
     lockupAddress: record.lockupAddress,
+    ...(record.contractVersion === undefined ? {} : { contractVersion: record.contractVersion }),
     profile: record.profile,
     ...(record.fundingTxid === undefined ? {} : { fundingTxid: record.fundingTxid }),
     rfqId: record.rfqId,

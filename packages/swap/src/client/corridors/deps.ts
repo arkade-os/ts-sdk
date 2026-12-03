@@ -67,9 +67,9 @@ export interface CorridorOverrides {
     lightning?: {
         /** Default: the package's own {@link decodeBolt11}. */
         decode?: ((bolt11: string) => InvoiceFacts) | null;
-        /** Default: none — nothing is sealed and no packet is sent, so the
-         * trader must claim its own lockup before `refund_locktime`. Set, only a
-         * take-pinned (exact-out) BTC receive is guaranteed one. */
+        /** @deprecated A key is ignored: unified receives send no claim packet, so covclaimd cannot
+         * claim them, and the trader claims with its stored preimage before `refund_locktime`.
+         * `null` still disables the Lightning corridor. */
         covclaimd?: { pubkey: Pubkey } | null;
     };
     onchain?: {
@@ -80,15 +80,15 @@ export interface CorridorOverrides {
          * {@link claimFeeRateSatVb} when resolvable (see {@link OnchainCorridorDeps.claim}). */
         claim?: OnchainClaim | null;
         /**
-         * Sat/vB the trader's L1 claim is built at, and the rate the take leg is grossed up by so the
-         * recipient nets the requested amount. Default: {@link ONCHAIN_CLAIM_FEE_RATE_SATVB}.
+         * Floor, sat/vB, for the trader's L1 claim and for the claim budget a quote grosses the take
+         * leg up by. A higher live estimate raises the claim's rate, and the budget is priced 50%
+         * over that estimate. Default: {@link ONCHAIN_CLAIM_FEE_RATE_SATVB}.
          *
-         * `null` is NOT a refusal here: it is "no default claim" — manual mode. The corridor still
-         * quotes (take leg verbatim) and drives the lockup; the L1 claim is the caller's to make.
+         * `null` selects manual claim mode. Set a Bitcoin claim budget in the RFQ policy to quote
+         * in this mode.
          */
         claimFeeRateSatVb?: number | null;
-        /** The vsize the recipient-exact gross-up prices the claim at. Default
-         * {@link ONCHAIN_CLAIM_VSIZE}; `null` reads as `undefined`. The claim build measures its own. */
+        /** Raise the size used to derive the unified Bitcoin claim fee budget. */
         claimVsize?: number | null;
     };
 }
@@ -97,9 +97,9 @@ export interface CorridorOverrides {
 export type OnchainClaim = RfqSwapManagerCallbacks["claimOnchain"];
 
 /**
- * Per-network default L1 claim fee rate, sat/vB — deliberately the RELAY FLOOR, since it both builds
- * the claim and prices the gross-up. On mainnet override UPWARD in congestion: the claim has a
- * consensus deadline (`htlc.refundLocktime`). `Partial`: an absent network means manual mode.
+ * Per-network default L1 claim fee rate, sat/vB — deliberately the RELAY FLOOR: live estimates raise
+ * it. Override UPWARD where the chain source gives none: the claim has a consensus deadline
+ * (`htlc.refundLocktime`). `Partial`: an absent network means manual mode.
  */
 export const ONCHAIN_CLAIM_FEE_RATE_SATVB: Partial<Record<NetworkName, number>> = {
     bitcoin: 1,
@@ -124,9 +124,6 @@ export interface ArkadeCorridorDeps {
 export interface LightningCorridorDeps {
     readonly networkName: NetworkName;
     readonly decode: (bolt11: string) => InvoiceFacts;
-    /** `undefined` means no covclaimd is deployed — nothing is sealed and no
-     * packet is sent. Not a missing dep. */
-    readonly covclaimd: { pubkey: Pubkey } | undefined;
 }
 
 /** The onchain corridor's deps. */
@@ -138,13 +135,13 @@ export interface OnchainCorridorDeps {
      * still driven and refunded. */
     readonly claim?: OnchainClaim;
     /**
-     * The one fee rate both recipient-exact halves share: the quote's gross-up (`claimFeeSats`) and
-     * the default claim build. Two numbers would short the recipient. `undefined` = manual mode.
+     * The one rate floor both recipient-exact halves share: the quote's gross-up (`claimFeeSats`)
+     * and the default claim build, each raised by the live estimate (the gross-up with headroom).
+     * `undefined` = manual mode.
      */
     readonly claimFeeRateSatVb?: number;
     /**
-     * The vsize the gross-up prices the claim at; the claim build measures its
-     * own transaction and never reads this. Default {@link ONCHAIN_CLAIM_VSIZE}.
+     * The configured claim-size estimate. Unified quotes use at least their measured claim size.
      */
     readonly claimVsize?: number;
 }
@@ -177,6 +174,16 @@ const refusedIfMalformed = (value: number | null | undefined, dep: string) => {
         throw new MissingCorridorDep("onchain", dep);
     }
     return value;
+};
+
+let covclaimdWarned = false;
+const warnCovclaimdIgnored = (): void => {
+    if (covclaimdWarned) return;
+    covclaimdWarned = true;
+    console.warn(
+        "[swap] corridors.lightning.covclaimd is deprecated and ignored: no claim packet is sent, " +
+            "so a Lightning receive is claimed only while this client runs",
+    );
 };
 
 /**
@@ -214,17 +221,19 @@ export function resolveCorridorDeps(
             };
         }
         case "lightning": {
-            return {
-                networkName: base.networkName,
-                decode:
-                    refusedIfNull(overrides?.lightning?.decode, "lightning", "bolt11 decoder") ??
-                    decodeBolt11,
-                covclaimd: refusedIfNull(
+            const decode =
+                refusedIfNull(overrides?.lightning?.decode, "lightning", "bolt11 decoder") ??
+                decodeBolt11;
+            if (
+                refusedIfNull(
                     overrides?.lightning?.covclaimd,
                     "lightning",
                     "covclaimd deployment key",
-                ),
-            };
+                ) !== undefined
+            ) {
+                warnCovclaimdIgnored();
+            }
+            return { networkName: base.networkName, decode };
         }
         case "onchain": {
             const chain = refusedIfNull(overrides?.onchain?.chain, "onchain", "chain source");

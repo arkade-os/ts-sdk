@@ -472,6 +472,21 @@ const txid = await contract.functions
 
 An onchain spend with Arkade Script must go through a function without the operator key; the emulator's onchain endpoint refuses one that contains it.
 
+#### Unified HTLC
+
+`UnifiedHTLC.script(options)` derives one nine-leaf Taproot tree for either an Arkade VTXO or a Bitcoin UTXO. The `rail` option selects timing validation. Arkade opens the solo claim before the solo refund and uses a zero claim fee cap. Bitcoin opens the solo refund first, at or after the operator's boarding exit delay, and opens its joint refund at or after the solo refund.
+
+```mermaid
+flowchart LR
+  funder["Funder"] --> lockup["HTLC output"]
+  lockup --> claim["Preimage + tweaked operator"]
+  lockup --> refund["Receiver + tweaked operator, or tweaked operator after CLTV"]
+  claim --> receiver["Pinned receiver program<br/>at least max(minClaimSat, input − claimFeeCapSat)"]
+  refund --> sender["Pinned sender program<br/>at least the full input value"]
+```
+
+The covenant payouts carry the input's assets. The `asset` option, a minimum asset quantity for a claim, is refused until the asset-group rule is settled upstream ([compiler#322](https://github.com/arkade-os/compiler/pull/322)).
+
 ### Checking Balance
 
 ```typescript
