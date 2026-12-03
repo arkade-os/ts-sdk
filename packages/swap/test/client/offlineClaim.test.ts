@@ -324,6 +324,44 @@ describe("accept() with an Executor", () => {
         await client[Symbol.asyncDispose]();
     });
 
+    it("does not count a budget spent before asking against the Executor", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const { client, repository, executor } = await setup();
+        const insert = repository.createSwapRecordIfAbsent.bind(repository);
+        vi.spyOn(repository, "createSwapRecordIfAbsent").mockImplementationOnce(async (record) => {
+            await vi.advanceTimersByTimeAsync(5_000);
+            return insert(record);
+        });
+
+        const swap = await acceptReceive(client);
+        await vi.waitFor(async () =>
+            expect(await claimOf(repository, swap.id)).toMatchObject({ delegationId: 7 }),
+        );
+        // the drive's, with a budget of its own
+        expect(executor.provider.registerDelegation).toHaveBeenCalledTimes(1);
+        expect(offWarnings(warn)).toHaveLength(0);
+        await client[Symbol.asyncDispose]();
+    });
+
+    it.each([
+        ["its keys no longer fit a lockup", { ...INFO, operatorPubkey: compressed(13) }, false],
+        ["it refuses a claim", INFO, true],
+    ])("probes again after %s", async (_, first, refuses) => {
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        const { client, executor } = await setup();
+        executor.provider.getInfo.mockResolvedValueOnce(first);
+        if (refuses) {
+            executor.provider.registerDelegation.mockRejectedValueOnce(
+                new ExecutorRequestError("wrong sealing key", 400),
+            );
+        }
+        expect((await acceptReceive(client)).offlineClaim).toBeUndefined();
+
+        expect((await acceptReceive(client)).offlineClaim).toBe("executor");
+        expect(executor.provider.getInfo).toHaveBeenCalledTimes(2);
+        await client[Symbol.asyncDispose]();
+    });
+
     it.each([
         ["a 400", () => Promise.reject(new ExecutorRequestError("bad variables", 400))],
         ["a 404", () => Promise.reject(new ExecutorRequestError("no template", 404))],

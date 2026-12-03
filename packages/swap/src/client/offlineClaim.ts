@@ -34,7 +34,11 @@ export interface ExecutorClaim {
 }
 
 /** Answers with the Executor's info when it can take a claim now. */
-export type ExecutorProbe = (signal: AbortSignal) => Promise<ExecutorInfo | undefined>;
+export interface ExecutorProbe {
+    (signal: AbortSignal): Promise<ExecutorInfo | undefined>;
+    /** Drops a cached success the Executor no longer lives up to, say after a key rotation. */
+    forget(): void;
+}
 
 /** The configured Executor, as one client holds it. */
 export interface OfflineClaimExecutor {
@@ -76,7 +80,7 @@ export const executorProbe = (
 ): ExecutorProbe => {
     let known: ExecutorInfo | undefined;
     let failedAt: number | undefined;
-    return async (signal) => {
+    const probe = async (signal: AbortSignal) => {
         if (known) return known;
         if (recently(failedAt)) return undefined;
         try {
@@ -100,6 +104,11 @@ export const executorProbe = (
             return undefined;
         }
     };
+    return Object.assign(probe, {
+        forget: () => {
+            known = undefined;
+        },
+    });
 };
 
 export const offlineClaimExecutor = (provider: ExecutorProvider): OfflineClaimExecutor => {
@@ -129,6 +138,7 @@ export const sealExecutorClaim = async (
         const { templateId, variables } = unifiedClaimDelegation(lockup, preimage, info);
         return { templateId, variables };
     } catch (error) {
+        executor.probe.forget();
         executor.warn(error);
         return undefined;
     }
@@ -183,7 +193,8 @@ export const registerExecutorClaim = async (
     signal: AbortSignal,
 ): Promise<CorridorSwapRecord | undefined> => {
     const claim = pendingExecutorClaim(record);
-    if (!claim) return undefined;
+    // A budget spent before asking says nothing about the Executor.
+    if (!claim || signal.aborted) return undefined;
     let outcome: ExecutorClaim;
     try {
         const delegation = await within(
@@ -198,6 +209,7 @@ export const registerExecutorClaim = async (
         const answered = isRefusal(error) || statusOf(error) !== undefined;
         executor.unansweredAt = answered ? undefined : Date.now();
         if (!isRefusal(error)) return undefined;
+        executor.probe.forget();
         outcome = { ...claim, refused: true };
     }
     try {
