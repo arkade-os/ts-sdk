@@ -12,6 +12,7 @@ import {
     arkade,
     getNetwork,
     signerSetFromInfo,
+    type ExecutorProvider,
     type OperatorInfo,
     type IWallet,
     type Network,
@@ -28,6 +29,7 @@ import type { SwapOperator } from "../../refund";
 import type { AssetSwapRepository } from "../../repository";
 import type { Corridor } from "../corridor";
 import { MissingCorridorDep, OperatorUnreachable } from "../errors";
+import { offlineClaimExecutor, type OfflineClaimExecutor } from "../offlineClaim";
 import type { Pubkey } from "../primitives";
 import { decodeBolt11 } from "./bolt11";
 import { esploraChainSource } from "./chainSource";
@@ -68,9 +70,17 @@ export interface CorridorOverrides {
         /** Default: the package's own {@link decodeBolt11}. */
         decode?: ((bolt11: string) => InvoiceFacts) | null;
         /** @deprecated A key is ignored: unified receives send no claim packet, so covclaimd cannot
-         * claim them, and the trader claims with its stored preimage before `refund_locktime`.
-         * `null` still disables the Lightning corridor. */
+         * claim them. See {@link executor} for claims while the client is offline. `null` still
+         * disables the Lightning corridor. */
         covclaimd?: { pubkey: Pubkey } | null;
+        /**
+         * Opt-in: an Executor that claims a receive while this client is offline. Without it a
+         * receive is claimed only while the client runs, before `refund_locktime`. The Executor
+         * can open the swap's preimage once registered; see "Offline claims of a unified HTLC" in
+         * the SDK README for what that trusts it with. A receive never fails over it:
+         * `Swap.offlineClaim` tells whether the Executor took it.
+         */
+        executor?: { provider: ExecutorProvider };
     };
     onchain?: {
         /** Default: Esplora at `ESPLORA_URL[network]`. `{ provider }` reads L1 through the caller's
@@ -124,6 +134,7 @@ export interface ArkadeCorridorDeps {
 export interface LightningCorridorDeps {
     readonly networkName: NetworkName;
     readonly decode: (bolt11: string) => InvoiceFacts;
+    readonly executor?: OfflineClaimExecutor;
 }
 
 /** The onchain corridor's deps. */
@@ -181,8 +192,8 @@ const warnCovclaimdIgnored = (): void => {
     if (covclaimdWarned) return;
     covclaimdWarned = true;
     console.warn(
-        "[swap] corridors.lightning.covclaimd is deprecated and ignored: no claim packet is sent, " +
-            "so a Lightning receive is claimed only while this client runs",
+        "[swap] corridors.lightning.covclaimd is deprecated and ignored: no claim packet is sent. " +
+            "Configure corridors.lightning.executor to claim a receive while this client is offline",
     );
 };
 
@@ -233,7 +244,14 @@ export function resolveCorridorDeps(
             ) {
                 warnCovclaimdIgnored();
             }
-            return { networkName: base.networkName, decode };
+            const executor = overrides?.lightning?.executor;
+            return {
+                networkName: base.networkName,
+                decode,
+                ...(executor === undefined
+                    ? {}
+                    : { executor: offlineClaimExecutor(executor.provider) }),
+            };
         }
         case "onchain": {
             const chain = refusedIfNull(overrides?.onchain?.chain, "onchain", "chain source");

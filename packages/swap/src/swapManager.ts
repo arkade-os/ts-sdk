@@ -356,6 +356,12 @@ export interface RfqSwapManagerCallbacks {
      */
     finalizeClaim?: (swap: LightningReceiveSwap) => Promise<void>;
     /**
+     * Hand a receive's claim to whoever claims it while this process is offline, if that is still
+     * owed. Awaited at the start of every pass over a live Lightning receive, so a record it writes
+     * lands before the pass saves; a throw is reported and the pass goes on.
+     */
+    ensureOfflineClaim?: (swap: LightningReceiveSwap) => Promise<void>;
+    /**
      * Push `refundWithoutReceiver` for every output at the lockup (see
      * `pushRefundWithoutReceiver`); return `null` for an empty lockup. Never called for a
      * {@link LightningReceiveSwap}.
@@ -1248,6 +1254,13 @@ export class RfqSwapManager {
 
         // 0. Register the lockup (no-op after the first pass).
         await this.ensureRegistered(swap);
+        if (swap.kind === "lightning_receive") {
+            try {
+                await this.callbacks?.ensureOfflineClaim?.(swap);
+            } catch (error) {
+                this.emitFailed(swap, error);
+            }
+        }
 
         // 1. Ask the chain. Anything but a hash-verified claim or fully observed spend is
         //    "nothing learned" and must not end the swap.

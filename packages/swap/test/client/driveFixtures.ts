@@ -436,12 +436,15 @@ export const fakeCorridors = (
         claim?: unknown;
         refund?: unknown;
         claimFeeRateSatVb?: number;
+        /** The lightning corridor's Executor. */
+        executor?: unknown;
     } = {},
 ): (() => Promise<CorridorSet>) & { readonly resolved: string[] } => {
     const resolved: string[] = [];
     const set = {
         get: (corridor: string) => {
             resolved.push(corridor);
+            if (corridor === "lightning") return { deps: { executor: over.executor } };
             if (corridor !== "onchain") return { deps: {} };
             if (over.chain === null) throw new Error("the onchain corridor has no chain source");
             return {
