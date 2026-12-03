@@ -13,11 +13,13 @@ import { sequenceToTimelock } from "../../utils/timelock";
 import {
     Contract,
     ContractHandler,
+    DerivedContractTapscripts,
     Discoverable,
     DiscoveredContract,
     DiscoveryDeps,
     PathContext,
     PathSelection,
+    TapscriptDeriving,
 } from "../types";
 import {
     detectUsedScripts,
@@ -41,8 +43,15 @@ export interface ExecutorContractParams {
     boardingExitDelay?: number;
     batchCosignerPubKey: Uint8Array;
     operatorPubKey: Uint8Array;
-    emulatorPubKey: Uint8Array;
+    /** Only when a standalone emulator co-signs the function with Arkade Script. */
+    emulatorPubKey?: Uint8Array;
 }
+
+/**
+ * A delegated contract's script, with the Arkade Script hashes a spend through `forfeit()`
+ * reveals to the operator: none when a standalone emulator co-signs.
+ */
+export type ExecutorScript = DefaultVtxo.Script & { readonly operatorKeyTweaks: Uint8Array[] };
 
 const TEMPLATES: readonly string[] = ["renewal", "boarding"];
 
@@ -84,7 +93,9 @@ export function executorContractParams(
         ...(template === "boarding" ? { boardingExitDelay: params.boardingExitDelay } : {}),
         batchCosignerPubKey: hex.decode(keys.batchCosignerPubkey),
         operatorPubKey: hex.decode(keys.operatorPubkey),
-        emulatorPubKey: hex.decode(keys.emulatorPubkey),
+        ...(keys.emulatorPubkey === undefined
+            ? {}
+            : { emulatorPubKey: hex.decode(keys.emulatorPubkey) }),
     });
 }
 
@@ -93,8 +104,14 @@ export function executorKeysOf(p: ExecutorContractParams): ExecutorContractKeys 
     return {
         batchCosignerPubkey: hex.encode(p.batchCosignerPubKey),
         operatorPubkey: hex.encode(p.operatorPubKey),
-        emulatorPubkey: hex.encode(p.emulatorPubKey),
+        ...(p.emulatorPubKey === undefined ? {} : { emulatorPubkey: hex.encode(p.emulatorPubKey) }),
     };
+}
+
+function revealing(script: ExecutorScript, path: PathSelection): PathSelection {
+    return script.operatorKeyTweaks.length > 0 && equalBytes(path.leaf[1], script.forfeit()[1])
+        ? { ...path, operatorKeyTweaks: script.operatorKeyTweaks }
+        : path;
 }
 
 /**
@@ -106,33 +123,40 @@ export function executorKeysOf(p: ExecutorContractParams): ExecutorContractKeys 
  *
  * - the wallet's function that needs the operator's signature: (Owner + Operator) multisig
  * - the wallet's exit path: (Owner) + CSV
- * - the executor's function with Arkade Script: (Operator + Emulator) multisig; never offered
+ * - the executor's function with Arkade Script: the operator's key tweaked by that script, or
+ *   (Operator + Emulator) multisig in a contract with an emulator key; never offered
  *
  * Restore probes every index under each of `deps.executorWatches`: an HD wallet registers a watch
  * per boarding key it rotates to.
  */
-export const ExecutorContractHandler: ContractHandler<ExecutorContractParams, DefaultVtxo.Script> &
-    Discoverable = {
+export const ExecutorContractHandler: ContractHandler<ExecutorContractParams, ExecutorScript> &
+    Discoverable &
+    TapscriptDeriving<ExecutorScript> = {
     type: "executor",
 
     /** The owner's default script, plus the executor's function with Arkade Script. */
-    createScript(params: Record<string, string>): DefaultVtxo.Script {
+    createScript(params: Record<string, string>): ExecutorScript {
         const p = this.deserializeParams(params);
         const derived = defaultContract(p.template, executorKeysOf(p), p.owner, p);
+        // An emulator's templates declare the function with Arkade Script last, the others first.
         const script = new DefaultVtxo.Script(
             {
                 pubKey: p.owner.subarray(1),
                 serverPubKey: p.operatorPubKey.subarray(1),
                 csvTimelock: sequenceToTimelock(p.boardingExitDelay ?? p.exitDelay),
             },
-            derived.scripts.slice(2),
+            p.emulatorPubKey === undefined ? [] : derived.scripts.slice(2),
+            p.emulatorPubKey === undefined ? derived.scripts.slice(0, -2) : [],
         );
         if (!equalBytes(script.pkScript, derived.pkScript)) {
             throw new Error(
                 `delegated ${p.template} contract is not the owner's default script plus a function with Arkade Script`,
             );
         }
-        return script;
+        const forfeit = derived.compiled.find(
+            (fn) => hex.encode(fn.leafScript) === script.forfeitScript,
+        )!;
+        return Object.assign(script, { operatorKeyTweaks: derived.operatorKeyTweaks(forfeit) });
     },
 
     serializeParams(params: ExecutorContractParams): Record<string, string> {
@@ -148,7 +172,9 @@ export const ExecutorContractHandler: ContractHandler<ExecutorContractParams, De
             batchCosignerPubKey: hex.encode(params.batchCosignerPubKey),
             // stored as serverPubKey, the name every contract type stores the operator pubkey under
             serverPubKey: hex.encode(params.operatorPubKey),
-            emulatorPubKey: hex.encode(params.emulatorPubKey),
+            ...(params.emulatorPubKey === undefined
+                ? {}
+                : { emulatorPubKey: hex.encode(params.emulatorPubKey) }),
         };
     },
 
@@ -171,32 +197,49 @@ export const ExecutorContractHandler: ContractHandler<ExecutorContractParams, De
                 "batchCosignerPubKey",
             ),
             operatorPubKey: compressed(params.serverPubKey, "serverPubKey"),
-            emulatorPubKey: compressed(params.emulatorPubKey, "emulatorPubKey"),
+            ...(params.emulatorPubKey === undefined
+                ? {}
+                : { emulatorPubKey: compressed(params.emulatorPubKey, "emulatorPubKey") }),
         };
     },
 
     selectPath(
-        script: DefaultVtxo.Script,
+        script: ExecutorScript,
         contract: Contract,
         context: PathContext,
     ): PathSelection | null {
-        return selectForfeitOrExitPath(script, contract, context);
+        const path = selectForfeitOrExitPath(script, contract, context);
+        return path && revealing(script, path);
     },
 
     getAllSpendingPaths(
-        script: DefaultVtxo.Script,
+        script: ExecutorScript,
         contract: Contract,
         context: PathContext,
     ): PathSelection[] {
-        return forfeitExitAllPaths(script, contract, context);
+        return forfeitExitAllPaths(script, contract, context).map((p) => revealing(script, p));
     },
 
     getSpendablePaths(
-        script: DefaultVtxo.Script,
+        script: ExecutorScript,
         contract: Contract,
         context: PathContext,
     ): PathSelection[] {
-        return forfeitExitSpendablePaths(script, contract, context);
+        return forfeitExitSpendablePaths(script, contract, context).map((p) =>
+            revealing(script, p),
+        );
+    },
+
+    deriveTapscripts(script: ExecutorScript): DerivedContractTapscripts {
+        const leaf = script.forfeit();
+        return {
+            forfeitTapLeafScript: leaf,
+            proofTapLeafScript: leaf,
+            tapTree: script.encode(),
+            ...(script.operatorKeyTweaks.length > 0
+                ? { operatorKeyTweaks: script.operatorKeyTweaks }
+                : {}),
+        };
     },
 
     /** The wallet's own money, renewed by the service. */
@@ -259,7 +302,7 @@ function discovered(
     descriptor: string,
     { keys, params }: ExecutorWatchTemplate,
     deps: DiscoveryDeps,
-): { contract: DiscoveredContract; script: DefaultVtxo.Script } {
+): { contract: DiscoveredContract; script: ExecutorScript } {
     const owner = evenOwnerKey(deriveDescriptorLeafPubKey(descriptor));
     const serialized = executorContractParams(template, owner, keys, params);
     const script = ExecutorContractHandler.createScript(serialized);
