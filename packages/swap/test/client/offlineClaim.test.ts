@@ -273,6 +273,57 @@ describe("accept() with an Executor", () => {
         await disposed;
     });
 
+    it("leaves registering to the drive after a registration goes unanswered", async () => {
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        const { client, repository, executor } = await setup();
+        let hanging = true;
+        let asked!: () => void;
+        const asking = new Promise<void>((resolve) => {
+            asked = resolve;
+        });
+        executor.provider.registerDelegation.mockImplementation((templateId, variables) => {
+            asked();
+            return hanging ? new Promise(() => {}) : executor.answer(templateId, variables);
+        });
+        const first = client.accept(await quoteReceive(client));
+        await asking;
+        await vi.advanceTimersByTimeAsync(5_000);
+        await first;
+
+        // no timer advances here, so an accept that waited on the Executor would never return
+        const second = await acceptReceive(client);
+        expect(second.offlineClaim).toBeUndefined();
+        expect(await claimOf(repository, second.id)).toHaveProperty("variables");
+
+        hanging = false;
+        // ends the drive's hanging resend of the first, which the second's is queued behind
+        await vi.advanceTimersByTimeAsync(5_000);
+        await vi.waitFor(async () =>
+            expect(await claimOf(repository, second.id)).toMatchObject({ delegationId: 7 }),
+        );
+        // that answer ends it: accept registers by itself again
+        expect((await acceptReceive(client)).offlineClaim).toBe("executor");
+        await client[Symbol.asyncDispose]();
+    });
+
+    it("registers at accept again 60 s after an unanswered registration", async () => {
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        const { client, executor } = await setup();
+        executor.provider.registerDelegation.mockRejectedValue(
+            new ExecutorRequestError("unreachable"),
+        );
+        await acceptReceive(client);
+        // accept's own attempt, then the drive's resend, which now backs off
+        await vi.waitFor(() =>
+            expect(executor.provider.registerDelegation).toHaveBeenCalledTimes(2),
+        );
+
+        executor.provider.registerDelegation.mockImplementation(executor.answer);
+        vi.setSystemTime(Date.now() + 60_000);
+        expect((await acceptReceive(client)).offlineClaim).toBe("executor");
+        await client[Symbol.asyncDispose]();
+    });
+
     it.each([
         ["a 400", () => Promise.reject(new ExecutorRequestError("bad variables", 400))],
         ["a 404", () => Promise.reject(new ExecutorRequestError("no template", 404))],

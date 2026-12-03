@@ -9,7 +9,7 @@
  *   -> seal the Executor claim               [Lightning receives, if configured]
  *   -> create the record and its secrets     <- throwing and atomic; nothing past
  *                                               here happens without it
- *   -> register the claim                    [best effort]
+ *   -> register the claim                    [best effort; the drive's, if one just hung]
  *   -> fund                                  [funding routes]
  *   -> write the funding txid                [funding routes, best effort]
  * ```
@@ -89,6 +89,7 @@ import {
 import {
     executorBudget,
     registerExecutorClaim,
+    registrationStalled,
     sealExecutorClaim,
     type ExecutorClaim,
 } from "./offlineClaim";
@@ -516,7 +517,9 @@ const acceptQuoteBody = async (input: AcceptInput): Promise<Swap> => {
     }
 
     if (funds) return answer(await fundAndStamp(input, record, repository));
-    if (!offline || record.family !== "rfq") return answer(record);
+    if (!offline || record.family !== "rfq" || registrationStalled(offline.executor)) {
+        return answer(record);
+    }
     // Before `answer()` arms the drive, so no pass writes the record meanwhile.
     const registered = await registerExecutorClaim(
         offline.executor,

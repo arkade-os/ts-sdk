@@ -18,8 +18,9 @@ import type { CorridorSwapRecord } from "./record";
 
 /** The most one accept, or one retry, waits on the Executor. */
 const EXECUTOR_BUDGET_MS = 5_000;
-/** How long a failed probe is believed, so a hanging Executor does not slow every receive. */
-const PROBE_FAILURE_TTL_MS = 60_000;
+/** How long a failed probe or an unanswered registration is believed, so a hanging Executor does
+ * not slow every receive. */
+const FAILURE_TTL_MS = 60_000;
 
 /** A receive record's `profile.executorClaim`. */
 export interface ExecutorClaim {
@@ -41,7 +42,16 @@ export interface OfflineClaimExecutor {
     readonly probe: ExecutorProbe;
     /** Warns on the first failure only. */
     readonly warn: (reason: unknown) => void;
+    /** `Date.now()` of the last registration, if it got no answer. */
+    unansweredAt?: number;
 }
+
+const recently = (at: number | undefined): boolean =>
+    at !== undefined && Date.now() - at < FAILURE_TTL_MS;
+
+/** Whether `accept` should leave a registration to the drive rather than wait on it. */
+export const registrationStalled = (executor: OfflineClaimExecutor): boolean =>
+    recently(executor.unansweredAt);
 
 /** Not `AbortSignal.timeout`, which some React Native runtimes lack. */
 export const executorBudget = (): AbortSignal => {
@@ -68,9 +78,7 @@ export const executorProbe = (
     let failedAt: number | undefined;
     return async (signal) => {
         if (known) return known;
-        if (failedAt !== undefined && Date.now() - failedAt < PROBE_FAILURE_TTL_MS) {
-            return undefined;
-        }
+        if (recently(failedAt)) return undefined;
         try {
             const [info, templates] = await within(
                 signal,
@@ -153,11 +161,14 @@ export const pendingExecutorClaim = (record: CorridorSwapRecord): ExecutorClaim 
     return claim?.delegationId === undefined && !claim?.refused ? claim : undefined;
 };
 
+/** The HTTP status the Executor answered a failed request with, if it answered. */
+const statusOf = (error: unknown): number | undefined =>
+    error instanceof ExecutorRequestError ? error.status : undefined;
+
 /** A 4xx other than a timeout or a rate limit will answer the same next time. */
 const isRefusal = (error: unknown): boolean => {
     if (error instanceof UnifiedClaimDelegationError) return true;
-    if (!(error instanceof ExecutorRequestError)) return false;
-    const status = error.status ?? 0;
+    const status = statusOf(error) ?? 0;
     return status >= 400 && status < 500 && status !== 408 && status !== 429;
 };
 
@@ -179,10 +190,13 @@ export const registerExecutorClaim = async (
             signal,
             executor.provider.registerDelegation(claim.templateId, claim.variables, { signal }),
         );
+        executor.unansweredAt = undefined;
         assertClaimDelegation(delegation, record.lockupPkScript);
         outcome = { ...claim, delegationId: delegation.id };
     } catch (error) {
         executor.warn(error);
+        const answered = isRefusal(error) || statusOf(error) !== undefined;
+        executor.unansweredAt = answered ? undefined : Date.now();
         if (!isRefusal(error)) return undefined;
         outcome = { ...claim, refused: true };
     }
