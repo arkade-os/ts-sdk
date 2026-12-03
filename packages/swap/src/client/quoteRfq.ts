@@ -31,7 +31,7 @@ import {
     resolveReceivePkScript,
     type DerivedOffer,
 } from "../offer";
-import { ASSET_SWAP_CONTRACT_VERSIONS, assetRfqNonce, bindsNonce } from "../program";
+import { assetRfqNonce, assetSwapContractVersionsFor, bindsNonce } from "../program";
 import { BTC_ASSET_ID } from "../store";
 import { l1ScriptForAddress, taprootProgram } from "../onchainHtlc";
 import {
@@ -340,9 +340,15 @@ const quoteArkadeAsset = async (
     if (payment !== undefined && sides.wantAsset === undefined)
         throw new Error("assetPayment requires an Arkade asset payout");
     const twoAssetSwap = sides.offerAsset !== undefined && sides.wantAsset !== undefined;
-    const contractVersions = twoAssetSwap
-        ? ASSET_SWAP_CONTRACT_VERSIONS.filter(bindsNonce)
-        : ASSET_SWAP_CONTRACT_VERSIONS;
+    const emulatorPubkey = emulatorPubkeyFor(
+        input.info,
+        input.corridors.get("arkade").deps.emulatorPubkey,
+    );
+    const contractVersions = assetSwapContractVersionsFor(
+        twoAssetSwap,
+        emulatorPubkey,
+        toXOnly(hex.decode(input.info.signerPubkey), "ark signer key"),
+    );
     // The fee is measured against the card's own feed, so a card without one is refused before the
     // request discloses anything, not after the solver has already answered.
     if (input.candidate.card.price_feed === undefined) {
@@ -390,10 +396,7 @@ const quoteArkadeAsset = async (
         makerPkScript: receivePkScript,
         makerPublicKey: maker.publicKey,
         contractVersions,
-        emulatorPubkey: emulatorPubkeyFor(
-            input.info,
-            input.corridors.get("arkade").deps.emulatorPubkey,
-        ),
+        emulatorPubkey,
     });
     const {
         quote: wire,
