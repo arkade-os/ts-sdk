@@ -180,10 +180,13 @@ describe("unifiedClaimDelegation", () => {
         expect(() => unifiedClaimDelegation(lockup, preimage, info)).not.toThrow();
     });
 
-    it("accepts only an active delegation watching the lockup", () => {
+    it("accepts only an active claim delegation watching the lockup", () => {
         const { script } = unifiedClaimDelegation(lockup, preimage, executor);
-        const watching = (watched: string, status = "active") =>
-            ({ id: 1, status, inputs: [{ script: watched }] }) as ExecutorDelegation;
+        const watching = (
+            watched: string,
+            status = "active",
+            templateId = UNIFIED_CLAIM_TEMPLATE_ID,
+        ) => ({ id: 1, status, templateId, inputs: [{ script: watched }] }) as ExecutorDelegation;
         expect(() => assertClaimDelegation(watching(script), script)).not.toThrow();
         expect(() => assertClaimDelegation(watching(`5120${"00".repeat(32)}`), script)).toThrow(
             UnifiedClaimDelegationError,
@@ -191,5 +194,8 @@ describe("unifiedClaimDelegation", () => {
         expect(() => assertClaimDelegation(watching(script, "expired"), script)).toThrow(
             "delegation 1 is expired",
         );
+        expect(() =>
+            assertClaimDelegation(watching(script, "active", DEFAULT_TEMPLATE_IDS.renewal), script),
+        ).toThrow("not the claim");
     });
 });

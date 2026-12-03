@@ -95,13 +95,17 @@ export function unifiedClaimDelegation(
 }
 
 /**
- * Throw unless the registered `delegation` is active and watches `expected`, the script
+ * Throw unless the registered `delegation` is an active claim watching `expected`, the script
  * {@link unifiedClaimDelegation} returned. The Executor has the preimage by then: this only decides
  * whether the receive counts as claimable offline.
  *
  * @throws {UnifiedClaimDelegationError}
  */
 export function assertClaimDelegation(delegation: ExecutorDelegation, expected: string): void {
+    // other templates over the same artifact, a refund's, watch the same script
+    if (delegation.templateId !== UNIFIED_CLAIM_TEMPLATE_ID) {
+        refuse(`delegation ${delegation.id} runs template ${delegation.templateId}, not the claim`);
+    }
     // a repeated registration answers with the existing delegation, ended or not
     if (delegation.status !== "active") {
         refuse(`delegation ${delegation.id} is ${delegation.status}`);
