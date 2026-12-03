@@ -6,7 +6,7 @@
  *   -> QuoteExpired
  *   -> InsufficientFunds                     [funding routes]
  *   -> derive the covenant and REGISTER its row
- *   -> seal the Executor claim               [Lightning receives, if configured]
+ *   -> seal the Executor claim               [Lightning receives and withdrawals, if configured]
  *   -> create the record and its secrets     <- throwing and atomic; nothing past
  *                                               here happens without it
  *   -> register the claim                    [best effort; the drive's, if one just hung]
@@ -387,6 +387,7 @@ const profileOf = (
         case "arkade->onchain":
             return {
                 ...secrets,
+                ...(executorClaim === undefined ? {} : { executorClaim }),
                 ...onchainSendProfile({
                     htlc: preparation.htlc,
                     htlcParams: preparation.htlcParams,
@@ -516,31 +517,53 @@ const acceptQuoteBody = async (input: AcceptInput): Promise<Swap> => {
         return resume(winner);
     }
 
-    if (funds) return answer(await fundAndStamp(input, record, repository));
-    if (!offline || record.family !== "rfq" || registrationStalled(offline.executor)) {
-        return answer(record);
+    const settled = funds ? await fundAndStamp(input, record, repository) : record;
+    if (!offline || settled.family !== "rfq" || registrationStalled(offline.executor)) {
+        return answer(settled);
     }
-    // Before `answer()` arms the drive, so no pass writes the record meanwhile.
+    // Before `answer()` arms the drive, so no pass writes the record meanwhile. A funding may have
+    // spent the seal's budget, so a withdrawal's registration gets its own.
     const registered = await registerExecutorClaim(
         offline.executor,
         repository,
-        record,
-        offline.signal,
+        settled,
+        funds ? executorBudget() : offline.signal,
     );
-    return answer(registered ?? record);
+    return answer(registered ?? settled);
 };
 
 /** A unified Lightning receive's claim, sealed before the insert so a retry can resend it. */
 const sealForExecutor = async (input: AcceptInput, preparation: QuotePreparation) => {
-    if (preparation.backend !== "rfq" || preparation.route !== "lightning->arkade") return;
-    const { unifiedLockup, secrets } = preparation;
-    if (unifiedLockup === undefined) return;
-    const { executor } = input.corridors.get("lightning").deps;
-    if (!executor) return;
+    const target = claimTarget(input, preparation);
+    if (target === undefined) return;
+    const { executor, lockup, preimage } = target;
     // One budget for the probe and the registration.
     const signal = executorBudget();
-    const claim = await sealExecutorClaim(executor, unifiedLockup, secrets.preimage, signal);
+    const claim = await sealExecutorClaim(executor, lockup, preimage, signal);
     return claim && { executor, claim, signal };
+};
+
+/** The unified lockup this client claims, and the Executor configured for its rail. */
+const claimTarget = (input: AcceptInput, preparation: QuotePreparation) => {
+    if (preparation.backend !== "rfq") return;
+    if (preparation.route === "lightning->arkade") {
+        const { executor } = input.corridors.get("lightning").deps;
+        const lockup = preparation.unifiedLockup;
+        return executor && lockup && { executor, lockup, preimage: preparation.secrets.preimage };
+    }
+    if (preparation.route !== "arkade->onchain" || !("covenant" in preparation.htlc)) return;
+    const { executor } = input.corridors.get("onchain").deps;
+    if (!executor) return;
+    if (preparation.minConfirmations !== 1) {
+        executor.warn(
+            new Error(
+                `the quote asks for ${preparation.minConfirmations} confirmations, and the Executor claims after one`,
+            ),
+        );
+        return;
+    }
+    const lockup = preparation.htlc.covenant;
+    return { executor, lockup, preimage: preparation.secrets.preimage };
 };
 
 /** The offer covenant, derived and registered by `createOffer`, and the record keeping its TLV. */

@@ -438,6 +438,7 @@ export const fakeCorridors = (
         claimFeeRateSatVb?: number;
         /** The lightning corridor's Executor. */
         executor?: unknown;
+        onchainExecutor?: unknown;
     } = {},
 ): (() => Promise<CorridorSet>) & { readonly resolved: string[] } => {
     const resolved: string[] = [];
@@ -455,6 +456,7 @@ export const fakeCorridors = (
                     ...(over.claimFeeRateSatVb === undefined
                         ? {}
                         : { claimFeeRateSatVb: over.claimFeeRateSatVb }),
+                    ...(over.onchainExecutor ? { executor: over.onchainExecutor } : {}),
                 },
             };
         },

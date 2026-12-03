@@ -1,11 +1,13 @@
 /**
- * Offline Lightning receives: at accept the swap's preimage is sealed to the configured Executor
- * and delegated with the SDK's claim template. Nothing here may fail a receive: every Executor
- * failure warns, once per client, and leaves the receive to be claimed online.
+ * Offline claims: at accept the swap's preimage is sealed to the configured Executor and delegated
+ * with the SDK's claim template for its rail, the Arkade lockup of a Lightning receive or the
+ * Bitcoin HTLC of a withdrawal. Nothing here may fail a swap: every Executor failure warns, once
+ * per client and rail, and leaves the swap to be claimed online.
  */
 import {
     ExecutorRequestError,
     UNIFIED_CLAIM_TEMPLATE_ID,
+    UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
     UnifiedClaimDelegationError,
     assertClaimDelegation,
     unifiedClaimDelegation,
@@ -28,6 +30,9 @@ export interface ExecutorClaim {
     readonly templateId: string;
     /** Sealed once and resent verbatim: the Executor keys a delegation by them. */
     readonly variables: Record<string, string>;
+    /** What the delegation must watch, when not the record's `lockupPkScript`: a Bitcoin claim
+     * watches the HTLC's output script. */
+    readonly script?: string;
     readonly delegationId?: number;
     /** The Executor will not take this claim; never retried. */
     readonly refused?: true;
@@ -77,6 +82,7 @@ const within = <T>(signal: AbortSignal, work: Promise<T>): Promise<T> =>
 export const executorProbe = (
     provider: ExecutorProvider,
     warn: OfflineClaimExecutor["warn"],
+    templateId: string = UNIFIED_CLAIM_TEMPLATE_ID,
 ): ExecutorProbe => {
     let known: ExecutorInfo | undefined;
     let failedAt: number | undefined;
@@ -90,12 +96,8 @@ export const executorProbe = (
             );
             if (info.sealingPubkey === undefined)
                 throw new Error("the Executor has no sealing key");
-            if (
-                !templates.some((t) => t.id === UNIFIED_CLAIM_TEMPLATE_ID && t.status === "active")
-            ) {
-                throw new Error(
-                    `the Executor does not list template ${UNIFIED_CLAIM_TEMPLATE_ID} as active`,
-                );
+            if (!templates.some((t) => t.id === templateId && t.status === "active")) {
+                throw new Error(`the Executor does not list template ${templateId} as active`);
             }
             return (known = info);
         } catch (error) {
@@ -111,32 +113,42 @@ export const executorProbe = (
     });
 };
 
-export const offlineClaimExecutor = (provider: ExecutorProvider): OfflineClaimExecutor => {
+const RAILS = {
+    arkade: { label: "Lightning", templateId: UNIFIED_CLAIM_TEMPLATE_ID },
+    bitcoin: { label: "Bitcoin", templateId: UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID },
+} as const;
+
+/** One per rail: each probes its own template and warns on its own. */
+export const offlineClaimExecutor = (
+    provider: ExecutorProvider,
+    rail: UnifiedHTLC.Options["rail"] = "arkade",
+): OfflineClaimExecutor => {
+    const { label, templateId } = RAILS[rail];
     let warned = false;
     const warn = (reason: unknown): void => {
         if (warned) return;
         warned = true;
         console.warn(
-            `[swap] offline Lightning claims are off: ${
+            `[swap] offline ${label} claims are off: ${
                 reason instanceof Error ? reason.message : String(reason)
             }`,
         );
     };
-    return { provider, probe: executorProbe(provider, warn), warn };
+    return { provider, probe: executorProbe(provider, warn, templateId), warn };
 };
 
-/** The claim to persist with a new receive, or `undefined` if the Executor cannot take it. */
+/** The claim to persist with a new swap, or `undefined` if the Executor cannot take it. */
 export const sealExecutorClaim = async (
     executor: OfflineClaimExecutor,
-    lockup: UnifiedHTLC.Options & { rail: "arkade" },
+    lockup: UnifiedHTLC.Options,
     preimage: Uint8Array,
     signal: AbortSignal,
 ): Promise<ExecutorClaim | undefined> => {
     const info = await executor.probe(signal);
     if (info === undefined) return undefined;
     try {
-        const { templateId, variables } = unifiedClaimDelegation(lockup, preimage, info);
-        return { templateId, variables };
+        const { templateId, variables, script } = unifiedClaimDelegation(lockup, preimage, info);
+        return { templateId, variables, ...(lockup.rail === "bitcoin" ? { script } : {}) };
     } catch (error) {
         executor.probe.forget();
         executor.warn(error);
@@ -153,13 +165,15 @@ export const executorClaimOf = (
 ): ExecutorClaim | undefined => {
     const claim = profile?.executorClaim;
     if (!isObject(claim)) return undefined;
-    const { templateId, variables, delegationId, refused } = claim;
+    const { templateId, variables, script, delegationId, refused } = claim;
     if (typeof templateId !== "string" || !isObject(variables)) return undefined;
+    if (script !== undefined && typeof script !== "string") return undefined;
     if (Object.values(variables).some((value) => typeof value !== "string")) return undefined;
     if (delegationId !== undefined && !Number.isSafeInteger(delegationId)) return undefined;
     return {
         templateId,
         variables: variables as Record<string, string>,
+        ...(script === undefined ? {} : { script }),
         ...(delegationId === undefined ? {} : { delegationId: delegationId as number }),
         ...(refused === true ? { refused } : {}),
     };
@@ -202,7 +216,7 @@ export const registerExecutorClaim = async (
             executor.provider.registerDelegation(claim.templateId, claim.variables, { signal }),
         );
         executor.unansweredAt = undefined;
-        assertClaimDelegation(delegation, record.lockupPkScript);
+        assertClaimDelegation(delegation, claim.script ?? record.lockupPkScript, claim.templateId);
         outcome = { ...claim, delegationId: delegation.id };
     } catch (error) {
         executor.warn(error);

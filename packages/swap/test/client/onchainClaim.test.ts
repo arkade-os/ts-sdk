@@ -6,9 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hex } from "@scure/base";
 import type { DiscoveredMarket } from "@arkade-os/solver-discovery";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { SingleKey } from "@arkade-os/sdk";
+import {
+    SingleKey,
+    UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
+    type ExecutorProvider,
+} from "@arkade-os/sdk";
 import { createSwapClient } from "../../src/client/client";
 import { createSwapDrive } from "../../src/client/drive";
+import { offlineClaimExecutor } from "../../src/client/offlineClaim";
 import { ONCHAIN_CLAIM_FEE_RATE_SATVB, resolveCorridorDeps } from "../../src/client/corridors/deps";
 import { ONCHAIN_CLAIM_VSIZE, ONCHAIN_DUST_SATS, onchainHtlcScript } from "../../src/onchainHtlc";
 import { UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
@@ -307,6 +312,61 @@ const chainWithFill = (
     };
     return { chain, broadcasts };
 };
+
+describe("the drive's offline claim of a withdrawal", () => {
+    it("registers a pending claim with the onchain corridor's Executor", async () => {
+        const { htlc, record } = await onchainSendRecord();
+        const script = hex.encode(htlc.pkScript);
+        const claim = {
+            templateId: UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
+            variables: { preimage: "aa" },
+            script,
+        };
+        const repository = memoryRepository();
+        await repository.saveSwapRecord({
+            ...record,
+            profile: { ...record.profile, executorClaim: claim },
+        });
+        const registerDelegation = vi.fn(async () => ({
+            id: 9,
+            status: "active",
+            templateId: claim.templateId,
+            variables: claim.variables,
+            inputs: [{ name: "htlc", onchain: true, script, address: htlc.address }],
+        }));
+        const contracts = fakeContracts([SEND_LOCKUP]);
+        const executor = offlineClaimExecutor(
+            { registerDelegation } as unknown as ExecutorProvider,
+            "bitcoin",
+        );
+        const drive = createSwapDrive({
+            wallet: fakeWallet({ contracts, identity: SENDER }).wallet,
+            repository,
+            corridors: fakeCorridors({
+                chain: chainWithFill(htlc, 0n).chain,
+                onchainExecutor: executor,
+            }),
+            network: async () => "regtest",
+            operator: fakeOperator(),
+            indexer: fakeIndexer({ vtxos: [{ txid: "99".repeat(32), vout: 0, spentBy: "" }] }),
+            contracts,
+            now: () => BEFORE,
+            pollIntervalMs: 10 * 60 * 1000,
+        });
+        await drive.ready;
+        await drive.idle();
+
+        expect(registerDelegation).toHaveBeenCalledWith(claim.templateId, claim.variables, {
+            signal: expect.any(AbortSignal),
+        });
+        const stored = await repository.getSwapRecord(record.id);
+        expect(stored?.family === "rfq" && stored.profile.executorClaim).toEqual({
+            ...claim,
+            delegationId: 9,
+        });
+        await drive.dispose();
+    });
+});
 
 describe("the wallet-backed default claim", () => {
     it("claims the fill itself when no claim callback is wired, at the default rate", async () => {

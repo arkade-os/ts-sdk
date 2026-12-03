@@ -356,11 +356,11 @@ export interface RfqSwapManagerCallbacks {
      */
     finalizeClaim?: (swap: LightningReceiveSwap) => Promise<void>;
     /**
-     * Hand a receive's claim to whoever claims it while this process is offline, if that is still
-     * owed. Awaited at the start of every pass over a live Lightning receive, so a record it writes
+     * Hand a receive's or a withdrawal's claim to whoever claims it while this process is offline,
+     * if that is still owed. Awaited at the start of every pass over a live one of either, so a record it writes
      * lands before the pass saves; a throw is reported and the pass goes on.
      */
-    ensureOfflineClaim?: (swap: LightningReceiveSwap) => Promise<void>;
+    ensureOfflineClaim?: (swap: LightningReceiveSwap | OnchainSendSwap) => Promise<void>;
     /**
      * Push `refundWithoutReceiver` for every output at the lockup (see
      * `pushRefundWithoutReceiver`); return `null` for an empty lockup. Never called for a
@@ -1254,7 +1254,7 @@ export class RfqSwapManager {
 
         // 0. Register the lockup (no-op after the first pass).
         await this.ensureRegistered(swap);
-        if (swap.kind === "lightning_receive") {
+        if (swap.kind === "lightning_receive" || swap.kind === "onchain_send") {
             try {
                 await this.callbacks?.ensureOfflineClaim?.(swap);
             } catch (error) {

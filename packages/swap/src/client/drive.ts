@@ -713,7 +713,8 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
         if (record?.family !== "rfq" || !pendingExecutorClaim(record)) return;
         // Set before the attempt, so a throw backs off too; a recorded outcome ends the retries.
         claimRetryAt.set(swap.rfqId, now() + OFFLINE_CLAIM_BACKOFF_SECONDS);
-        const { executor } = (await corridors()).get("lightning").deps;
+        const corridor = swap.kind === "onchain_send" ? "onchain" : "lightning";
+        const { executor } = (await corridors()).get(corridor).deps;
         if (!executor) return;
         const updated = await track(
             registerExecutorClaim(executor, storage(), record, executorBudget()),
