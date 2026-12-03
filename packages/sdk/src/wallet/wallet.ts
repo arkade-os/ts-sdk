@@ -12,6 +12,7 @@ import {
     Network,
     NetworkName,
     networkFromOperatorInfo,
+    pinnedEmulatorPubkeys,
     retiredDelegatePubKeys,
 } from "../networks";
 import { ESPLORA_URL, EsploraProvider, OnchainProvider } from "../providers/onchain";
@@ -4187,10 +4188,20 @@ export class Wallet
             }
         }
         // a renewal row's delegation is its boarding rows', minus the boarding delay
-        return [
+        const templates = [
             ...boarding.values(),
             ...[...renewalOnly].filter(([base]) => !boardingBases.has(base)).map(([, t]) => t),
         ];
+        // A wallet restored from its seed registers the contracts the operator signs alone. What it
+        // delegated under the network's emulator sits at the other contract of the same params.
+        const emulated = pinnedEmulatorPubkeys(this.network).flatMap((emulatorPubkey) =>
+            templates
+                .filter(({ keys }) => keys.emulatorPubkey === undefined)
+                .map((t) => ({ ...t, keys: { ...t.keys, emulatorPubkey } })),
+        );
+        const key = (t: ExecutorWatchTemplate) => JSON.stringify([t.keys, t.params]);
+        const stored = new Set(templates.map(key));
+        return [...templates, ...emulated.filter((t) => !stored.has(key(t)))];
     }
 
     private async _runRestore(gapLimit: number): Promise<void> {

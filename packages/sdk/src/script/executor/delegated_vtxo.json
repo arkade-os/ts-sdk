@@ -1,4 +1,5 @@
 {
+    "formatVersion": 1,
     "contractName": "DelegatedVtxo",
     "constructorInputs": [
         {
@@ -18,52 +19,7 @@
             "type": "int"
         }
     ],
-    "structs": [],
     "functions": [
-        {
-            "name": "forfeit",
-            "leaves": [
-                {
-                    "name": "forfeit",
-                    "asm": ["<owner>", "OP_CHECKSIGVERIFY", "<SERVER_KEY>", "OP_CHECKSIG"],
-                    "witness": [
-                        {
-                            "name": "ownerSig",
-                            "type": "signature",
-                            "encoding": "schnorr-64"
-                        },
-                        {
-                            "name": "serverSig",
-                            "type": "signature",
-                            "encoding": "schnorr-64",
-                            "injected": true
-                        }
-                    ]
-                }
-            ]
-        },
-        {
-            "name": "exit",
-            "leaves": [
-                {
-                    "name": "exit",
-                    "asm": [
-                        "<exitDelay>",
-                        "OP_CHECKSEQUENCEVERIFY",
-                        "OP_DROP",
-                        "<owner>",
-                        "OP_CHECKSIG"
-                    ],
-                    "witness": [
-                        {
-                            "name": "ownerSig",
-                            "type": "signature",
-                            "encoding": "schnorr-64"
-                        }
-                    ]
-                }
-            ]
-        },
         {
             "name": "renew",
             "arkade": {
@@ -85,7 +41,9 @@
                     "0x5b5d",
                     "OP_EQUALVERIFY",
                     "OP_PUSHCURRENTINPUTINDEX",
-                    "OP_1SUB",
+                    "1",
+                    "OP_SUB",
+                    "OP_DUP",
                     "OP_INSPECTOUTPUTVALUE",
                     "<maxFee>",
                     "OP_ADD",
@@ -93,8 +51,6 @@
                     "OP_INSPECTINPUTVALUE",
                     "OP_GREATERTHANOREQUAL",
                     "OP_VERIFY",
-                    "OP_PUSHCURRENTINPUTINDEX",
-                    "OP_1SUB",
                     "5",
                     "0",
                     "OP_TUNNEL"
@@ -103,28 +59,77 @@
             "leaves": [
                 {
                     "name": "renew",
-                    "asm": [
-                        "<SERVER_KEY>",
-                        "OP_CHECKSIGVERIFY",
-                        "<EMULATOR_KEY:renew>",
-                        "OP_CHECKSIG"
-                    ],
                     "witness": [
                         {
-                            "name": "serverSig",
-                            "type": "signature",
-                            "encoding": "schnorr-64",
-                            "injected": true
-                        },
-                        {
-                            "name": "emulatorSig",
+                            "name": "operatorSig",
                             "type": "signature",
                             "encoding": "schnorr-64",
                             "injected": true
                         }
+                    ],
+                    "asm": ["<OPERATOR_KEY:renew>", "OP_CHECKSIG"]
+                }
+            ]
+        },
+        {
+            "name": "forfeit",
+            "leaves": [
+                {
+                    "name": "forfeit",
+                    "witness": [
+                        {
+                            "name": "ownerSig",
+                            "type": "signature",
+                            "encoding": "schnorr-64"
+                        },
+                        {
+                            "name": "operatorSig",
+                            "type": "signature",
+                            "encoding": "schnorr-64",
+                            "injected": true
+                        }
+                    ],
+                    "asm": ["<owner>", "OP_CHECKSIGVERIFY", "<OPERATOR_KEY>", "OP_CHECKSIG"]
+                }
+            ]
+        },
+        {
+            "name": "exit",
+            "leaves": [
+                {
+                    "name": "exit",
+                    "witness": [
+                        {
+                            "name": "ownerSig",
+                            "type": "signature",
+                            "encoding": "schnorr-64"
+                        }
+                    ],
+                    "asm": [
+                        "<exitDelay>",
+                        "OP_CHECKSEQUENCEVERIFY",
+                        "OP_DROP",
+                        "<owner>",
+                        "OP_CHECKSIG"
                     ]
                 }
             ]
         }
-    ]
+    ],
+    "codeHash": "sha256:0e8c188022c313782c99a16b24ea6bafa119077aac735019faf4a5ebb3d3a43f",
+    "source": {
+        "entry": "delegated_vtxo.ark",
+        "files": {
+            "delegated_vtxo.ark": "pragma arkade ^0.1.1;\n\ncontract DelegatedVtxo(\n  pubkey owner,\n  int exitDelay,\n  int renewalWindow,\n  int maxFee\n) {\n  @allow(unsigned-spend-path, \"the owner delegates renewal, the output keeps its script and assets\")\n  function renew() {\n    require(checkTime(this.expiry - renewalWindow));\n    require(tx.proof.field(\"type\") == \"register\");\n    require(tx.proof.field(\"onchain_output_indexes\") == \"[]\");\n    let renewed = this.activeInputIndex - 1;\n    require(tx.outputs[renewed].value + maxFee >= tx.input.current.value);\n    require(this.tunnel(renewed, {script: true, value: false, assets: true}));\n  }\n\n  function forfeit(signature ownerSig, signature operatorSig) tapscript {\n    require(checkMultisig([owner, operator], [ownerSig, operatorSig]));\n  }\n\n  function exit(signature ownerSig) tapscript {\n    require(older(exitDelay));\n    require(checkSig(ownerSig, owner));\n  }\n}\n"
+        }
+    },
+    "compiler": {
+        "name": "arkadec",
+        "version": "0.1.1",
+        "options": {
+            "optimize": true
+        }
+    },
+    "updatedAt": "2026-12-01T19:45:57.978938+00:00",
+    "fingerprint": "sha256:6f15eb402365e0d0d1228e477b5c6b60e49505b54f8f73c8dfedf6c7da6de8b1"
 }

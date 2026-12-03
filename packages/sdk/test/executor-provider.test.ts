@@ -1,9 +1,9 @@
 import { hex } from "@scure/base";
-import { ScriptNum } from "@scure/btc-signer";
+import { Address, OutScript, ScriptNum } from "@scure/btc-signer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RestExecutorProvider } from "../src/providers/executor";
 import { ExecutorRequestError } from "../src/providers/executor";
-import { DEFAULT_TEMPLATE_IDS as ids } from "../src/script/executor/executorTemplate";
+import { DEFAULT_TEMPLATE_IDS } from "../src/script/executor/executorTemplate";
 import {
     delegatedContracts,
     ExecutorManagerImpl,
@@ -17,6 +17,7 @@ import { ArkAddress } from "../src/script/address";
 import { REGTEST_EMULATOR_PUBKEY, networks } from "../src/networks";
 import { createMockIndexerProvider, createMockVtxo } from "./contracts/helpers";
 import vectors from "./fixtures/executor/vectors.json";
+import { defaultTemplateOf, EMULATOR_TEMPLATE_IDS as ids } from "./helpers/executorStub";
 
 const { mockFetch } = vi.hoisted(() => ({ mockFetch: vi.fn() }));
 
@@ -43,6 +44,15 @@ describe("RestExecutorProvider", () => {
 
         await expect(provider.getInfo()).resolves.toEqual(info);
         expect(mockFetch).toHaveBeenCalledWith("https://executor.test/v1/info");
+    });
+
+    it("reads info without an emulator key, as an Executor that runs no emulator answers", async () => {
+        const { emulatorPubkey: _, ...info } = makeInfo();
+        const provider = new RestExecutorProvider("https://executor.test");
+        for (const body of [info, { ...info, emulatorPubkey: "" }]) {
+            respond(body);
+            await expect(provider.getInfo()).resolves.toEqual(info);
+        }
     });
 
     it("rejects info with a non-compressed key", async () => {
@@ -614,13 +624,66 @@ describe("ExecutorManagerImpl.register", () => {
         await expect(manager.registerBoarding(params, trusted)).resolves.toBeDefined();
     });
 
-    it("refuses an emulator key other than the network's pinned one", async () => {
+    it.each(["v0.9.26", "v0.9.27-rc.1", "", "dev"])(
+        "refuses the template the operator signs alone under arkd %j",
+        async (version) => {
+            const provider = makeProvider();
+            const operator = { ...(await wallet.getOperatorInfo()), version };
+            const manager = new ExecutorManagerImpl(provider, {
+                ...wallet,
+                getOperatorInfo: async () => operator,
+            });
+            await expect(manager.registerBoarding(params)).rejects.toThrow(
+                `operator version "${version}" is not arkd 0.9.27 or later`,
+            );
+            expect(provider.registerDelegation).not.toHaveBeenCalled();
+            await expect(manager.registerBoarding(params, trusted)).resolves.toBeDefined();
+        },
+    );
+
+    it("refuses an emulator key the Executor does not hold", async () => {
         const provider = makeProvider();
         const manager = new ExecutorManagerImpl(provider, wallet);
-        await expect(manager.registerBoarding(params)).rejects.toThrow(
+        const asked = { emulatorPubkey: REGTEST_EMULATOR_PUBKEY };
+        await expect(manager.registerBoarding(params, asked)).rejects.toThrow(
             `executor's emulator key ${vectors.emulatorPubkey} is not the trusted ${REGTEST_EMULATOR_PUBKEY}`,
         );
+        const { emulatorPubkey: _, ...info } = await provider.getInfo();
+        provider.getInfo.mockResolvedValue(info);
+        await expect(manager.registerBoarding(params, asked)).rejects.toThrow(
+            `executor's emulator key (none) is not the trusted ${REGTEST_EMULATOR_PUBKEY}`,
+        );
         expect(provider.registerDelegation).not.toHaveBeenCalled();
+    });
+
+    it("registers the template the operator signs alone when no emulator key is asked for", async () => {
+        const { pkScript, templateId } = vectors.operatorOnly.boarding;
+        const address = onchainAddressOf(pkScript);
+        const provider = makeProvider({
+            inputs: [{ ...boardingInput, script: pkScript, address }],
+            templateId,
+        });
+        for (const emulatorPubkey of [vectors.emulatorPubkey, undefined]) {
+            provider.getInfo.mockResolvedValue({ ...(await provider.getInfo()), emulatorPubkey });
+            await expect(
+                new ExecutorManagerImpl(provider, wallet).registerBoarding(params),
+            ).resolves.toMatchObject({
+                address,
+                templateId,
+                keys: {
+                    batchCosignerPubkey: vectors.batchCosignerPubkey,
+                    operatorPubkey: vectors.operatorPubkey,
+                },
+            });
+        }
+        expect(provider.registerDelegation).toHaveBeenLastCalledWith(
+            templateId,
+            vectors.boarding.variables,
+            expect.anything(),
+        );
+        expect(contractManager.createContract.mock.calls.map(([c]) => c.script)).toEqual(
+            Array(2).fill([vectors.operatorOnly.renewal.pkScript, pkScript]).flat(),
+        );
     });
 
     it("registers the key of the displayed rotated boarding address", async () => {
@@ -725,7 +788,7 @@ describe("ExecutorManagerImpl.registerRenewal", () => {
                     if (fail.includes(variables.owner) || fail.includes(templateId)) {
                         throw new Error("Executor unavailable");
                     }
-                    const template = templateId === ids.boarding ? "boarding" : "renewal";
+                    const { template, emulator } = defaultTemplateOf(templateId);
                     const script = ExecutorContractHandler.createScript(
                         ExecutorContractHandler.serializeParams({
                             template,
@@ -738,7 +801,9 @@ describe("ExecutorManagerImpl.registerRenewal", () => {
                                 : {}),
                             batchCosignerPubKey: hex.decode(vectors.batchCosignerPubkey),
                             operatorPubKey: hex.decode(vectors.operatorPubkey),
-                            emulatorPubKey: hex.decode(vectors.emulatorPubkey),
+                            ...(emulator
+                                ? { emulatorPubKey: hex.decode(vectors.emulatorPubkey) }
+                                : {}),
                         }),
                     );
                     return {
@@ -788,6 +853,7 @@ describe("ExecutorManagerImpl.registerRenewal", () => {
                 getAddress: async () => vectors.renewal.address,
                 getContractManager: async () => manager,
                 getOperatorInfo: vi.fn(async () => ({
+                    version: "v0.9.27",
                     network: "regtest",
                     unilateralExitDelay: 512n,
                     boardingExitDelay: 1024n,
@@ -936,6 +1002,37 @@ describe("ExecutorManagerImpl.registerRenewal", () => {
             variables: vectors.renewal.variables,
         });
         expect(boarding.delegation).toBeUndefined();
+    });
+
+    it("registers the contracts the operator signs alone beside stored ones that name an emulator", async () => {
+        const { provider, executor } = await renewingWallet();
+
+        const boarding = await executor.registerBoarding(params);
+        await executor.registerRenewal(params);
+
+        expect(provider.registerDelegation.mock.calls.map(([id]) => id)).toEqual([
+            DEFAULT_TEMPLATE_IDS.boarding,
+            DEFAULT_TEMPLATE_IDS.renewal,
+        ]);
+        expect(boarding.address).toBe(onchainAddressOf(vectors.operatorOnly.boarding.pkScript));
+        await executor.registerBoarding(params);
+        await executor.registerRenewal(params);
+        expect(provider.registerDelegation).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps the receive twin on the contract the operator signs alone beside a held emulator watch", async () => {
+        const { wallet: managed, manager, provider } = await managedWallet();
+        const executor = new ExecutorManagerImpl(provider, managed);
+        await executor.registerBoarding(params, trusted);
+        await executor.registerRenewal(params);
+
+        const live = (
+            await delegatedContracts(identity, (f) => manager.getContracts(f), "renewal")
+        ).filter((w) => w.live);
+        expect(live.map((w) => w.contract.script)).toEqual([
+            vectors.operatorOnly.renewal.pkScript,
+            vectors.renewal.pkScript,
+        ]);
     });
 
     it("asks the Executor about a restored watch, which carries no status", async () => {
@@ -1445,13 +1542,13 @@ describe("ExecutorManagerImpl.registerRenewal", () => {
 
 describe("ExecutorManagerImpl.defaultTemplates", () => {
     const listed = (...names: ("renewal" | "boarding")[]) =>
-        names.map((n) => ({ id: ids[n], status: "active" }));
+        names.map((n) => ({ id: DEFAULT_TEMPLATE_IDS[n], status: "active" }));
 
     it("returns the default ids when the service lists them active", async () => {
         const provider = makeProvider();
         provider.listTemplates.mockResolvedValue(listed("boarding", "renewal"));
         await expect(new ExecutorManagerImpl(provider, wallet).defaultTemplates()).resolves.toEqual(
-            { renewal: ids.renewal, boarding: ids.boarding },
+            DEFAULT_TEMPLATE_IDS,
         );
     });
 
@@ -1459,7 +1556,7 @@ describe("ExecutorManagerImpl.defaultTemplates", () => {
         const provider = makeProvider();
         provider.listTemplates.mockResolvedValue(listed("boarding"));
         await expect(new ExecutorManagerImpl(provider, wallet).defaultTemplates()).rejects.toThrow(
-            `renewal ${ids.renewal}`,
+            `renewal ${DEFAULT_TEMPLATE_IDS.renewal}`,
         );
     });
 });
@@ -1559,6 +1656,8 @@ const respond = (body: unknown, status = 200) =>
     });
 
 const BOARDING_ID = ids.boarding;
+const onchainAddressOf = (pkScript: string) =>
+    Address(networks.regtest).encode(OutScript.decode(hex.decode(pkScript)));
 const identity = {
     compressedPublicKey: async () => hex.decode(vectors.owner),
     xOnlyPublicKey: async () => hex.decode(vectors.owner).subarray(1),
@@ -1580,6 +1679,7 @@ const wallet = {
     getContractManager: async () => contractManager,
     // the vectors' delays: 512 s and 1024 s
     getOperatorInfo: vi.fn(async () => ({
+        version: "v0.9.27",
         network: "regtest",
         unilateralExitDelay: 512n,
         boardingExitDelay: 1024n,

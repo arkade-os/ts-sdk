@@ -103,9 +103,14 @@ type TapscriptMemo = Map<
 >;
 const TAPSCRIPT_MEMO_MAX_ENTRIES = 1024;
 
-/** Only Arkade programs name tweaked operator keys; deriving any other contract is wasted work. */
+/**
+ * Only Arkade programs name tweaked operator keys, and the Executor's contracts no emulator
+ * co-signs; deriving any other contract is wasted work.
+ */
 const carriesOperatorKeyTweaks = (contract: Contract): boolean =>
-    contract.type === ArkadeContractHandler.type;
+    contract.type === ArkadeContractHandler.type ||
+    (contract.type === ExecutorContractHandler.type &&
+        contract.params.emulatorPubKey === undefined);
 
 const sameLeaf = (a: TapLeafScript, b: TapLeafScript): boolean => equalBytes(a[1], b[1]);
 

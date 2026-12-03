@@ -7,8 +7,24 @@ import {
     networks,
     type ExecutorProvider,
 } from "../../src";
-import { DEFAULT_TEMPLATE_IDS } from "../../src/script/executor/executorTemplate";
+import {
+    DEFAULT_TEMPLATE_IDS,
+    defaultTemplateId,
+} from "../../src/script/executor/executorTemplate";
 import vectors from "../fixtures/executor/vectors.json";
+
+export const EMULATOR_TEMPLATE_IDS = {
+    renewal: defaultTemplateId("renewal", vectors),
+    boarding: defaultTemplateId("boarding", vectors),
+};
+
+export function defaultTemplateOf(templateId: string) {
+    for (const template of ["boarding", "renewal"] as const) {
+        if (templateId === DEFAULT_TEMPLATE_IDS[template]) return { template, emulator: false };
+        if (templateId === EMULATOR_TEMPLATE_IDS[template]) return { template, emulator: true };
+    }
+    throw new Error(`unknown template ${templateId}`);
+}
 
 /**
  * An Executor that registers whatever it is asked, answering with the addresses the wallet derives.
@@ -19,7 +35,7 @@ export function executorStub() {
     const registerDelegation = vi.fn(
         async (templateId: string, variables: Record<string, string>) => {
             if (state.refuse) throw new Error("Executor unavailable");
-            const template = templateId === DEFAULT_TEMPLATE_IDS.boarding ? "boarding" : "renewal";
+            const { template, emulator } = defaultTemplateOf(templateId);
             const num = (name: string) => Number(ScriptNum().decode(hex.decode(variables[name])));
             const script = ExecutorContractHandler.createScript(
                 ExecutorContractHandler.serializeParams({
@@ -33,7 +49,7 @@ export function executorStub() {
                         : {}),
                     batchCosignerPubKey: hex.decode(vectors.batchCosignerPubkey),
                     operatorPubKey: hex.decode(vectors.operatorPubkey),
-                    emulatorPubKey: hex.decode(vectors.emulatorPubkey),
+                    ...(emulator ? { emulatorPubKey: hex.decode(vectors.emulatorPubkey) } : {}),
                 }),
             );
             return {

@@ -120,8 +120,8 @@ const EMULATOR_PUBKEYS: Partial<Record<NetworkName, string>> = {
 export const RETIRED_EMULATOR_PUBKEYS: Partial<Record<NetworkName, readonly string[]>> = {};
 
 /**
- * The emulator key a NEW registration may carry over from a stored one: `undefined` (resolve the
- * current pin) when `stored` is the pin or a retired one, `stored` otherwise, as it was then the
+ * The emulator key a NEW registration may carry over from a stored one: `undefined` (name no
+ * emulator) when `stored` is the pin or a retired one, `stored` otherwise, as it was then the
  * app's own override (private emulator, unpinned network, a rotation the app ran ahead of the SDK).
  * A same-contract revive keeps its key and never goes through this.
  *
@@ -137,6 +137,13 @@ export function trustedEmulatorOverride(
     const key = stored.toLowerCase();
     if (key === EMULATOR_PUBKEYS[name] || retired[name]?.includes(key)) return undefined;
     return stored;
+}
+
+/** @internal */
+export function pinnedEmulatorPubkeys(network: Network): string[] {
+    const name = network.name;
+    const pinned = name ? EMULATOR_PUBKEYS[name] : undefined;
+    return [...(pinned ? [pinned] : []), ...((name && RETIRED_EMULATOR_PUBKEYS[name]) || [])];
 }
 
 /**

@@ -2,17 +2,25 @@ import { hex } from "@scure/base";
 import { ScriptNum } from "@scure/btc-signer";
 import { type CompilerArtifact, programFromArtifact } from "../../arkade/artifact";
 import { ArkadeProgramScript } from "../../arkade/program";
-import { VtxoScript } from "../base";
 import boardDocument from "./board.json";
 import delegatedBoarding from "./delegated_boarding.json";
 import delegatedVtxo from "./delegated_vtxo.json";
+import emulatorBoardDocument from "./emulator/board.json";
+import emulatorDelegatedBoarding from "./emulator/delegated_boarding.json";
+import emulatorDelegatedVtxo from "./emulator/delegated_vtxo.json";
+import emulatorRenewDocument from "./emulator/renew.json";
 import renewDocument from "./renew.json";
 
 /** An executor's keys, which a delegated contract derives from, in compressed hex. */
 export interface ExecutorContractKeys {
     batchCosignerPubkey: string;
     operatorPubkey: string;
-    emulatorPubkey: string;
+    /**
+     * The standalone emulator that co-signs the function with Arkade Script beside the operator.
+     * Absent when the operator's key alone signs for it: the two derive different templates, and
+     * so different addresses.
+     */
+    emulatorPubkey?: string;
 }
 
 /** The parameters of a delegation under the default templates. */
@@ -42,17 +50,36 @@ const EXECUTOR_TEMPLATES: Record<ExecutorDefault, object> = {
     boarding: boardDocument,
 };
 
+const EMULATOR_TEMPLATES: Record<ExecutorDefault, object> = {
+    renewal: emulatorRenewDocument,
+    boarding: emulatorBoardDocument,
+};
+
 /** The artifacts the default templates reference, by the id the service computes for them. */
 const EXECUTOR_ARTIFACTS: Record<string, CompilerArtifact> = {
-    faa3249b8a28e999963994e4020e832285351eb7ce3b4821bcb3b4498f5b8ef3: delegatedVtxo,
-    e3c0fa053fbb529a252a1025e3453a41f01949f4e49d50de7dfe5d3510470ed3: delegatedBoarding,
+    "5b5dbca392888e75dd9de2b026afc0eaaac4af5bbc1c7261b700626f2a828f1a": delegatedVtxo,
+    "05625281cbcda523124a69245c7b484be207b8fb889c0d5ceda6eac007f15261": delegatedBoarding,
+    faa3249b8a28e999963994e4020e832285351eb7ce3b4821bcb3b4498f5b8ef3: emulatorDelegatedVtxo,
+    e3c0fa053fbb529a252a1025e3453a41f01949f4e49d50de7dfe5d3510470ed3: emulatorDelegatedBoarding,
 };
 
 /** The ids the service computes for the bundled documents; they change with the bundle. */
 export const DEFAULT_TEMPLATE_IDS: Readonly<Record<ExecutorDefault, string>> = {
+    renewal: "5751418553ab6f12f3996981da51436148c81a366f3b2e94deac7d66f51ce4e2",
+    boarding: "60b756080319b9abc2bb45f1644e3e88ac5be33f0179cc3c39fd6207f62e2b61",
+};
+
+const EMULATOR_TEMPLATE_IDS: Readonly<Record<ExecutorDefault, string>> = {
     renewal: "d78996bc48dca7d9cc6da69bf2ee8d8feaa521c4aa5998c410e3e9ba2dc69297",
     boarding: "2f8b8761c3d98230cbb170814643f591c29f737c0cf68f600f81920024dccbf8",
 };
+
+export function defaultTemplateId(
+    kind: ExecutorDefault,
+    keys: Pick<ExecutorContractKeys, "emulatorPubkey">,
+): string {
+    return (keys.emulatorPubkey === undefined ? DEFAULT_TEMPLATE_IDS : EMULATOR_TEMPLATE_IDS)[kind];
+}
 
 export type Construction = {
     definition: CompilerArtifact | { artifact: string };
@@ -101,16 +128,17 @@ export function defaultVariables(
 
 /**
  * The contract of a default template for owner, from the keys and params alone. Leaves are in
- * function order: owner + operator, the exit path (owner after CSV), then the one with Arkade
- * Script.
+ * function order: the one with Arkade Script, owner + operator, then the exit path (owner after
+ * CSV). The templates of a standalone emulator declare the one with Arkade Script last.
  */
 export function defaultContract(
     kind: ExecutorDefault,
     keys: ExecutorContractKeys,
     owner: Uint8Array,
     params: DelegationParams,
-): VtxoScript {
-    const doc = EXECUTOR_TEMPLATES[kind] as Template;
+): ArkadeProgramScript {
+    const templates = keys.emulatorPubkey === undefined ? EXECUTOR_TEMPLATES : EMULATOR_TEMPLATES;
+    const doc = templates[kind] as Template;
     return instantiate(doc, doc.inputs[0].contract, variablesOf(kind, owner, params), keys);
 }
 
@@ -124,7 +152,7 @@ export function instantiate(
     construction: Construction,
     variables: Record<string, Value>,
     keys: ExecutorContractKeys,
-): VtxoScript {
+): ArkadeProgramScript {
     const def =
         "artifact" in construction.definition
             ? EXECUTOR_ARTIFACTS[construction.definition.artifact]
@@ -151,8 +179,10 @@ export function instantiate(
         if (value === undefined) throw new Error(`missing constructor value ${field.name}`);
         if (field.type === "pubkey") args[field.name] = (value as Uint8Array).subarray(1);
     }
-    return new ArkadeProgramScript(programFromArtifact(def), args, {
-        operatorKey,
-        emulatorKey: hex.decode(keys.emulatorPubkey),
-    });
+    const emulator = keys.emulatorPubkey;
+    return new ArkadeProgramScript(
+        programFromArtifact(def, { singleOperatorKey: emulator === undefined }),
+        args,
+        { operatorKey, ...(emulator === undefined ? {} : { emulatorKey: hex.decode(emulator) }) },
+    );
 }

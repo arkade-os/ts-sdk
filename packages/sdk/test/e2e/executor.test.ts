@@ -8,6 +8,7 @@ import {
     InMemoryWalletRepository,
     MnemonicIdentity,
     RestArkProvider,
+    REGTEST_EMULATOR_PUBKEY,
     RestExecutorProvider,
     SingleKey,
     type Identity,
@@ -86,6 +87,7 @@ describe.skipIf(!reachable).sequential("Executor non-interactive boarding", () =
             watch.address,
         );
         expect(watch.delegation?.status).toBe("active");
+        expect(watch.keys.emulatorPubkey).toBeUndefined();
         expect(await alice.getBoardingAddress()).toBe(watch.address);
         // boarding only: receives stay at the wallet's own address
         expect(await alice.getAddress()).toBe(own);
@@ -437,6 +439,48 @@ describe.skipIf(!reachable).sequential("Executor boarding fallback", () => {
         await waitFor(async () => (await alice.getBalance()).boarding.total === 0, {
             timeout: 50_000,
             interval: 2_000,
+        });
+    });
+});
+
+describe.skipIf(!reachable)("Executor watch a standalone emulator co-signs", () => {
+    it("still registers, and yields the boarding address to the operator's own contract", {
+        timeout: 60_000,
+    }, async () => {
+        const wallet = await createWallet();
+        const manager = (await wallet.getExecutorManager())!;
+        const before = await manager.registerBoarding(options, {
+            emulatorPubkey: REGTEST_EMULATOR_PUBKEY,
+        });
+        expect(before.delegation?.status).toBe("active");
+        expect(await wallet.getBoardingAddress()).toBe(before.address);
+
+        const after = await manager.registerBoarding(options);
+        expect(after.delegation?.status).toBe("active");
+        expect(after.address).not.toBe(before.address);
+        expect(await wallet.getBoardingAddress()).toBe(after.address);
+    });
+
+    it("has its boarded coin found from the key alone, by a wallet that registers the operator's own", {
+        timeout: 300_000,
+    }, async () => {
+        const identity = SingleKey.fromRandomBytes();
+        const before = await createWallet(identity);
+        const watch = await (await before.getExecutorManager())!.registerBoarding(options, {
+            emulatorPubkey: REGTEST_EMULATOR_PUBKEY,
+        });
+        faucetOnchain(watch.address, 10_000);
+        await waitFor(async () => (await before.getBalance()).available === 10_000, {
+            timeout: 170_000,
+            interval: 2_000,
+        });
+
+        const restored = await createWallet(identity);
+        const again = await (await restored.getExecutorManager())!.registerBoarding(options);
+        expect(again.address).not.toBe(watch.address);
+        await restored.restore();
+        await waitFor(async () => (await restored.getBalance()).available === 10_000, {
+            timeout: 60_000,
         });
     });
 });

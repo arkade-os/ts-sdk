@@ -33,5 +33,25 @@
             "renewal_window": "805101"
         }
     },
-    "operatorPubkey": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+    "operatorPubkey": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+    "operatorOnly": {
+        "renewal": {
+            "templateId": "5751418553ab6f12f3996981da51436148c81a366f3b2e94deac7d66f51ce4e2",
+            "pkScript": "512092acca5d88a032d498a8250bc3985a20b38c6a5b8fec88a7fb0f022ae25a8964",
+            "tapscripts": [
+                "20692909946278381e701ab76ddc9e2288bf7a5b40c2d0a63d751a53abc41e0bbeac",
+                "20c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5ad2079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ac",
+                "03010040b27520c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5ac"
+            ]
+        },
+        "boarding": {
+            "templateId": "60b756080319b9abc2bb45f1644e3e88ac5be33f0179cc3c39fd6207f62e2b61",
+            "pkScript": "51200df0eba7315587c257eeb4c7a10c79e1f7bd8f30a3f432666f6574a0c6cba62e",
+            "tapscripts": [
+                "2075f6cfc251b10c5b349373c0b7c325e6a7aa149c56e5cdbc3f912cc2b195fcb9ac",
+                "20c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5ad2079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ac",
+                "03020040b27520c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5ac"
+            ]
+        }
+    }
 }
