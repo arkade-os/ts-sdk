@@ -6,6 +6,14 @@ export class SendDeadlineExceededError extends Error {
     }
 }
 
+/** A timed onchain spend failed before it could be sent to a provider. */
+export class OnchainCosignNotSubmittedError extends Error {
+    constructor(cause: unknown) {
+        super(cause instanceof Error ? cause.message : String(cause), { cause });
+        this.name = "OnchainCosignNotSubmittedError";
+    }
+}
+
 export function captureSendDeadline(value: unknown, required = false): number | undefined {
     if (value === undefined && !required) return undefined;
     if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) {

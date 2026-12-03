@@ -11,7 +11,17 @@
 import { describe, expect, it } from "vitest";
 import { hex } from "@scure/base";
 import { schnorr } from "@noble/curves/secp256k1.js";
-import { VHTLCV2ContractHandler } from "@arkade-os/sdk";
+import { ArkadeContractHandler, UnifiedHTLC, VHTLCV2ContractHandler, arkade } from "@arkade-os/sdk";
+import { ripemd160 } from "@noble/hashes/legacy.js";
+import { UNIFIED_HTLC_V1 } from "../src/rfq-contract";
+import { covenantOnchainHtlc } from "../src/unifiedOnchainHtlc";
+import { onchainSendProfile } from "../src/rfqCorridors";
+import {
+    isUnifiedLockup,
+    lockupContractParams,
+    registerLockupContract,
+    type LockupContractWriter,
+} from "../src/lockupContract";
 import {
     RFQ_SWAP_RETENTION_SECONDS,
     createRfqSwapRecord,
@@ -136,7 +146,76 @@ const swapOf = (
           } as LightningReceiveSwap);
 };
 
+function unifiedArkadeLockup(amount: bigint) {
+    return UnifiedHTLC.script({
+        rail: "arkade",
+        operatorKey: OPERATOR_PUBKEY,
+        sender: key(7),
+        receiver: key(1),
+        preimageHash: ripemd160(hex.decode(PAYMENT_HASH)),
+        refundLocktime: BigInt(REFUND_LOCKTIME),
+        claimDelay: { type: "seconds", value: 4096n },
+        jointRefundDelay: { type: "seconds", value: 4096n },
+        soloRefundDelay: { type: "seconds", value: 8192n },
+        receiverScript: key(1),
+        senderScript: key(21),
+        minClaimSat: amount,
+        claimFeeCapSat: 0n,
+    });
+}
+
 describe("rebuildRfqSwap", () => {
+    it("distinguishes a unified lockup from programs using the same HTLC arguments", () => {
+        const script = unifiedArkadeLockup(25_000n);
+        const functions = { ...script.program.functions };
+        functions.claim = functions.refundWithoutReceiver;
+        const different = new arkade.ArkadeProgramScript(
+            { ...script.program, functions },
+            script.args,
+            script.keys,
+        );
+
+        expect(isUnifiedLockup(script)).toBe(true);
+        expect(isUnifiedLockup(different)).toBe(false);
+    });
+
+    it("registers and restores unified HTLC lockups", async () => {
+        const script = unifiedArkadeLockup(25_000n);
+        const address = script.address("tark", OPERATOR_PUBKEY).encode();
+        const rows: Awaited<ReturnType<LockupContractWriter["createContract"]>>[] = [];
+        const manager = {
+            createContract: async (
+                params: Parameters<LockupContractWriter["createContract"]>[0],
+            ) => {
+                const row = { ...params, state: "active" as const, createdAt: 1000 };
+                rows.push(row);
+                return row;
+            },
+            getContracts: async () => rows,
+        };
+        await registerLockupContract(manager, script, address);
+        expect(rows[0]?.type).toBe(ArkadeContractHandler.type);
+        expect(rows[0]?.metadata?.contractVersion).toBe(UNIFIED_HTLC_V1);
+
+        const origin = { ...sendOrigin, lockupAddress: address, contractVersion: UNIFIED_HTLC_V1 };
+        const stored = createRfqSwapRecord(origin, {
+            ...swapOf(sendOrigin),
+            lockupPkScript: script.pkScript,
+        });
+        const params = await lockupContractParams(manager, address, stored.contractVersion);
+        const rebuilt = rebuildRfqSwap(stored, params);
+        expect(rebuilt.lockup?.script).toBeInstanceOf(arkade.ArkadeProgramScript);
+        expect(rebuilt.lockup?.script.pkScript).toEqual(script.pkScript);
+        expect(rebuilt.refundLocktime).toBe(REFUND_LOCKTIME);
+        await expect(lockupContractParams(manager, address)).rejects.toThrow(/version mismatch/);
+        await expect(lockupContractParams(manager, address, "unknown-htlc")).rejects.toThrow(
+            /unsupported HTLC contract version/,
+        );
+        expect(() =>
+            rebuildRfqSwap({ ...stored, contractVersion: "unknown-htlc" }, params),
+        ).toThrow(/contract version/);
+    });
+
     it.each([
         ["lightning_send", sendOrigin],
         ["lightning_receive", receiveOrigin],
@@ -280,6 +359,58 @@ describe("an onchain-send record carries its L1 half", () => {
         // the contract the request derived, not merely a well-formed one
         expect(onchain.htlc.address).toBe(L1_HTLC.address);
         expect(onchain.minConfirmations).toBe(2);
+    });
+
+    it("restores both legs of a unified HTLC quote", () => {
+        const script = unifiedArkadeLockup(100_000n);
+        const payoutPkScript = p2tr(key(15));
+        const onchainHtlc = {
+            serverKey: hex.encode(OPERATOR_PUBKEY),
+            payoutPkScript: hex.encode(payoutPkScript),
+            refundPkScript: hex.encode(p2tr(key(11))),
+            refundDelay: 8192,
+            claimDelay: 8704,
+            maxNetworkFee: "1000",
+            boardingExitDelay: 4096,
+        };
+        const htlcParams = {
+            paymentHash: PAYMENT_HASH,
+            claimKey: key(15),
+            refundKey: key(11),
+            refundLocktime: HTLC_LOCKTIME,
+        };
+        const htlc = covenantOnchainHtlc(htlcParams, onchainHtlc, 100_000n, "regtest");
+        const record = createRfqSwapRecord(
+            {
+                ...onchainOrigin,
+                contractVersion: UNIFIED_HTLC_V1,
+                lockupAddress: script.address("tark", OPERATOR_PUBKEY).encode(),
+                profile: {
+                    ...onchainOrigin.profile,
+                    ...onchainSendProfile({
+                        htlc,
+                        htlcParams,
+                        onchainHtlc,
+                        l1Network: "regtest",
+                        minConfirmations: 2,
+                        expectedAmount: 100_000,
+                        payoutPkScript,
+                    }),
+                },
+            },
+            onchainSwap({ lockupPkScript: script.pkScript }),
+        );
+        const params = ArkadeContractHandler.serializeParams({
+            program: script.program,
+            args: script.args,
+            ...script.keys,
+        });
+
+        expect(rebuildRfqSwap(record, params)).toMatchObject({ htlc });
+        const { onchainHtlc: _terms, ...incomplete } = record.profile;
+        expect(() => rebuildRfqSwap({ ...record, profile: incomplete }, params)).toThrow(
+            /L1 terms/,
+        );
     });
 
     it("refuses L1 inputs that derive some other HTLC", () => {

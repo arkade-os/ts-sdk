@@ -17,6 +17,8 @@ import {
     type OnchainHtlcParams,
     type OnchainNetwork,
 } from "./onchainHtlc";
+import { covenantOnchainHtlc, type OnchainHtlcTerms } from "./unifiedOnchainHtlc";
+import { UNIFIED_HTLC_V1 } from "./rfq-contract";
 import type { LightningReceiveSwap, OnchainSendSwap, RfqSwap } from "./swapManager";
 
 /**
@@ -113,6 +115,7 @@ export interface OnchainSendProfile extends Record<string, unknown> {
      * to catch that.
      */
     htlcAddress: string;
+    onchainHtlc?: OnchainHtlcTerms;
     /** `profile.min_confirmations`; gates when the fill is claimable. */
     minConfirmations: number;
     expectedAmount: number;
@@ -127,6 +130,7 @@ export interface OnchainSendProfile extends Record<string, unknown> {
     claimAttempts?: OnchainSendSwap["claimAttempts"];
     claimFeeRateSatVb?: number;
     claimBroadcastAt?: number;
+    claimSubmittedAt?: number;
 }
 
 /**
@@ -144,6 +148,7 @@ export function onchainSendProfile(result: {
     minConfirmations: number;
     expectedAmount: number;
     payoutPkScript: Uint8Array;
+    onchainHtlc?: OnchainHtlcTerms;
 }): Omit<OnchainSendProfile, "signer" | "hashlock"> {
     return {
         claimKey: hex.encode(result.htlcParams.claimKey),
@@ -151,6 +156,7 @@ export function onchainSendProfile(result: {
         htlcLocktime: result.htlcParams.refundLocktime,
         network: result.l1Network,
         htlcAddress: result.htlc.address,
+        ...(result.onchainHtlc ? { onchainHtlc: result.onchainHtlc } : {}),
         minConfirmations: result.minConfirmations,
         expectedAmount: result.expectedAmount,
         payoutPkScript: hex.encode(result.payoutPkScript),
@@ -176,10 +182,16 @@ const OnchainSendCorridor: RfqCorridorHandler<OnchainSendProfile> = {
             ...(send.claimBroadcastAt === undefined
                 ? {}
                 : { claimBroadcastAt: send.claimBroadcastAt }),
+            // Always written: the profile merges, and a rolled-back marker must clear the stored one.
+            claimSubmittedAt: send.claimSubmittedAt,
         };
     },
 
-    hydrate(profile) {
+    hydrate(profile, { contractVersion }) {
+        const hasCovenant = profile.onchainHtlc !== undefined;
+        if (hasCovenant !== (contractVersion === UNIFIED_HTLC_V1)) {
+            throw new Error("onchain_send record's L1 terms do not match its contract version");
+        }
         const { paymentHash } = hydrateHashlock(profile);
         if (!profile.claimKey || !profile.refundKey) {
             throw new Error(
@@ -204,17 +216,24 @@ const OnchainSendCorridor: RfqCorridorHandler<OnchainSendProfile> = {
                     `refusing to restore a swap that would claim an underfunded fill`,
             );
         }
-        const htlc = onchainHtlcScript(
-            {
-                // From the profile, not the covenant: the lockup commits to `hash160(P)`, the
-                // HTLC needs `sha256(P)`.
-                paymentHash,
-                claimKey: hex.decode(profile.claimKey),
-                refundKey: hex.decode(profile.refundKey),
-                refundLocktime: profile.htlcLocktime,
-            },
-            profile.network,
-        );
+        const params = {
+            paymentHash,
+            claimKey: hex.decode(profile.claimKey),
+            refundKey: hex.decode(profile.refundKey),
+            refundLocktime: profile.htlcLocktime,
+        };
+        const htlc =
+            profile.onchainHtlc === undefined
+                ? onchainHtlcScript(params, profile.network)
+                : covenantOnchainHtlc(
+                      params,
+                      profile.onchainHtlc,
+                      BigInt(profile.expectedAmount),
+                      profile.network,
+                  );
+        if (profile.onchainHtlc && profile.payoutPkScript !== profile.onchainHtlc.payoutPkScript) {
+            throw new Error("onchain_send record has inconsistent L1 payout scripts");
+        }
         // `rebuildRfqSwap`'s check for the arkade lockup, done here for L1: catch wrong
         // parameters at restore, not by watching an unfunded address until the refund window shuts.
         if (htlc.address !== profile.htlcAddress) {
@@ -243,6 +262,9 @@ const OnchainSendCorridor: RfqCorridorHandler<OnchainSendProfile> = {
                 : {}),
             ...(typeof profile.claimBroadcastAt === "number"
                 ? { claimBroadcastAt: profile.claimBroadcastAt }
+                : {}),
+            ...(typeof profile.claimSubmittedAt === "number"
+                ? { claimSubmittedAt: profile.claimSubmittedAt }
                 : {}),
         };
     },

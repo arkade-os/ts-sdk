@@ -119,6 +119,13 @@ export const L1_NETWORKS: Record<OnchainNetwork, typeof btc.NETWORK> = {
     regtest: { ...btc.TEST_NETWORK, bech32: "bcrt" },
 };
 
+export const taprootProgram = (script: Uint8Array, field: string): Uint8Array => {
+    if (script.length !== 34 || script[0] !== 0x51 || script[1] !== 0x20) {
+        throw new Error(`${field} must be a v1 P2TR script`);
+    }
+    return script.slice(2);
+};
+
 /**
  * The `payoutPkScript` {@link buildHtlcClaim} pays the fill to. Resolve it EARLY: nothing else
  * names the spender's destination, and one that cannot be encoded must be refused before the swap
@@ -137,6 +144,11 @@ export interface OnchainHtlcParams {
     /** Absolute unix seconds (consensus matures it against median-time-past). */
     refundLocktime: number;
 }
+
+export type WatchedOnchainHtlc = Pick<
+    OnchainHtlc,
+    "address" | "pkScript" | "paymentHash" | "refundLocktime"
+>;
 
 export interface OnchainHtlc {
     address: string;
@@ -391,6 +403,8 @@ export interface ChainSource {
         pkScript: Uint8Array,
     ): Promise<{ txHex: string } | null>;
     broadcast(txHex: string): Promise<string>;
+    /** Raw funding transaction for an operator-co-signed L1 covenant. */
+    getRawTransaction?(txid: string): Promise<Uint8Array>;
     /** Current median-time-past, unix seconds — gates refund broadcasting. */
     getMtp(): Promise<number>;
     /** Where `txid` stands; throws when the chain cannot answer.
@@ -520,7 +534,7 @@ export type OnchainHtlcPhase =
 
 export async function readOnchainHtlcSpend(
     chain: ChainSource,
-    htlc: OnchainHtlc,
+    htlc: WatchedOnchainHtlc,
     funding: { txid: string; vout: number; amount?: number },
 ): Promise<
     | (Extract<OnchainHtlcPhase, { phase: "claimed" }> & { feeRateSatVb?: number })
@@ -558,7 +572,7 @@ export async function readOnchainHtlcSpend(
 export async function classifyOnchainHtlc(
     chain: ChainSource,
     input: {
-        htlc: OnchainHtlc;
+        htlc: WatchedOnchainHtlc;
         minConfirmations: number;
         funding?: { txid: string; vout: number };
         claimSubmitted?: boolean;

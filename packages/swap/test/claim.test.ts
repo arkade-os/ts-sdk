@@ -12,7 +12,10 @@ import { describe, expect, it } from "vitest";
 import { base64, hex } from "@scure/base";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
+import { ripemd160 } from "@noble/hashes/legacy.js";
 import {
+    UnifiedHTLC,
+    OperatorKeyTweak,
     CSVMultisigTapscript,
     ConditionWitness,
     SingleKey,
@@ -145,6 +148,41 @@ const spentLeafOf = (psbt: string): string => {
 };
 
 describe("pushClaim", () => {
+    it("uses the unified HTLC claim leaf and reveals the co-signer tweaks", async () => {
+        const contract = UnifiedHTLC.script({
+            rail: "arkade",
+            sender: key(1),
+            receiver: key(13),
+            operatorKey: key(3),
+            preimageHash: ripemd160(sha256(PREIMAGE)),
+            refundLocktime: BigInt(REFUND_LOCKTIME),
+            claimDelay: { type: "seconds", value: 4096n },
+            jointRefundDelay: { type: "seconds", value: 4096n },
+            soloRefundDelay: { type: "seconds", value: 8192n },
+            receiverScript: DESTINATION_PK_SCRIPT.slice(2),
+            senderScript: key(21),
+            minClaimSat: BigInt(EXPECTED_AMOUNT),
+            claimFeeCapSat: 0n,
+        });
+        const operator = fakeOperator();
+        const result = await pushClaim(operator, {
+            contract,
+            receiver: RECEIVER,
+            preimage: PREIMAGE,
+            vtxos: VTXOS,
+            destinationPkScript: DESTINATION_PK_SCRIPT,
+            expectedAmount: EXPECTED_AMOUNT,
+        });
+
+        expect(result.amount).toBe(EXPECTED_AMOUNT);
+        const fn = contract.functionByName("claim")!;
+        expect(spentLeafOf(operator.submitted[0]!.tx)).toBe(hex.encode(fn.leafScript));
+        const tx = Transaction.fromPSBT(base64.decode(operator.submitted[0]!.tx));
+        const tweaks = contract.operatorKeyTweaks(fn);
+        expect(tweaks).toHaveLength(2);
+        expect(getArkPsbtFields(tx, 0, OperatorKeyTweak)).toEqual([tweaks]);
+    });
+
     it("spends the claim leaf, signed by the trader's receiver key, preimage attached", async () => {
         const contract = swapScript();
         const operator = fakeOperator();
