@@ -687,12 +687,15 @@ export class ExecutorManagerImpl implements IExecutorManager {
                     continue;
                 }
                 registered.add(contract);
+                // Stamped as its boarding watch, not now: registering it must not make it the
+                // receive twin.
                 await this.registerAt(
                     await context(),
                     await watchDescriptor(watch, this.wallet.identity),
                     reRegistrationOf(watch).options,
                     { expiresAt: registration.expiresAt, emulatorPubkey: keys.emulatorPubkey },
                     "renewal",
+                    registeredAt(watch.contract),
                 );
             } catch (e) {
                 console.warn(`Renewal watch for the held key ${watch.owner} failed`, e);
@@ -866,7 +869,7 @@ export class ExecutorManagerImpl implements IExecutorManager {
                 options,
                 registration,
                 template,
-                true,
+                registeredAt(watch.contract),
             );
         } catch (e) {
             // Whatever failed, the service said it no longer holds the watch: stop advertising it.
@@ -1061,8 +1064,8 @@ export class ExecutorManagerImpl implements IExecutorManager {
         options: DelegationOptions,
         { expiresAt, emulatorPubkey }: RegistrationOptions = {},
         template: ExecutorDefault,
-        /** A refresh keeps the row's registration time, which picks the boarding address. */
-        refresh = false,
+        /** The row's registration time, which picks the displayed address; now by default. */
+        registeredAtMs?: number,
     ): Promise<ExecutorWatchRegistration> {
         // The caller's, never the executor's word: holding the emulator key, the executor could sign
         // for the function with Arkade Script itself, past its covenant. Matching addresses cannot
@@ -1147,7 +1150,7 @@ export class ExecutorManagerImpl implements IExecutorManager {
                     row.metadata ?? {},
                     delegation.status,
                     delegation.expiresAt,
-                    refresh ? registeredAt(row) : undefined,
+                    registeredAtMs,
                 ),
             });
         }

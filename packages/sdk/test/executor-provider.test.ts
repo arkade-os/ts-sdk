@@ -1020,6 +1020,21 @@ describe("ExecutorManagerImpl.registerRenewal", () => {
         expect(provider.registerDelegation).toHaveBeenCalledTimes(2);
     });
 
+    it("keeps the receive twin on the contract the operator signs alone beside a held emulator watch", async () => {
+        const { wallet: managed, manager, provider } = await managedWallet();
+        const executor = new ExecutorManagerImpl(provider, managed);
+        await executor.registerBoarding(params, trusted);
+        await executor.registerRenewal(params);
+
+        const live = (
+            await delegatedContracts(identity, (f) => manager.getContracts(f), "renewal")
+        ).filter((w) => w.live);
+        expect(live.map((w) => w.contract.script)).toEqual([
+            vectors.operatorOnly.renewal.pkScript,
+            vectors.renewal.pkScript,
+        ]);
+    });
+
     it("asks the Executor about a restored watch, which carries no status", async () => {
         const { wallet: managed, provider } = await managedWallet();
         await watchExecutorContracts(
