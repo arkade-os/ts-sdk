@@ -1,0 +1,62 @@
+{
+    "format": "template/v1",
+    "type": "onchain",
+    "variables": {
+        "sender": "pubkey",
+        "receiver": "pubkey",
+        "preimage": "bytes32",
+        "refund_locktime": "int",
+        "claim_delay": "int",
+        "joint_refund_delay": "int",
+        "solo_refund_delay": "int",
+        "receiver_program": "bytes32",
+        "sender_program": "bytes32",
+        "min_claim_sat": "int",
+        "claim_fee_cap_sat": "int",
+        "asset_txid": "bytes32",
+        "asset_gidx": "int",
+        "min_asset_amount": "int"
+    },
+    "inputs": [
+        {
+            "name": "htlc",
+            "contract": {
+                "definition": {
+                    "artifact": "f132858ec8e3307b3eee8adef29a18ad32f38aac24df32012187bc1308685762"
+                },
+                "arguments": {
+                    "sender": "<sender>",
+                    "receiver": "<receiver>",
+                    "preimageHash": "$(<preimage> OP_HASH160)",
+                    "refundLocktime": "<refund_locktime>",
+                    "claimDelay": "<claim_delay>",
+                    "jointRefundDelay": "<joint_refund_delay>",
+                    "soloRefundDelay": "<solo_refund_delay>",
+                    "receiverScript": "<receiver_program>",
+                    "senderScript": "<sender_program>",
+                    "minClaimSat": "<min_claim_sat>",
+                    "claimFeeCapSat": "<claim_fee_cap_sat>",
+                    "asset.txid": "<asset_txid>",
+                    "asset.gidx": "<asset_gidx>",
+                    "minAssetAmount": "<min_asset_amount>"
+                }
+            },
+            "spend": {
+                "function": "payReceiver",
+                "leaf": "nonInteractiveClaim",
+                "witness": { "preimage": "<preimage>" }
+            }
+        }
+    ],
+    "outputs": [
+        {
+            "name": "payout",
+            "index": 0,
+            "value": { "from": "htlc" },
+            "locking": "5120$(OP_PUSHCURRENTINPUTINDEX OP_INSPECTINPUTVALUE <min_claim_sat> <claim_fee_cap_sat> OP_ADD OP_GREATERTHANOREQUAL OP_VERIFY <min_asset_amount> OP_1 OP_LESSTHAN OP_VERIFY <receiver_program>)"
+        }
+    ],
+    "packets": { "output_index": 1 },
+    "fees": { "from": "htlc", "max": "<claim_fee_cap_sat>" },
+    "delegation": { "sealed": ["preimage"], "schedule": { "htlc": { "min_confirmations": 1 } } }
+}
