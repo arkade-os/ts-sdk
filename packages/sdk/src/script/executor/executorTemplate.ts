@@ -84,7 +84,7 @@ const EMULATOR_TEMPLATE_IDS: Readonly<Record<ExecutorDefault, string>> = {
  * Sealed values are bound to this id.
  */
 export const UNIFIED_CLAIM_TEMPLATE_ID =
-    "1cd3f0a077e6e7e052d23950c3a70fa8badff2f6ed31b96e85fff4cdd14efeee";
+    "bec60857fdce99eaa821550c2d2eec104fbe9a1239154416059bf4edb9f02550";
 
 export function defaultTemplateId(
     kind: ExecutorDefault,

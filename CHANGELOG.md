@@ -37,7 +37,7 @@ style and have not been backfilled.
 
 - **Sealing for Executor template secrets.** `sealTemplateSecret(recipientPubkey, plaintext, templateId)` encrypts a value to an Executor's `sealingPubkey`, bound to one template id.
 
-- **A bundled Executor template for offline unified HTLC claims.** `UNIFIED_CLAIM_TEMPLATE_ID` names the claim template that is to become an Executor default; until an Executor ships it as one, its operator registers it. The id is frozen with this release.
+- **A bundled Executor template for offline unified HTLC claims.** `UNIFIED_CLAIM_TEMPLATE_ID` names the claim template that is to become an Executor default; until an Executor ships it as one, its operator registers it. The Executor claims only a lockup holding at least `minClaimSat`, the least the contract's claim pays out. Needs executor 0.0.7: earlier releases refuse the contract's artifact. The id is frozen with this release.
 
 - **`unifiedClaimDelegation`** builds an Executor delegation that claims a unified HTLC with the sealed preimage, checked locally against the lockup before it is sent. `assertClaimDelegation` checks that the registered delegation is active and watches the lockup; both throw `UnifiedClaimDelegationError`.
 

@@ -53,10 +53,10 @@
             "name": "payout",
             "index": 0,
             "value": { "from": "htlc" },
-            "locking": "5120<receiver_program>",
+            "locking": "5120$(OP_PUSHCURRENTINPUTINDEX OP_INSPECTINPUTVALUE <min_claim_sat> OP_GREATERTHANOREQUAL OP_VERIFY <receiver_program>)",
             "assets": [{ "from": "htlc" }]
         }
     ],
-    "packets": { "output_index": 1, "unmatched": "drop" },
+    "packets": { "output_index": 1 },
     "delegation": { "sealed": ["preimage"] }
 }

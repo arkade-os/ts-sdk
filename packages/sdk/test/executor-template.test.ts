@@ -120,7 +120,7 @@ describe("unifiedClaimDelegation", () => {
                 preimage:
                     "023c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b1" +
                     "444444444444444444444444" +
-                    "61ed05d06aee88035cd5f32037ca69aad3b860224ac8bd5b1622ae98297f2e38a13356eae0722604238092be62f2d856",
+                    "61ed05d06aee88035cd5f32037ca69aad3b860224ac8bd5b1622ae98297f2e387be05ecb18717f7bb28291a76411f1db",
                 refund_locktime: "00d2496b",
                 claim_delay: "020040",
                 joint_refund_delay: "020040",
