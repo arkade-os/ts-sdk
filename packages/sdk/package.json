@@ -112,7 +112,7 @@
         "node": ">=22.13.0 <27"
     },
     "scripts": {
-        "build": "tsup",
+        "build": "NODE_OPTIONS=\"--max-old-space-size=4096\" tsup",
         "smoke:dist": "node scripts/smoke-dist.mjs",
         "typecheck": "tsc --noEmit && pnpm run typecheck:tests",
         "typecheck:tests": "tsc -p tsconfig.tests.json --noEmit",
