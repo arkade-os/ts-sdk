@@ -63,6 +63,7 @@ import {
 } from "../swapManager";
 import { watchOfferSwaps, type OfferSwapWatcher } from "../watch";
 import { cancelSwap } from "./cancel";
+import { executorBudget, pendingExecutorClaim, registerExecutorClaim } from "./offlineClaim";
 import type { CorridorSet } from "./corridors/registry";
 import { ClientDisposed } from "./errors";
 import type { NetworkRef } from "./assetId";
@@ -218,6 +219,9 @@ export interface SwapDrive {
 /** Offer statuses that still have something to drive. */
 const OFFER_LIVE = (status: OfferSwapRecord["status"]): boolean =>
     status === "pending" || status === "cancelling";
+
+/** A down Executor would otherwise hold a poll slot for its whole budget on every pass. */
+const OFFLINE_CLAIM_BACKOFF_SECONDS = 5 * 60;
 
 /** How long past a directed quote's `valid_until` the solver's fill is still waited for. */
 const DIRECTED_CANCEL_GRACE_SECONDS = 60;
@@ -695,6 +699,28 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
         );
     };
 
+    /** When each receive's Executor claim may next be tried, by `rfqId`. */
+    const claimRetryAt = new Map<string, number>();
+
+    /** Resends the claim `accept()` sealed and could not register. */
+    const ensureOfflineClaim: NonNullable<RfqSwapManagerCallbacks["ensureOfflineClaim"]> = async (
+        swap,
+    ) => {
+        if (now() < (claimRetryAt.get(swap.rfqId) ?? 0)) return;
+        const id = bridge?.quoteIdOf(swap.rfqId);
+        if (id === undefined) return;
+        const record = await storage().getSwapRecord(id);
+        if (record?.family !== "rfq" || !pendingExecutorClaim(record)) return;
+        // Set before the attempt, so a throw backs off too; a recorded outcome ends the retries.
+        claimRetryAt.set(swap.rfqId, now() + OFFLINE_CLAIM_BACKOFF_SECONDS);
+        const { executor } = (await corridors()).get("lightning").deps;
+        if (!executor) return;
+        const updated = await track(
+            registerExecutorClaim(executor, storage(), record, executorBudget()),
+        );
+        if (updated) remember(updated);
+    };
+
     /**
      * Whether this wallet could refund at all, asked every pass. The only thing that clears the
      * manager's `refundRefused` mark, so attaching the right wallet later unblocks the swap.
@@ -754,6 +780,7 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
             claimLockup,
             pendingClaims,
             finalizeClaim,
+            ensureOfflineClaim,
             ...(onchainSeams?.claim ? { claimOnchain: onchainSeams.claim } : {}),
         });
     };

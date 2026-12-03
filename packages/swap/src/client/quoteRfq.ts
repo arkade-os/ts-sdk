@@ -15,6 +15,7 @@ import {
     provisionClaimSecret,
     provisionRefundKey,
     toXOnly,
+    type UnifiedHTLC,
     type OperatorInfo,
     type IWallet,
     type ProvisionedClaimSecret,
@@ -172,6 +173,8 @@ export type CorridorRfqPreparation =
     | (CommonPreparation & {
           readonly route: "lightning->arkade";
           readonly contractParams: LightningReceiveContractParams;
+          /** Present on a unified lockup. */
+          readonly unifiedLockup?: UnifiedHTLC.Options & { rail: "arkade" };
           readonly secrets: ProvisionedClaimSecret;
           readonly payoutAddress: string;
           /** What the solver's lockup must carry — the claim refuses less. */
@@ -805,6 +808,7 @@ const quoteLightningReceive = async (
             lockup: lockupOf(derived),
             contractVersion,
             contractParams: derived.contractParams,
+            unifiedLockup: derived.unifiedLockup,
             secrets,
             payoutAddress,
             expectedAmount: parsed.take,
