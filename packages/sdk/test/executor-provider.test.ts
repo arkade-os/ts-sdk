@@ -624,19 +624,22 @@ describe("ExecutorManagerImpl.register", () => {
         await expect(manager.registerBoarding(params, trusted)).resolves.toBeDefined();
     });
 
-    it("refuses the template the operator signs alone under an arkd that predates 0.9.27", async () => {
-        const provider = makeProvider();
-        const operator = { ...(await wallet.getOperatorInfo()), version: "v0.9.26" };
-        const manager = new ExecutorManagerImpl(provider, {
-            ...wallet,
-            getOperatorInfo: async () => operator,
-        });
-        await expect(manager.registerBoarding(params)).rejects.toThrow(
-            "operator v0.9.26 predates arkd 0.9.27",
-        );
-        expect(provider.registerDelegation).not.toHaveBeenCalled();
-        await expect(manager.registerBoarding(params, trusted)).resolves.toBeDefined();
-    });
+    it.each(["v0.9.26", "v0.9.27-rc.1", "", "dev"])(
+        "refuses the template the operator signs alone under arkd %j",
+        async (version) => {
+            const provider = makeProvider();
+            const operator = { ...(await wallet.getOperatorInfo()), version };
+            const manager = new ExecutorManagerImpl(provider, {
+                ...wallet,
+                getOperatorInfo: async () => operator,
+            });
+            await expect(manager.registerBoarding(params)).rejects.toThrow(
+                `operator version "${version}" is not arkd 0.9.27 or later`,
+            );
+            expect(provider.registerDelegation).not.toHaveBeenCalled();
+            await expect(manager.registerBoarding(params, trusted)).resolves.toBeDefined();
+        },
+    );
 
     it("refuses an emulator key the Executor does not hold", async () => {
         const provider = makeProvider();
@@ -850,6 +853,7 @@ describe("ExecutorManagerImpl.registerRenewal", () => {
                 getAddress: async () => vectors.renewal.address,
                 getContractManager: async () => manager,
                 getOperatorInfo: vi.fn(async () => ({
+                    version: "v0.9.27",
                     network: "regtest",
                     unilateralExitDelay: 512n,
                     boardingExitDelay: 1024n,
@@ -1660,6 +1664,7 @@ const wallet = {
     getContractManager: async () => contractManager,
     // the vectors' delays: 512 s and 1024 s
     getOperatorInfo: vi.fn(async () => ({
+        version: "v0.9.27",
         network: "regtest",
         unilateralExitDelay: 512n,
         boardingExitDelay: 1024n,

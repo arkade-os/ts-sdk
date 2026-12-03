@@ -403,17 +403,21 @@ function advertisedLimit(fromServer: unknown): bigint | undefined {
 }
 
 /**
- * Whether arkd `version` predates v0.`minor`.`patch`; an unreadable version is not judged.
+ * Whether arkd `version` predates v0.`minor`.`patch`, as its pre-releases do; undefined when the
+ * version is unreadable.
  *
  * @internal
  */
-export function arkdPredates(version: string, minor: number, patch: number): boolean {
-    const [major, m, p] = (/^v?(\d+)\.(\d+)\.(\d+)/.exec(version) ?? []).slice(1).map(Number);
-    return major === 0 && (m < minor || (m === minor && p < patch));
+export function arkdPredates(version: string, minor: number, patch: number): boolean | undefined {
+    const match = /^v?(\d+)\.(\d+)\.(\d+)(-)?/.exec(version);
+    if (!match) return undefined;
+    const [major, m, p] = match.slice(1, 4).map(Number);
+    if (major !== 0) return false;
+    return m < minor || (m === minor && (p < patch || (p === patch && match[4] !== undefined)));
 }
 
-/** `POST /v1/tx/onchain/cosign` arrived in arkd v0.9.22. */
-const predatesOnchainCosign = (version: string): boolean => arkdPredates(version, 9, 22);
+/** `POST /v1/tx/onchain/cosign` arrived in arkd v0.9.22; an unreadable version is not judged. */
+const predatesOnchainCosign = (version: string): boolean => arkdPredates(version, 9, 22) === true;
 
 /**
  * REST-based operator provider implementation.

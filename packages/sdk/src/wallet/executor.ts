@@ -1073,9 +1073,10 @@ export class ExecutorManagerImpl implements IExecutorManager {
                 `executor's emulator key ${info.emulatorPubkey ?? "(none)"} is not the trusted ${emulator}`,
             );
         }
-        if (emulator === undefined && arkdPredates(operator.version, 9, 27)) {
+        // Fails closed: an unreadable version may be an operator whose signer cannot co-sign.
+        if (emulator === undefined && arkdPredates(operator.version, 9, 27) !== false) {
             throw new Error(
-                `operator ${operator.version} predates arkd 0.9.27, whose signer co-signs the executor's default templates`,
+                `operator version "${operator.version}" is not arkd 0.9.27 or later, whose signer co-signs the executor's default templates`,
             );
         }
         const fault = renewalWindowFault(options.renewalWindow, operator.vtxoTreeExpiry);

@@ -39,6 +39,7 @@ vi.mock("../src/utils/fetch", async (importActual) => ({
 
 const OPERATOR_PUBKEY_HEX = vectors.operatorPubkey;
 const arkInfo = {
+    version: "v0.9.27",
     signerPubkey: OPERATOR_PUBKEY_HEX,
     forfeitPubkey: OPERATOR_PUBKEY_HEX,
     batchExpiry: BigInt(144),

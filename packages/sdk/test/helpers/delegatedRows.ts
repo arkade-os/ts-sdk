@@ -16,6 +16,7 @@ export const MAX_FEE = 100;
 export const ARK_TXID = "ee".repeat(32);
 export const HOUR = 3_600_000;
 export const arkInfo = {
+    version: "v0.9.27",
     signerPubkey: OPERATOR_PUBKEY_HEX,
     forfeitPubkey: OPERATOR_PUBKEY_HEX,
     batchExpiry: BigInt(144),
