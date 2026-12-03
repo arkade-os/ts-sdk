@@ -1127,9 +1127,10 @@ function matchVersionedLockup(
     contractVersion?: string,
 ) {
     if (contractVersion === undefined) {
-        return matchQuotedLockup(quote, hrp, params.operatorPubkey, (legacy) =>
+        const quoted = matchQuotedLockup(quote, hrp, params.operatorPubkey, (legacy) =>
             suiteVhtlc({ ...params, ...(legacy === undefined ? {} : { legacy }) }, roles),
         );
+        return { ...quoted, options: undefined };
     }
     if (contractVersion !== UNIFIED_HTLC_V1) {
         throw new Error(`unsupported HTLC contract version ${contractVersion}`);
@@ -1142,7 +1143,7 @@ function matchVersionedLockup(
         throw new Error("unified HTLC quote must omit asset and emulator_pubkey");
     }
     const terms = baseLockupOptions(params, roles);
-    const script = UnifiedHTLC.script({
+    const options: UnifiedHTLC.Options & { rail: "arkade" } = {
         rail: "arkade",
         sender: terms.sender,
         receiver: terms.receiver,
@@ -1156,10 +1157,11 @@ function matchVersionedLockup(
         receiverScript: taprootProgram(roles.receiverPkScript, "receiver destination"),
         minClaimSat: amount,
         claimFeeCapSat: 0n,
-    });
+    };
+    const script = UnifiedHTLC.script(options);
     const address = script.address(hrp, params.operatorPubkey).encode();
     verifyLockupAddress(quote, address);
-    return { address, script, legacy: undefined };
+    return { address, script, legacy: undefined, options };
 }
 
 /** Compile the lightning-send VHTLC from the quote's binding fields plus the
@@ -2379,6 +2381,8 @@ interface DerivedLightningReceive {
     refundLocktime: number;
     /** Every input the covenant was built from; see `requestLightningSend`'s result. */
     contractParams: LightningReceiveContractParams;
+    /** The unified lockup's own terms, which an Executor claim is built from. */
+    unifiedLockup?: UnifiedHTLC.Options & { rail: "arkade" };
 }
 export function deriveLightningReceive(
     input: DeriveLightningReceiveInput,
@@ -2439,6 +2443,7 @@ export function deriveLightningReceive(
             ...contractParams,
             ...(matched.legacy !== undefined && { legacy: matched.legacy }),
         },
+        ...(matched.options !== undefined && { unifiedLockup: matched.options }),
     };
 }
 

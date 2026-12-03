@@ -315,6 +315,7 @@ import {
     ExecutorTemplateParam,
     RestExecutorProvider,
 } from "./providers/executor";
+import { seal as sealTemplateSecret } from "./arkade/template/ecies";
 import {
     CLTVMultisigTapscript,
     ConditionCSVMultisigTapscript,
@@ -783,6 +784,7 @@ export {
     DELEGATION_STATUS_KEY,
     ExecutorRequestError,
     RestExecutorProvider,
+    sealTemplateSecret,
     // Providers
     ESPLORA_URL,
     EsploraProvider,
@@ -1337,3 +1339,9 @@ export type {
     ExecutorContractKeys,
     ExecutorDefault,
 } from "./script/executor/executorTemplate";
+export { UNIFIED_CLAIM_TEMPLATE_ID } from "./script/executor/executorTemplate";
+export {
+    assertClaimDelegation,
+    UnifiedClaimDelegationError,
+    unifiedClaimDelegation,
+} from "./script/executor/unifiedClaim";

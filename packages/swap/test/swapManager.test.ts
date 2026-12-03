@@ -3032,6 +3032,37 @@ describe("RfqSwapManager — the lightning-receive leg", () => {
         expect(contracts.retired).toEqual([]);
     });
 
+    // The Executor claims with the same `P` while this client's own claim fails.
+    it.each([
+        ["inside the window", BEFORE_DEADLINE],
+        ["after the window shut", REFUND_LOCKTIME + REFUND_MTP_LAG_SECONDS],
+    ])("settles on a claim it did not submit, read %s", async (_, later) => {
+        let now = BEFORE_DEADLINE;
+        const state = { vtxos: unspent(), txs: [CLAIM_SPEND] };
+        const s = spies({
+            claimLockup: async () => {
+                throw new Error("input already claimed");
+            },
+        });
+        const swap = receiveSwap();
+        const m = manager({
+            indexer: fakeIndexer(state),
+            contracts: fundedContracts(),
+            now: () => now,
+            spies: s,
+        });
+        await pass(m, swap);
+        expect(swap.claimFailure).toBe("input already claimed");
+
+        state.vtxos = spentBy(CLAIM_SPEND.txid);
+        now = later;
+        await m.poll();
+
+        expect(s.lockupClaims).toHaveLength(1);
+        expect(swap.state).toBe("settled");
+        expect(swap.failure).toBeUndefined();
+    });
+
     it("does not report a claim that lost the race to another claimer as a failure", async () => {
         const failures: string[] = [];
         const s = spies({

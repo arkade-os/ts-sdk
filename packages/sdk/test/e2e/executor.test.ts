@@ -1,16 +1,28 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { hex } from "@scure/base";
+import { base64, hex } from "@scure/base";
 import { generateMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
+import { hash160 } from "@scure/btc-signer/utils.js";
 import {
+    assertClaimDelegation,
+    ConditionWitness,
     EsploraProvider,
+    getArkPsbtFields,
     InMemoryContractRepository,
     InMemoryWalletRepository,
     MnemonicIdentity,
     RestArkProvider,
     REGTEST_EMULATOR_PUBKEY,
     RestExecutorProvider,
+    RestIndexerProvider,
+    sealTemplateSecret,
     SingleKey,
+    Transaction,
+    UNIFIED_CLAIM_TEMPLATE_ID,
+    UnifiedClaimDelegationError,
+    unifiedClaimDelegation,
+    UnifiedHTLC,
+    type ExecutorInfo,
     type Identity,
     Wallet,
     timelockToSequence,
@@ -482,5 +494,106 @@ describe.skipIf(!reachable)("Executor watch a standalone emulator co-signs", () 
         await waitFor(async () => (await restored.getBalance()).available === 10_000, {
             timeout: 60_000,
         });
+    });
+});
+
+// Only the daemon can confirm that its engine runs UnifiedHTLC's claim, and watches the script the
+// SDK derives: the receiver does nothing after registering.
+describe.skipIf(!reachable).sequential("Executor unified claim", () => {
+    const AMOUNT = 12_000;
+    const daemon = new RestExecutorProvider(EXECUTOR_URL);
+    const indexer = new RestIndexerProvider("http://localhost:7070");
+    const senderKey = SingleKey.fromRandomBytes();
+    let sender: Wallet;
+    let info: ExecutorInfo;
+
+    const lockupFor = async (preimage: Uint8Array) => {
+        const receiverKey = SingleKey.fromRandomBytes();
+        const receiver = await createWallet(receiverKey);
+        const { unilateralExitDelay } = await sender.getOperatorInfo({ requireLive: true });
+        const seconds = (value: bigint) => ({ type: "seconds" as const, value });
+        const programOf = async (wallet: Wallet) =>
+            ArkAddress.decode(await wallet.getAddress()).vtxoTaprootKey;
+        const lockup = {
+            rail: "arkade" as const,
+            sender: await senderKey.xOnlyPublicKey(),
+            receiver: await receiverKey.xOnlyPublicKey(),
+            operatorKey: hex.decode(info.operatorPubkey).subarray(1),
+            preimageHash: hash160(preimage),
+            refundLocktime: BigInt(Math.floor(Date.now() / 1000) + 3600),
+            claimDelay: seconds(unilateralExitDelay),
+            jointRefundDelay: seconds(unilateralExitDelay),
+            soloRefundDelay: seconds(unilateralExitDelay + 512n),
+            senderScript: await programOf(sender),
+            receiverScript: await programOf(receiver),
+            minClaimSat: BigInt(AMOUNT),
+            claimFeeCapSat: 0n,
+        };
+        return { lockup, receiver };
+    };
+
+    beforeAll(async () => {
+        // the Executor seeds the template at startup, under the id the SDK pins
+        const templates = await daemon.listTemplates();
+        expect(templates.find((t) => t.id === UNIFIED_CLAIM_TEMPLATE_ID)?.status).toBe("active");
+        info = await daemon.getInfo();
+
+        sender = await createWallet(senderKey);
+        faucetOnchain(await sender.getBoardingAddress(), 30_000);
+        await waitFor(async () => (await sender.getBalance()).boarding.confirmed === 30_000, {
+            timeout: 100_000,
+            interval: 2_000,
+        });
+        await sender.settle();
+        await waitFor(async () => (await sender.getBalance()).available === 30_000, {
+            timeout: 60_000,
+        });
+    }, 180_000);
+
+    it("claims a funded lockup for the receiver, revealing the preimage", {
+        timeout: 120_000,
+    }, async () => {
+        const preimage = crypto.getRandomValues(new Uint8Array(32));
+        const { lockup, receiver } = await lockupFor(preimage);
+        const claim = unifiedClaimDelegation(lockup, preimage, info);
+        assertClaimDelegation(
+            await daemon.registerDelegation(claim.templateId, claim.variables),
+            claim.script,
+        );
+
+        const { hrp } = ArkAddress.decode(await sender.getAddress());
+        const address = UnifiedHTLC.script(lockup).address(hrp, lockup.operatorKey).encode();
+        await sender.send({ recipients: [{ address, amount: AMOUNT }] });
+        await waitFor(async () => (await receiver.getBalance()).available === AMOUNT, {
+            timeout: 60_000,
+        });
+
+        const { vtxos } = await indexer.getVtxos({ scripts: [claim.script] });
+        expect(vtxos.map((v) => v.isSpent)).toEqual([true]);
+        const { txs } = await indexer.getVirtualTxs([vtxos[0].spentBy!]);
+        const spend = Transaction.fromPSBT(base64.decode(txs[0]));
+        expect(getArkPsbtFields(spend, 0, ConditionWitness).flat().map(hex.encode)).toContain(
+            hex.encode(preimage),
+        );
+    });
+
+    it("derives another address from a seal of another preimage", {
+        timeout: 60_000,
+    }, async () => {
+        const preimage = crypto.getRandomValues(new Uint8Array(32));
+        const { lockup } = await lockupFor(preimage);
+        const claim = unifiedClaimDelegation(lockup, preimage, info);
+        const other = sealTemplateSecret(
+            hex.decode(info.sealingPubkey!),
+            crypto.getRandomValues(new Uint8Array(32)),
+            claim.templateId,
+        );
+        const delegation = await daemon.registerDelegation(claim.templateId, {
+            ...claim.variables,
+            preimage: hex.encode(other),
+        });
+        expect(() => assertClaimDelegation(delegation, claim.script)).toThrow(
+            UnifiedClaimDelegationError,
+        );
     });
 });

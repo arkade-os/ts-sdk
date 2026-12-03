@@ -116,8 +116,27 @@ New Lightning and Arkade-to-Bitcoin HTLC quotes require `unified-htlc-v1` and an
 whose signer runs Arkade Script. A solver that doesn't offer the version refuses the quote
 (`contract_version_unsupported`); one that predates contract versions answers with an unversioned
 quote, which the client rejects. Either way nothing is funded. The client claims incoming
-Lightning swaps using their stored preimage, so it must run before `refund_locktime`;
-`corridors.lightning.covclaimd` is deprecated and ignored.
+Lightning swaps using their stored preimage, so it must run before `refund_locktime`, unless an
+Executor holds the claim; `corridors.lightning.covclaimd` is deprecated and ignored.
+
+```ts
+import { RestExecutorProvider } from "@arkade-os/sdk";
+
+const client = createSwapClient({
+    wallet,
+    repository,
+    corridors: {
+        lightning: { executor: { provider: new RestExecutorProvider(executorUrl) } },
+    },
+});
+const r = await client.receive({ via: "lightning", amount: 50_000n });
+r.offlineClaim; // "executor": this receive completes even if the client goes offline
+```
+
+A receive the Executor could not take has no `offlineClaim` and is claimed online. The Executor
+can open the preimage once registered; see
+[Offline claims of a unified HTLC](../sdk/README.md#offline-claims-of-a-unified-htlc) for what
+that trusts it with, and for the claim template it must have registered.
 
 Arkade-to-Bitcoin withdrawals through the client are currently unavailable: no released solver
 serves unified Bitcoin quotes yet, so they are refused before funding, as above. The rest of
