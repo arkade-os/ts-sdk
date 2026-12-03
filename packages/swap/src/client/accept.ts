@@ -555,7 +555,7 @@ const claimTarget = (input: AcceptInput, preparation: QuotePreparation) => {
     const { executor } = input.corridors.get("onchain").deps;
     if (!executor) return;
     if (preparation.minConfirmations !== 1) {
-        executor.warn(
+        executor.skip(
             new Error(
                 `the quote asks for ${preparation.minConfirmations} confirmations, and the Executor claims after one`,
             ),

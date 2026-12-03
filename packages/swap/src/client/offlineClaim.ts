@@ -51,6 +51,9 @@ export interface OfflineClaimExecutor {
     readonly probe: ExecutorProbe;
     /** Warns on the first failure only. */
     readonly warn: (reason: unknown) => void;
+    /** Warns on the first swap this client chose not to delegate, apart from {@link warn}, so a
+     * skip does not hide a later failure. */
+    readonly skip: (reason: unknown) => void;
     /** `Date.now()` of the last registration, if it got no answer. */
     unansweredAt?: number;
 }
@@ -124,17 +127,22 @@ export const offlineClaimExecutor = (
     rail: UnifiedHTLC.Options["rail"] = "arkade",
 ): OfflineClaimExecutor => {
     const { label, templateId } = RAILS[rail];
-    let warned = false;
-    const warn = (reason: unknown): void => {
-        if (warned) return;
-        warned = true;
-        console.warn(
-            `[swap] offline ${label} claims are off: ${
-                reason instanceof Error ? reason.message : String(reason)
-            }`,
-        );
+    const once = (prefix: string) => {
+        let warned = false;
+        return (reason: unknown): void => {
+            if (warned) return;
+            warned = true;
+            const message = reason instanceof Error ? reason.message : String(reason);
+            console.warn(`[swap] offline ${label} claims ${prefix}: ${message}`);
+        };
     };
-    return { provider, probe: executorProbe(provider, warn, templateId), warn };
+    const warn = once("are off");
+    return {
+        provider,
+        probe: executorProbe(provider, warn, templateId),
+        warn,
+        skip: once("skip a swap"),
+    };
 };
 
 /** The claim to persist with a new swap, or `undefined` if the Executor cannot take it. */

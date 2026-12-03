@@ -421,14 +421,15 @@ describe("accept() with an Executor on a Bitcoin withdrawal", () => {
         ...TEMPLATES,
         { id: UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID, status: "active" },
     ];
-    const answering = (minConfirmations: number) => {
+    const answering = (depth: () => number) => {
         const answer = solverFor(CLOCK);
         return async (payload: Record<string, unknown>) => {
             const quote = await answer(payload);
-            return { ...quote, profile: { ...quote.profile, min_confirmations: minConfirmations } };
+            return { ...quote, profile: { ...quote.profile, min_confirmations: depth() } };
         };
     };
     const withdrawal = async (minConfirmations = 1, templates = TEMPLATES_BOTH) => {
+        let depth = minConfirmations;
         const wallet = await acceptWallet();
         const repository = new InMemoryAssetSwapRepository();
         const executor = fakeExecutor(repository);
@@ -438,7 +439,7 @@ describe("accept() with an Executor on a Bitcoin withdrawal", () => {
             repository,
             discovery: { snapshot: [lightningCard, onchainCard] },
             emulatorPubkey: EMULATOR_PUBKEY_HEX,
-            transportFor: () => solverTransport(answering(minConfirmations)),
+            transportFor: () => solverTransport(answering(() => depth)),
             fetchImpl: feedServing().fetch,
             corridors: {
                 onchain: {
@@ -446,12 +447,13 @@ describe("accept() with an Executor on a Bitcoin withdrawal", () => {
                 },
             },
         });
-        const quote = await client.quote({
-            to: BITCOIN_PAYOUT_ADDRESS,
-            amount: 90_000n,
-            amountOn: "take",
-        });
-        return { wallet, repository, executor, client, quote };
+        const quoteNow = () =>
+            client.quote({ to: BITCOIN_PAYOUT_ADDRESS, amount: 90_000n, amountOn: "take" });
+        const quote = await quoteNow();
+        const setDepth = (next: number) => {
+            depth = next;
+        };
+        return { wallet, repository, executor, client, quote, quoteNow, setDepth };
     };
     const bitcoinWarnings = (warn: { mock: { calls: unknown[][] } }) =>
         warn.mock.calls.filter(([message]) => String(message).includes("offline Bitcoin claims"));
@@ -488,6 +490,20 @@ describe("accept() with an Executor on a Bitcoin withdrawal", () => {
         expect(await claimOf(repository, swap.id)).toBeUndefined();
         expect(executor.registrations).toHaveLength(0);
         expect(bitcoinWarnings(warn)).toHaveLength(1);
+        await client[Symbol.asyncDispose]();
+    });
+
+    it("still warns of a failing Executor after skipping a deeper quote", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const { client, quote, quoteNow, setDepth } = await withdrawal(2, TEMPLATES);
+        await client.accept(quote);
+        setDepth(1);
+        await client.accept(await quoteNow());
+
+        expect(bitcoinWarnings(warn).map(([message]) => String(message))).toEqual([
+            expect.stringContaining("skip a swap"),
+            expect.stringContaining("are off"),
+        ]);
         await client[Symbol.asyncDispose]();
     });
 });
