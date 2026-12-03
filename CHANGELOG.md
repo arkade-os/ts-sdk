@@ -37,6 +37,8 @@ style and have not been backfilled.
 
 - **Sealing for Executor template secrets.** `sealTemplateSecret(recipientPubkey, plaintext, templateId)` encrypts a value to an Executor's `sealingPubkey`, bound to one template id.
 
+- **A bundled Executor template for offline unified HTLC claims.** `UNIFIED_CLAIM_TEMPLATE_ID` names the claim template that is to become an Executor default; until an Executor ships it as one, its operator registers it. The id is frozen with this release.
+
 - **A wallet's spend of a delegated coin reveals the Arkade Script hash of its Executor function.** The operator recognizes its tweaked key in that function only by the hash, so sends, settles and the wallet's own boarding of a delegated deposit carry it in `OperatorKeyTweak`, through the owner + operator function only. Contracts with an emulator key name the operator's plain key and reveal nothing, as before. `DefaultVtxo.Script` takes `leadingLeaves`, the leaves that sit before its own two.
 
 - **Timed onchain co-signing.** `Wallet.cosignOnchainTx` accepts an exclusive `validUntil` checked immediately before the first provider submission, including through Expo and service-worker wallets.
