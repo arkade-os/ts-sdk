@@ -175,13 +175,21 @@ describe("unifiedClaimDelegation", () => {
         expect(build).toThrow(refused.error);
     });
 
-    it("accepts only a delegation watching the lockup", () => {
+    it("reads the Executor's operator key in either case", () => {
+        const info = { ...executor, operatorPubkey: executor.operatorPubkey.toUpperCase() };
+        expect(() => unifiedClaimDelegation(lockup, preimage, info)).not.toThrow();
+    });
+
+    it("accepts only an active delegation watching the lockup", () => {
         const { script } = unifiedClaimDelegation(lockup, preimage, executor);
-        const watching = (watched: string) =>
-            ({ id: 1, inputs: [{ script: watched }] }) as ExecutorDelegation;
+        const watching = (watched: string, status = "active") =>
+            ({ id: 1, status, inputs: [{ script: watched }] }) as ExecutorDelegation;
         expect(() => assertClaimDelegation(watching(script), script)).not.toThrow();
         expect(() => assertClaimDelegation(watching(`5120${"00".repeat(32)}`), script)).toThrow(
             UnifiedClaimDelegationError,
+        );
+        expect(() => assertClaimDelegation(watching(script, "expired"), script)).toThrow(
+            "delegation 1 is expired",
         );
     });
 });

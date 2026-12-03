@@ -48,22 +48,22 @@ export function unifiedClaimDelegation(
     if (!equalBytes(hash160(preimage), lockup.preimageHash)) {
         return refuse("the preimage does not hash to the lockup's preimageHash");
     }
-    if (executor.operatorPubkey.slice(2) !== hex.encode(lockup.operatorKey)) {
+    if (executor.operatorPubkey.slice(2).toLowerCase() !== hex.encode(lockup.operatorKey)) {
         return refuse("the Executor runs on another operator key than the lockup's");
     }
     try {
         const args = UnifiedHTLC.args(lockup);
-        const compressed = (key: unknown) => concatBytes(Uint8Array.of(2), key as Uint8Array);
+        const compressed = (key: Uint8Array) => concatBytes(Uint8Array.of(2), key);
         const variables: Record<string, Value> = {
-            sender: compressed(args.sender),
-            receiver: compressed(args.receiver),
+            sender: compressed(lockup.sender),
+            receiver: compressed(lockup.receiver),
             preimage,
             refund_locktime: Number(args.refundLocktime),
             claim_delay: Number(args.claimDelay),
             joint_refund_delay: Number(args.jointRefundDelay),
             solo_refund_delay: Number(args.soloRefundDelay),
-            receiver_program: args.receiverScript as Uint8Array,
-            sender_program: args.senderScript as Uint8Array,
+            receiver_program: lockup.receiverScript,
+            sender_program: lockup.senderScript,
             min_claim_sat: Number(args.minClaimSat),
             claim_fee_cap_sat: Number(args.claimFeeCapSat),
             asset_txid: args["asset.txid"] as Uint8Array,
@@ -95,13 +95,17 @@ export function unifiedClaimDelegation(
 }
 
 /**
- * Throw unless the registered `delegation` watches `expected`, the script
+ * Throw unless the registered `delegation` is active and watches `expected`, the script
  * {@link unifiedClaimDelegation} returned. The Executor has the preimage by then: this only decides
  * whether the receive counts as claimable offline.
  *
  * @throws {UnifiedClaimDelegationError}
  */
 export function assertClaimDelegation(delegation: ExecutorDelegation, expected: string): void {
+    // a repeated registration answers with the existing delegation, ended or not
+    if (delegation.status !== "active") {
+        refuse(`delegation ${delegation.id} is ${delegation.status}`);
+    }
     const watched = delegation.inputs[0]?.script;
     if (watched !== expected) {
         refuse(`delegation ${delegation.id} watches ${watched ?? "nothing"}, not ${expected}`);
