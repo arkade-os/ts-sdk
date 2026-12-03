@@ -1,8 +1,17 @@
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
 import { hex } from "@scure/base";
 import { hash160 } from "@scure/btc-signer/utils.js";
-import { describe, expect, it } from "vitest";
-import { UNIFIED_CLAIM_TEMPLATE_ID, UnifiedHTLC } from "../src";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+    assertClaimDelegation,
+    UNIFIED_CLAIM_TEMPLATE_ID,
+    UnifiedClaimDelegationError,
+    unifiedClaimDelegation,
+    UnifiedHTLC,
+    type ExecutorDelegation,
+    type ExecutorInfo,
+} from "../src";
+import { open } from "../src/arkade/template/ecies";
 import {
     DEFAULT_TEMPLATE_IDS,
     instantiate,
@@ -54,7 +63,7 @@ const keys = {
     batchCosignerPubkey: hex.encode(compressed(6)),
 };
 
-const doc = unifiedClaim as unknown as Template;
+const doc = unifiedClaim as Template;
 const build = (
     preimageHash = "$(<preimage> OP_HASH160)",
     values: Parameters<typeof instantiate>[2] = variables,
@@ -81,5 +90,98 @@ describe("unified claim template", () => {
 
     it("is not a default template, which every wallet registers and requires", () => {
         expect(Object.values(DEFAULT_TEMPLATE_IDS)).not.toContain(UNIFIED_CLAIM_TEMPLATE_ID);
+    });
+});
+
+// an Executor that runs an emulator too, whose key the template leaves out
+const executor: ExecutorInfo = {
+    version: "v0.0.7",
+    network: "regtest",
+    ...keys,
+    emulatorPubkey: hex.encode(compressed(7)),
+    sealingPubkey: hex.encode(compressed(8)),
+};
+
+describe("unifiedClaimDelegation", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it("builds the golden delegation for a fixed seal", () => {
+        // the seal's entropy: a 32-byte ephemeral key, then the nonce
+        vi.spyOn(crypto, "getRandomValues").mockImplementation((array) => {
+            const bytes = array as Uint8Array;
+            bytes.fill(bytes.length === 32 ? 0x33 : 0x44);
+            return array;
+        });
+        expect(unifiedClaimDelegation(lockup, preimage, executor)).toEqual({
+            templateId: UNIFIED_CLAIM_TEMPLATE_ID,
+            variables: {
+                sender: "021b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+                receiver: "024d4b6cd1361032ca9bd2aeb9d900aa4d45d9ead80ac9423374c451a7254d0766",
+                preimage:
+                    "023c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b1" +
+                    "444444444444444444444444" +
+                    "61ed05d06aee88035cd5f32037ca69aad3b860224ac8bd5b1622ae98297f2e38a13356eae0722604238092be62f2d856",
+                refund_locktime: "00d2496b",
+                claim_delay: "020040",
+                joint_refund_delay: "020040",
+                solo_refund_delay: "040040",
+                receiver_program:
+                    "62c0a046dacce86ddd0343c6d3c7c79c2208ba0d9c9cf24a6d046d21d21f90f7",
+                sender_program: "462779ad4aad39514614751a71085f2f10e1c7a593e4e030efb5b8721ce55b0b",
+                min_claim_sat: "708e01",
+                claim_fee_cap_sat: "",
+                asset_txid: "00".repeat(32),
+                asset_gidx: "",
+                min_asset_amount: "",
+            },
+            script: "5120da807bf409b41523332f4266a84684d31c9f1dbfa73c027e0f7f68b3321c445b",
+        });
+    });
+
+    it("seals the preimage to the Executor, under the claim template alone", () => {
+        const { variables } = unifiedClaimDelegation(lockup, preimage, executor);
+        const sealed = hex.decode(variables.preimage);
+        expect(open(secret(8), sealed, UNIFIED_CLAIM_TEMPLATE_ID)).toEqual(preimage);
+        expect(() => open(secret(8), sealed, DEFAULT_TEMPLATE_IDS.renewal)).toThrow(
+            /^ecies: decrypt:/,
+        );
+    });
+
+    it.each([
+        {
+            name: "an Executor without a sealing key",
+            info: { ...executor, sealingPubkey: undefined },
+            error: "no sealing key",
+        },
+        { name: "another preimage", preimage: secret(10), error: "does not hash" },
+        {
+            name: "an Executor on another operator key",
+            info: { ...executor, operatorPubkey: hex.encode(compressed(10)) },
+            error: "another operator key",
+        },
+        {
+            name: "an asset lockup",
+            lockup: { ...lockup, asset: { txid: secret(11), groupIndex: 0, amount: 1n } },
+            error: "asset lockups wait",
+        },
+    ])("refuses $name", (refused) => {
+        const build = () =>
+            unifiedClaimDelegation(
+                refused.lockup ?? lockup,
+                refused.preimage ?? preimage,
+                refused.info ?? executor,
+            );
+        expect(build).toThrow(UnifiedClaimDelegationError);
+        expect(build).toThrow(refused.error);
+    });
+
+    it("accepts only a delegation watching the lockup", () => {
+        const { script } = unifiedClaimDelegation(lockup, preimage, executor);
+        const watching = (watched: string) =>
+            ({ id: 1, inputs: [{ script: watched }] }) as ExecutorDelegation;
+        expect(() => assertClaimDelegation(watching(script), script)).not.toThrow();
+        expect(() => assertClaimDelegation(watching(`5120${"00".repeat(32)}`), script)).toThrow(
+            UnifiedClaimDelegationError,
+        );
     });
 });

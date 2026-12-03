@@ -80,8 +80,8 @@ const EMULATOR_TEMPLATE_IDS: Readonly<Record<ExecutorDefault, string>> = {
 
 /**
  * The id of `unified_claim.json`, which claims a unified HTLC on the Arkade rail with a sealed
- * preimage. Not a default template: a wallet neither registers nor requires it. Sealed values are
- * bound to this id.
+ * preimage. Not one of {@link DEFAULT_TEMPLATE_IDS}: a wallet neither registers nor requires it.
+ * Sealed values are bound to this id.
  */
 export const UNIFIED_CLAIM_TEMPLATE_ID =
     "1cd3f0a077e6e7e052d23950c3a70fa8badff2f6ed31b96e85fff4cdd14efeee";
@@ -99,7 +99,7 @@ export type Construction = {
 };
 export type Template = {
     inputs: { type?: string; contract: Construction }[];
-    outputs: { name: string; locking: { contract?: Construction } }[];
+    outputs: { name: string; locking: string | { contract?: Construction } }[];
 };
 export type Value = number | Uint8Array;
 
@@ -129,7 +129,11 @@ export function defaultVariables(
     owner: Uint8Array,
     params: DelegationParams,
 ): Record<string, string> {
-    const variables = variablesOf(kind, owner, params);
+    return encodeVariables(variablesOf(kind, owner, params));
+}
+
+/** Template variables in the canonical hex an Executor takes. */
+export function encodeVariables(variables: Record<string, Value>): Record<string, string> {
     return Object.fromEntries(
         Object.entries(variables).map(([name, v]) => [
             name,
@@ -188,7 +192,8 @@ export function instantiate(
             }
             args[field] = hashed === undefined ? value : hash160(value as Uint8Array);
         } else {
-            const output = doc.outputs.find((o) => o.name === binding.program)?.locking.contract;
+            const locking = doc.outputs.find((o) => o.name === binding.program)?.locking;
+            const output = typeof locking === "object" ? locking.contract : undefined;
             if (!output) throw new Error(`program ${binding.program} names no contract output`);
             args[field] = instantiate(doc, output, variables, keys).pkScript.subarray(2);
         }
