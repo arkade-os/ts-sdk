@@ -79,7 +79,7 @@ import {
     resolveReceivePkScript,
 } from "./offer";
 import {
-    ASSET_SWAP_CONTRACT_VERSIONS,
+    assetSwapContractVersionsFor,
     type AssetSwapContractVersion,
     assetRfqNonce,
     assetSwapContractVersion,
@@ -1673,9 +1673,12 @@ export async function requestArkadeSwap(
         params.wantAsset ? arkadeAssetLeg(params.wantAsset) : ARKADE_BTC,
     );
     const twoAssetSwap = params.offerAsset !== undefined && params.wantAsset !== undefined;
-    const contractVersions = twoAssetSwap
-        ? ASSET_SWAP_CONTRACT_VERSIONS.filter(bindsNonce)
-        : ASSET_SWAP_CONTRACT_VERSIONS;
+    const emulatorPubkey = emulatorPubkeyFor(info, params.emulatorPubkey);
+    const contractVersions = assetSwapContractVersionsFor(
+        twoAssetSwap,
+        emulatorPubkey,
+        toXOnly(hex.decode(info.signerPubkey), "ark signer key"),
+    );
     const { quote, rfqId, contractVersion } = await requestVersionedQuote(
         transport,
         arkadeSwapRequest({
@@ -1687,7 +1690,7 @@ export async function requestArkadeSwap(
             makerPkScript,
             makerPublicKey,
             contractVersions,
-            emulatorPubkey: emulatorPubkeyFor(info, params.emulatorPubkey),
+            emulatorPubkey,
         }),
         contractVersions,
     );

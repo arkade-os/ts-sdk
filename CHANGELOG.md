@@ -67,6 +67,8 @@ style and have not been backfilled.
 
 ### Bug Fixes
 
+- **Asset RFQ requests co-signed by the operator ask for `asset-swap-directed-nonce-v2` first.** `requestArkadeSwap` and `createSwapClient` name the operator's signer key in `profile.emulator_pubkey` by default, which a solver accepts only for `asset-swap-directed-nonce-v2`. Listed last, that version was never reached: the solver picked `asset-swap-directed-nonce`, refused the key with `unsupported_emulator_pubkey`, and the client did not retry, so every default asset swap failed wherever the pinned emulator key differs from the operator's, as on mainnet and mutinynet. A request co-signed by the operator now lists it first, and one naming another emulator key keeps the previous order. A solver without `asset-swap-directed-nonce-v2` still refuses the operator's key.
+
 - **Unified HTLC refund timing.** Lightning receive quotes bind and validate the solo refund delay before the client accepts an invoice. A Bitcoin claim that fails before its first submission clears the newly saved submission marker. Claims that may already have reached the provider remain eligible for rebroadcast at the committed fee.
 
 - **Native Electrum connection settings include the public TLS port.** Use `ELECTRUM_TCP_ENDPOINT` for the host, port, and TLS setting. The hostname-only `ELECTRUM_TCP_HOST` export is deprecated.
