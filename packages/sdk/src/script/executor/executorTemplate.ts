@@ -1,7 +1,9 @@
 import { hex } from "@scure/base";
 import { ScriptNum } from "@scure/btc-signer";
+import { hash160 } from "@scure/btc-signer/utils.js";
 import { type CompilerArtifact, programFromArtifact } from "../../arkade/artifact";
 import { ArkadeProgramScript } from "../../arkade/program";
+import unifiedHtlc from "../contracts/unified-htlc.json";
 import boardDocument from "./board.json";
 import delegatedBoarding from "./delegated_boarding.json";
 import delegatedVtxo from "./delegated_vtxo.json";
@@ -55,12 +57,14 @@ const EMULATOR_TEMPLATES: Record<ExecutorDefault, object> = {
     boarding: emulatorBoardDocument,
 };
 
-/** The artifacts the default templates reference, by the id the service computes for them. */
+/** The artifacts the bundled templates reference, by the id the service computes for them. */
 const EXECUTOR_ARTIFACTS: Record<string, CompilerArtifact> = {
     "5b5dbca392888e75dd9de2b026afc0eaaac4af5bbc1c7261b700626f2a828f1a": delegatedVtxo,
     "05625281cbcda523124a69245c7b484be207b8fb889c0d5ceda6eac007f15261": delegatedBoarding,
     faa3249b8a28e999963994e4020e832285351eb7ce3b4821bcb3b4498f5b8ef3: emulatorDelegatedVtxo,
     e3c0fa053fbb529a252a1025e3453a41f01949f4e49d50de7dfe5d3510470ed3: emulatorDelegatedBoarding,
+    f132858ec8e3307b3eee8adef29a18ad32f38aac24df32012187bc1308685762:
+        unifiedHtlc as CompilerArtifact,
 };
 
 /** The ids the service computes for the bundled documents; they change with the bundle. */
@@ -73,6 +77,15 @@ const EMULATOR_TEMPLATE_IDS: Readonly<Record<ExecutorDefault, string>> = {
     renewal: "d78996bc48dca7d9cc6da69bf2ee8d8feaa521c4aa5998c410e3e9ba2dc69297",
     boarding: "2f8b8761c3d98230cbb170814643f591c29f737c0cf68f600f81920024dccbf8",
 };
+
+/**
+ * The id of `unified_claim.json`, the service's default `htlc.json`: it claims a unified HTLC on
+ * the Arkade rail with a sealed preimage. An Executor registers it at startup, yet it is not one
+ * of {@link DEFAULT_TEMPLATE_IDS}: a wallet does not require it. Sealed values are bound to this
+ * id.
+ */
+export const UNIFIED_CLAIM_TEMPLATE_ID =
+    "6cfd3cfb725903edc3621a72783edff76ed5c14cf4a16ebef068d9f15c278258";
 
 export function defaultTemplateId(
     kind: ExecutorDefault,
@@ -87,7 +100,7 @@ export type Construction = {
 };
 export type Template = {
     inputs: { type?: string; contract: Construction }[];
-    outputs: { name: string; locking: { contract?: Construction } }[];
+    outputs: { name: string; locking: string | { contract?: Construction } }[];
 };
 export type Value = number | Uint8Array;
 
@@ -117,7 +130,11 @@ export function defaultVariables(
     owner: Uint8Array,
     params: DelegationParams,
 ): Record<string, string> {
-    const variables = variablesOf(kind, owner, params);
+    return encodeVariables(variablesOf(kind, owner, params));
+}
+
+/** Template variables in the canonical hex an Executor takes. */
+export function encodeVariables(variables: Record<string, Value>): Record<string, string> {
     return Object.fromEntries(
         Object.entries(variables).map(([name, v]) => [
             name,
@@ -143,9 +160,9 @@ export function defaultContract(
 }
 
 /**
- * Build a bundled contract: arguments bind `<variable>`s or `{"program": output}`, the witness
- * program of an output locked to another contract. Pubkey bindings are converted to x-only
- * before the shared Arkade compiler derives the scripts.
+ * Build a bundled contract: arguments bind `<variable>`s, `$(<variable> OP_HASH160)` or
+ * `{"program": output}`, the witness program of an output locked to another contract. Pubkey
+ * bindings are converted to x-only before the shared Arkade compiler derives the scripts.
  */
 export function instantiate(
     doc: Template,
@@ -165,24 +182,34 @@ export function instantiate(
     const args: Record<string, Value> = { operatorKey };
     for (const [field, binding] of Object.entries(construction.arguments)) {
         if (typeof binding === "string") {
-            const value = variables[binding.slice(1, -1)];
+            const hashed = /^\$\(<(\w+)> OP_HASH160\)$/.exec(binding)?.[1];
+            if (hashed === undefined && binding.includes("$(")) {
+                throw new Error(`unsupported expression ${binding}`);
+            }
+            const value = variables[hashed ?? binding.slice(1, -1)];
             if (value === undefined) throw new Error(`missing constructor value ${field}`);
-            args[field] = value;
+            if (hashed !== undefined && !(value instanceof Uint8Array)) {
+                throw new Error(`constructor value ${field} hashes an int`);
+            }
+            args[field] = hashed === undefined ? value : hash160(value as Uint8Array);
         } else {
-            const output = doc.outputs.find((o) => o.name === binding.program)?.locking.contract;
+            const locking = doc.outputs.find((o) => o.name === binding.program)?.locking;
+            const output = typeof locking === "object" ? locking.contract : undefined;
             if (!output) throw new Error(`program ${binding.program} names no contract output`);
             args[field] = instantiate(doc, output, variables, keys).pkScript.subarray(2);
         }
     }
-    for (const field of def.constructorInputs) {
+    const emulator = keys.emulatorPubkey;
+    const program = programFromArtifact(def, { singleOperatorKey: emulator === undefined });
+    // Params rather than constructor inputs: a struct is bound by field, as in `asset.txid`.
+    for (const field of program.params ?? []) {
+        if (field.name === "operatorKey") continue;
         const value = args[field.name];
         if (value === undefined) throw new Error(`missing constructor value ${field.name}`);
         if (field.type === "pubkey") args[field.name] = (value as Uint8Array).subarray(1);
     }
-    const emulator = keys.emulatorPubkey;
-    return new ArkadeProgramScript(
-        programFromArtifact(def, { singleOperatorKey: emulator === undefined }),
-        args,
-        { operatorKey, ...(emulator === undefined ? {} : { emulatorKey: hex.decode(emulator) }) },
-    );
+    return new ArkadeProgramScript(program, args, {
+        operatorKey,
+        ...(emulator === undefined ? {} : { emulatorKey: hex.decode(emulator) }),
+    });
 }

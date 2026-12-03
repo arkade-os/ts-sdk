@@ -799,6 +799,28 @@ held a coin. See `registerBoarding` and `registerRenewal` for the details.
 - It sees the amount and time of every payment to a twin, and can link an HD wallet's twins to
   one wallet.
 
+#### Offline claims of a unified HTLC
+
+An executor can claim an Arkade-rail `UnifiedHTLC` lockup, such as the one a Lightning receive
+is paid into, while the receiver is offline.
+
+```typescript
+import { assertClaimDelegation, RestExecutorProvider, unifiedClaimDelegation } from '@arkade-os/sdk'
+
+const provider = new RestExecutorProvider('https://executor.arkade.sh')
+// throws UnifiedClaimDelegationError when this executor cannot claim the lockup
+const claim = unifiedClaimDelegation(lockup, preimage, await provider.getInfo())
+const delegation = await provider.registerDelegation(claim.templateId, claim.variables)
+assertClaimDelegation(delegation, claim.script)
+```
+
+- The claim template, `UNIFIED_CLAIM_TEMPLATE_ID`, is the executor's default `htlc`, registered
+  at startup since executor 0.0.7: `listTemplates()` shows the id as `active`. An older executor
+  does not list it.
+- The executor can open the preimage as soon as the delegation is registered. One colluding with
+  the solver could settle the invoice without the lockup being funded, the same trust covclaimd
+  had. It also learns the amount, the payout program and the timing.
+
 ### Delegation
 
 > **Deprecated**: the delegator is retired; use the [executor](#executor).
