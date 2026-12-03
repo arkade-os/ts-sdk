@@ -30,14 +30,11 @@ import {
     type ExecutorWatchRegistration,
 } from "../../src";
 import { ArkAddress } from "../../src/script/address";
-import unifiedHtlc from "../../src/script/contracts/unified-htlc.json";
-import unifiedClaim from "../../src/script/executor/unified_claim.json";
 import { ESPLORA_API_URL, faucetOnchain, waitFor } from "./utils";
 
 // The Executor of the sdk-executor stack (arkade-regtest `executor` profile), which seeds and
 // trusts its default templates at startup.
 const EXECUTOR_URL = process.env.EXECUTOR_URL ?? "http://localhost:7280";
-const EXECUTOR_ADMIN_URL = process.env.EXECUTOR_ADMIN_URL ?? "http://localhost:7281";
 const ESPLORA_URL = process.env.ESPLORA_URL ?? ESPLORA_API_URL;
 const options = { renewalWindow: 256, maxFee: 100 };
 // the renewal delegation's own window: the daemon's opens 256 s before the wallet's fallback
@@ -536,10 +533,9 @@ describe.skipIf(!reachable).sequential("Executor unified claim", () => {
     };
 
     beforeAll(async () => {
-        // until the Executor ships the template as a default, its operator registers it
-        const admin = new RestExecutorProvider(EXECUTOR_ADMIN_URL);
-        await admin.registerArtifact(unifiedHtlc);
-        expect((await admin.registerTemplate(unifiedClaim)).id).toBe(UNIFIED_CLAIM_TEMPLATE_ID);
+        // the Executor seeds the template at startup, under the id the SDK pins
+        const templates = await daemon.listTemplates();
+        expect(templates.find((t) => t.id === UNIFIED_CLAIM_TEMPLATE_ID)?.status).toBe("active");
         info = await daemon.getInfo();
 
         sender = await createWallet(senderKey);

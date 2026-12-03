@@ -53,7 +53,7 @@
             "name": "payout",
             "index": 0,
             "value": { "from": "htlc" },
-            "locking": "5120$(OP_PUSHCURRENTINPUTINDEX OP_INSPECTINPUTVALUE <min_claim_sat> OP_GREATERTHANOREQUAL OP_VERIFY <receiver_program>)",
+            "locking": "5120$(OP_PUSHCURRENTINPUTINDEX OP_INSPECTINPUTVALUE <min_claim_sat> OP_GREATERTHANOREQUAL OP_VERIFY OP_PUSHCURRENTINPUTINDEX <asset_txid> <asset_gidx> OP_INSPECTINASSETLOOKUP OP_DROP <min_asset_amount> OP_GREATERTHANOREQUAL OP_VERIFY <receiver_program>)",
             "assets": [{ "from": "htlc" }]
         }
     ],

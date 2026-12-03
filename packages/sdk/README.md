@@ -814,10 +814,9 @@ const delegation = await provider.registerDelegation(claim.templateId, claim.var
 assertClaimDelegation(delegation, claim.script)
 ```
 
-- The claim template, `UNIFIED_CLAIM_TEMPLATE_ID`, is not an executor default yet. Until it is,
-  the executor's operator registers [`unified-htlc.json`](src/script/contracts/unified-htlc.json)
-  and then [`unified_claim.json`](src/script/executor/unified_claim.json), on the admin port or
-  the dashboard's registry page. `listTemplates()` then shows the id as `active`.
+- The claim template, `UNIFIED_CLAIM_TEMPLATE_ID`, is the executor's default `htlc`, registered
+  at startup since executor 0.0.7: `listTemplates()` shows the id as `active`. An older executor
+  does not list it.
 - The executor can open the preimage as soon as the delegation is registered. One colluding with
   the solver could settle the invoice without the lockup being funded, the same trust covclaimd
   had. It also learns the amount, the payout program and the timing.

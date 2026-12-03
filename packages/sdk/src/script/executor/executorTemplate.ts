@@ -79,12 +79,13 @@ const EMULATOR_TEMPLATE_IDS: Readonly<Record<ExecutorDefault, string>> = {
 };
 
 /**
- * The id of `unified_claim.json`, which claims a unified HTLC on the Arkade rail with a sealed
- * preimage. Not one of {@link DEFAULT_TEMPLATE_IDS}: a wallet neither registers nor requires it.
- * Sealed values are bound to this id.
+ * The id of `unified_claim.json`, the service's default `htlc.json`: it claims a unified HTLC on
+ * the Arkade rail with a sealed preimage. An Executor registers it at startup, yet it is not one
+ * of {@link DEFAULT_TEMPLATE_IDS}: a wallet does not require it. Sealed values are bound to this
+ * id.
  */
 export const UNIFIED_CLAIM_TEMPLATE_ID =
-    "bec60857fdce99eaa821550c2d2eec104fbe9a1239154416059bf4edb9f02550";
+    "6cfd3cfb725903edc3621a72783edff76ed5c14cf4a16ebef068d9f15c278258";
 
 export function defaultTemplateId(
     kind: ExecutorDefault,

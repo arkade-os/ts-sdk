@@ -88,7 +88,7 @@ describe("unified claim template", () => {
         expect(() => build(undefined, without)).toThrow("missing constructor value preimageHash");
     });
 
-    it("is not a default template, which every wallet registers and requires", () => {
+    it("is not a template every wallet requires, though an Executor default", () => {
         expect(Object.values(DEFAULT_TEMPLATE_IDS)).not.toContain(UNIFIED_CLAIM_TEMPLATE_ID);
     });
 });
@@ -120,7 +120,7 @@ describe("unifiedClaimDelegation", () => {
                 preimage:
                     "023c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b1" +
                     "444444444444444444444444" +
-                    "61ed05d06aee88035cd5f32037ca69aad3b860224ac8bd5b1622ae98297f2e387be05ecb18717f7bb28291a76411f1db",
+                    "61ed05d06aee88035cd5f32037ca69aad3b860224ac8bd5b1622ae98297f2e385fc71d8a97bc61bd80b9f210900157aa",
                 refund_locktime: "00d2496b",
                 claim_delay: "020040",
                 joint_refund_delay: "020040",
