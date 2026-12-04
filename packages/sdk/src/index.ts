@@ -1339,7 +1339,10 @@ export type {
     ExecutorContractKeys,
     ExecutorDefault,
 } from "./script/executor/executorTemplate";
-export { UNIFIED_CLAIM_TEMPLATE_ID } from "./script/executor/executorTemplate";
+export {
+    UNIFIED_CLAIM_TEMPLATE_ID,
+    UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
+} from "./script/executor/executorTemplate";
 export {
     assertClaimDelegation,
     UnifiedClaimDelegationError,

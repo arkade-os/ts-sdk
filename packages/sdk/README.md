@@ -801,8 +801,8 @@ held a coin. See `registerBoarding` and `registerRenewal` for the details.
 
 #### Offline claims of a unified HTLC
 
-An executor can claim an Arkade-rail `UnifiedHTLC` lockup, such as the one a Lightning receive
-is paid into, while the receiver is offline.
+An executor can claim a `UnifiedHTLC` while the receiver is offline: an Arkade-rail lockup, such as
+the one a Lightning receive is paid into, or a Bitcoin-rail HTLC, such as a withdrawal's.
 
 ```typescript
 import { assertClaimDelegation, RestExecutorProvider, unifiedClaimDelegation } from '@arkade-os/sdk'
@@ -811,12 +811,13 @@ const provider = new RestExecutorProvider('https://executor.arkade.sh')
 // throws UnifiedClaimDelegationError when this executor cannot claim the lockup
 const claim = unifiedClaimDelegation(lockup, preimage, await provider.getInfo())
 const delegation = await provider.registerDelegation(claim.templateId, claim.variables)
-assertClaimDelegation(delegation, claim.script)
+assertClaimDelegation(delegation, claim.script, claim.templateId)
 ```
 
 - The claim template, `UNIFIED_CLAIM_TEMPLATE_ID`, is the executor's default `htlc`, registered
   at startup since executor 0.0.7: `listTemplates()` shows the id as `active`. An older executor
-  does not list it.
+  does not list it. A Bitcoin-rail lockup uses `UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID`, its default
+  `htlc_onchain`, which claims after one confirmation for at most `claimFeeCapSat`.
 - The executor can open the preimage as soon as the delegation is registered. One colluding with
   the solver could settle the invoice without the lockup being funded, the same trust covclaimd
   had. It also learns the amount, the payout program and the timing.

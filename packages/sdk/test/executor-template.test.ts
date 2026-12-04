@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
     assertClaimDelegation,
     UNIFIED_CLAIM_TEMPLATE_ID,
+    UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
     UnifiedClaimDelegationError,
     unifiedClaimDelegation,
     UnifiedHTLC,
@@ -18,6 +19,7 @@ import {
     type Template,
 } from "../src/script/executor/executorTemplate";
 import unifiedClaim from "../src/script/executor/unified_claim.json";
+import unifiedOnchainClaim from "../src/script/executor/unified_onchain_claim.json";
 
 const secret = (byte: number) => new Uint8Array(32).fill(byte);
 const compressed = (byte: number) => secp256k1.getPublicKey(secret(byte), true);
@@ -77,6 +79,17 @@ const build = (
     );
 };
 
+// the Bitcoin leg of an Arkade-to-Bitcoin swap, as `covenantOnchainHtlc` builds it
+const onchainLockup = {
+    ...lockup,
+    rail: "bitcoin",
+    claimDelay: seconds(2048n),
+    soloRefundDelay: seconds(1024n),
+    minExitDelay: seconds(1024n),
+    minClaimSat: 99_000n,
+    claimFeeCapSat: 1_000n,
+} satisfies UnifiedHTLC.Options;
+
 describe("unified claim template", () => {
     it("derives the UnifiedHTLC lockup, hashing the preimage", () => {
         expect(build().pkScript).toEqual(UnifiedHTLC.script(lockup).pkScript);
@@ -86,6 +99,21 @@ describe("unified claim template", () => {
         expect(() => build("$(<preimage> OP_SHA256)")).toThrow("unsupported expression");
         const { preimage: _, ...without } = variables;
         expect(() => build(undefined, without)).toThrow("missing constructor value preimageHash");
+    });
+
+    it("derives the Bitcoin-rail lockup with the onchain template", () => {
+        const onchain = unifiedOnchainClaim as Template;
+        const onchainArgs = UnifiedHTLC.args(onchainLockup);
+        const values = {
+            ...variables,
+            claim_delay: Number(onchainArgs.claimDelay),
+            solo_refund_delay: Number(onchainArgs.soloRefundDelay),
+            min_claim_sat: Number(onchainArgs.minClaimSat),
+            claim_fee_cap_sat: Number(onchainArgs.claimFeeCapSat),
+        };
+        expect(instantiate(onchain, onchain.inputs[0].contract, values, keys).pkScript).toEqual(
+            UnifiedHTLC.script(onchainLockup).pkScript,
+        );
     });
 
     it("is not a template every wallet requires, though an Executor default", () => {
@@ -175,6 +203,21 @@ describe("unifiedClaimDelegation", () => {
         expect(build).toThrow(refused.error);
     });
 
+    it("claims a Bitcoin-rail lockup with the onchain template, sealed to it alone", () => {
+        const delegation = unifiedClaimDelegation(onchainLockup, preimage, executor);
+        expect(delegation.templateId).toBe(UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID);
+        expect(delegation.script).toBe(hex.encode(UnifiedHTLC.script(onchainLockup).pkScript));
+        const sealed = hex.decode(delegation.variables.preimage);
+        expect(open(secret(8), sealed, UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID)).toEqual(preimage);
+        expect(() => open(secret(8), sealed, UNIFIED_CLAIM_TEMPLATE_ID)).toThrow(
+            /^ecies: decrypt:/,
+        );
+        const asset = { txid: secret(11), groupIndex: 0, amount: 1n };
+        expect(() =>
+            unifiedClaimDelegation({ ...onchainLockup, asset }, preimage, executor),
+        ).toThrow("no asset on the Bitcoin rail");
+    });
+
     it("reads the Executor's operator key in either case", () => {
         const info = { ...executor, operatorPubkey: executor.operatorPubkey.toUpperCase() };
         expect(() => unifiedClaimDelegation(lockup, preimage, info)).not.toThrow();
@@ -197,5 +240,10 @@ describe("unifiedClaimDelegation", () => {
         expect(() =>
             assertClaimDelegation(watching(script, "active", DEFAULT_TEMPLATE_IDS.renewal), script),
         ).toThrow("not the claim");
+        const onchain = watching(script, "active", UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID);
+        expect(() => assertClaimDelegation(onchain, script)).toThrow("not the claim");
+        expect(() =>
+            assertClaimDelegation(onchain, script, UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID),
+        ).not.toThrow();
     });
 });

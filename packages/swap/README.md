@@ -138,6 +138,9 @@ can open the preimage once registered; see
 [Offline claims of a unified HTLC](../sdk/README.md#offline-claims-of-a-unified-htlc) for what
 that trusts it with, and for the claim template it must have registered.
 
+`corridors.onchain.executor` does the same for a withdrawal's Bitcoin HTLC, after the lockup is
+funded. The Executor claims after one confirmation, so only a quote asking for one is delegated.
+
 Arkade-to-Bitcoin withdrawals through the client are currently unavailable: no released solver
 serves unified Bitcoin quotes yet, so they are refused before funding, as above. The rest of
 this section applies once one does.
