@@ -1,0 +1,18 @@
+pragma arkade ^0.2.0;
+
+import "@arkade-os/spellbook/contracts/forward.ark";
+
+contract Relay(pubkey owner, bytes32 receiverScript) {
+  @allow(unsigned-spend-path, "anyone may relay the coin, as the covenant pins the Forward output")
+  function relay() {
+    int i = this.activeInputIndex;
+    require(tx.outputs[i].script == new Forward(owner, receiverScript));
+    require(tx.outputs[i].value >= tx.input.current.value);
+    require(this.tunnel(i, {script: false, value: false, assets: true}));
+  }
+
+  function exit(signature ownerSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(ownerSig, owner));
+  }
+}

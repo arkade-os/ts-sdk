@@ -5,6 +5,7 @@ on:
     tags:
       - "@arkade-os/sdk/**"
       - "@arkade-os/swap/**"
+      - "@arkade-os/spellbook/**"
 
 permissions:
   contents: write

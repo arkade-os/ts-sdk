@@ -1,0 +1,63 @@
+{
+    "name": "@arkade-os/spellbook",
+    "version": "0.1.0",
+    "type": "module",
+    "description": "Reusable Arkade Language spells: libraries and contracts to import, use as is, or instantiate with new from your own contract.",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/arkade-os/ts-sdk.git",
+        "directory": "packages/spellbook"
+    },
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+        ".": {
+            "import": {
+                "types": "./dist/index.d.ts",
+                "default": "./dist/index.js"
+            },
+            "require": {
+                "types": "./dist/index.d.cts",
+                "default": "./dist/index.cjs"
+            }
+        }
+    },
+    "files": [
+        "dist",
+        "lib",
+        "contracts"
+    ],
+    "scripts": {
+        "build": "tsup src/index.ts --format esm,cjs --dts --clean --loader .ark=text",
+        "compile": "node scripts/compile.mjs",
+        "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+        "format": "biome format --write src test scripts",
+        "lint": "biome format src test scripts",
+        "prepack": "pnpm run build",
+        "test": "vitest run --exclude test/e2e",
+        "test:unit": "vitest run --exclude test/e2e",
+        "test:integration": "vitest run --no-file-parallelism test/e2e/"
+    },
+    "engines": {
+        "node": ">=22.13.0"
+    },
+    "keywords": [
+        "arkade",
+        "arkade-script",
+        "spellbook",
+        "bitcoin"
+    ],
+    "author": "Ark Labs",
+    "license": "MIT",
+    "dependencies": {
+        "@arkade-os/sdk": "workspace:*"
+    },
+    "publishConfig": {
+        "access": "public",
+        "registry": "https://registry.npmjs.org/"
+    },
+    "packageManager": "pnpm@10.25.0",
+    "devDependencies": {
+        "@arkade-os/compiler": "0.2.0"
+    }
+}

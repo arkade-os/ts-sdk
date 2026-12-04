@@ -1,0 +1,17 @@
+pragma arkade ^0.2.0;
+
+import "../lib/outputs.ark";
+
+contract Forward(pubkey owner, bytes32 receiverScript) {
+  @allow(unsigned-spend-path, "anyone may forward the coin, as the covenant pays only the receiver")
+  function forward() {
+    int i = this.activeInputIndex;
+    require(Outputs.pays(i, receiverScript, tx.input.current.value));
+    require(this.tunnel(i, {script: false, value: false, assets: true}));
+  }
+
+  function exit(signature ownerSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(ownerSig, owner));
+  }
+}

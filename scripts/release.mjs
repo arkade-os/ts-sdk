@@ -33,6 +33,16 @@ const PACKAGES = [
         dependsOnSdk: true,
         bumpFlag: "--swap-bump",
     },
+    {
+        key: "spellbook",
+        name: "@arkade-os/spellbook",
+        dir: path.join(ROOT_DIR, "packages/spellbook"),
+        pkgJson: path.join(ROOT_DIR, "packages/spellbook/package.json"),
+        tagPrefix: "@arkade-os/spellbook/",
+        order: 3,
+        dependsOnSdk: true,
+        bumpFlag: "--spellbook-bump",
+    },
 ];
 
 const PACKAGE_BY_KEY = Object.fromEntries(PACKAGES.map((p) => [p.key, p]));
