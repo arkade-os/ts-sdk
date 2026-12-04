@@ -160,6 +160,38 @@ describe("chainSourceFrom.getScriptUtxos", () => {
     });
 });
 
+describe("chainSourceFrom.getScriptFundings", () => {
+    it("lists every output the address history pays it, with its vout and amount", async () => {
+        const paying = (txid: string, outputs: [string, number][]) =>
+            ({
+                txid,
+                // No `prevout`, as the electrum provider builds it.
+                vin: [{ txid: "earlier", vout: 0 }],
+                vout: outputs.map(([scriptpubkey_address, value]) => ({
+                    scriptpubkey_address,
+                    value,
+                })),
+                status: { confirmed: true, block_time: 1 },
+            }) as ExplorerTransaction;
+        const getTransactions = vi.fn(async () => [
+            paying("claim", [["elsewhere", 99_000]]),
+            paying("fill", [
+                ["change", 5],
+                [HTLC.address, 100_000],
+                ["", 0],
+                [HTLC.address, 330],
+            ]),
+        ]);
+        const chain = chainSourceFrom(providerWith({ getTransactions }), "regtest");
+
+        expect(await chain.getScriptFundings?.(HTLC.pkScript)).toEqual([
+            { txid: "fill", vout: 1, amount: 100_000n },
+            { txid: "fill", vout: 3, amount: 330n },
+        ]);
+        expect(getTransactions).toHaveBeenCalledWith(HTLC.address);
+    });
+});
+
 describe("chainSourceFrom.getSpendingTx", () => {
     it("resolves the spender of the requested vout and returns its hex", async () => {
         const getRawTransaction = vi.fn(async () => Uint8Array.from([0xde, 0xad, 0xbe, 0xef]));

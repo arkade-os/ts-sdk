@@ -13,11 +13,15 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import {
     ArkAddress,
+    CSVMultisigTapscript,
+    ConditionWitness,
     Extension,
     Transaction,
     UnknownPacket,
     VHTLCV2ContractHandler,
     asset,
+    buildOffchainTx,
+    setArkPsbtField,
     type ContractEvent,
     type CreateContractParams,
     type IWallet,
@@ -185,6 +189,33 @@ export const offerFunding = (): { psbt: string; txid: string } => {
     ]).txOut();
     tx.addOutput({ script: ext.script, amount: ext.amount });
     return { psbt: base64.encode(tx.toPSBT()), txid: tx.id };
+};
+
+export const LOCKUP_OUTPOINT = { txid: "99".repeat(32), vout: 0 };
+
+/** The solver's claim of the send lockup, with the preimage attached the way a
+ * condition closure is finalized — Ark's `ConditionWitness` PSBT field.
+ * `buildOffchainTx` emits one checkpoint per input, and that checkpoint is the
+ * transaction the indexer names in `spentBy`, so it is the one handed back. */
+export const claimSpend = (preimage = PREIMAGE): { txid: string; psbt: string } => {
+    const { checkpoints } = buildOffchainTx(
+        [
+            {
+                ...LOCKUP_OUTPOINT,
+                value: 100_000,
+                tapLeafScript: SEND_LOCKUP.claim(),
+                tapTree: SEND_LOCKUP.encode(),
+            },
+        ],
+        [{ script: PAYOUT, amount: BigInt(100_000) }],
+        CSVMultisigTapscript.encode({
+            timelock: { type: "blocks", value: BigInt(144) },
+            pubkeys: [OPERATOR],
+        }),
+    );
+    const checkpoint = checkpoints[0];
+    setArkPsbtField(checkpoint, 0, ConditionWitness, [preimage]);
+    return { txid: checkpoint.id, psbt: base64.encode(checkpoint.toPSBT()) };
 };
 
 /** The commitment txid `fakeWallet`'s `recoverVtxos()` reports by default. */

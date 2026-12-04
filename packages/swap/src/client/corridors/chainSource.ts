@@ -14,7 +14,7 @@ import { hex } from "@scure/base";
 import * as btc from "@scure/btc-signer";
 import { EsploraProvider, type OnchainProvider } from "@arkade-os/sdk";
 import type { ChainSource, ChainUtxo, TxStatus } from "../../onchainHtlc";
-import { readOutspend } from "../../chainSource";
+import { fundingsIn, readOutspend } from "../../chainSource";
 
 /** The chain tip, as the two reads that need it want it. */
 export interface L1Tip {
@@ -88,6 +88,16 @@ export const chainSourceOver = (
                         ? Math.max(0, tip.height - coin.status.block_height + 1)
                         : 0,
             }));
+        },
+
+        async getScriptFundings(pkScript: Uint8Array) {
+            let address: string;
+            try {
+                address = addressOfScript(pkScript, network);
+            } catch {
+                return [];
+            }
+            return fundingsIn(await backend.provider.getTransactions(address), address);
         },
 
         async getSpendingTx(

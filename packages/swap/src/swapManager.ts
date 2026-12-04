@@ -36,6 +36,7 @@ import {
     ONCHAIN_CLAIM_BUMP_SECONDS,
     ONCHAIN_CLAIM_MARGIN_SECONDS,
     classifyOnchainHtlc,
+    findClaimedFunding,
     readOnchainHtlcSpend,
     type ChainSource,
     type ChainUtxo,
@@ -1518,6 +1519,19 @@ export class RfqSwapManager {
 
     /** The solver has `P` and the lockup; the trader's payout is the L1 claim alone. */
     private async driveOnchainPayout(swap: OnchainSendSwap): Promise<void> {
+        // The solver holds `P`, so a claim is out. One this client never saw funded (the
+        // Executor's, or ours lost to a crash) is found only in the HTLC's history.
+        if (!swap.funding && !swap.claimTxid && !swap.claimAttempts?.length && this.deps.chain) {
+            const found = await findClaimedFunding(
+                this.deps.chain,
+                swap.htlc,
+                swap.expectedAmount,
+            ).catch(() => undefined); // nothing learned; the next pass asks again
+            if (found) {
+                swap.funding = found;
+                this.touch(swap);
+            }
+        }
         const l1 = await this.driveOnchain(swap);
         // Never overwrite an ending the drive itself reached.
         if (isRfqSwapTerminal(swap.state)) return;
@@ -1531,7 +1545,7 @@ export class RfqSwapManager {
             );
         }
         // A chain that can confirm must say so. `undefined` here is a claim we cannot name
-        // (lost to a crash before its save): the solver holding `P` proves it went out, not
+        // (neither saved nor found above): the solver holding `P` proves it went out, not
         // that it landed.
         const confirmed = await this.readClaimConfirmed(swap);
         if (this.reportsConfirmations ? confirmed !== true : confirmed === false) return;
@@ -1681,8 +1695,9 @@ export class RfqSwapManager {
         }
 
         if (action === "claimed" && phase.phase === "claimed") {
-            // Only the trader holds P, so the spend is one of OUR versions — after a bump,
-            // not necessarily the last. Rate and clock stay the last broadcast's.
+            // Only the trader and its Executor hold P, so the spend is a claim made for the
+            // trader — after a bump, not necessarily the last. Rate and clock stay the last
+            // broadcast's.
             if (swap.claimTxid !== phase.txid) {
                 swap.claimTxid = phase.txid;
                 this.touch(swap);

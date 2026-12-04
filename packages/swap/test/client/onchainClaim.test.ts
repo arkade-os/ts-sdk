@@ -15,7 +15,12 @@ import { createSwapClient } from "../../src/client/client";
 import { createSwapDrive } from "../../src/client/drive";
 import { offlineClaimExecutor } from "../../src/client/offlineClaim";
 import { ONCHAIN_CLAIM_FEE_RATE_SATVB, resolveCorridorDeps } from "../../src/client/corridors/deps";
-import { ONCHAIN_CLAIM_VSIZE, ONCHAIN_DUST_SATS, onchainHtlcScript } from "../../src/onchainHtlc";
+import {
+    ONCHAIN_CLAIM_VSIZE,
+    ONCHAIN_DUST_SATS,
+    buildHtlcClaim,
+    onchainHtlcScript,
+} from "../../src/onchainHtlc";
 import { UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
 import { RFQ_CONFIGURATION_REFUSAL } from "../../src/swapManager";
 import {
@@ -33,8 +38,10 @@ import {
 } from "./fixtures";
 import {
     BEFORE,
+    LOCKUP_OUTPOINT,
     REFUND_LOCKTIME,
     SEND_LOCKUP,
+    claimSpend,
     corridorRecord,
     fakeContracts,
     fakeCorridors,
@@ -363,6 +370,65 @@ describe("the drive's offline claim of a withdrawal", () => {
         expect(stored?.family === "rfq" && stored.profile.executorClaim).toEqual({
             ...claim,
             delegationId: 9,
+        });
+        await drive.dispose();
+    });
+
+    it("settles a withdrawal the Executor claimed while the client was away", async () => {
+        const { htlc, payoutPkScript, record } = await onchainSendRecord();
+        const fill = { txid: "bb".repeat(32), vout: 0, amount: 99_152n };
+        const l1Claim = await buildHtlcClaim({
+            htlc,
+            utxo: fill,
+            preimage: PREIMAGE,
+            payoutPkScript,
+            feeRateSatVb: 1,
+            sign: (sighash) => SENDER.signMessage(sighash, "schnorr"),
+        });
+        const repository = memoryRepository();
+        await repository.saveSwapRecord({
+            ...record,
+            profile: {
+                ...record.profile,
+                executorClaim: {
+                    templateId: UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
+                    variables: { preimage: "aa" },
+                    script: hex.encode(htlc.pkScript),
+                    delegationId: 9,
+                },
+            },
+        });
+        // The client never saw the fill: nothing is left at the script, only its history.
+        const chain = {
+            ...chainWithFill(htlc, 0n).chain,
+            getScriptUtxos: async () => [],
+            getScriptFundings: async () => [fill],
+            getSpendingTx: async () => ({ txHex: l1Claim.txHex }),
+            getTxStatus: async () => "confirmed",
+        };
+        const lockupSpend = claimSpend(PREIMAGE);
+        const contracts = fakeContracts([SEND_LOCKUP]);
+        const drive = createSwapDrive({
+            wallet: fakeWallet({ contracts, identity: SENDER }).wallet,
+            repository,
+            corridors: fakeCorridors({ chain }),
+            network: async () => "regtest",
+            operator: fakeOperator(),
+            indexer: fakeIndexer({
+                vtxos: [{ ...LOCKUP_OUTPOINT, spentBy: lockupSpend.txid }],
+                txs: [lockupSpend],
+            }),
+            contracts,
+            now: () => BEFORE,
+            pollIntervalMs: 10 * 60 * 1000,
+        });
+        await drive.ready;
+        await drive.idle();
+
+        expect(drive.swap("q1")?.outcome).toBe("claimed");
+        expect(await repository.getSwapRecord("q1")).toMatchObject({
+            state: "settled",
+            profile: { claimTxid: l1Claim.txid },
         });
         await drive.dispose();
     });

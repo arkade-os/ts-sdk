@@ -8,7 +8,7 @@
  * script-path spends end to end: recomputed sighash, valid schnorr signature,
  * preimage recoverable from the witness.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { hex } from "@scure/base";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import * as btc from "@scure/btc-signer";
@@ -24,6 +24,7 @@ import {
     claimOnchainFill,
     classifyOnchainHtlc,
     extractPreimage,
+    findClaimedFunding,
     newPreimage,
     nextClaimFeeRate,
     onchainHtlcScript,
@@ -514,5 +515,84 @@ describe("classifyOnchainHtlc", () => {
             { htlc: h, minConfirmations: 2, funding: { txid: UTXO.txid, vout: UTXO.vout } },
         );
         expect(phase.phase).toBe("claimed");
+    });
+});
+
+describe("findClaimedFunding", () => {
+    const output = (fill: string, amount: bigint = UTXO.amount) => ({
+        txid: fill.repeat(32),
+        vout: 0,
+        amount,
+    });
+    const found = (fill: string) => ({ ...output(fill), amount: Number(UTXO.amount) });
+
+    const claimSpend = () =>
+        buildHtlcClaim({
+            htlc: htlc(),
+            utxo: UTXO,
+            preimage: PREIMAGE,
+            payoutPkScript: PAYOUT,
+            feeRateSatVb: 2,
+            sign: signWith(1),
+        });
+
+    const history = (
+        outputs: ReturnType<typeof output>[],
+        spend: { txHex: string } | null = null,
+    ) => {
+        const getSpendingTx = vi.fn(async (_txid: string, _vout: number) => spend);
+        const chain: ChainSource = {
+            ...fakeChain({}),
+            getScriptFundings: async () => outputs,
+            getSpendingTx,
+        };
+        return { chain, getSpendingTx };
+    };
+
+    const search = (chain: ChainSource) => findClaimedFunding(chain, htlc(), Number(UTXO.amount));
+
+    it("finds nothing through a source that cannot read the history", async () => {
+        const chain = fakeChain({ spend: { txHex: (await claimSpend()).txHex } });
+        expect(await search(chain)).toBeUndefined();
+    });
+
+    it("names the fill whose spend reveals P", async () => {
+        const { chain } = history([output("22")], await claimSpend());
+        expect(await search(chain)).toEqual(found("22"));
+    });
+
+    it("skips an output below the agreed amount without a lookup", async () => {
+        const dust = output("33", ONCHAIN_DUST_SATS);
+        const spend = await claimSpend();
+
+        const alone = history([dust], spend);
+        expect(await search(alone.chain)).toBeUndefined();
+        expect(alone.getSpendingTx).not.toHaveBeenCalled();
+
+        const beside = history([dust, output("22")], spend);
+        expect(await search(beside.chain)).toEqual(found("22"));
+        expect(beside.getSpendingTx.mock.calls.map(([txid]) => txid)).toEqual([found("22").txid]);
+    });
+
+    it("does not adopt a fill the solver refunded", async () => {
+        const refund = await buildHtlcRefund({
+            htlc: htlc(),
+            utxo: UTXO,
+            payoutPkScript: PAYOUT,
+            feeRateSatVb: 2,
+            sign: signWith(3),
+        });
+        const { chain } = history([output("22")], refund);
+        expect(await search(chain)).toBeUndefined();
+    });
+
+    it("looks up the spends of only the three largest fills", async () => {
+        const { chain, getSpendingTx } = history(
+            [1n, 4n, 2n, 3n].map((extra) => output(`4${extra}`, UTXO.amount + extra)),
+        );
+        expect(await search(chain)).toBeUndefined();
+        expect(getSpendingTx.mock.calls.map(([txid]) => txid)).toEqual(
+            ["44", "43", "42"].map((fill) => fill.repeat(32)),
+        );
     });
 });

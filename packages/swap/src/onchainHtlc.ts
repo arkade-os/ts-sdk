@@ -405,6 +405,11 @@ export interface ChainSource {
     broadcast(txHex: string): Promise<string>;
     /** Raw funding transaction for an operator-co-signed L1 covenant. */
     getRawTransaction?(txid: string): Promise<Uint8Array>;
+    /** Every output that ever paid `pkScript`, spent or not, read off its address history.
+     * Optional: without it, a claim this client never saw funded cannot be found. */
+    getScriptFundings?(
+        pkScript: Uint8Array,
+    ): Promise<{ txid: string; vout: number; amount: bigint }[]>;
     /** Current median-time-past, unix seconds — gates refund broadcasting. */
     getMtp(): Promise<number>;
     /** Where `txid` stands; throws when the chain cannot answer.
@@ -556,6 +561,33 @@ export async function readOnchainHtlcSpend(
             return { phase: "claimed", txid: tx.id, preimage, feeRateSatVb: fee / tx.vsize };
     }
     return { phase: "claimed", txid: tx.id, preimage };
+}
+
+/** Bounds the spend lookups one search costs, however often the address was paid. */
+const MAX_FUNDING_LOOKUPS = 3;
+
+/** The fill whose spend reveals `P`, from the address history, for a swap that never saw
+ * its fill. Only a fill of at least `expectedAmount` counts. */
+export async function findClaimedFunding(
+    chain: ChainSource,
+    htlc: WatchedOnchainHtlc,
+    expectedAmount: number,
+): Promise<{ txid: string; vout: number; amount: number } | undefined> {
+    if (!chain.getScriptFundings) return undefined;
+    if (!Number.isSafeInteger(expectedAmount) || expectedAmount <= 0) return undefined;
+    const candidates = (await chain.getScriptFundings(htlc.pkScript))
+        .filter((output) => output.amount >= BigInt(expectedAmount))
+        .sort((a, b) => (b.amount > a.amount ? 1 : -1))
+        .slice(0, MAX_FUNDING_LOOKUPS);
+    for (const { txid, vout, amount } of candidates) {
+        const funding = { txid, vout, amount: Number(amount) };
+        // Only a claim: a stored fill's spend is read before the utxos, so adopting a
+        // refunded one would hide a live fill.
+        if ((await readOnchainHtlcSpend(chain, htlc, funding))?.phase === "claimed") {
+            return funding;
+        }
+    }
+    return undefined;
 }
 
 /**
