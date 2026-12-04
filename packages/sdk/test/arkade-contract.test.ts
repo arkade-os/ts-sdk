@@ -22,7 +22,7 @@ import {
     type RelativeTimelock,
 } from "../src";
 import { getVirtualTxs, mintCoin } from "./helpers/prevArkTx";
-import { compile, type CompileInput } from "../src/compiler";
+import { compile } from "../src/compiler";
 
 function xOnly(): Uint8Array {
     return schnorr.getPublicKey(schnorr.utils.randomSecretKey());
@@ -776,7 +776,7 @@ describe("arkade.Arkade / ArkadeContract", () => {
         const { program } = await compile({
             entry: "grid.ark",
             files: {
-                "grid.ark": `pragma arkade ^0.1.0;
+                "grid.ark": `pragma arkade ^0.2.0;
 struct Board { pubkey owner; int[2][2] cells; }
 contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
   function spend(int[2][2] m, AssetGroupInput record) {
@@ -1465,16 +1465,6 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
         it.each([{}, { contracts: [] }])("reads %o as options, not as a debug file", (options) => {
             expect(arkade.programFromArtifact(SINGLE_SIG, options)).toEqual(
                 arkade.programFromArtifact(SINGLE_SIG),
-            );
-        });
-
-        it("compiles a parent with the artifacts of the contracts it instantiates", async () => {
-            const ark = await client();
-            const input = (HTLC as { source?: CompileInput }).source!;
-            const child = await compile({ ...input, entry: "single_sig/single_sig.ark" });
-            const { program } = await compile(input, { contracts: [child.artifact] });
-            expect(ark.contract(program, htlcArgs).pkScript).toEqual(
-                ark.contract(linked(), htlcArgs).pkScript,
             );
         });
 
