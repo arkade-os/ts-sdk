@@ -566,14 +566,19 @@ export async function readOnchainHtlcSpend(
 /** Bounds the spend lookups one search costs, however often the address was paid. */
 const MAX_FUNDING_LOOKUPS = 3;
 
-/** The fill whose spend reveals `P`, from the address history, with the claim's rate where
- * it can be read. Only a fill of at least `expectedAmount` counts. */
+/** The fill whose spend reveals `P`, from the address history, with that claim and its rate
+ * where it can be read. Only a fill of at least `expectedAmount` counts. */
 export async function findClaimedFunding(
     chain: ChainSource,
     htlc: WatchedOnchainHtlc,
     expectedAmount: number,
 ): Promise<
-    { funding: { txid: string; vout: number; amount: number }; feeRateSatVb?: number } | undefined
+    | {
+          funding: { txid: string; vout: number; amount: number };
+          txid: string;
+          feeRateSatVb?: number;
+      }
+    | undefined
 > {
     if (!chain.getScriptFundings) return undefined;
     if (!Number.isSafeInteger(expectedAmount) || expectedAmount <= 0) return undefined;
@@ -586,7 +591,8 @@ export async function findClaimedFunding(
         // Only a claim: a stored fill's spend is read before the utxos, so adopting a
         // refunded one would hide a live fill.
         const spend = await readOnchainHtlcSpend(chain, htlc, funding);
-        if (spend?.phase === "claimed") return { funding, feeRateSatVb: spend.feeRateSatVb };
+        if (spend?.phase === "claimed")
+            return { funding, txid: spend.txid, feeRateSatVb: spend.feeRateSatVb };
     }
     return undefined;
 }

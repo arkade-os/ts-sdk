@@ -1412,6 +1412,47 @@ describe("RfqSwapManager — an onchain-send payout that has not confirmed", () 
         expect(swap.claimTxid).toBe(claim.txid);
     });
 
+    const onReplaced = {
+        funding: { txid: REPLACED.txid, vout: REPLACED.vout, amount: Number(REPLACED.amount) },
+        claimAttempts: [
+            {
+                txid: REPLACED.txid,
+                vout: REPLACED.vout,
+                amount: Number(REPLACED.amount),
+                broadcastAt: SAFE_NOW,
+            },
+        ],
+    };
+
+    it.each<[string, Partial<OnchainSendSwap>]>([
+        ["an attempt that never went out", onReplaced],
+        [
+            "a claim that went with it",
+            {
+                ...onReplaced,
+                state: "claimed",
+                claimTxid: "55".repeat(32),
+                claimSubmittedAt: SAFE_NOW,
+            },
+        ],
+    ])("finds the claimed fill past a replaced one with %s", async (_name, over) => {
+        const claim = await ourClaim();
+        const chain = fakeChain({
+            utxos: [],
+            fundings: [FILL],
+            mtp: SAFE_NOW,
+            status: { [claim.txid]: true },
+        });
+        chain.getSpendingTx = async (txid) => (txid === FILL.txid ? { txHex: claim.txHex } : null);
+        const swap = onchainSwap(over);
+        const m = manager({ indexer: lockupTaken(), chain, now: SAFE_NOW, spies: spies() });
+        await m.addSwap(swap);
+        await m.poll();
+
+        expect(swap.state).toBe("settled");
+        expect(swap.claimTxid).toBe(claim.txid);
+    });
+
     it("waits the bump interval before replacing a claim it found in the history", async () => {
         const claim = await ourClaim();
         let now = SAFE_NOW;

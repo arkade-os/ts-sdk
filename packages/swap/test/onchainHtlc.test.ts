@@ -558,8 +558,13 @@ describe("findClaimedFunding", () => {
     });
 
     it("names the fill whose spend reveals P, and the claim's rate", async () => {
-        const { chain } = history([output("22")], await claimSpend());
-        expect(await search(chain)).toEqual({ funding: found("22"), feeRateSatVb: 2 });
+        const claim = await claimSpend();
+        const { chain } = history([output("22")], claim);
+        expect(await search(chain)).toEqual({
+            funding: found("22"),
+            txid: claim.txid,
+            feeRateSatVb: 2,
+        });
     });
 
     it("skips an output below the agreed amount without a lookup", async () => {
