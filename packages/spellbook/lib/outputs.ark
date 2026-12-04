@@ -1,0 +1,9 @@
+pragma arkade ^0.2.0;
+
+library Outputs {
+  // Output `i` pays at least `amount` sats to the v1 witness program `program`.
+  function pays(int i, bytes32 program, int amount) bool {
+    let paid = tx.outputs[i].script;
+    return paid.version == 1 && paid.program == program && tx.outputs[i].value >= amount;
+  }
+}
