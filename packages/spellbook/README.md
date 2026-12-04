@@ -1,6 +1,6 @@
 # @arkade-os/spellbook
 
-Reusable Arkade Script spells: libraries and contracts you can import, use as is, or instantiate with `new` from your own contract. Each spell is one exported object; its `files` are keyed by package path (`@arkade-os/spellbook/lib/outputs.ark`) and drop into a compile input. See the TSDoc on the package entry for examples.
+Reusable Arkade Language spells: libraries and contracts you can import, use as is, or instantiate with `new` from your own contract. Each spell is one exported object; its `files` are keyed by package path (`@arkade-os/spellbook/lib/outputs.ark`) and drop into a compile input. See the TSDoc on the package entry for examples.
 
 ## Use a spell
 

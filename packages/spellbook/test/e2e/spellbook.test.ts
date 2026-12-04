@@ -38,9 +38,11 @@ it("spends the shipped Forward only to its receiver", { timeout: TIMEOUT }, asyn
         spend()
             .to(await randomP2TR(), AMOUNT)
             .send(),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ name: "INVALID_ARK_PSBT" });
     await spend().to(receiver, AMOUNT).send();
-    expect(await vtxosAt(receiver)).toContainEqual(expect.objectContaining({ value: 12_000 }));
+    expect(await vtxosAt(receiver)).toContainEqual(
+        expect.objectContaining({ value: Number(AMOUNT) }),
+    );
 });
 
 it("uses Outputs from a consumer contract", { timeout: TIMEOUT }, async () => {
@@ -60,12 +62,12 @@ it("uses Outputs from a consumer contract", { timeout: TIMEOUT }, async () => {
 
     await expect(
         spend()
-            .to(payee, AMOUNT - 1n)
+            .to(payee, AMOUNT - 1_000n)
             .change(await randomP2TR())
             .send(),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ name: "INVALID_ARK_PSBT" });
     await spend().to(payee, AMOUNT).send();
-    expect(await vtxosAt(payee)).toContainEqual(expect.objectContaining({ value: 12_000 }));
+    expect(await vtxosAt(payee)).toContainEqual(expect.objectContaining({ value: Number(AMOUNT) }));
 });
 
 it("pins the shipped Forward's address with `new Forward`", { timeout: TIMEOUT }, async () => {
@@ -86,13 +88,17 @@ it("pins the shipped Forward's address with `new Forward`", { timeout: TIMEOUT }
     const [vtxo] = await fund(relayContract);
     const spend = () => relayContract.functions.relay().from(vtxo);
 
-    await expect(spend().to(other.pkScript, AMOUNT).send()).rejects.toThrow();
+    await expect(spend().to(other.pkScript, AMOUNT).send()).rejects.toMatchObject({
+        name: "INVALID_ARK_PSBT",
+    });
     await spend().to(forward.pkScript, AMOUNT).send();
     const [forwarded] = await vtxosAt(forward.pkScript);
     expect(forwarded.value).toBe(Number(AMOUNT));
 
     await forward.functions.forward().from(forwarded).to(receiver, AMOUNT).send();
-    expect(await vtxosAt(receiver)).toContainEqual(expect.objectContaining({ value: 12_000 }));
+    expect(await vtxosAt(receiver)).toContainEqual(
+        expect.objectContaining({ value: Number(AMOUNT) }),
+    );
 });
 
 const randomOwner = () => SingleKey.fromRandomBytes().xOnlyPublicKey();

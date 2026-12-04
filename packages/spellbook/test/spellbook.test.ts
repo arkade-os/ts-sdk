@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import payout from "./fixtures/payout.ark";
 import relay from "./fixtures/relay.ark";
 import { Forward, Outputs } from "../src";
+import forwardJson from "../contracts/forward.json";
 import { arkade } from "@arkade-os/sdk";
 
 describe("spellbook", () => {
@@ -14,7 +15,7 @@ describe("spellbook", () => {
         );
         expect(diagnostics).toEqual([]);
         expect(artifact?.codeHash).toBe(Forward.artifact.codeHash);
-        expect(Forward.artifact.source?.files).toEqual(Forward.files);
+        expect(forwardJson.source?.files).toEqual(Forward.files);
     });
 
     it("resolves a library imported by package path from a nested folder", async () => {

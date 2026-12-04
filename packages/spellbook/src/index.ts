@@ -1,5 +1,5 @@
 /**
- * Reusable Arkade Script spells. Each export is one object keyed by package path, so a spell's
+ * Reusable Arkade Language spells. Each export is one object keyed by package path, so a spell's
  * `files` drop straight into a compile input.
  *
  * @example
@@ -21,7 +21,6 @@
  */
 
 import { arkade } from "@arkade-os/sdk";
-import type { CompilerArtifact } from "@arkade-os/sdk/compiler";
 import outputsSource from "../lib/outputs.ark";
 import forwardSource from "../contracts/forward.ark";
 import forwardArtifact from "../contracts/forward.json";
@@ -45,12 +44,12 @@ export const Outputs: { path: string; files: Record<string, string> } = {
 export const Forward: {
     path: string;
     files: Record<string, string>;
-    artifact: CompilerArtifact;
+    /** The committed artifact: its `codeHash` fixes the contract's address. */
+    artifact: arkade.CompilerArtifact;
     program: arkade.Program;
 } = {
     path: FORWARD,
     files: { [FORWARD]: forwardSource, ...Outputs.files },
-    /** The committed artifact: its `codeHash` fixes the contract's address. */
-    artifact: forwardArtifact as unknown as CompilerArtifact,
-    program: arkade.programFromArtifact(forwardArtifact as unknown as CompilerArtifact),
+    artifact: forwardArtifact as unknown as arkade.CompilerArtifact,
+    program: arkade.programFromArtifact(forwardArtifact as unknown as arkade.CompilerArtifact),
 };

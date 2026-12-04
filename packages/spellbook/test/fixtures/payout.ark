@@ -3,7 +3,7 @@ pragma arkade ^0.2.0;
 import { Outputs } from "@arkade-os/spellbook/lib/outputs.ark";
 
 contract Payout(pubkey owner, bytes32 payeeScript, int amount) {
-  @allow(unsigned-spend-path, "anyone may trigger the payout, as the covenant pays only the payee")
+  @allow(unsigned-spend-path, "anyone may trigger the payout; it pays the payee at least `amount`, so fund it with exactly that and no assets")
   function pay() {
     require(Outputs.pays(this.activeInputIndex, payeeScript, amount));
   }

@@ -8,6 +8,7 @@ contract Relay(pubkey owner, bytes32 receiverScript) {
     int i = this.activeInputIndex;
     require(tx.outputs[i].script == new Forward(owner, receiverScript));
     require(tx.outputs[i].value >= tx.input.current.value);
+    require(this.tunnel(i, {script: false, value: false, assets: true}));
   }
 
   function exit(signature ownerSig) tapscript {
