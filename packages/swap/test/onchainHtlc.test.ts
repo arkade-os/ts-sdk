@@ -525,6 +525,7 @@ describe("findClaimedFunding", () => {
         amount,
     });
     const found = (fill: string) => ({ ...output(fill), amount: Number(UTXO.amount) });
+    const claimed = (fill: string) => expect.objectContaining({ funding: found(fill) });
 
     const claimSpend = () =>
         buildHtlcClaim({
@@ -556,9 +557,9 @@ describe("findClaimedFunding", () => {
         expect(await search(chain)).toBeUndefined();
     });
 
-    it("names the fill whose spend reveals P", async () => {
+    it("names the fill whose spend reveals P, and the claim's rate", async () => {
         const { chain } = history([output("22")], await claimSpend());
-        expect(await search(chain)).toEqual(found("22"));
+        expect(await search(chain)).toEqual({ funding: found("22"), feeRateSatVb: 2 });
     });
 
     it("skips an output below the agreed amount without a lookup", async () => {
@@ -570,7 +571,7 @@ describe("findClaimedFunding", () => {
         expect(alone.getSpendingTx).not.toHaveBeenCalled();
 
         const beside = history([dust, output("22")], spend);
-        expect(await search(beside.chain)).toEqual(found("22"));
+        expect(await search(beside.chain)).toEqual(claimed("22"));
         expect(beside.getSpendingTx.mock.calls.map(([txid]) => txid)).toEqual([found("22").txid]);
     });
 

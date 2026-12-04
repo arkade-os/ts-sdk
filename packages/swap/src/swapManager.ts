@@ -1519,16 +1519,20 @@ export class RfqSwapManager {
 
     /** The solver has `P` and the lockup; the trader's payout is the L1 claim alone. */
     private async driveOnchainPayout(swap: OnchainSendSwap): Promise<void> {
-        // The solver holds `P`, so a claim is out. One this client never saw funded (the
-        // Executor's, or ours lost to a crash) is found only in the HTLC's history.
-        if (!swap.funding && !swap.claimTxid && !swap.claimAttempts?.length && this.deps.chain) {
+        // The solver holds `P`, so a claim is out. With none of ours on record (the Executor's,
+        // or ours lost to a crash), the HTLC's history names the fill it spent: the stored one
+        // may be missing, replaced since, or a decoy.
+        if (!swap.claimTxid && !swap.claimAttempts?.length && this.deps.chain) {
             const found = await findClaimedFunding(
                 this.deps.chain,
                 swap.htlc,
                 swap.expectedAmount,
             ).catch(() => undefined); // nothing learned; the next pass asks again
             if (found) {
-                swap.funding = found;
+                swap.funding = found.funding;
+                // Unconfirmed, it gets the usual interval before a replacement outbids its rate.
+                swap.claimBroadcastAt = this.config.now();
+                if (found.feeRateSatVb !== undefined) swap.claimFeeRateSatVb = found.feeRateSatVb;
                 this.touch(swap);
             }
         }

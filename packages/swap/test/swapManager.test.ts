@@ -1386,6 +1386,61 @@ describe("RfqSwapManager — an onchain-send payout that has not confirmed", () 
         expect(swap.state).toBe("settled");
     });
 
+    const REPLACED = { ...FILL, txid: "44".repeat(32) };
+    const DECOY = { ...FILL, txid: "22".repeat(32), amount: BigInt(400) };
+
+    it.each<[string, ChainUtxo, ChainUtxo[]]>([
+        ["a fill the solver has since replaced", REPLACED, []],
+        ["a decoy still at the script", DECOY, [DECOY]],
+    ])("finds the claimed fill past %s on record", async (_name, stored, utxos) => {
+        const claim = await ourClaim();
+        const chain = fakeChain({
+            utxos,
+            fundings: [...utxos, FILL],
+            mtp: SAFE_NOW,
+            status: { [claim.txid]: true },
+        });
+        chain.getSpendingTx = async (txid) => (txid === FILL.txid ? { txHex: claim.txHex } : null);
+        const swap = onchainSwap({
+            funding: { txid: stored.txid, vout: stored.vout, amount: Number(stored.amount) },
+        });
+        const m = manager({ indexer: lockupTaken(), chain, now: SAFE_NOW, spies: spies() });
+        await m.addSwap(swap);
+        await m.poll();
+
+        expect(swap.state).toBe("settled");
+        expect(swap.claimTxid).toBe(claim.txid);
+    });
+
+    it("waits the bump interval before replacing a claim it found in the history", async () => {
+        const claim = await ourClaim();
+        let now = SAFE_NOW;
+        const s = spies();
+        const swap = onchainSwap();
+        const m = manager({
+            indexer: lockupTaken(),
+            chain: fakeChain({
+                utxos: [],
+                fundings: [FILL],
+                spend: { txHex: claim.txHex },
+                status: { [claim.txid]: false },
+            }),
+            now: () => now,
+            spies: s,
+        });
+        await m.addSwap(swap);
+        await m.poll();
+
+        expect(s.claims).toHaveLength(0);
+        // The rate a replacement has to outbid.
+        expect(swap.claimFeeRateSatVb).toBe(1);
+
+        now += ONCHAIN_CLAIM_BUMP_SECONDS;
+        await m.poll();
+
+        expect(s.claims.map(({ options }) => options)).toEqual([{ bump: true }]);
+    });
+
     it("never replaces a covenant claim it found in the history", async () => {
         const claim = await ourClaim();
         const s = spies();
