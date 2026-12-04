@@ -131,6 +131,9 @@ jobs:
           - package: swap-rfq
             group: all
             test_files: ""
+          - package: spellbook
+            group: all
+            test_files: ""
 
     steps:
       - uses: actions/checkout@v6
