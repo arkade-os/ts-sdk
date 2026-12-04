@@ -1451,7 +1451,7 @@ export async function requestLightningSend(
         );
     }
 
-    const operatorPubkey = toXOnly(hex.decode(info.signerPubkey), "ark signer key");
+    const operatorPubkey = toXOnly(hex.decode(info.signerPubkey), "operator signer key");
     const network = networkFromOperatorInfo(info);
     const derived = deriveLightningSend({
         quote,
@@ -1666,7 +1666,7 @@ export async function requestArkadeSwap(
         receiveAddress,
         ownPkScript,
         networkFromOperatorInfo(info).hrp,
-        toXOnly(hex.decode(info.signerPubkey), "ark signer key"),
+        toXOnly(hex.decode(info.signerPubkey), "operator signer key"),
     );
     const pair = rfqPair(
         params.offerAsset ? arkadeAssetLeg(params.offerAsset) : ARKADE_BTC,
@@ -1787,7 +1787,7 @@ export const l1NetworkFromArk = (network: string): OnchainNetwork =>
 const operatorTerms = (info: OperatorInfo, emulatorPubkey: string | undefined) => {
     const network = networkFromOperatorInfo(info);
     return {
-        operatorPubkey: toXOnly(hex.decode(info.signerPubkey), "ark signer key"),
+        operatorPubkey: toXOnly(hex.decode(info.signerPubkey), "operator signer key"),
         emulatorPubkey: emulatorPubkeyFor(info, emulatorPubkey),
         claimDelay: unilateralClaimDelay(Number(info.unilateralExitDelay)),
         hrp: network.hrp,

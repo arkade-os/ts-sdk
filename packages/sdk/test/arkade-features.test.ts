@@ -1006,7 +1006,7 @@ describe("ArkadeContract — extended features", () => {
         expect(arkProvider.finalizeTx).toHaveBeenCalled();
     });
 
-    it("refuses a server-only leaf without a covenant, before signing", async () => {
+    it("refuses an operator-only function with no Arkade Script, before signing", async () => {
         const { identity, sign } = mockIdentity();
         const COIN2 = mintCoin(5_000);
         const { arkProvider, indexer, emulator } = providers(server, emulatorKey, [COIN, COIN2]);
@@ -1037,7 +1037,7 @@ describe("ArkadeContract — extended features", () => {
             amount: AMOUNT,
             h: new Uint8Array(20),
         });
-        const refused = /serverOnly: a leaf without a covenant needs the user's signature/;
+        const refused = /serverOnly: a function with no Arkade Script needs the user's signature/;
 
         // Next to a user-signed leaf (arkd path) and next to a covenant (emulator path).
         await expect(

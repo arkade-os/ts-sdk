@@ -438,9 +438,9 @@ describe("arkade.Arkade / ArkadeContract", () => {
         expect(ark.operatorExitDelay).toBe(144n);
     });
 
-    it.each([undefined, -1n, 0n])("rejects unusable server exit delay %s", async (delay) => {
+    it.each([undefined, -1n, 0n])("rejects an unusable operator exit delay %s", async (delay) => {
         const ark = await compilerClient(delay);
-        expect(() => ark.contract(compilerExit())).toThrow(/positive unilateral exit delay/);
+        expect(() => ark.contract(compilerExit())).toThrow(/positive exit delay/);
     });
 
     it.each([
