@@ -22,10 +22,7 @@ export interface CompileOutput {
     program: Program;
     /** The compiler's artifact, carrying the source bundle, compiler version and fingerprint. */
     artifact: CompilerArtifact;
-    /**
-     * The artifact of each contract `program` instantiates, which `programFromArtifact` needs to
-     * read `artifact` again. Empty with compiler 0.1.x, which does not return them.
-     */
+    /** The artifact of each contract `program` instantiates, which `programFromArtifact` needs. */
     contracts: CompilerArtifact[];
     /** The debug file: each covenant's source map. Absent with `debug: false`. */
     debug?: DebugInfo;
@@ -53,8 +50,8 @@ const PEER = "@arkade-os/compiler";
 
 /**
  * Compile `input.entry` and its imports from `input.files` into a {@link Program}, linked to the
- * contracts it instantiates. Compiler 0.1.x does not return those: pass their artifacts in
- * `contracts`, as `programFromArtifact` takes them. Any passed with 0.2.0 are merged in.
+ * contracts it instantiates. `contracts` takes their artifacts when the compiler does not return
+ * them.
  */
 export async function compile(
     input: CompileInput,
@@ -77,20 +74,15 @@ export async function compile(
         }
         throw error;
     }
-    const { contracts = [], ...compilerOptions } = options ?? {};
+    const { contracts: passed = [], ...compilerOptions } = options ?? {};
     const result = await compiler.compile(input, compilerOptions);
     if (result.artifact === null) throw new CompileError(result.diagnostics);
-    // Compiler 0.1.x returns no `contracts`. The compiler's go first, so passed-in duplicates
-    // cannot use up the layout budget `programFromArtifact` shares across the list.
-    const children = result.contracts ?? [];
+    const contracts = result.contracts ?? passed;
     const debug = result.debug ?? undefined;
     return {
-        program: programFromArtifact(result.artifact, {
-            debug,
-            contracts: [...children, ...contracts],
-        }),
+        program: programFromArtifact(result.artifact, { debug, contracts }),
         artifact: result.artifact,
-        contracts: children,
+        contracts,
         ...(debug ? { debug } : {}),
         diagnostics: result.diagnostics,
     };

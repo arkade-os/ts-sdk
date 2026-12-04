@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-// The compiler that built the shipped artifact.
 import { compile } from "@arkade-os/compiler-0.1.0";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { hex } from "@scure/base";
