@@ -254,7 +254,7 @@ export interface OfferBinding {
     /** The funder's x-only key: `cancel`'s and `exit`'s signer. */
     readonly userPublicKey: Uint8Array;
     /** The operator's x-only key that the contract was funded under. */
-    readonly serverPublicKey: Uint8Array;
+    readonly operatorPublicKey: Uint8Array;
     readonly emulatorPublicKey: Uint8Array;
     /** Omitted removes the exit leaf, which changes the address. */
     readonly exitDelay?: RelativeTimelock;
@@ -286,7 +286,7 @@ export function bindingProgram(binding: OfferBinding): SwapProgramBinding {
     if (Boolean(binding.wantAsset) === Boolean(binding.offerAsset)) {
         throw new Error("an offer binding names exactly one of wantAsset or offerAsset");
     }
-    return swapProgramBinding(termsOf(binding), binding.serverPublicKey, binding.version);
+    return swapProgramBinding(termsOf(binding), binding.operatorPublicKey, binding.version);
 }
 
 /**
@@ -305,7 +305,7 @@ export function bindingFromOffer(offer: Offer, operatorPubkey: Uint8Array): Offe
         ...(offer.wantAsset && { wantAsset: offer.wantAsset }),
         ...(offer.offerAsset && { offerAsset: offer.offerAsset }),
         userPublicKey: offer.makerPublicKey,
-        serverPublicKey: operatorPubkey,
+        operatorPublicKey: operatorPubkey,
         emulatorPublicKey: offer.emulatorPubkey,
         ...(offer.exitDelay && { exitDelay: offer.exitDelay }),
         ...(offer.taker && { taker: offer.taker }),
@@ -326,6 +326,7 @@ export interface RecordedOfferBinding {
     readonly wantAsset?: string;
     readonly offerAsset?: string;
     readonly userPublicKey: string;
+    /** {@link OfferBinding.operatorPublicKey}; earlier releases read the record by this name. */
     readonly serverPublicKey: string;
     readonly emulatorPublicKey: string;
     readonly exitDelay?: { readonly type: RelativeTimelock["type"]; readonly value: string };
@@ -340,7 +341,7 @@ export const recordOfferBinding = (binding: OfferBinding): RecordedOfferBinding 
     ...(binding.wantAsset && { wantAsset: binding.wantAsset.toString() }),
     ...(binding.offerAsset && { offerAsset: binding.offerAsset.toString() }),
     userPublicKey: hex.encode(binding.userPublicKey),
-    serverPublicKey: hex.encode(binding.serverPublicKey),
+    serverPublicKey: hex.encode(binding.operatorPublicKey),
     emulatorPublicKey: hex.encode(binding.emulatorPublicKey),
     ...(binding.exitDelay && {
         exitDelay: { type: binding.exitDelay.type, value: binding.exitDelay.value.toString() },
@@ -375,7 +376,7 @@ export const offerBindingOf = (recorded: RecordedOfferBinding): OfferBinding => 
         ...(wantAsset !== undefined && { wantAsset: asset.AssetId.fromString(wantAsset) }),
         ...(offerAsset !== undefined && { offerAsset: asset.AssetId.fromString(offerAsset) }),
         userPublicKey: hex.decode(recorded.userPublicKey),
-        serverPublicKey: hex.decode(recorded.serverPublicKey),
+        operatorPublicKey: hex.decode(recorded.serverPublicKey),
         emulatorPublicKey: hex.decode(recorded.emulatorPublicKey),
         ...(exitDelay && {
             exitDelay: { type: exitDelay.type, value: decimal(exitDelay.value, "exitDelay") },
