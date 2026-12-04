@@ -60,6 +60,12 @@ jobs:
       - name: Verify swap publish shape
         run: cd packages/swap && npm pack --dry-run --ignore-scripts
 
+      - name: Type-check spellbook
+        run: pnpm -C packages/spellbook run typecheck
+
+      - name: Verify spellbook publish shape
+        run: cd packages/spellbook && npm pack --dry-run --ignore-scripts
+
       - name: Unit tests
         run: pnpm run test:unit
 
