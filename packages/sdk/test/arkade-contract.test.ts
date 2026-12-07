@@ -22,7 +22,7 @@ import {
     type RelativeTimelock,
 } from "../src";
 import { getVirtualTxs, mintCoin } from "./helpers/prevArkTx";
-import { compile } from "../src/compiler";
+import { compile, type CompileInput } from "../src/compiler";
 
 function xOnly(): Uint8Array {
     return schnorr.getPublicKey(schnorr.utils.randomSecretKey());
@@ -1465,6 +1465,27 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
         it.each([{}, { contracts: [] }])("reads %o as options, not as a debug file", (options) => {
             expect(arkade.programFromArtifact(SINGLE_SIG, options)).toEqual(
                 arkade.programFromArtifact(SINGLE_SIG),
+            );
+        });
+
+        it("compiles a parent linked to the contracts it instantiates", async () => {
+            const ark = await client();
+            const { entry, files } = (HTLC as { source?: CompileInput }).source!;
+            // The 0.1.0 source compiles to the same scripts under the current pragma.
+            const input = {
+                entry,
+                files: Object.fromEntries(
+                    Object.entries(files).map(([path, text]) => [
+                        path,
+                        text.replace("^0.1.0", "^0.2.0"),
+                    ]),
+                ),
+            };
+
+            const { program, contracts } = await compile(input);
+            expect(contracts.map((c) => c.contractName)).toEqual(["SingleSig"]);
+            expect(ark.contract(program, htlcArgs).pkScript).toEqual(
+                ark.contract(linked(), htlcArgs).pkScript,
             );
         });
 
