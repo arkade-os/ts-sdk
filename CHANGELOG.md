@@ -35,7 +35,7 @@ style and have not been backfilled.
 
 ### Features
 
-- **New package `@arkade-os/spellbook`.** Reusable Arkade Language spells, each an object of `files` keyed by package path: the `Outputs` library and the `Forward` contract with its committed artifact and program. A consumer imports a spell by package path, uses its artifact as is, or instantiates it with `new` from its own contract. Regtest e2e tests cover each use against arkd's signer.
+- **New package `@arkade-os/spellbook`.** Reusable Arkade Language spells, each an object whose `files` hold every spell's source keyed by package path, so a spell carries whatever it imports: the `Outputs` library and the `Forward` contract with its committed artifact and program. A consumer imports a spell by package path, uses its artifact as is, or instantiates it with `new` from its own contract. Regtest e2e tests cover each use against arkd's signer.
 
 - **Sealing for Executor template secrets.** `sealTemplateSecret(recipientPubkey, plaintext, templateId)` encrypts a value to an Executor's `sealingPubkey`, bound to one template id.
 
