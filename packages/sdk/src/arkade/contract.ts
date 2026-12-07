@@ -124,7 +124,7 @@ import {
     declaredParamName,
     deserializeArkadeContractParams,
     serializeArkadeContractParams,
-    isOperatorKey,
+    isPlainOrTweakedOperatorKey,
     toProgramKeys,
     witnessRefToBytes,
     validateParamValue,
@@ -1373,7 +1373,7 @@ export class ArkadeTransactionBuilder {
                     (signer, i) =>
                         typeof signer === "object" &&
                         "tweak" in signer &&
-                        !isOperatorKey(fn, operatorKey, fn.signerKeys[i]),
+                        !isPlainOrTweakedOperatorKey(fn, operatorKey, fn.signerKeys[i]),
                 )
             ) {
                 throw new Error(
@@ -1383,7 +1383,7 @@ export class ArkadeTransactionBuilder {
             if (
                 fn.signerKeys.some(
                     (key) =>
-                        !isOperatorKey(fn, operatorKey, key) &&
+                        !isPlainOrTweakedOperatorKey(fn, operatorKey, key) &&
                         (!userKey || !equalBytes(key, userKey)),
                 )
             ) {
