@@ -2,6 +2,8 @@
 
 The Arkade SDK is a TypeScript library for building Bitcoin wallets using Arkade.
 
+Guides, concepts, and API examples live at [docs.arkadeos.com](https://docs.arkadeos.com). AI coding agents can install the [Arkade skills](https://github.com/arkade-os/skills) with `npx skills add arkade-os/skills`, or search the docs through the [docs MCP server](https://docs.arkadeos.com/learn/ai-agents#docs-mcp-server) at `https://docs.arkadeos.com/mcp`.
+
 [![TypeDoc](https://img.shields.io/badge/TypeScript-Documentation-blue?style=flat-square)](https://arkade-os.github.io/ts-sdk/)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/arkade-os/ts-sdk)
 
