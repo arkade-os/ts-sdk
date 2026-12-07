@@ -77,10 +77,11 @@ export async function renewProgramContractOutputs(
         );
     }
     const emulator = viaOperator ? undefined : client.emulator;
-    if ((!viaOperator && !emulator) || !indexer) {
-        throw new Error(
-            "renewProgramContractOutputs: the Arkade client needs an emulator and an indexer",
-        );
+    if (!viaOperator && !emulator) {
+        throw new Error("renewProgramContractOutputs: the Arkade client needs an emulator");
+    }
+    if (!indexer) {
+        throw new Error("renewProgramContractOutputs: the Arkade client needs an indexer");
     }
     // A provider missing any of these would fail after registering, with the intent left behind.
     const missing = SERVER_METHODS.filter((m) => typeof arkProvider[m] !== "function");
