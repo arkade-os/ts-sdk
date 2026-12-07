@@ -67,7 +67,7 @@ export const aliasTableFrom = (
         const id = cardLegAssetId(card, side, network);
         if (id === undefined) return;
         let ticker = info.ticker;
-        if (card.sourceType === "nostr") {
+        if (card.sourceType === "transport") {
             if (!isBtcAsset(id)) return;
             ticker = "BTC";
         }

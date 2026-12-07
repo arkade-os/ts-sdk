@@ -80,7 +80,12 @@ export const openBidCandidates = (
         if (!projected.ok) return [];
         const matches = route.snapshot.ref.live
             ? route.snapshot.markets.filter((entry) => {
-                  const { source: _source, sourceType: _sourceType, ...content } = entry;
+                  const {
+                      source: _source,
+                      sourceType: _sourceType,
+                      expiresAt: _expiresAt,
+                      ...content
+                  } = entry;
                   return stableStringify(content) === stableStringify(projected.market);
               })
             : [];

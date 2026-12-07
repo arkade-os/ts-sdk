@@ -19,10 +19,11 @@ import {
     MAX_RELAYS,
     discover,
     isRfqMarket,
+    nostrCardTransport,
+    type CardTransport,
     type DiscoveredMarket,
     type LocalCardInput,
     type Network as IndexedNetwork,
-    type NostrCardSource,
     type TransportCardFetcher,
 } from "@arkade-os/solver-discovery";
 import type { NetworkName } from "@arkade-os/sdk";
@@ -182,6 +183,9 @@ export interface DiscoveryIndexInput {
     readonly repository?: AssetSwapRepository;
 }
 
+const marketExpiryMs = (market: DiscoveredMarket): number =>
+    market.sourceType === "transport" ? (market.expiresAt ?? 0) * 1000 : Infinity;
+
 /**
  * One client's view of the market index.
  *
@@ -202,19 +206,8 @@ export const discoveryIndex = (input: DiscoveryIndexInput): DiscoveryIndex => {
         markets: config.snapshot,
         ref: { fetchedAt: Date.now(), live: true, source: "injected" },
     };
-    const nostrOptions = config.nostr;
+    const nostrOptions = config.nostr && { ...config.nostr, relays: [...config.nostr.relays] };
     const allowedPriceFeeds = new Set(nostrOptions?.allowedPriceFeeds);
-    const nostrCards: NostrCardSource | undefined = nostrOptions && {
-        relays: [...nostrOptions.relays],
-        async fetch(network, relays, signal) {
-            const { nostrDiscoveryFetcher } = await import("../nostr");
-            return nostrDiscoveryFetcher({ timeoutMs: nostrOptions.timeoutMs })(
-                network,
-                relays,
-                signal,
-            );
-        },
-    };
 
     let held: DiscoverySnapshot | undefined;
     let revalidateAt = 0;
@@ -227,8 +220,8 @@ export const discoveryIndex = (input: DiscoveryIndexInput): DiscoveryIndex => {
 
     const whyUnavailable = (): string => {
         if (!isIndexedNetwork(network)) return `no market index is published for ${network}`;
-        if (nostrCards && !registry) return "the configured Nostr relays did not answer";
-        if (nostrCards) return "the registry and configured Nostr relays did not answer";
+        if (nostrOptions && !registry) return "the configured Nostr relays did not answer";
+        if (nostrOptions) return "the registry and configured Nostr relays did not answer";
         if (!registry)
             return "the registry was disabled and no snapshot was injected (registryUrl: null)";
         return `the registry ${registry} could not be reached and nothing is cached`;
@@ -252,7 +245,14 @@ export const discoveryIndex = (input: DiscoveryIndexInput): DiscoveryIndex => {
 
     const peek = async (): Promise<DiscoverySnapshot> => {
         if (injected) return injected;
-        if (held && Date.now() < nostrExpiresAt) return held;
+        if (held) {
+            const now = Date.now();
+            if (now < nostrExpiresAt) return held;
+            return {
+                ...held,
+                markets: held.markets.filter((market) => now < marketExpiryMs(market)),
+            };
+        }
         const cached = await fromCache();
         if (cached) {
             held = cached;
@@ -260,7 +260,7 @@ export const discoveryIndex = (input: DiscoveryIndexInput): DiscoveryIndex => {
             return cached;
         }
         // Pins are config, in hand offline; not held, so the next `load()` still asks the registry.
-        if (isIndexedNetwork(network) && (registry || nostrCards) && config.localCards?.length) {
+        if (isIndexedNetwork(network) && (registry || nostrOptions) && config.localCards?.length) {
             const { markets } = await discover({
                 registries: [],
                 localCards: [...config.localCards],
@@ -274,27 +274,41 @@ export const discoveryIndex = (input: DiscoveryIndexInput): DiscoveryIndex => {
     };
 
     const loadFresh = async (indexed: IndexedNetwork): Promise<DiscoverySnapshot> => {
-        const delivery = trackDelivery(transportCardsOf(config.transportCards));
+        const { fetcher, undelivered } = trackDelivery(transportCardsOf(config.transportCards));
+        const resolve: CardTransport["resolve"] =
+            fetcher && (({ network }, solvers) => fetcher.fetch(solvers, network));
+        const cardTransport = nostrOptions
+            ? nostrCardTransport({
+                  relays: nostrOptions.relays,
+                  resolve,
+                  async fetch({ network, signal }, relays) {
+                      const { nostrDiscoveryFetcher } = await import("../nostr");
+                      return nostrDiscoveryFetcher({ timeoutMs: nostrOptions.timeoutMs })(
+                          network,
+                          relays,
+                          signal,
+                      );
+                  },
+              })
+            : resolve && { name: "transport cards", resolve };
         const result = await discover({
             registries: registry ? [registry] : [],
             localCards: [...(config.localCards ?? [])],
             network: indexed,
             fetchImpl: config.fetchImpl,
-            transportCards: delivery.fetcher,
-            nostrCards,
+            cardTransports: cardTransport ? [cardTransport] : undefined,
         });
         if (result.warnings.length) config.logger?.("solver discovery:", ...result.warnings);
-        const nostrReport = result.sources.find((source) => source.sourceType === "nostr");
+        const nostrReport = result.sources.find((source) => source.sourceType === "transport");
         const fetchedAt = Date.now();
-        const listedMarkets = result.markets.filter((market) => market.sourceType !== "nostr");
+        const listedMarkets = result.markets.filter((market) => market.sourceType !== "transport");
         const holdLive = (source: "live" | "nostr", retryMs: number): DiscoverySnapshot => {
             const now = Date.now();
             nostrExpiresAt = Infinity;
             const markets = result.markets.filter((market) => {
-                if (market.sourceType !== "nostr") return true;
+                if (market.sourceType !== "transport") return true;
                 if (!market.discovery_pubkey) return false;
-                const expiresAt =
-                    (nostrReport?.cardExpiresAt?.[market.discovery_pubkey] ?? 0) * 1000;
+                const expiresAt = marketExpiryMs(market);
                 if (now >= expiresAt) return false;
                 if (
                     !isRfqMarket(market) &&
@@ -313,13 +327,13 @@ export const discoveryIndex = (input: DiscoveryIndexInput): DiscoveryIndex => {
         };
 
         if (registry && registryAnswered(result.sources)) {
-            const undelivered = delivery.undelivered();
+            const missing = undelivered();
             const keepsCache =
-                undelivered.size > 0 &&
+                missing.size > 0 &&
                 input.repository !== undefined &&
                 undeliveredCarry(
                     listedMarkets,
-                    undelivered,
+                    missing,
                     await readCache(input.repository, indexed, registry),
                 ).length > 0;
             const degraded = keepsCache || nostrReport?.ok === false;
@@ -354,7 +368,7 @@ export const discoveryIndex = (input: DiscoveryIndexInput): DiscoveryIndex => {
             revalidateAt = fetchedAt + DEGRADED_RETRY_MS;
             return held;
         }
-        if (nostrCards) held = undefined;
+        if (nostrOptions) held = undefined;
         return unavailable(whyUnavailable());
     };
 
@@ -362,7 +376,7 @@ export const discoveryIndex = (input: DiscoveryIndexInput): DiscoveryIndex => {
         if (injected) return injected;
         if (held?.ref.live && Date.now() < Math.min(revalidateAt, nostrExpiresAt) && !opts.refresh)
             return held;
-        if (!isIndexedNetwork(network) || (!registry && !nostrCards))
+        if (!isIndexedNetwork(network) || (!registry && !nostrOptions))
             return unavailable(whyUnavailable());
         return (pending ??= loadFresh(network).finally(() => {
             pending = undefined;

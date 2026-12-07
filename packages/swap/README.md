@@ -97,7 +97,7 @@ const markets = await client.markets();
 const quote = await client.quote({ to: invoice });
 ```
 
-Relay-discovered markets carry `sourceType: "nostr"` and `source: "nostr:<pubkey>"`.
+Relay-discovered markets carry `sourceType: "transport"` and `source: "nostr:<pubkey>"`.
 Signatures identify the publishing key. The quote is addressed to that key using
 the configured relays that the card also advertises. Applications can use
 `policy.selectMarket` to choose among candidates. An existing

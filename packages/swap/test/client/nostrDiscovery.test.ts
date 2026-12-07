@@ -113,7 +113,7 @@ describe("Nostr solver card discovery", () => {
         try {
             const provenance = {
                 source: `nostr:${unlisted.solver.discovery_pubkey}`,
-                sourceType: "nostr",
+                sourceType: "transport",
             };
             const markets = await client.markets();
             expect(markets).toHaveLength(1);
@@ -141,25 +141,35 @@ describe("Nostr solver card discovery", () => {
         }
     });
 
-    it("keeps open cards out of the registry cache", async () => {
-        scan.mockResolvedValue([pointedSolver("unlisted").card()]);
+    it("refreshes listed cards and keeps open cards out of the registry cache", async () => {
+        const listed = pointedSolver("listed");
+        scan.mockResolvedValue([pointedSolver("unlisted").card(), listed.card()]);
         const repository = new InMemoryAssetSwapRepository();
+        const resolveListed = vi.fn(async () => [listed.card()]);
         const config = {
             registryUrl: REGISTRY,
             nostr: NOSTR,
+            transportCards: { fetch: resolveListed },
             fetchImpl: vi.fn<typeof fetch>(
-                async () => new Response(JSON.stringify(indexOf([spotCard]))),
+                async () =>
+                    new Response(
+                        JSON.stringify({ ...indexOf([spotCard]), solvers: [listed.solver] }),
+                    ),
             ),
         };
         const index = discoveryIndex({ network: "regtest", config, repository });
 
         const snapshot = await index.load();
         expect(snapshot.markets.map((market) => market.sourceType).sort()).toEqual([
-            "nostr",
             "registry",
+            "registry",
+            "transport",
         ]);
+        expect(resolveListed).toHaveBeenCalledExactlyOnceWith([listed.solver], "regtest");
         const cached = await repository.getCachedMarkets("regtest", REGISTRY);
-        expect(cached?.markets).toEqual([spotCard]);
+        expect(cached?.markets.map((market) => market.solver).sort()).toEqual(
+            [spotCard.solver, listed.solver.name].sort(),
+        );
     });
 
     it("uses live relay cards when a configured registry is down", async () => {
@@ -222,6 +232,35 @@ describe("Nostr solver card discovery", () => {
         expect(scan).toHaveBeenCalledTimes(2);
     });
 
+    it.each([REGISTRY, null])(
+        "keeps other live markets in a peek after relay expiry (%s)",
+        async (registryUrl) => {
+            const aging = pointedSolver("aging").card();
+            scan.mockResolvedValue([
+                { ...aging, createdAt: NOW - MAX_CARD_AGE_SECONDS + 1 },
+                pointedSolver("fresh").card(),
+            ]);
+            const fetchImpl = vi.fn<typeof fetch>(
+                async () => new Response(JSON.stringify(indexOf([spotCard]))),
+            );
+            const index = discoveryIndex({
+                network: "regtest",
+                config: { registryUrl, nostr: NOSTR, fetchImpl },
+            });
+
+            const snapshot = await index.load();
+            expect(snapshot.markets.map((market) => market.solver)).toContain("aging");
+            vi.setSystemTime((NOW + 2) * 1000);
+
+            expect(await index.peek()).toEqual({
+                ref: snapshot.ref,
+                markets: snapshot.markets.filter((market) => market.solver !== "aging"),
+            });
+            expect(scan).toHaveBeenCalledTimes(1);
+            expect(fetchImpl).toHaveBeenCalledTimes(registryUrl ? 1 : 0);
+        },
+    );
+
     it("keeps the fresh relay cards when a sibling expires during a registry cache write", async () => {
         const aging = pointedSolver("aging").card();
         scan.mockResolvedValue([
@@ -245,7 +284,7 @@ describe("Nostr solver card discovery", () => {
         const snapshot = await index.load();
         expect(
             snapshot.markets
-                .filter((market) => market.sourceType === "nostr")
+                .filter((market) => market.sourceType === "transport")
                 .map((market) => market.solver),
         ).toEqual(["fresh"]);
     });
@@ -313,7 +352,9 @@ describe("Nostr solver card discovery", () => {
         });
 
         try {
-            expect(await client.markets()).toMatchObject([{ sourceType: "nostr", backend: "rfq" }]);
+            expect(await client.markets()).toMatchObject([
+                { sourceType: "transport", backend: "rfq" },
+            ]);
             expect(fetchImpl).not.toHaveBeenCalled();
             await expect(client.quote({ ...BUY, take: "USD" })).rejects.toMatchObject({
                 reason: "unknown_alias",

@@ -515,7 +515,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                 info,
                 corridors,
                 transport,
-                feed: market.card.sourceType === "nostr" ? nostrFeed : feed,
+                feed: market.card.sourceType === "transport" ? nostrFeed : feed,
                 ...(config.policy === undefined ? {} : { policy: config.policy }),
                 ...(onchainClaimFee === undefined ? {} : { onchainClaimFee }),
                 now,
