@@ -64,8 +64,8 @@ After regenerating, sanity-check that source links in the generated HTML point t
 
 ## Releasing
 
-Releases run from the repository root and are package-scoped (`sdk`, `swap`, `spellbook`, or `all`), each with
-its own version and tag. Releasing `sdk` also bumps its dependent `swap`, so it never stays
+Releases run from the repository root and are package-scoped (`sdk`, `swap`, or `all`), each with
+its own version and tag. Releasing `sdk` also bumps the dependents (`swap`), so they never stay
 pinned to a stale SDK:
 
 ```bash
