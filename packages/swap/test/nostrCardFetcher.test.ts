@@ -22,10 +22,13 @@ interface Params {
 /** A pool whose relays the test speaks for. It verifies nothing, as a lent pool may not. */
 const relayStub = () => {
     const reqs: { relays: string[]; filter: unknown; params: Params }[] = [];
+    const requestWaiters = new Map<number, () => void>();
     const subscriptionClose = vi.fn();
     const pool = {
         subscribeMany(relays: string[], filter: unknown, params: Params) {
             reqs.push({ relays, filter, params });
+            requestWaiters.get(reqs.length)?.();
+            requestWaiters.delete(reqs.length);
             return { close: subscriptionClose };
         },
         close: vi.fn(),
@@ -35,6 +38,10 @@ const relayStub = () => {
         reqs,
         subscriptionClose,
         poolClose: pool.close,
+        waitForRequests: (count: number) =>
+            reqs.length >= count
+                ? Promise.resolve()
+                : new Promise<void>((resolve) => requestWaiters.set(count, resolve)),
         deliver: (...events: Event[]) => events.forEach((e) => reqs[0].params.onevent(e)),
         eose: () => reqs[0].params.oneose?.(),
         dropEveryRelay: () => reqs[0].params.onclose?.([]),
@@ -85,7 +92,10 @@ describe("nostrDiscoveryFetcher", () => {
         const relay = relayStub();
         const fetchCards = nostrDiscoveryFetcher({ pool: relay.pool });
         const pending = fetchCards("mutinynet", [DISCOVERY_RELAYS[0]!, ...DISCOVERY_RELAYS]);
-        expect(relay.reqs.map((req) => req.relays)).toEqual(DISCOVERY_RELAYS.map((url) => [url]));
+        await relay.waitForRequests(2);
+        expect(relay.reqs.map((req) => req.relays)).toEqual(
+            DISCOVERY_RELAYS.map((url) => [new URL(url).href]),
+        );
         for (const { filter, params } of relay.reqs) {
             expect(filter).toEqual({
                 kinds: [SOLVER_CARD_KIND],
@@ -107,6 +117,7 @@ describe("nostrDiscoveryFetcher", () => {
         const b = solverKey();
         const relay = relayStub();
         const pending = nostrDiscoveryFetcher({ pool: relay.pool })("mutinynet", DISCOVERY_RELAYS);
+        await relay.waitForRequests(2);
         const [low, high] = [
             cardEvent(a.secret, now, { content: '{"name":"one"}' }),
             cardEvent(a.secret, now, { content: '{"name":"two"}' }),
@@ -141,15 +152,18 @@ describe("nostrDiscoveryFetcher", () => {
         const relay = relayStub();
         const fetchCards = nostrDiscoveryFetcher({ pool: relay.pool });
         const first = fetchCards("mutinynet", DISCOVERY_RELAYS.slice(0, 1));
+        await relay.waitForRequests(1);
         relay.deliver(cardEvent(a.secret, now - 1));
         relay.eose();
         await expect(first).resolves.toHaveLength(1);
 
         const missing = fetchCards("mutinynet", DISCOVERY_RELAYS.slice(0, 1));
+        await relay.waitForRequests(2);
         relay.reqs[1]!.params.oneose?.();
         await expect(missing).resolves.toEqual([]);
 
         const replaced = fetchCards("mutinynet", DISCOVERY_RELAYS.slice(0, 1));
+        await relay.waitForRequests(3);
         const { params } = relay.reqs[2]!;
         params.onevent(cardEvent(a.secret, now - 1));
         params.onevent(cardEvent(a.secret, now, { content: "{" }));
@@ -164,6 +178,7 @@ describe("nostrDiscoveryFetcher", () => {
             "mutinynet",
             DISCOVERY_RELAYS.slice(0, 1),
         );
+        await relay.waitForRequests(1);
         const { limit } = relay.reqs[0]!.filter as { limit: number };
         relay.deliver(
             ...Array.from({ length: limit + 1 }, () => cardEvent(solverKey().secret, now)),
@@ -176,12 +191,14 @@ describe("nostrDiscoveryFetcher", () => {
         const relay = relayStub();
         const fetchCards = nostrDiscoveryFetcher({ pool: relay.pool });
         const partial = fetchCards("mutinynet", DISCOVERY_RELAYS);
+        await relay.waitForRequests(2);
         relay.eose();
         relay.dropEveryRelay();
         relay.reqs[1]!.params.oneose?.();
         await expect(partial).resolves.toEqual([]);
 
         const failed = fetchCards("mutinynet", DISCOVERY_RELAYS);
+        await relay.waitForRequests(4);
         for (const { params } of relay.reqs.slice(2)) {
             params.oneose?.();
             params.onclose?.([{ reason: "connection failed" }]);
@@ -203,6 +220,7 @@ describe("nostrDiscoveryFetcher", () => {
         await expect(fetchCards("mutinynet", DISCOVERY_RELAYS)).rejects.toThrow(/relay/i);
 
         const received = fetchCards("mutinynet", DISCOVERY_RELAYS);
+        await relay.waitForRequests(4);
         relay.reqs[2]!.params.onevent(cardEvent(solverKey().secret, Math.floor(Date.now() / 1000)));
         await expect(received).resolves.toHaveLength(1);
         expect(relay.subscriptionClose).toHaveBeenCalledTimes(4);
@@ -214,6 +232,7 @@ describe("nostrDiscoveryFetcher", () => {
         const controller = new AbortController();
         const reason = new Error("cancelled");
         const pending = fetchCards("mutinynet", DISCOVERY_RELAYS, controller.signal);
+        await relay.waitForRequests(2);
         controller.abort(reason);
         await expect(pending).rejects.toBe(reason);
         await expect(fetchCards("mutinynet", DISCOVERY_RELAYS, controller.signal)).rejects.toBe(

@@ -8,8 +8,7 @@
  * rejected: it would make construction async, and the subscription is opened eagerly.
  */
 import {
-    MAX_CARD_AGE_SECONDS,
-    MAX_RELAYS,
+    nostrCardTransport,
     SOLVER_CARD_KIND,
     type Network,
     type TransportCard,
@@ -43,10 +42,6 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 /** nostr-tools' `publish` result for a relay it could not connect to. */
 const CONNECTION_FAILURE = "connection failure";
 const CARD_FETCH_TIMEOUT_MS = 5_000;
-const DISCOVERY_CARD_LIMIT = 256;
-const DISCOVERY_EVENT_LIMIT = 1_024;
-const DISCOVERY_CONTENT_LIMIT = 100_000;
-const DISCOVERY_TIMEOUT_LIMIT_MS = 30_000;
 
 export {
     closeSharedNostrPool,
@@ -270,14 +265,14 @@ const isNewer = (event: Event, held: Event | undefined): boolean =>
     event.created_at > held.created_at ||
     (event.created_at === held.created_at && event.id < held.id);
 
-const parseCardEvents = (events: Iterable<Event>, keepMalformed = false): TransportCard[] => {
+const parseCardEvents = (events: Iterable<Event>): TransportCard[] => {
     const cards: TransportCard[] = [];
     for (const event of events) {
-        let card: unknown = null;
+        let card: unknown;
         try {
             card = JSON.parse(event.content);
         } catch {
-            if (!keepMalformed) continue;
+            continue;
         }
         cards.push({ pubkey: event.pubkey, createdAt: event.created_at, card });
     }
@@ -359,112 +354,27 @@ export const nostrCardFetcher = (options: NostrCardFetcherOptions = {}): Transpo
     };
 };
 
-const isDiscoveryCardEvent = (event: Event, network: Network, now: number): boolean => {
-    if (
-        !event ||
-        event.kind !== SOLVER_CARD_KIND ||
-        !Number.isSafeInteger(event.created_at) ||
-        Math.abs(event.created_at - now) > MAX_CARD_AGE_SECONDS ||
-        typeof event.content !== "string" ||
-        event.content.length > DISCOVERY_CONTENT_LIMIT ||
-        !Array.isArray(event.tags) ||
-        event.tags.length > 32 ||
-        !event.tags.every(
-            (tag) =>
-                Array.isArray(tag) &&
-                tag.length <= 8 &&
-                tag.every((value) => typeof value === "string" && value.length <= 1_024),
-        )
-    )
-        return false;
-    const identifiers = event.tags.filter((tag) => tag[0] === "d");
-    return identifiers.length === 1 && identifiers[0]?.[1] === network;
-};
-
-/** Reads fresh solver-card events from configured relays without an author filter. */
-export const nostrDiscoveryFetcher = (options: NostrCardFetcherOptions = {}) => {
-    const timeoutMs = options.timeoutMs ?? CARD_FETCH_TIMEOUT_MS;
-    assertTimerMs("timeoutMs", timeoutMs);
-    if (timeoutMs === 0 || timeoutMs > DISCOVERY_TIMEOUT_LIMIT_MS)
-        throw new Error(`timeoutMs must be between 1 and ${DISCOVERY_TIMEOUT_LIMIT_MS}`);
-
-    return async (
+/** Reads open cards through the discovery adapter using the swap client's shared relay pool. */
+export const nostrDiscoveryFetcher =
+    (options: NostrCardFetcherOptions = {}) =>
+    async (
         network: Network,
         relays: readonly string[],
         signal?: AbortSignal,
     ): Promise<TransportCard[]> => {
         signal?.throwIfAborted();
-        const urls = [...new Set(relays)];
-        if (urls.length === 0 || urls.length > MAX_RELAYS)
-            throw new Error(`Nostr discovery requires between 1 and ${MAX_RELAYS} relays`);
-
-        const pool = options.pool ?? sharedNostrPool();
-        const now = Math.floor(Date.now() / 1000);
-        const filter = {
-            kinds: [SOLVER_CARD_KIND],
-            "#d": [network],
-            since: now - MAX_CARD_AGE_SECONDS,
-            limit: DISCOVERY_CARD_LIMIT,
-        };
-        const latest = new Map<string, Event>();
-        let candidates = 0;
-        const receive = (event: Event) => {
-            if (candidates >= DISCOVERY_EVENT_LIMIT) return;
-            candidates++;
-            if (!isDiscoveryCardEvent(event, network, now)) return;
-            const previous = latest.get(event.pubkey);
-            if (!previous && latest.size >= DISCOVERY_CARD_LIMIT) return;
-            if (isNewer(event, previous) && verifyEvent(event)) latest.set(event.pubkey, event);
-        };
-
-        const readRelay = async (url: string): Promise<boolean> => {
-            let subscription: ReturnType<SimplePool["subscribeMany"]> | undefined;
-            let timer: ReturnType<typeof setTimeout> | undefined;
-            let abort: (() => void) | undefined;
-            let finished = false;
-            try {
-                return await new Promise<boolean>((resolve) => {
-                    const finish = (answered: boolean) => {
-                        if (finished) return;
-                        finished = true;
-                        resolve(answered);
-                    };
-                    abort = () => finish(false);
-                    timer = setTimeout(abort, timeoutMs);
-                    signal?.addEventListener("abort", abort, { once: true });
-                    subscription = pool.subscribeMany([url], filter, {
-                        // The pool synthesizes EOSE on close and maxWait; our deadline wins.
-                        maxWait: timeoutMs + 1,
-                        oneose: () => queueMicrotask(() => finish(true)),
-                        onclose: () => finish(false),
-                        onevent: (event) => {
-                            if (!finished) receive(event);
-                        },
-                    });
-                });
-            } catch {
-                return false;
-            } finally {
-                finished = true;
-                clearTimeout(timer);
-                if (abort) signal?.removeEventListener("abort", abort);
-                try {
-                    void Promise.resolve(subscription?.close()).catch(() => {});
-                } catch {
-                    // Closing a failed relay must not discard other answers.
-                }
-            }
-        };
-
-        const answered = await Promise.all(urls.map(readRelay));
-        signal?.throwIfAborted();
-        const ordered = [...latest.values()].sort((a, b) => (a.pubkey < b.pubkey ? -1 : 1));
-        const cards = parseCardEvents(ordered, true);
-        if (cards.length === 0 && !answered.some(Boolean))
-            throw new Error("no Nostr discovery relay answered");
-        return cards;
+        const transport = nostrCardTransport({
+            relays,
+            timeoutMs: options.timeoutMs,
+            pool: options.pool ?? sharedNostrPool(),
+        });
+        const { cards } = await transport.discover({
+            network,
+            now: Math.floor(Date.now() / 1000),
+            signal,
+        });
+        return [...cards];
     };
-};
 
 export { collectOpenRfqBids, type CollectOpenRfqOptions } from "./openRfqTransport";
 export {
