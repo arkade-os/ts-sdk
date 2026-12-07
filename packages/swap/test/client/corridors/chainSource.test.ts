@@ -86,6 +86,37 @@ describe("the default chain source's adapter", () => {
         });
     });
 
+    describe("getScriptFundings", () => {
+        it("lists the history's outputs paying the script, with their vout and amount", async () => {
+            const getTransactions = vi.fn(
+                async (): Promise<ExplorerTransaction[]> => [
+                    {
+                        txid: FUNDING_TXID,
+                        // No `prevout`, as the electrum provider builds it.
+                        vin: [{ txid: "e".repeat(64), vout: 3 }],
+                        vout: [
+                            { scriptpubkey_address: "", value: 0 },
+                            { scriptpubkey_address: ADDRESS, value: 10_000 },
+                        ],
+                        status: { confirmed: true, block_time: 1 },
+                    },
+                ],
+            );
+            const chain = chainSourceOver(backendOver({ getTransactions }), NETWORK);
+            expect(await chain.getScriptFundings?.(PK_SCRIPT)).toEqual([
+                { txid: FUNDING_TXID, vout: 1, amount: 10_000n },
+            ]);
+            expect(getTransactions).toHaveBeenCalledWith(ADDRESS);
+        });
+
+        it("answers nothing for a script no address encodes", async () => {
+            const getTransactions = vi.fn(async () => []);
+            const chain = chainSourceOver(backendOver({ getTransactions }), NETWORK);
+            expect(await chain.getScriptFundings?.(Uint8Array.of(0x6a))).toEqual([]);
+            expect(getTransactions).not.toHaveBeenCalled();
+        });
+    });
+
     describe("getSpendingTx", () => {
         it("follows the spender `/outspends` names", async () => {
             const getRawTransaction = vi.fn(async () => hex.decode(SPEND_HEX));

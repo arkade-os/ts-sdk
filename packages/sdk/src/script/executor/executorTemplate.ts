@@ -87,6 +87,12 @@ const EMULATOR_TEMPLATE_IDS: Readonly<Record<ExecutorDefault, string>> = {
 export const UNIFIED_CLAIM_TEMPLATE_ID =
     "6cfd3cfb725903edc3621a72783edff76ed5c14cf4a16ebef068d9f15c278258";
 
+/** The id of `unified_onchain_claim.json`, the service's `htlc_onchain.json`: the Bitcoin-rail
+ * claim, after one confirmation and for at most `claim_fee_cap_sat`. Registered at startup like
+ * {@link UNIFIED_CLAIM_TEMPLATE_ID}. */
+export const UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID =
+    "d968cfdd04fd19572669ba502e4b597953cbcbb5c0790cf1077a32fc13708101";
+
 export function defaultTemplateId(
     kind: ExecutorDefault,
     keys: Pick<ExecutorContractKeys, "emulatorPubkey">,

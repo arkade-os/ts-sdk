@@ -8,6 +8,7 @@ import { hex } from "@scure/base";
 import {
     ExecutorRequestError,
     UNIFIED_CLAIM_TEMPLATE_ID,
+    UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
     type ExecutorDelegation,
     type ExecutorInfo,
     type ExecutorProvider,
@@ -23,6 +24,7 @@ import {
     type AssetSwapRepository,
 } from "../../src/repository";
 import {
+    BITCOIN_PAYOUT_ADDRESS,
     EMULATOR_PUBKEY_HEX,
     OPERATOR_PUBKEY,
     acceptWallet,
@@ -30,6 +32,7 @@ import {
     compressed,
     feedServing,
     lightningCard,
+    onchainCard,
     solverFor,
     solverTransport,
     stubFeeEstimate,
@@ -87,7 +90,8 @@ const fakeExecutor = (repository: AssetSwapRepository) => {
                 variables.preimage,
         );
         if (!record) throw new Error("registered before the record held the variables");
-        return delegationFor(templateId, variables, record.lockupPkScript);
+        const claim = record.profile.executorClaim as ExecutorClaim;
+        return delegationFor(templateId, variables, claim.script ?? record.lockupPkScript);
     };
     const provider = {
         getInfo: vi.fn(async () => INFO),
@@ -408,6 +412,98 @@ describe("accept() with an Executor", () => {
             JSON.stringify(executor.registrations[0]),
         );
         expect(await claimOf(repository, swap.id)).toMatchObject({ delegationId: 7 });
+        await client[Symbol.asyncDispose]();
+    });
+});
+
+describe("accept() with an Executor on a Bitcoin withdrawal", () => {
+    const TEMPLATES_BOTH: ExecutorTemplate[] = [
+        ...TEMPLATES,
+        { id: UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID, status: "active" },
+    ];
+    const answering = (depth: () => number) => {
+        const answer = solverFor(CLOCK);
+        return async (payload: Record<string, unknown>) => {
+            const quote = await answer(payload);
+            return { ...quote, profile: { ...quote.profile, min_confirmations: depth() } };
+        };
+    };
+    const withdrawal = async (minConfirmations = 1, templates = TEMPLATES_BOTH) => {
+        let depth = minConfirmations;
+        const wallet = await acceptWallet();
+        const repository = new InMemoryAssetSwapRepository();
+        const executor = fakeExecutor(repository);
+        executor.provider.listTemplates = vi.fn(async () => templates);
+        const client = createSwapClient({
+            wallet: wallet.wallet,
+            repository,
+            discovery: { snapshot: [lightningCard, onchainCard] },
+            emulatorPubkey: EMULATOR_PUBKEY_HEX,
+            transportFor: () => solverTransport(answering(() => depth)),
+            fetchImpl: feedServing().fetch,
+            corridors: {
+                onchain: {
+                    executor: { provider: executor.provider as unknown as ExecutorProvider },
+                },
+            },
+        });
+        const quoteNow = () =>
+            client.quote({ to: BITCOIN_PAYOUT_ADDRESS, amount: 90_000n, amountOn: "take" });
+        const quote = await quoteNow();
+        const setDepth = (next: number) => {
+            depth = next;
+        };
+        return { wallet, repository, executor, client, quote, quoteNow, setDepth };
+    };
+    const bitcoinWarnings = (warn: { mock: { calls: unknown[][] } }) =>
+        warn.mock.calls.filter(([message]) => String(message).includes("offline Bitcoin claims"));
+
+    it("registers the onchain claim of the HTLC after funding the lockup", async () => {
+        const { wallet, repository, executor, client, quote } = await withdrawal();
+        const preparation = client.preparationOf(quote.id) as { htlc: { pkScript: Uint8Array } };
+        const swap = await client.accept(quote);
+
+        expect(wallet.sent).toHaveLength(1);
+        expect(swap.offlineClaim).toBe("executor");
+        expect(executor.registrations).toHaveLength(1);
+        const [{ templateId, variables }] = executor.registrations;
+        expect(templateId).toBe(UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID);
+        expect(await claimOf(repository, swap.id)).toEqual({
+            templateId,
+            variables,
+            script: hex.encode(preparation.htlc.pkScript),
+            delegationId: 7,
+        });
+        await client[Symbol.asyncDispose]();
+    });
+
+    it.each([
+        ["the quote asks for two confirmations", 2, TEMPLATES_BOTH],
+        ["the Executor lists no onchain claim template", 1, TEMPLATES],
+    ])("funds and claims online, warning once, when %s", async (_, depth, templates) => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const { wallet, repository, executor, client, quote } = await withdrawal(depth, templates);
+        const swap = await client.accept(quote);
+
+        expect(wallet.sent).toHaveLength(1);
+        expect(swap).not.toHaveProperty("offlineClaim");
+        expect(await claimOf(repository, swap.id)).toBeUndefined();
+        expect(executor.registrations).toHaveLength(0);
+        expect(bitcoinWarnings(warn)).toHaveLength(1);
+        await client[Symbol.asyncDispose]();
+    });
+
+    it("still warns of a failing Executor after skipping a deeper quote", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const { client, quote, quoteNow, setDepth } = await withdrawal(2, TEMPLATES);
+        await client.accept(quote);
+        setDepth(1);
+        await client.accept(await quoteNow());
+
+        expect(bitcoinWarnings(warn).map(([message]) => String(message))).toEqual([
+            expect.stringContaining("skip a swap"),
+            expect.stringContaining("are off"),
+        ]);
         await client[Symbol.asyncDispose]();
     });
 });
