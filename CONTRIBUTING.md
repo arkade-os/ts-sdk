@@ -81,8 +81,8 @@ Package-scoped release orchestrator. Target is `sdk`, `swap`, `spellbook`, or `a
 
 ```bash
 pnpm run release -- swap patch                # Swap bugfix only
-pnpm run release -- sdk patch                 # SDK + dependent swap and spellbook patch
-pnpm run release -- sdk prepatch --preid beta # Mirrors prerelease into the dependents
+pnpm run release -- sdk patch                 # SDK + dependent swap patch
+pnpm run release -- sdk prepatch --preid beta # Mirrors prerelease into swap
 pnpm run release -- all patch                 # Bump every package
 pnpm run release:dry-run -- sdk patch         # Preview without changes
 pnpm run release:cleanup                      # Auto-detect dirty release artifacts
@@ -95,9 +95,9 @@ semver such as `0.5.0-beta.0`. Prerelease bumps require `--preid alpha|beta|rc|n
 under a matching npm dist-tag — never `latest`.
 
 Releasing SDK implies a dependent release of every package that depends on it via `workspace:*`
-(`swap`, `spellbook`), because pnpm rewrites `workspace:*` to an exact version on publish, so a dependent left
+(`swap`), because pnpm rewrites `workspace:*` to an exact version on publish, so a dependent left
 unreleased stays pinned to the previous SDK. Override an individual dependent's bump with
-`--swap-bump` or `--spellbook-bump <bump-or-version>`.
+`--swap-bump <bump-or-version>`. `spellbook` has no runtime dependency on the SDK and is released on its own or with `all`.
 
 The script runs tests, builds, commits, tags, publishes to npm (requires local npm credentials),
 and pushes commit + tags to `origin`.

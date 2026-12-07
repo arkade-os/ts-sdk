@@ -49,15 +49,13 @@
     ],
     "author": "Ark Labs",
     "license": "MIT",
-    "dependencies": {
-        "@arkade-os/sdk": "workspace:*"
-    },
     "publishConfig": {
         "access": "public",
         "registry": "https://registry.npmjs.org/"
     },
     "packageManager": "pnpm@10.25.0",
     "devDependencies": {
-        "@arkade-os/compiler": "0.2.0"
+        "@arkade-os/compiler": "0.2.0",
+        "@arkade-os/sdk": "workspace:*"
     }
 }

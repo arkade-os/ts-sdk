@@ -137,14 +137,13 @@ importers:
         version: 5.9.2
 
   packages/spellbook:
-    dependencies:
-      '@arkade-os/sdk':
-        specifier: workspace:*
-        version: link:../sdk
     devDependencies:
       '@arkade-os/compiler':
         specifier: 0.2.0
         version: 0.2.0
+      '@arkade-os/sdk':
+        specifier: workspace:*
+        version: link:../sdk
 
   packages/swap:
     dependencies:

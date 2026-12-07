@@ -65,11 +65,11 @@ After regenerating, sanity-check that source links in the generated HTML point t
 ## Releasing
 
 Releases run from the repository root and are package-scoped (`sdk`, `swap`, `spellbook`, or `all`), each with
-its own version and tag. Releasing `sdk` also bumps the dependents (`swap`, `spellbook`), so they never stay
+its own version and tag. Releasing `sdk` also bumps its dependent `swap`, so it never stays
 pinned to a stale SDK:
 
 ```bash
-pnpm run release -- sdk patch           # SDK + dependent swap and spellbook patch
+pnpm run release -- sdk patch           # SDK + dependent swap patch
 pnpm run release:dry-run -- sdk patch   # Preview the plan without changing files
 pnpm run release:cleanup                # Restore manifests, delete local tags
 ```

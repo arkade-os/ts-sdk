@@ -35,7 +35,7 @@ style and have not been backfilled.
 
 ### Features
 
-- **New package `@arkade-os/spellbook`.** Reusable Arkade Language spells, each an object whose `files` hold every spell's source keyed by package path, imported by package path. It ships the `DIA` library, whose `verify` fails the spend unless a given signer signed DIA's EIP-712 OracleUpdate intent for a symbol, price, timestamp, nonce and expiry.
+- **New package `@arkade-os/spellbook`.** Reusable Arkade Language spells, each an object whose `files` hold every spell's source keyed by package path, imported by package path. It ships the `DIA` library, whose `verify` fails the spend unless a given signer signed DIA's EIP-712 OracleUpdate intent for a symbol, price, timestamp, nonce and expiry. It has no runtime dependencies.
 
 - **Sealing for Executor template secrets.** `sealTemplateSecret(recipientPubkey, plaintext, templateId)` encrypts a value to an Executor's `sealingPubkey`, bound to one template id.
 
