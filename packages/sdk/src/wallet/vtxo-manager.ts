@@ -1662,6 +1662,9 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
 
         if (batch.length > 0) {
             let topUp: NormalizedExtendedVirtualCoin[] = [];
+            // Pre-rotation on purpose: selection must not rotate a wallet it
+            // then skips. If rotation changes the output fee, the dust check
+            // after it catches the difference.
             const preAddress = await wallet.getAddress();
             const settles = (subtotal: bigint) =>
                 deductOffchainOutputFee(subtotal, estimator, preAddress) >= dustAmount;
@@ -1715,13 +1718,15 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
                 }),
             );
             // Bookkeeping only: the settle already succeeded, so a failed
-            // write must not skip the purge below. A top-up returns the
-            // wallet's own coins, so only the voucher's share is recorded.
+            // write must not skip the purge below. Records what the wallet
+            // gained, net of every fee: the output less the top-up it put in.
+            const topUpValue = topUp.reduce((sum, coin) => sum + BigInt(coin.value), 0n);
+            const gained = totalAmount - topUpValue;
             try {
                 await wallet.correlateArkadeCashRecovery?.(
                     contract.script,
                     settledTxid,
-                    Number(topUp.length > 0 ? subtotalOf(batch, net) : totalAmount),
+                    Number(gained > 0n ? gained : 0n),
                 );
             } catch (error) {
                 console.error(

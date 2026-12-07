@@ -590,6 +590,46 @@ describe("buildTransactionHistory", () => {
             expect(receivedTxs[0].amount).toBe(1000);
             expect(receivedTxs[0].key.arkTxid).toBe(arkTxId);
         });
+
+        it("receives the inflow of a batch that returns more than the wallet's coins put in", async () => {
+            // A 500-sat voucher, not in the wallet's list, recovered with an
+            // 800-sat own top-up into one 1,300-sat leaf.
+            const commitmentTxid = "voucher-recovery-commitment";
+            const baseDate = new Date("2026-12-01T12:00:00Z");
+            const topUp: LegacyVirtualCoin = {
+                txid: "own-top-up",
+                vout: 0,
+                value: 800,
+                status: { confirmed: false },
+                virtualStatus: { state: "preconfirmed" },
+                createdAt: baseDate,
+                isUnrolled: false,
+                isSpent: true,
+                settledBy: commitmentTxid,
+            };
+            const leaf: LegacyVirtualCoin = {
+                txid: "recovered-leaf",
+                vout: 0,
+                value: 1300,
+                status: { confirmed: true, isLeaf: true },
+                virtualStatus: { state: "settled", commitmentTxIds: [commitmentTxid] },
+                createdAt: new Date(baseDate.getTime() + 1000),
+                isUnrolled: false,
+                isSpent: false,
+            };
+
+            const transactions = await buildTransactionHistory([topUp, leaf], [], new Set());
+
+            // The top-up's own earlier receive is the other row.
+            expect(transactions.filter((tx) => tx.key.commitmentTxid)).toEqual([
+                expect.objectContaining({
+                    key: expect.objectContaining({ commitmentTxid }),
+                    tag: "batch",
+                    type: TxType.TxReceived,
+                    amount: 500,
+                }),
+            ]);
+        });
     });
 
     describe("Asset history", () => {

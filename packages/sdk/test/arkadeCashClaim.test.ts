@@ -999,6 +999,26 @@ describe("claimCash import-for-recovery", () => {
             expect(await cm.getContracts({ script: cashPkScript })).toEqual([]);
         });
 
+        it("records the voucher's share net of every fee", async () => {
+            const { wallet, manager, settle, cashPkScript } = await claimSubdust([
+                ownCoin("2".repeat(64), 800),
+            ]);
+            vi.mocked(wallet.arkProvider.getInfo).mockResolvedValue({
+                ...info,
+                fees: {
+                    intentFee: { offchainInput: "10.0", offchainOutput: "50.0" },
+                    txFeeRate: "0",
+                },
+            } as never);
+            const correlate = vi.spyOn(wallet, "correlateArkadeCashRecovery");
+
+            await manager.recoverImportedContracts();
+
+            // (500 - 10) + (800 - 10) - 50 = 1230 lands; the wallet put in 800.
+            expect(settle.mock.calls[0][0]!.outputs[0].amount).toBe(1230n);
+            expect(correlate).toHaveBeenCalledWith(cashPkScript, "recovery-txid", 430);
+        });
+
         it("waits, keeping contract and key, while the wallet can't clear dust", async () => {
             const { cash, wallet, manager, settle, cm, cashPkScript } = await claimSubdust([
                 ownCoin("3".repeat(64), 400),
