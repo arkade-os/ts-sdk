@@ -50,10 +50,12 @@ export namespace DefaultVtxo {
          * signature and one exit path.
          * @param extraLeaves functions after those two, e.g. an executor's renewal function with
          * Arkade Script, which keeps the wallet's functions and adds one it never signs.
+         * @param leadingLeaves the same before them: where a leaf sits decides the address.
          */
         constructor(
             readonly options: Options,
             extraLeaves: Bytes[] = [],
+            leadingLeaves: Bytes[] = [],
         ) {
             const { pubKey, serverPubKey, csvTimelock } = options;
 
@@ -66,7 +68,7 @@ export namespace DefaultVtxo {
                 pubkeys: [pubKey],
             }).script;
 
-            super([forfeitScript, exitScript, ...extraLeaves]);
+            super([...leadingLeaves, forfeitScript, exitScript, ...extraLeaves]);
 
             this.forfeitScript = hex.encode(forfeitScript);
             this.exitScript = hex.encode(exitScript);

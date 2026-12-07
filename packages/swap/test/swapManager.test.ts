@@ -18,6 +18,8 @@ import {
     ArkErrorName,
     CSVMultisigTapscript,
     ConditionWitness,
+    OnchainCosignNotSubmittedError,
+    SendDeadlineExceededError,
     VHTLCV2ContractHandler,
     buildOffchainTx,
     setArkPsbtField,
@@ -1789,6 +1791,7 @@ describe("RfqSwapManager — an onchain-send payout that has not confirmed", () 
                         lastSatVb: swap.claimFeeRateSatVb,
                         bump: options?.bump,
                     });
+                    if ("covenant" in swap.htlc) throw new Error("expected the baseline L1 HTLC");
                     bumped = await buildHtlcClaim({
                         htlc: swap.htlc,
                         utxo,
@@ -3027,6 +3030,37 @@ describe("RfqSwapManager — the lightning-receive leg", () => {
         expect(swap.state).toBe("failed");
         expect(contracts.watched()).toEqual([receiveScript]);
         expect(contracts.retired).toEqual([]);
+    });
+
+    // The Executor claims with the same `P` while this client's own claim fails.
+    it.each([
+        ["inside the window", BEFORE_DEADLINE],
+        ["after the window shut", REFUND_LOCKTIME + REFUND_MTP_LAG_SECONDS],
+    ])("settles on a claim it did not submit, read %s", async (_, later) => {
+        let now = BEFORE_DEADLINE;
+        const state = { vtxos: unspent(), txs: [CLAIM_SPEND] };
+        const s = spies({
+            claimLockup: async () => {
+                throw new Error("input already claimed");
+            },
+        });
+        const swap = receiveSwap();
+        const m = manager({
+            indexer: fakeIndexer(state),
+            contracts: fundedContracts(),
+            now: () => now,
+            spies: s,
+        });
+        await pass(m, swap);
+        expect(swap.claimFailure).toBe("input already claimed");
+
+        state.vtxos = spentBy(CLAIM_SPEND.txid);
+        now = later;
+        await m.poll();
+
+        expect(s.lockupClaims).toHaveLength(1);
+        expect(swap.state).toBe("settled");
+        expect(swap.failure).toBeUndefined();
     });
 
     it("does not report a claim that lost the race to another claimer as a failure", async () => {
@@ -5407,4 +5441,128 @@ describe("RfqSwapManager — manager-owned persistence", () => {
             expect(store.records.get(RFQ_ID)?.settlementPreimageHex).toBeUndefined();
         });
     });
+
+    it("records a covenant claim before it leaves, and re-publishes it after a lost response", async () => {
+        const store = fakeStore();
+        const s = spies();
+        const calls: { beforeSubmit?: unknown }[] = [];
+        let responseLost = true;
+        s.callbacks.claimOnchain = async (_swap, _utxo, options) => {
+            calls.push({ ...options });
+            await options?.beforeSubmit?.();
+            if (responseLost) {
+                responseLost = false;
+                throw new Error("co-sign response lost after the broadcast");
+            }
+            return { txid: "dd".repeat(32) };
+        };
+        const swap = onchainSwap({
+            htlc: { ...htlcOf(), covenant: {} } as unknown as OnchainSendSwap["htlc"],
+        });
+        const chain = { utxos: [FILL], mtp: SAFE_NOW };
+        const m = manager({ chain: fakeChain(chain), repository: store, now: SAFE_NOW, spies: s });
+        await m.addSwap(swap, sendOrigin({ kind: "onchain_send" }));
+        await m.poll();
+
+        expect(calls[0].beforeSubmit).toEqual(expect.any(Function));
+        expect(swap.claimTxid).toBeUndefined();
+        expect(swap.claimSubmittedAt).toBe(SAFE_NOW);
+        expect(store.records.get(RFQ_ID)?.profile).toMatchObject({
+            claimSubmittedAt: SAFE_NOW,
+            funding: { txid: FILL.txid, vout: FILL.vout },
+        });
+
+        // Past the refund leaf a first claim stops; this one may have published P.
+        chain.mtp = HTLC_LOCKTIME + 1;
+        await m.poll();
+
+        expect(calls).toHaveLength(2);
+        expect(swap.claimTxid).toBe("dd".repeat(32));
+    });
+
+    it("rolls back a claim marker whose save failed, over the copy the store already took", async () => {
+        const store = fakeStore();
+        const s = spies();
+        let failMarkedSave = true;
+        s.callbacks.saveSwap = async (saved) => {
+            // The repository has already written this record when the callback fails.
+            if ((saved as OnchainSendSwap).claimSubmittedAt !== undefined && failMarkedSave) {
+                failMarkedSave = false;
+                throw new Error("saveSwap unavailable");
+            }
+        };
+        const atEntry: { live?: number; stored?: unknown }[] = [];
+        s.callbacks.claimOnchain = async (swap, _utxo, options) => {
+            atEntry.push({
+                live: swap.claimSubmittedAt,
+                stored: store.records.get(RFQ_ID)?.profile.claimSubmittedAt,
+            });
+            await options?.beforeSubmit?.();
+            return { txid: "dd".repeat(32) };
+        };
+        const swap = onchainSwap({
+            htlc: { ...htlcOf(), covenant: {} } as unknown as OnchainSendSwap["htlc"],
+        });
+        const m = manager({
+            chain: fakeChain({ utxos: [FILL], mtp: SAFE_NOW }),
+            repository: store,
+            now: SAFE_NOW,
+            spies: s,
+        });
+        await m.addSwap(swap, sendOrigin({ kind: "onchain_send" }));
+        await m.poll();
+
+        expect(swap.claimTxid).toBeUndefined();
+        expect(swap.claimSubmittedAt).toBeUndefined();
+
+        await m.poll();
+
+        // The retry is a fresh claim: no marker in memory or in the store.
+        expect(atEntry).toEqual([
+            { live: undefined, stored: undefined },
+            { live: undefined, stored: undefined },
+        ]);
+        expect(swap.claimTxid).toBe("dd".repeat(32));
+    });
+
+    it.each(["expired", "preflight"] as const)(
+        "removes a first-claim rebroadcast marker after a local %s refusal",
+        async (reason) => {
+            const store = fakeStore();
+            const s = spies();
+            const deadline = HTLC_LOCKTIME - ONCHAIN_CLAIM_MARGIN_SECONDS + 1;
+            let now = deadline - 1;
+            const claim = vi.fn<RfqSwapManagerCallbacks["claimOnchain"]>(
+                async (_swap, _utxo, options) => {
+                    await options?.beforeSubmit?.();
+                    expect(store.records.get(RFQ_ID)?.profile.claimSubmittedAt).toBe(deadline - 1);
+                    now = deadline;
+                    if (reason === "preflight") {
+                        throw new OnchainCosignNotSubmittedError("wallet preflight failed");
+                    }
+                    throw new SendDeadlineExceededError(deadline);
+                },
+            );
+            s.callbacks.claimOnchain = claim;
+            const swap = onchainSwap({
+                htlc: { ...htlcOf(), covenant: {} } as unknown as OnchainSendSwap["htlc"],
+            });
+            const m = manager({
+                chain: fakeChain({ utxos: [FILL], mtp: now }),
+                repository: store,
+                now: () => now,
+                spies: s,
+            });
+            await m.addSwap(swap, sendOrigin({ kind: "onchain_send" }));
+
+            await m.poll();
+
+            expect(claim).toHaveBeenCalledOnce();
+            expect(swap.claimSubmittedAt).toBeUndefined();
+            expect((await store.getRfqSwap(RFQ_ID))?.profile.claimSubmittedAt).toBeUndefined();
+
+            await m.poll();
+            expect(claim).toHaveBeenCalledOnce();
+        },
+    );
 });

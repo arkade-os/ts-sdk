@@ -38,6 +38,7 @@ import {
 import { jsonResponse } from "./helpers/response";
 import { registerWalletRestoreHook } from "../src/wallet/restoreHooks";
 import { watchExecutorContracts } from "../src/wallet/executor";
+import { MUTINYNET_EMULATOR_PUBKEY } from "../src/networks";
 import { ExecutorContractHandler } from "../src/contracts/handlers/executor";
 import executorVectors from "./fixtures/executor/vectors.json";
 
@@ -1390,6 +1391,39 @@ describe("Wallet.restore", () => {
             expect(await hdProvider.getCurrentSigningDescriptor()).toBe(descriptor);
             const [row] = await collectContracts(wallet.contractRepository, {
                 script: hex.encode(renewal.pkScript),
+            });
+            expect(row.metadata?.signingDescriptor).toBe(descriptor);
+        } finally {
+            await wallet.dispose();
+        }
+    }, 20_000);
+
+    it("HD: finds a coin at the pinned emulator's contract of a watch the operator signs alone", async () => {
+        const { wallet, indexer, hdProvider } = await makeHdWalletForTest();
+        try {
+            const keys = {
+                batchCosignerPubkey: executorVectors.batchCosignerPubkey,
+                operatorPubkey: `02${hex.encode(wallet.offchainTapscript.options.serverPubKey)}`,
+            };
+            const delegation = { exitDelay: 0x400001, renewalWindow: 86400, maxFee: 500 };
+            await watchExecutorContracts(wallet, keys, delegation);
+            const descriptor = hdProvider.materializeDescriptorAt(3);
+            const emulated = ExecutorContractHandler.createScript(
+                ExecutorContractHandler.serializeParams({
+                    template: "renewal",
+                    owner: new Uint8Array([2, ...deriveDescriptorLeafPubKey(descriptor)]),
+                    ...delegation,
+                    batchCosignerPubKey: hex.decode(keys.batchCosignerPubkey),
+                    operatorPubKey: hex.decode(keys.operatorPubkey),
+                    emulatorPubKey: hex.decode(MUTINYNET_EMULATOR_PUBKEY),
+                }),
+            );
+            indexer.usedScripts.add(hex.encode(emulated.pkScript));
+
+            await wallet.restore({ gapLimit: 5 });
+
+            const [row] = await collectContracts(wallet.contractRepository, {
+                script: hex.encode(emulated.pkScript),
             });
             expect(row.metadata?.signingDescriptor).toBe(descriptor);
         } finally {

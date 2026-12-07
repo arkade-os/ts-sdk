@@ -1,3 +1,5 @@
+import { UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
+import { unifiedLightningSend } from "./unifiedLightningLockup";
 import { collectSwapRecords } from "../../src/repository";
 /**
  * The two ways a payment rail declines, against the real stack. The unit suite
@@ -25,12 +27,7 @@ import {
     Wallet,
 } from "@arkade-os/sdk";
 import type { DiscoveredMarket } from "@arkade-os/solver-discovery";
-import {
-    LIGHTNING_SEND_PAIR,
-    lightningSendContract,
-    unilateralClaimDelay,
-    type RfqQuote,
-} from "../../src/protocol";
+import { LIGHTNING_SEND_PAIR, unilateralClaimDelay, type RfqQuote } from "../../src/protocol";
 import {
     createSwapClient,
     createSwapPaymentRouter,
@@ -42,9 +39,9 @@ import {
 import { type AttestingRfqTransport } from "../../src/client/transport";
 import { encodeInvoice } from "../helpers/bolt11";
 
-const OPERATOR_URL = "http://localhost:7070";
-const ESPLORA_API_URL = "http://localhost:3000/api";
-const arkdExec = "docker exec -t arkd";
+const OPERATOR_URL = process.env.OPERATOR_URL ?? "http://localhost:7070";
+const ESPLORA_API_URL = process.env.ESPLORA_URL ?? "http://localhost:3000/api";
+const arkdExec = `docker exec -t ${process.env.REGTEST_CONTAINER_PREFIX ?? ""}arkd`;
 
 const FAUCET_SATS = 30_000;
 const LOCKUP_SATS = 1_000;
@@ -91,7 +88,6 @@ const waitFor = async (
 };
 
 let wallet: Wallet;
-let emulatorPubkey: Uint8Array;
 let operatorPubkey: Uint8Array;
 let claimDelay: number;
 let hrp: string;
@@ -149,21 +145,24 @@ const stubTransport = (validForSeconds: number): AttestingRfqTransport => ({
         const profile = (payload as { profile: Record<string, unknown> }).profile;
         const refundLocktime = NOW() + 200 * 3600;
         const refundWithoutReceiverDelay = Math.ceil((refundLocktime - NOW()) / 512) * 512;
-        const contract = lightningSendContract({
-            solverPubkey: SOLVER,
-            refundLocktime,
-            refundWithoutReceiverDelay,
-            operatorPubkey,
-            paymentHash: PAYMENT_HASH,
-            claimDelay,
-            emulatorPubkey,
-            senderPubkey: hex.decode(profile.client_refund_pubkey as string),
-            receiverPkScript: SOLVER_PK_SCRIPT,
-            refundPkScript: ArkAddress.decode(profile.refund_address as string).pkScript,
-        });
+        const contract = unifiedLightningSend(
+            {
+                solverPubkey: SOLVER,
+                refundLocktime,
+                refundWithoutReceiverDelay,
+                operatorPubkey,
+                paymentHash: PAYMENT_HASH,
+                claimDelay,
+                senderPubkey: hex.decode(profile.client_refund_pubkey as string),
+                receiverPkScript: SOLVER_PK_SCRIPT,
+                refundPkScript: ArkAddress.decode(profile.refund_address as string).pkScript,
+            },
+            LOCKUP_SATS,
+        );
         return {
             v: 1,
             type: "rfq_quote",
+            contract_version: UNIFIED_HTLC_V1,
             rfq_id: payload.rfq_id as string,
             solver_pubkey: hex.encode(SOLVER),
             valid_until: NOW() + validForSeconds,
@@ -172,6 +171,7 @@ const stubTransport = (validForSeconds: number): AttestingRfqTransport => ({
             from_amount: LOCKUP_SATS,
             to_amount: INVOICE_SATS,
             profile: {
+                amount: String(LOCKUP_SATS),
                 receiver_pk_script: hex.encode(SOLVER_PK_SCRIPT),
                 lockup_address: contract.address(hrp, operatorPubkey).encode(),
                 refund_without_receiver_delay: refundWithoutReceiverDelay,
@@ -219,7 +219,6 @@ beforeAll(async () => {
     operatorPubkey = xOnly(hex.decode(info.signerPubkey));
     claimDelay = unilateralClaimDelay(Number(info.unilateralExitDelay));
     hrp = ArkAddress.decode(address).hrp;
-    emulatorPubkey = operatorPubkey;
 }, 180_000);
 
 describe("a rail that refuses (regtest)", () => {

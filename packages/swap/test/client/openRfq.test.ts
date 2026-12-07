@@ -10,10 +10,13 @@ import { collectOpenRfqBids } from "../../src/openRfqTransport";
 import { btcOn } from "../../src/client/assetId";
 import { QuoteExpired, QuoteVerificationFailed } from "../../src/client/errors";
 import { ASSET_SWAP_DIRECTED_NONCE } from "../../src/protocol";
+import { UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
 import {
     acceptWallet,
     assetCard,
     assetPairCard,
+    BITCOIN_PAYOUT_ADDRESS,
+    BOARDING_ADDRESS,
     clockAt,
     EMULATOR_PUBKEY_HEX,
     EUR_ASSET_ID,
@@ -28,9 +31,8 @@ import {
     USD_ASSET_ID,
     WALLET_ADDRESS,
     type SolverAnswer,
+    stubFeeEstimate,
 } from "./fixtures";
-import { ONCHAIN_CLAIM_FEE_RATE_SATVB } from "../../src/client/corridors/deps";
-import { claimFeeSats } from "../../src/payment/onchainSwap";
 
 vi.mock("../../src/openRfqTransport", () => ({ collectOpenRfqBids: vi.fn() }));
 const NOW = 1_700_000_000;
@@ -108,6 +110,7 @@ const setup = async (
         answer?: SolverAnswer;
         price?: number;
         corridors?: Parameters<typeof createSwapClient>[0]["corridors"];
+        claimFeeCap?: bigint;
     } = {},
 ) => {
     const attempted: string[] = [];
@@ -123,6 +126,9 @@ const setup = async (
             drive: "manual",
             allowedRegistries: over.allowedRegistries,
             quoteTtlFloorSeconds: over.ttlFloor,
+            ...(over.claimFeeCap === undefined
+                ? {}
+                : { rfq: { onchainHtlcMaxNetworkFeeSat: over.claimFeeCap } }),
             ...(over.veto ? { selectMarket: () => undefined } : {}),
             solverRouting: {
                 preferences: async ({ candidates }) => {
@@ -158,6 +164,7 @@ const setup = async (
     return { client, attempted, wallet };
 };
 beforeEach(() => {
+    stubFeeEstimate();
     vi.useFakeTimers();
     vi.setSystemTime(NOW * 1000);
 });
@@ -764,10 +771,13 @@ describe("open RFQ selection", () => {
 });
 
 describe("open RFQ onchain sends with a fixed take amount", () => {
-    const BCRT1 = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
     const net = 50_000n;
-    const claimFee = claimFeeSats({ claimFeeRateSatVb: ONCHAIN_CLAIM_FEE_RATE_SATVB.regtest! });
-    const send = { give, take: btcOn("bitcoin", "regtest"), to: BCRT1, amount: net };
+    const send = {
+        give,
+        take: btcOn("bitcoin", "regtest"),
+        to: BITCOIN_PAYOUT_ADDRESS,
+        amount: net,
+    };
     // A solver that charges a flat 1_000 sat over whatever take it is asked for.
     const pricing =
         (spread: number): SolverAnswer =>
@@ -788,19 +798,79 @@ describe("open RFQ onchain sends with a fixed take amount", () => {
             },
         ]);
 
-    it("broadcasts the amount the directed quote asks and offers the recipient's net", async () => {
-        const { client, attempted } = await setup({ answer: pricing(1_000) });
+    it.each([
+        ["default rate", undefined, 369n],
+        ["explicit cap", 500n, 500n],
+    ] as const)(
+        "uses the %s on both the bid and the unified quote",
+        async (_mode, claimFeeCap, claimFee) => {
+            const answer = vi.fn(pricing(1_000));
+            const { client, attempted } = await setup({ answer, claimFeeCap });
+            bidsAtSpread();
+            const auction = await client.openRfq({ ...send, amountOn: "take" }, options);
+            expect(vi.mocked(collectOpenRfqBids).mock.calls[0][0].amount).toBe(net + claimFee);
+            expect(auction.bids[0]).toMatchObject({
+                fromAmount: net + claimFee + 1_000n,
+                toAmount: net,
+            });
+            const quote = await client.quoteBid(auction, auction.bids[0]);
+            expect(answer).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    amount: String(net + claimFee),
+                    contract_versions: [UNIFIED_HTLC_V1],
+                    profile: expect.objectContaining({ max_network_fee: String(claimFee) }),
+                }),
+            );
+            expect(quote.give.amount).toBe(net + claimFee + 1_000n);
+            expect(quote.take.amount).toBe(net);
+            expect(attempted).toEqual(["open-solver"]);
+            await client[Symbol.asyncDispose]();
+        },
+    );
+    it("drops a give-pinned bid whose payout the claim budget leaves under dust", async () => {
+        const { client } = await setup({ claimFeeCap: 10_000n });
+        vi.mocked(collectOpenRfqBids).mockImplementation(async (r) =>
+            [10_100n, 60_000n].map((toAmount, i) => ({
+                ...bid(),
+                id: (i === 0 ? "a" : "b").repeat(64),
+                openId: r.openId,
+                pair: r.pair,
+                amountSide: "from" as const,
+                card: rawCard(onchainCard),
+                fromAmount: r.amount,
+                toAmount,
+            })),
+        );
+        const auction = await client.openRfq({ ...send, amountOn: "give" }, options);
+        expect(auction.bids.map((offer) => offer.toAmount)).toEqual([50_000n]);
+        await client[Symbol.asyncDispose]();
+    });
+    const auctionAfterRateMove = async (movedTo: number) => {
+        const fee = stubFeeEstimate().mockResolvedValue(2);
+        const answer = vi.fn(pricing(1_000));
+        const { client } = await setup({ answer });
         bidsAtSpread();
         const auction = await client.openRfq({ ...send, amountOn: "take" }, options);
-        expect(vi.mocked(collectOpenRfqBids).mock.calls[0][0].amount).toBe(net + claimFee);
-        expect(auction.bids[0]).toMatchObject({
-            fromAmount: net + claimFee + 1_000n,
-            toAmount: net,
-        });
-        const quote = await client.quoteBid(auction, auction.bids[0]);
-        expect(quote.give.amount).toBe(net + claimFee + 1_000n);
-        expect(quote.take.amount).toBe(net);
-        expect(attempted).toEqual(["open-solver"]);
+        fee.mockResolvedValue(movedTo);
+        return { client, answer, quoted: client.quoteBid(auction, auction.bids[0]) };
+    };
+    const auctionBudget = expect.objectContaining({
+        amount: String(net + 1_107n),
+        profile: expect.objectContaining({ max_network_fee: "1107" }),
+    });
+    it.each([
+        ["falls", 1],
+        ["rises within the headroom", 3],
+    ])("quotes a bid on the auction's claim budget after the live rate %s", async (_, rate) => {
+        const { client, answer, quoted } = await auctionAfterRateMove(rate);
+        expect((await quoted).take.amount).toBe(net);
+        expect(answer).toHaveBeenCalledWith(auctionBudget);
+        await client[Symbol.asyncDispose]();
+    });
+    it("refuses a bid whose auction budget the live rate has outgrown", async () => {
+        const { client, answer, quoted } = await auctionAfterRateMove(5);
+        await expect(quoted).rejects.toThrow(/below the minimum claim budget/);
+        expect(answer).toHaveBeenCalledWith(auctionBudget);
         await client[Symbol.asyncDispose]();
     });
     it("still refuses a directed quote asking more than the bid", async () => {
@@ -812,15 +882,24 @@ describe("open RFQ onchain sends with a fixed take amount", () => {
         expect(error.check).toBe("amount");
         await client[Symbol.asyncDispose]();
     });
-    it("broadcasts the recipient's amount verbatim with the claim fee disabled", async () => {
+    it("refuses to broadcast without a Bitcoin claim fee budget", async () => {
         const { client } = await setup({
             answer: pricing(1_000),
             corridors: { onchain: { claimFeeRateSatVb: null } },
         });
         bidsAtSpread();
-        const auction = await client.openRfq({ ...send, amountOn: "take" }, options);
-        expect(vi.mocked(collectOpenRfqBids).mock.calls[0][0].amount).toBe(net);
-        expect((await client.quoteBid(auction, auction.bids[0])).take.amount).toBe(net);
+        await expect(client.openRfq({ ...send, amountOn: "take" }, options)).rejects.toThrow(
+            /claim fee|onchainHtlcMaxNetworkFeeSat/i,
+        );
+        expect(vi.mocked(collectOpenRfqBids)).not.toHaveBeenCalled();
+        await client[Symbol.asyncDispose]();
+    });
+    it("refuses a non-Taproot Bitcoin payout before broadcasting", async () => {
+        const { client } = await setup({ answer: pricing(1_000) });
+        await expect(
+            client.openRfq({ ...send, to: BOARDING_ADDRESS, amountOn: "take" }, options),
+        ).rejects.toThrow(/payout_not_taproot/);
+        expect(vi.mocked(collectOpenRfqBids)).not.toHaveBeenCalled();
         await client[Symbol.asyncDispose]();
     });
 });

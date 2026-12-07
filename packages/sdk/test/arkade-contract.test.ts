@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { base64, hex } from "@scure/base";
@@ -1292,6 +1292,81 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
         });
     });
 
+    describe("a leaf that needs both co-signers", () => {
+        const operator = xOnly();
+        const MIXED =
+            "claim: the leaf needs the operator's and the emulator's co-signatures, and no submit path collects both";
+        /** `claim` names the operator key tweaked by its own script beside the emulator splice. */
+        const mixed = () => {
+            const { claim } = htlcProgram().functions;
+            return {
+                ...htlcProgram(),
+                functions: {
+                    claim: {
+                        ...claim,
+                        tapscript: {
+                            ...claim.tapscript,
+                            signers: [{ tweak: "$server", fn: "claim" }],
+                        },
+                    },
+                },
+            };
+        };
+
+        async function connectWith(emulatorKey: Uint8Array) {
+            const { arkProvider, indexer, emulator, captured } = stubProviders(
+                operator,
+                emulatorKey,
+            );
+            const submitTx = vi.fn(async (arkTx: string, checkpointTxs: string[]) => ({
+                arkTxid: Transaction.fromPSBT(base64.decode(arkTx)).id,
+                finalArkTx: arkTx,
+                signedCheckpointTxs: checkpointTxs,
+            }));
+            const getVtxos = vi.spyOn(indexer, "getVtxos");
+            const ark = await arkade.Arkade.connect({
+                arkade: { ...arkProvider, submitTx },
+                emulator,
+                indexer,
+                network: networks.regtest,
+                emulatorPubkey: "02" + hex.encode(emulatorKey),
+            });
+            return { ark, captured, submitTx, getVtxos };
+        }
+
+        const claim = (contract: arkade.ArkadeContract<ReturnType<typeof mixed>>) =>
+            contract.functions
+                .claim({ tapscript: [new Uint8Array(32)] })
+                .to(new Uint8Array([0x51, 0x20, ...receiver]), AMOUNT)
+                .send();
+
+        it("is refused at creation, before the contract can be funded", async () => {
+            const { ark } = await connectWith(emulatorKey);
+            expect(() => ark.contract(mixed(), args)).toThrow(MIXED);
+        });
+
+        it("compiles from storage and refuses only the spend, before any provider call", async () => {
+            const { ark, captured, submitTx, getVtxos } = await connectWith(emulatorKey);
+            const restored = new arkade.ArkadeContract(ark, mixed(), {
+                ...args,
+                server: operator,
+            });
+
+            await expect(claim(restored)).rejects.toThrow(MIXED);
+            expect(getVtxos).not.toHaveBeenCalled();
+            expect(submitTx).not.toHaveBeenCalled();
+            expect(captured.arkTx).toBeUndefined();
+        });
+
+        it("goes through the operator when it holds the emulator key too", async () => {
+            const { ark, captured, submitTx } = await connectWith(operator);
+
+            await claim(ark.contract(mixed(), args));
+            expect(submitTx).toHaveBeenCalledTimes(1);
+            expect(captured.arkTx).toBeUndefined();
+        });
+    });
+
     describe("instantiated contracts", () => {
         // Compiled by arkadec v0.1.0 (4075d82c): htlc, single_sig and struct_vault from its
         // examples, and relay beside copies of the last two. Each bundles its source.
@@ -1475,6 +1550,95 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             const child = build(mid, { k });
             expect(covenant(build(top, { k }), "go")).toContain(key(child));
             expect(covenant(child, "go")).toContain(key(build(SINGLE_SIG, { user: k })));
+        });
+
+        // `count` functions, each naming only the operator key tweaked by its own Arkade Script.
+        const tweakedOnly = (count: number): arkade.CompilerArtifact => ({
+            contractName: "Wide",
+            constructorInputs: [{ name: "k", type: "pubkey" }],
+            functions: Array.from({ length: count }, (_, i) => ({
+                name: `f${i}`,
+                arkade: { inputs: [], asm: [`${i + 2}`, "OP_DROP", "OP_1"] },
+                leaves: [{ name: `f${i}`, asm: [`<TWEAK:operatorKey:f${i}>`, "OP_CHECKSIG"] }],
+            })),
+        });
+        const overChild = (count: number) => {
+            const child = tweakedOnly(count);
+            const top = covenantArtifact("Top", pay([child], "<k>"), [child]);
+            return arkade.programFromArtifact(top, { contracts: [child] });
+        };
+        const overGrandchild = (count: number) => {
+            const child = tweakedOnly(count);
+            const mid = covenantArtifact("Mid", pay([child], "<k>"), [child]);
+            const top = covenantArtifact("Top", pay([mid], "<k>"), [mid]);
+            return arkade.programFromArtifact(top, { contracts: [mid, child] });
+        };
+
+        it.each([
+            ["child", overChild],
+            ["grandchild", overGrandchild],
+        ])(
+            "refuses at creation a %s whose spend would reveal more than 16 hashes",
+            async (_, build) => {
+                const ark = await client();
+                expect(() => ark.contract(build(18), { k: receiver })).toThrow(
+                    "Wide.f0: a spend would reveal 17 Arkade Script hashes; the operator accepts at most 16",
+                );
+                expect(() => ark.contract(build(17), { k: receiver })).not.toThrow();
+            },
+        );
+
+        it("restores a parent of such a child, whose address may already be funded", async () => {
+            const ark = await client();
+            const restore = () =>
+                new arkade.ArkadeContract(ark, overChild(18), {
+                    k: receiver,
+                    server: ark.operatorKey,
+                });
+            expect(restore).not.toThrow();
+        });
+
+        // `go` names the operator's tweaked key beside the emulator's.
+        const mixed = (): arkade.CompilerArtifact => {
+            const artifact = covenantArtifact("Mixed", []);
+            artifact.functions[0].leaves[0].asm[0] = "<TWEAK:operatorKey:go>";
+            return artifact;
+        };
+        const overMixedChild = () => {
+            const child = mixed();
+            const top = covenantArtifact("Top", pay([child], "<k>"), [child]);
+            return arkade.programFromArtifact(top, { contracts: [child] });
+        };
+        const overMixedGrandchild = () => {
+            const child = mixed();
+            const mid = covenantArtifact("Mid", pay([child], "<k>"), [child]);
+            const top = covenantArtifact("Top", pay([mid], "<k>"), [mid]);
+            return arkade.programFromArtifact(top, { contracts: [mid, child] });
+        };
+
+        it.each([
+            ["child", overMixedChild],
+            ["grandchild", overMixedGrandchild],
+        ])("refuses at creation a %s needing both co-signers", async (_, build) => {
+            const ark = await client();
+            expect(() => ark.contract(build(), { k: receiver })).toThrow(
+                "Mixed.go: the leaf needs the operator's and the emulator's co-signatures",
+            );
+        });
+
+        it("accepts such a child when the operator holds the emulator key", async () => {
+            const ark = await client(false);
+            expect(() => ark.contract(overMixedChild(), { k: receiver })).not.toThrow();
+        });
+
+        it("restores a parent of a child needing both co-signers", async () => {
+            const ark = await client();
+            const restore = () =>
+                new arkade.ArkadeContract(ark, overMixedChild(), {
+                    k: receiver,
+                    server: ark.operatorKey,
+                });
+            expect(restore).not.toThrow();
         });
 
         it("matches arkadec 0.2.0's name-free code hash, so renamed children still link", () => {

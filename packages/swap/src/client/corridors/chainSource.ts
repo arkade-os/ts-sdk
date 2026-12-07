@@ -107,6 +107,8 @@ export const chainSourceOver = (
             };
         },
 
+        getRawTransaction: (txid) => backend.provider.getRawTransaction(txid),
+
         broadcast(txHex: string): Promise<string> {
             return backend.provider.broadcastTransaction(txHex);
         },

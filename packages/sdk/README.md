@@ -472,6 +472,21 @@ const txid = await contract.functions
 
 An onchain spend with Arkade Script must go through a function without the operator key; the emulator's onchain endpoint refuses one that contains it.
 
+#### Unified HTLC
+
+`UnifiedHTLC.script(options)` derives one nine-leaf Taproot tree for either an Arkade VTXO or a Bitcoin UTXO. The `rail` option selects timing validation. Arkade opens the solo claim before the solo refund and uses a zero claim fee cap. Bitcoin opens the solo refund first, at or after the operator's boarding exit delay, and opens its joint refund at or after the solo refund.
+
+```mermaid
+flowchart LR
+  funder["Funder"] --> lockup["HTLC output"]
+  lockup --> claim["Preimage + tweaked operator"]
+  lockup --> refund["Receiver + tweaked operator, or tweaked operator after CLTV"]
+  claim --> receiver["Pinned receiver program<br/>at least max(minClaimSat, input − claimFeeCapSat)"]
+  refund --> sender["Pinned sender program<br/>at least the full input value"]
+```
+
+The covenant payouts carry the input's assets. The `asset` option, a minimum asset quantity for a claim, is refused until the asset-group rule is settled upstream ([compiler#322](https://github.com/arkade-os/compiler/pull/322)).
+
 ### Checking Balance
 
 ```typescript
@@ -783,6 +798,28 @@ held a coin. See `registerBoarding` and `registerRenewal` for the details.
   renews a coin itself once half the `renewalWindow` is left.
 - It sees the amount and time of every payment to a twin, and can link an HD wallet's twins to
   one wallet.
+
+#### Offline claims of a unified HTLC
+
+An executor can claim an Arkade-rail `UnifiedHTLC` lockup, such as the one a Lightning receive
+is paid into, while the receiver is offline.
+
+```typescript
+import { assertClaimDelegation, RestExecutorProvider, unifiedClaimDelegation } from '@arkade-os/sdk'
+
+const provider = new RestExecutorProvider('https://executor.arkade.sh')
+// throws UnifiedClaimDelegationError when this executor cannot claim the lockup
+const claim = unifiedClaimDelegation(lockup, preimage, await provider.getInfo())
+const delegation = await provider.registerDelegation(claim.templateId, claim.variables)
+assertClaimDelegation(delegation, claim.script)
+```
+
+- The claim template, `UNIFIED_CLAIM_TEMPLATE_ID`, is the executor's default `htlc`, registered
+  at startup since executor 0.0.7: `listTemplates()` shows the id as `active`. An older executor
+  does not list it.
+- The executor can open the preimage as soon as the delegation is registered. One colluding with
+  the solver could settle the invoice without the lockup being funded, the same trust covclaimd
+  had. It also learns the amount, the payout program and the timing.
 
 ### Delegation
 

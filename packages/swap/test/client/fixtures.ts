@@ -8,15 +8,20 @@
  * `lockup_address` check by accident on a client that derived nothing.
  */
 import { hex } from "@scure/base";
+import { Address } from "@scure/btc-signer";
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
+import { ripemd160 } from "@noble/hashes/legacy.js";
 import { sha256 } from "@noble/hashes/sha2.js";
+import { vi } from "vitest";
 import {
     ArkAddress,
     CSVMultisigTapscript,
     DescriptorIdentity,
+    EsploraProvider,
     HDDescriptorProvider,
     InMemoryWalletRepository,
     MnemonicIdentity,
+    UnifiedHTLC,
     asset,
     getNetwork,
     type IWallet,
@@ -30,7 +35,11 @@ import {
 } from "@arkade-os/solver-discovery";
 import { offerContract } from "../../src/offer";
 import { ASSET_SWAP_V2, ASSET_SWAP_DIRECTED } from "../../src/program";
-import { ASSET_SWAP_DIRECTED_NONCE, assetRfqNonce } from "../../src/protocol";
+import {
+    ASSET_SWAP_DIRECTED_NONCE,
+    ASSET_SWAP_DIRECTED_NONCE_V2,
+    assetRfqNonce,
+} from "../../src/protocol";
 import {
     LIGHTNING_RECEIVE_PAIR,
     LIGHTNING_SEND_PAIR,
@@ -38,9 +47,11 @@ import {
     lightningReceiveContract,
     lightningSendContract,
     unilateralClaimDelay,
+    unilateralRefundWithoutReceiverDelay,
     type RfqQuote,
     type RfqStatus,
 } from "../../src/rfq";
+import { UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
 import { onchainHtlcScript } from "../../src/onchainHtlc";
 import type { AttestingRfqTransport } from "../../src/client/transport";
 import { encodeInvoice } from "../helpers/bolt11";
@@ -61,7 +72,13 @@ export const HTLC_REFUND_PUBKEY = key(7);
 export const BOARDING_ADDRESS = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
 
 export const NETWORK = getNetwork("regtest");
+export const BITCOIN_PAYOUT_ADDRESS = Address(NETWORK).encode({
+    type: "tr",
+    pubkey: RECEIVER_PK_SCRIPT.slice(2),
+});
 export const CLAIM_DELAY = unilateralClaimDelay(4096);
+export const BITCOIN_REFUND_DELAY = 360_448;
+export const BITCOIN_CLAIM_DELAY = BITCOIN_REFUND_DELAY + 512;
 
 /**
  * The checkpoint closure, derived from the signer key rather than pinned — the
@@ -84,6 +101,7 @@ export const ARK_INFO = {
     dust: 330n,
     vtxoMinAmount: 0n,
     unilateralExitDelay: 4096n,
+    boardingExitDelay: 8192n,
     network: "regtest",
     deprecatedSigners: [],
     checkpointTapscript: CHECKPOINT_TAPSCRIPT,
@@ -293,6 +311,11 @@ export const pointedSolver = (
     };
 };
 
+/** Answers the default L1 chain's fee estimate without a network, as unavailable until a
+ * test gives it a rate: a regtest stack on this host must not price a unit quote. */
+export const stubFeeEstimate = () =>
+    vi.spyOn(EsploraProvider.prototype, "getFeeRate").mockClear().mockResolvedValue(undefined);
+
 /** A feed answering a fixed price, and a count of how often it was asked. */
 export const feedServing = (price = 100_000): { fetch: typeof fetch; calls: () => number } => {
     let calls = 0;
@@ -342,6 +365,39 @@ const profileOf = (payload: Payload): Profile => payload.profile as Profile;
 const emulatorKeyOf = (profile: Profile): Uint8Array =>
     hex.decode(profile.emulator_pubkey as string);
 
+const requestsUnifiedHtlc = (payload: Payload): boolean =>
+    Array.isArray(payload.contract_versions) && payload.contract_versions.includes(UNIFIED_HTLC_V1);
+
+const seconds = (value: number) => ({ type: "seconds" as const, value: BigInt(value) });
+
+const unifiedArkadeLockup = (
+    params: Omit<Parameters<typeof lightningSendContract>[0], "emulatorPubkey">,
+    amount: bigint,
+) =>
+    UnifiedHTLC.script({
+        rail: "arkade",
+        sender: params.senderPubkey,
+        receiver: params.solverPubkey,
+        operatorKey: params.operatorPubkey,
+        preimageHash: ripemd160(hex.decode(params.paymentHash)),
+        refundLocktime: BigInt(params.refundLocktime),
+        claimDelay: seconds(params.claimDelay),
+        jointRefundDelay: seconds(params.claimDelay),
+        soloRefundDelay: seconds(
+            params.refundWithoutReceiverDelay ??
+                unilateralRefundWithoutReceiverDelay(params.claimDelay),
+        ),
+        receiverScript: params.receiverPkScript.slice(2),
+        senderScript: params.refundPkScript.slice(2),
+        minClaimSat: amount,
+        claimFeeCapSat: 0n,
+    });
+
+const quoteAmount = (value: RfqQuote["from_amount"], fallback: number): bigint => {
+    const amount = Number(value);
+    return BigInt(Number.isSafeInteger(amount) && amount > 0 ? amount : fallback);
+};
+
 const baseQuote = (payload: Payload, clock: SolverClock): Omit<RfqQuote, "profile"> => ({
     v: 1,
     type: "rfq_quote",
@@ -368,28 +424,34 @@ export const lightningSendAnswer = (
     const profile = profileOf(payload);
     const refundWithoutReceiverDelay =
         over.refundWithoutReceiverDelay ??
-        Math.ceil((clock.refundLocktime - clock.now) / 512) * 512;
-    const script = lightningSendContract({
+        Math.max(CLAIM_DELAY + 512, Math.ceil((clock.refundLocktime - clock.now) / 512) * 512);
+    const terms = {
         solverPubkey: SOLVER_PUBKEY,
         refundLocktime: clock.refundLocktime,
         operatorPubkey: OPERATOR_PUBKEY,
         paymentHash: PAYMENT_HASH,
         claimDelay: CLAIM_DELAY,
         refundWithoutReceiverDelay,
-        emulatorPubkey: emulatorKeyOf(profile),
         senderPubkey: hex.decode(profile.client_refund_pubkey as string),
         receiverPkScript: RECEIVER_PK_SCRIPT,
         refundPkScript: ArkAddress.decode(profile.refund_address as string).pkScript,
-    });
+    };
     const take = over.invoiceAmount ?? 5_000;
+    const unified = requestsUnifiedHtlc(payload);
+    const amount = quoteAmount(over.quote?.from_amount ?? take + 50, take + 50);
+    const script = unified
+        ? unifiedArkadeLockup(terms, amount)
+        : lightningSendContract({ ...terms, emulatorPubkey: emulatorKeyOf(profile) });
     return {
         ...baseQuote(payload, clock),
+        ...(unified && { contract_version: UNIFIED_HTLC_V1 }),
         from_amount: take + 50,
         to_amount: take,
         profile: {
             lockup_address: script.address(NETWORK.hrp, OPERATOR_PUBKEY).encode(),
             receiver_pk_script: hex.encode(RECEIVER_PK_SCRIPT),
             refund_without_receiver_delay: refundWithoutReceiverDelay,
+            ...(unified && { amount: amount.toString() }),
             ...over.profile,
         },
         ...over.quote,
@@ -400,23 +462,49 @@ export const lightningSendAnswer = (
 export const lightningReceiveAnswer = (
     payload: Payload,
     clock: SolverClock,
-    over: { quote?: Partial<RfqQuote>; profile?: Profile; invoice?: string } = {},
+    over: {
+        quote?: Partial<RfqQuote>;
+        profile?: Profile;
+        invoice?: string;
+        refundWithoutReceiverDelay?: number;
+    } = {},
 ): RfqQuote => {
     const profile = profileOf(payload);
     const paymentHash = profile.payment_hash as string;
-    const script = lightningReceiveContract({
+    const refundWithoutReceiverDelay =
+        over.refundWithoutReceiverDelay ??
+        Math.max(
+            unilateralRefundWithoutReceiverDelay(CLAIM_DELAY),
+            Math.ceil((clock.refundLocktime - clock.now) / 512) * 512,
+        );
+    const terms = {
         solverPubkey: SOLVER_PUBKEY,
         refundLocktime: clock.refundLocktime,
         operatorPubkey: OPERATOR_PUBKEY,
         paymentHash,
         claimDelay: CLAIM_DELAY,
-        emulatorPubkey: emulatorKeyOf(profile),
         solverRefundPkScript: SOLVER_REFUND_PK_SCRIPT,
         payoutPubkey: hex.decode(profile.payout_pubkey as string),
         payoutPkScript: ArkAddress.decode(profile.payout_address as string).pkScript,
-    });
+    };
+    const unified = requestsUnifiedHtlc(payload);
+    const amount = quoteAmount(over.quote?.to_amount ?? 4_950, 4_950);
+    const script = unified
+        ? unifiedArkadeLockup(
+              {
+                  ...terms,
+                  senderPubkey: SOLVER_PUBKEY,
+                  solverPubkey: terms.payoutPubkey,
+                  receiverPkScript: terms.payoutPkScript,
+                  refundPkScript: terms.solverRefundPkScript,
+                  refundWithoutReceiverDelay,
+              },
+              amount,
+          )
+        : lightningReceiveContract({ ...terms, emulatorPubkey: emulatorKeyOf(profile) });
     return {
         ...baseQuote(payload, clock),
+        ...(unified && { contract_version: UNIFIED_HTLC_V1 }),
         from_amount: 5_000,
         to_amount: 4_950,
         profile: {
@@ -424,6 +512,10 @@ export const lightningReceiveAnswer = (
             invoice: over.invoice ?? invoiceFor(paymentHash, clock),
             lockup_address: script.address(NETWORK.hrp, OPERATOR_PUBKEY).encode(),
             solver_refund_pk_script: hex.encode(SOLVER_REFUND_PK_SCRIPT),
+            ...(unified && {
+                amount: amount.toString(),
+                refund_without_receiver_delay: refundWithoutReceiverDelay,
+            }),
             ...over.profile,
         },
         ...over.quote,
@@ -442,27 +534,60 @@ export const onchainSendAnswer = (
 ): RfqQuote => {
     const profile = profileOf(payload);
     const paymentHash = profile.payment_hash as string;
-    const script = lightningSendContract({
+    const requested = Number(payload.amount);
+    const toPinned = payload.amount_side === "to";
+    const give = toPinned ? 100_000 : requested;
+    const take = toPinned ? requested : 99_000;
+    const unified = requestsUnifiedHtlc(payload);
+    const soloDelay =
+        over.refundWithoutReceiverDelay ??
+        (unified
+            ? Math.max(CLAIM_DELAY + 512, Math.ceil((clock.refundLocktime - clock.now) / 512) * 512)
+            : undefined);
+    const terms = {
         solverPubkey: SOLVER_PUBKEY,
         refundLocktime: clock.refundLocktime,
         operatorPubkey: OPERATOR_PUBKEY,
         paymentHash,
         claimDelay: CLAIM_DELAY,
-        refundWithoutReceiverDelay: over.refundWithoutReceiverDelay,
-        emulatorPubkey: emulatorKeyOf(profile),
+        refundWithoutReceiverDelay: soloDelay,
         senderPubkey: hex.decode(profile.client_refund_pubkey as string),
         receiverPkScript: RECEIVER_PK_SCRIPT,
         refundPkScript: ArkAddress.decode(profile.refund_address as string).pkScript,
-    });
-    const htlc = onchainHtlcScript(
-        {
-            paymentHash,
-            claimKey: hex.decode(profile.payout_pubkey as string),
-            refundKey: HTLC_REFUND_PUBKEY,
-            refundLocktime: clock.htlcLocktime,
-        },
-        "regtest",
-    );
+    };
+    const amount = quoteAmount(over.quote?.from_amount ?? give, give);
+    const script = unified
+        ? unifiedArkadeLockup(terms, amount)
+        : lightningSendContract({ ...terms, emulatorPubkey: emulatorKeyOf(profile) });
+    const claimKey = hex.decode(profile.payout_pubkey as string);
+    const fee = unified ? BigInt(profile.max_network_fee as string) : 0n;
+    const netPayout = quoteAmount(over.quote?.to_amount ?? take, take) - fee;
+    const htlcAddress = unified
+        ? UnifiedHTLC.script({
+              rail: "bitcoin",
+              sender: HTLC_REFUND_PUBKEY,
+              receiver: claimKey,
+              operatorKey: OPERATOR_PUBKEY,
+              preimageHash: ripemd160(hex.decode(paymentHash)),
+              refundLocktime: BigInt(clock.htlcLocktime),
+              claimDelay: seconds(BITCOIN_CLAIM_DELAY),
+              jointRefundDelay: seconds(BITCOIN_REFUND_DELAY),
+              soloRefundDelay: seconds(BITCOIN_REFUND_DELAY),
+              minExitDelay: seconds(Number(ARK_INFO.boardingExitDelay)),
+              senderScript: SOLVER_REFUND_PK_SCRIPT.slice(2),
+              receiverScript: hex.decode(profile.payout_pk_script as string).slice(2),
+              minClaimSat: netPayout > 0n ? netPayout : 1n,
+              claimFeeCapSat: fee,
+          }).onchainAddress(NETWORK)
+        : onchainHtlcScript(
+              {
+                  paymentHash,
+                  claimKey,
+                  refundKey: HTLC_REFUND_PUBKEY,
+                  refundLocktime: clock.htlcLocktime,
+              },
+              "regtest",
+          ).address;
     // The pinned side echoes the request — a to-pinned request is the
     // recipient-exact one, and the take leg the client now asks for includes
     // the claim fee's gross-up, so a fixed `to_amount` here would read as the
@@ -470,26 +595,32 @@ export const onchainSendAnswer = (
     //
     // A FIXED budget, not a spread-preserving one: `from_amount` stays
     // 100_000 while the grossed take grows into it, so the double's spread
-    // shrinks around the claim fee. A take pin above ~99_848 (at the regtest
-    // floor) therefore prices the double into a negative spread and the
+    // shrinks around the claim fee. A take pin too close to the given
+    // budget therefore prices the double into a negative spread and the
     // client's pair check refuses it — correctly, the way it would refuse a
     // live solver mispricing the pin. Keep pins under that budget, or pass
     // `over.quote` with a `from_amount` that covers the gross-up.
-    const requested = Number(payload.amount);
-    const toPinned = payload.amount_side === "to";
     return {
         ...baseQuote(payload, clock),
-        from_amount: toPinned ? 100_000 : requested,
-        to_amount: toPinned ? requested : 99_000,
+        ...(unified && { contract_version: UNIFIED_HTLC_V1 }),
+        from_amount: give,
+        to_amount: take,
         profile: {
             lockup_address: script.address(NETWORK.hrp, OPERATOR_PUBKEY).encode(),
             receiver_pk_script: hex.encode(RECEIVER_PK_SCRIPT),
             htlc_pubkey: hex.encode(HTLC_REFUND_PUBKEY),
             htlc_locktime: clock.htlcLocktime,
-            htlc_address: htlc.address,
+            htlc_address: htlcAddress,
             min_confirmations: 2,
-            ...(over.refundWithoutReceiverDelay !== undefined && {
-                refund_without_receiver_delay: over.refundWithoutReceiverDelay,
+            ...(soloDelay !== undefined && {
+                refund_without_receiver_delay: soloDelay,
+            }),
+            ...(unified && {
+                amount: amount.toString(),
+                htlc_refund_pk_script: hex.encode(SOLVER_REFUND_PK_SCRIPT),
+                htlc_refund_delay: BITCOIN_REFUND_DELAY,
+                htlc_claim_delay: BITCOIN_CLAIM_DELAY,
+                max_network_fee: fee.toString(),
             }),
             ...over.profile,
         },
@@ -519,6 +650,8 @@ export const arkadeAssetAnswer = (
         /** Quotes and derives `asset-swap-directed` under this key; default, the one the transport attests. */
         taker?: Uint8Array;
         supportsNonce?: boolean;
+        /** Replaces the versions it serves: the directed one and v2, plus the nonce one on `supportsNonce`. */
+        serves?: readonly string[];
     } = {},
 ): RfqQuote => {
     const profile = profileOf(payload);
@@ -536,14 +669,18 @@ export const arkadeAssetAnswer = (
     });
     const to = over.toAmount ?? plan.receive.atomic;
     // As the solver negotiates: first advertised contract version it serves, echoed only when asked.
-    const version = (payload.contract_versions as string[] | undefined)?.find(
-        (v) =>
-            v === ASSET_SWAP_DIRECTED ||
-            v === ASSET_SWAP_V2 ||
-            (over.supportsNonce && v === ASSET_SWAP_DIRECTED_NONCE),
+    const serves = over.serves ?? [
+        ASSET_SWAP_DIRECTED,
+        ASSET_SWAP_V2,
+        ...(over.supportsNonce ? [ASSET_SWAP_DIRECTED_NONCE] : []),
+    ];
+    const version = (payload.contract_versions as string[] | undefined)?.find((v) =>
+        serves.includes(v),
     );
+    const nonced =
+        version === ASSET_SWAP_DIRECTED_NONCE || version === ASSET_SWAP_DIRECTED_NONCE_V2;
     const taker =
-        version === ASSET_SWAP_DIRECTED || version === ASSET_SWAP_DIRECTED_NONCE
+        version === ASSET_SWAP_DIRECTED || nonced
             ? (over.taker ?? hex.decode(SOLVER_DISCOVERY_KEY))
             : undefined;
     const script = offerContract(
@@ -559,12 +696,12 @@ export const arkadeAssetAnswer = (
             emulatorPubkey: emulatorKeyOf(profile),
             exitDelay: { type: "seconds", value: ARK_INFO.unilateralExitDelay },
             ...(taker && { taker }),
-            ...(version === ASSET_SWAP_DIRECTED_NONCE && {
-                nonce: assetRfqNonce(payload.rfq_id as string),
-            }),
+            ...(nonced && { nonce: assetRfqNonce(payload.rfq_id as string) }),
         },
         OPERATOR_PUBKEY,
-        version === ASSET_SWAP_DIRECTED || version === ASSET_SWAP_DIRECTED_NONCE
+        version === ASSET_SWAP_DIRECTED ||
+            version === ASSET_SWAP_DIRECTED_NONCE ||
+            version === ASSET_SWAP_DIRECTED_NONCE_V2
             ? version
             : ASSET_SWAP_V2,
     );
@@ -663,6 +800,7 @@ export interface WrittenContract {
     script: string;
     address: string;
     params: Record<string, string>;
+    metadata?: Record<string, unknown>;
 }
 
 /** One `setContractWatchState` call: the script, and the state asked for. */

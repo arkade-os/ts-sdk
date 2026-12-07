@@ -13,7 +13,9 @@ import {
     type IWallet,
 } from "@arkade-os/sdk";
 import { collectSwapRecords, type AssetSwapRepository } from "../repository";
+import { l1ScriptForAddress, ONCHAIN_DUST_SATS, taprootProgram } from "../onchainHtlc";
 import { resolveReceivePkScript } from "../offer";
+import { l1NetworkFromArk } from "../rfq";
 import type { SwapOperator } from "../refund";
 import { walletOperator } from "../refund";
 import { corridorSet, type CorridorSet } from "./corridors/registry";
@@ -319,6 +321,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
             route: ResolvedRoute;
             offers: Map<OpenRfqOffer, MarketCandidate>;
             receiveAddress?: string;
+            onchainClaimFee?: bigint;
         }
     >();
     const health =
@@ -416,6 +419,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
         market: MarketCandidate,
         assetPayment?: ReturnType<typeof captureAssetPayment>,
         auction?: AuctionProvenance,
+        onchainClaimFee?: bigint,
     ): Promise<Quote> => {
         const { base, corridors } = await resolved();
         corridors.get(resolvedRoute.legs.give.corridor);
@@ -513,6 +517,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                 transport,
                 feed: market.card.sourceType === "nostr" ? nostrFeed : feed,
                 ...(config.policy === undefined ? {} : { policy: config.policy }),
+                ...(onchainClaimFee === undefined ? {} : { onchainClaimFee }),
                 now,
             });
             ensureLive("quote");
@@ -579,6 +584,13 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                 };
             }
             const routed = await withSnapshot(captured, snapshot);
+            const payout = routed.take.instrument;
+            if (routed.pair === "arkade->onchain" && payout?.kind === "address") {
+                taprootProgram(
+                    l1ScriptForAddress(payout.address, l1NetworkFromArk(base.networkName)),
+                    "payout_pk_script (payout_not_taproot)",
+                );
+            }
             if (
                 routed.pair !== "arkade->arkade" &&
                 (!isBtcAsset(routed.give.asset) || !isBtcAsset(routed.take.asset))
@@ -615,10 +627,11 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
             });
             if (routed.amount === undefined) throw new Error("open RFQ needs a positive amount");
             // Bids price what the directed quote will ask; offers report the recipient's net.
-            const { quoted, claimFee = 0n } = solverFacingAmount(
+            const { quoted, claimFee } = await solverFacingAmount(
                 routed.pair,
                 routed.amount,
                 corridors,
+                config.policy,
             );
             const windowMs = options.windowMs ?? config.policy?.rfq?.windowMs ?? 3_000;
             if (!Number.isSafeInteger(windowMs) || windowMs < 1 || windowMs > 30_000)
@@ -662,6 +675,9 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                             request.amount
                     )
                         continue;
+                    // The directed quote refuses a payout under dust once the claim budget is out.
+                    if (claimFee !== undefined && bid.toAmount - claimFee < ONCHAIN_DUST_SATS)
+                        continue;
                     let checked: ReturnType<typeof openBidCandidates>;
                     try {
                         checked = openBidCandidates(bid, routed, base.networkName, config.policy);
@@ -704,7 +720,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                             market: candidate.card,
                             signedCard: checked.signedCard,
                             fromAmount: bid.fromAmount,
-                            toAmount: bid.toAmount - claimFee,
+                            toAmount: bid.toAmount - (claimFee ?? 0n),
                             expiresAt: bid.validUntil,
                         });
                     if (cached === undefined) owned.set(bid.id, { offer, candidate });
@@ -772,6 +788,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                     route: routed,
                     offers: new Map(offers.map((offer) => [offer, owned.get(offer.id)!.candidate])),
                     ...(receiveAddress === undefined ? {} : { receiveAddress }),
+                    ...(claimFee === undefined ? {} : { onchainClaimFee: claimFee }),
                 });
                 if (auctions.size > 16) auctions.delete(auctions.keys().next().value!);
                 return auction;
@@ -844,6 +861,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                         losers: auction.bids.filter((other) => other !== bid).map(ranked),
                         closedAt: auction.closedAt,
                     },
+                    session.onchainClaimFee,
                 );
                 ensureLive("quoteBid");
                 checkExpiry();

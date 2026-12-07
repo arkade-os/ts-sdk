@@ -20,7 +20,7 @@ import { Transaction } from "../src/utils/transaction";
 import { prepareOwnedInput } from "../src/contracts/onchainSpend";
 import { SQLiteWalletRepository } from "../src/repositories/sqlite/walletRepository";
 import { collectScriptVtxos } from "../src/repositories/walletRepository";
-import { deriveContractTapscripts } from "../src/wallet/utils";
+import { deriveContractTapscripts, extendVirtualCoinForContract } from "../src/wallet/utils";
 import { createNodeSQLExecutor } from "../../../config/test-helpers/nodeSqlExecutor";
 import { jsonResponse } from "./helpers/response";
 import { MockEventSource } from "./mocks/eventSource";
@@ -102,6 +102,16 @@ const plainOperatorKey = {
     },
 } as unknown as arkade.Program;
 
+/** `tweakOnly` with a second leaf a wallet may spend through, and a unilateral exit. */
+const secondLeaf = {
+    ...tweakOnly,
+    functions: {
+        ...(tweakOnly as unknown as { functions: object }).functions,
+        collab2: { tapscript: { signers: ["$user", "$server"], cltv: 500_000_001n } },
+        exit: { tapscript: { signers: ["$user"], csv: { type: "blocks", value: 10n } } },
+    },
+} as unknown as arkade.Program;
+
 function contractFor(program: arkade.Program): Contract {
     const serialized = ArkadeContractHandler.serializeParams({
         program,
@@ -172,6 +182,40 @@ const coinOf = async (wallet: Wallet, contract: Contract): Promise<ExtendedVirtu
     expect(coin).toBeDefined();
     return coin;
 };
+
+/** `coin` as another store hands it over when it is spent through `fn`: without tweaks. */
+function spentThrough(
+    contract: Contract,
+    coin: ExtendedVirtualCoin,
+    fn: string,
+): ExtendedVirtualCoin {
+    const leaf = ArkadeContractHandler.createScript(contract.params).functionByName(fn)!;
+    const { operatorKeyTweaks: _, ...bare } = coin;
+    return {
+        ...bare,
+        forfeitTapLeafScript: leaf.tapLeafScript,
+        proofTapLeafScript: leaf.tapLeafScript,
+    };
+}
+
+const mockCoin = (contract: Contract) =>
+    createMockExtendedVtxo({
+        txid: "ab".repeat(32),
+        vout: 0,
+        value: VALUE,
+        script: contract.script,
+        ...deriveContractTapscripts(contract),
+    });
+
+async function managerFor(contract: Contract) {
+    const contractRepository = new InMemoryContractRepository();
+    await contractRepository.saveContract(contract);
+    return ContractManager.create({
+        indexerProvider: offlineIndexer(),
+        contractRepository,
+        walletRepository: new InMemoryWalletRepository(),
+    });
+}
 
 const output = { script: new Uint8Array([0x51, 0x20, ...RECEIVER]), amount: BigInt(VALUE - 500) };
 
@@ -291,6 +335,76 @@ describe("arkadetweak on wallet-level spends", () => {
         const [out] = await manager.withOperatorKeyTweaks([coin]);
         expect(out.operatorKeyTweaks).toBeUndefined();
         await manager.dispose();
+    });
+
+    it("re-derives the tweaks of a coin spent through another collaborative leaf", async () => {
+        const contract = contractFor(secondLeaf);
+        const manager = await managerFor(contract);
+        const coin = spentThrough(contract, mockCoin(contract), "collab2");
+
+        const [first] = await manager.withOperatorKeyTweaks([coin]);
+        expect(first.operatorKeyTweaks).toEqual([PAY_HASH]);
+        first.operatorKeyTweaks![0].fill(0);
+        const [second] = await manager.withOperatorKeyTweaks([coin]);
+        expect(second.operatorKeyTweaks).toEqual([PAY_HASH]);
+        await manager.dispose();
+    });
+
+    it.each([
+        ["a unilateral exit", "exit", "exit"],
+        ["a proof leaf that differs from its forfeit leaf", "collab2", "exit"],
+    ])("adds no tweaks to a coin carrying %s", async (_, forfeit, proof) => {
+        const contract = contractFor(secondLeaf);
+        const manager = await managerFor(contract);
+        const coin = mockCoin(contract);
+
+        const [out] = await manager.withOperatorKeyTweaks([
+            {
+                ...spentThrough(contract, coin, forfeit),
+                proofTapLeafScript: spentThrough(contract, coin, proof).proofTapLeafScript,
+            },
+        ]);
+        expect(out.operatorKeyTweaks).toBeUndefined();
+        await manager.dispose();
+    });
+
+    it("keeps the per-leaf tweaks off annotated coins", async () => {
+        const contract = contractFor(secondLeaf);
+        const manager = await managerFor(contract);
+        const {
+            forfeitTapLeafScript: _f,
+            proofTapLeafScript: _p,
+            tapTree: _t,
+            operatorKeyTweaks: _o,
+            ...raw
+        } = createMockExtendedVtxo({ script: contract.script });
+
+        for (const coin of [
+            ...(await manager.annotateVtxos([raw])),
+            extendVirtualCoinForContract(raw, contract),
+        ]) {
+            expect(coin.operatorKeyTweaks).toEqual([PAY_HASH]);
+            expect(coin).not.toHaveProperty("operatorKeyTweaksByLeaf");
+        }
+        await manager.dispose();
+    });
+
+    it("re-derives the tweaks of a settle input spent through another collaborative leaf", async () => {
+        const { wallet, contract } = await seededWallet(secondLeaf);
+        const coin = spentThrough(contract, await coinOf(wallet, contract), "collab2");
+        const register = vi
+            .spyOn(wallet, "makeRegisterIntentSignature")
+            .mockRejectedValue(new Error("captured"));
+
+        await expect(
+            wallet.settle({
+                inputs: [coin],
+                outputs: [{ address: await wallet.getAddress(), amount: BigInt(VALUE) }],
+            }),
+        ).rejects.toThrow("captured");
+
+        const [inputs] = register.mock.calls[0];
+        expect((inputs[0] as ExtendedVirtualCoin).operatorKeyTweaks).toEqual([PAY_HASH]);
     });
 
     it("adds no field to an offchain send of a coin whose functions all name the plain operator key", async () => {

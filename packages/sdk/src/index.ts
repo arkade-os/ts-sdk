@@ -79,6 +79,7 @@ import type {
 } from "./wallet/hdWalletCapable";
 import { ArkAddress } from "./script/address";
 import { VHTLC } from "./script/vhtlc";
+import { UnifiedHTLC } from "./script/contracts/unifiedHtlc";
 import { DefaultVtxo } from "./script/default";
 import { DelegateVtxo } from "./script/delegate";
 import { MessageHandler, RequestEnvelope, ResponseEnvelope, MessageBus } from "./worker/messageBus";
@@ -140,6 +141,7 @@ import {
     Recipient,
     SendParams,
     InputExpiryFloor,
+    CosignOnchainOptions,
     SendOnchainParams,
     IssuanceParams,
     IssuanceResult,
@@ -313,6 +315,7 @@ import {
     ExecutorTemplateParam,
     RestExecutorProvider,
 } from "./providers/executor";
+import { seal as sealTemplateSecret } from "./arkade/template/ecies";
 import {
     CLTVMultisigTapscript,
     ConditionCSVMultisigTapscript,
@@ -481,6 +484,7 @@ import {
 import type { ProviderKind } from "./providers/errors";
 import { isRetryableProviderError } from "./providers/availability";
 import {
+    OnchainCosignNotSubmittedError,
     SendDeadlineExceededError,
     assertSendDeadline,
     captureSendDeadline,
@@ -780,6 +784,7 @@ export {
     DELEGATION_STATUS_KEY,
     ExecutorRequestError,
     RestExecutorProvider,
+    sealTemplateSecret,
     // Providers
     ESPLORA_URL,
     EsploraProvider,
@@ -808,6 +813,7 @@ export {
     DelegateVtxo,
     VtxoScript,
     VHTLC,
+    UnifiedHTLC,
     assembleBtcdTaprootTree,
     scriptFromTapLeafScript,
     // Enums
@@ -966,6 +972,7 @@ export {
     HttpResponseError,
     ProviderUnavailableError,
     ServerResponseMismatchError,
+    OnchainCosignNotSubmittedError,
     SendDeadlineExceededError,
     assertSendDeadline,
     captureSendDeadline,
@@ -1197,6 +1204,7 @@ export type {
     Recipient,
     SendParams,
     InputExpiryFloor,
+    CosignOnchainOptions,
     SendOnchainParams,
     IssuanceParams,
     IssuanceResult,
@@ -1331,3 +1339,9 @@ export type {
     ExecutorContractKeys,
     ExecutorDefault,
 } from "./script/executor/executorTemplate";
+export { UNIFIED_CLAIM_TEMPLATE_ID } from "./script/executor/executorTemplate";
+export {
+    assertClaimDelegation,
+    UnifiedClaimDelegationError,
+    unifiedClaimDelegation,
+} from "./script/executor/unifiedClaim";

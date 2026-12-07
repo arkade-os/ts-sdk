@@ -29,25 +29,22 @@ import {
     Wallet,
 } from "@arkade-os/sdk";
 import type { DiscoveredMarket } from "@arkade-os/solver-discovery";
-import {
-    LIGHTNING_RECEIVE_PAIR,
-    lightningReceiveContract,
-    unilateralClaimDelay,
-    type RfqQuote,
-} from "../../src/protocol";
+import { LIGHTNING_RECEIVE_PAIR, unilateralClaimDelay, type RfqQuote } from "../../src/protocol";
 import {
     createSwapClient,
     InMemoryAssetSwapRepository,
     quoteIdOfSwapId,
     type CorridorSwapRecord,
 } from "../../src";
+import { UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
+import { unifiedLightningReceive } from "./unifiedLightningLockup";
 import { walletOperator, type SwapOperator } from "../../src/refund";
 import type { AttestingRfqTransport } from "../../src/client/transport";
 import { encodeInvoice } from "../helpers/bolt11";
 
-const OPERATOR_URL = "http://localhost:7070";
-const ESPLORA_API_URL = "http://localhost:3000/api";
-const arkdExec = "docker exec -t arkd";
+const OPERATOR_URL = process.env.OPERATOR_URL ?? "http://localhost:7070";
+const ESPLORA_API_URL = process.env.ESPLORA_URL ?? "http://localhost:3000/api";
+const arkdExec = `docker exec -t ${process.env.REGTEST_CONTAINER_PREFIX ?? ""}arkd`;
 
 /** What the trader receives on Arkade, so what the lockup must carry. */
 const RECEIVE_SATS = 2_000;
@@ -116,22 +113,28 @@ const stubTransport = (): AttestingRfqTransport => ({
     attestedResponder: DISCOVERY_KEY,
     async requestQuote(payload) {
         const profile = (payload as { profile: Record<string, unknown> }).profile;
-        const refundLocktime = NOW() + 200 * 3600;
+        const now = NOW();
+        const refundLocktime = now + 200 * 3600;
+        const refundWithoutReceiverDelay = Math.ceil((refundLocktime - now) / 512) * 512;
         const paymentHash = profile.payment_hash as string;
-        const contract = lightningReceiveContract({
-            solverPubkey: SOLVER,
-            refundLocktime,
-            operatorPubkey,
-            paymentHash,
-            claimDelay,
-            emulatorPubkey: hex.decode(profile.emulator_pubkey as string),
-            solverRefundPkScript: SOLVER_PK_SCRIPT,
-            payoutPubkey: hex.decode(profile.payout_pubkey as string),
-            payoutPkScript: ArkAddress.decode(profile.payout_address as string).pkScript,
-        });
+        const contract = unifiedLightningReceive(
+            {
+                solverPubkey: SOLVER,
+                refundLocktime,
+                operatorPubkey,
+                paymentHash,
+                claimDelay,
+                refundWithoutReceiverDelay,
+                solverRefundPkScript: SOLVER_PK_SCRIPT,
+                payoutPubkey: hex.decode(profile.payout_pubkey as string),
+                payoutPkScript: ArkAddress.decode(profile.payout_address as string).pkScript,
+            },
+            RECEIVE_SATS,
+        );
         return {
             v: 1 as const,
             type: "rfq_quote" as const,
+            contract_version: UNIFIED_HTLC_V1,
             rfq_id: payload.rfq_id as string,
             solver_pubkey: hex.encode(SOLVER),
             valid_until: NOW() + 3600,
@@ -140,6 +143,7 @@ const stubTransport = (): AttestingRfqTransport => ({
             from_amount: INVOICE_SATS,
             to_amount: RECEIVE_SATS,
             profile: {
+                amount: String(RECEIVE_SATS),
                 payment_hash: paymentHash,
                 invoice: encodeInvoice({
                     prefix: "lnbcrt",
@@ -150,6 +154,7 @@ const stubTransport = (): AttestingRfqTransport => ({
                 }),
                 lockup_address: contract.address(hrp, operatorPubkey).encode(),
                 solver_refund_pk_script: hex.encode(SOLVER_PK_SCRIPT),
+                refund_without_receiver_delay: refundWithoutReceiverDelay,
             },
         } satisfies RfqQuote;
     },
