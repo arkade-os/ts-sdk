@@ -2,7 +2,7 @@
     "name": "@arkade-os/spellbook",
     "version": "0.1.0",
     "type": "module",
-    "description": "Reusable Arkade Language spells: libraries and contracts to import, use as is, or instantiate with new from your own contract.",
+    "description": "Reusable Arkade Language spells to import into your own contracts.",
     "repository": {
         "type": "git",
         "url": "git+https://github.com/arkade-os/ts-sdk.git",

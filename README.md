@@ -8,7 +8,7 @@ TypeScript packages for the Arkade Bitcoin wallet ecosystem: onchain and offchai
 |---------|-------------|
 | [`@arkade-os/sdk`](packages/sdk/) | Bitcoin wallet SDK with Taproot and Arkade support |
 | [`@arkade-os/swap`](packages/swap/) | Client-side Arkade Intents asset swaps: state a route, get an outcome — pay, receive, exchange |
-| [`@arkade-os/spellbook`](packages/spellbook/) | Reusable Arkade Language spells: libraries and contracts to import, use as is, or instantiate with `new` |
+| [`@arkade-os/spellbook`](packages/spellbook/) | Reusable Arkade Language spells to import into your own contracts |
 
 The [`regtest/`](regtest/) directory is a shared regtest environment, vendored as the
 [arkade-regtest](https://github.com/ArkLabsHQ/arkade-regtest) git submodule.

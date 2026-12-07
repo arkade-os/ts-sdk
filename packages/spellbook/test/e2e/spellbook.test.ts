@@ -9,9 +9,8 @@ import {
     type VirtualCoin,
 } from "@arkade-os/sdk";
 import { expect, it, vi } from "vitest";
-import payout from "../fixtures/payout.ark";
-import relay from "../fixtures/relay.ark";
-import { Forward, Outputs } from "../../src";
+import priceFloor from "../fixtures/price-floor.ark";
+import { DIA } from "../../src";
 
 const operatorUrl = `http://localhost:${process.env.ARKD_PORT ?? "7070"}`;
 const indexer = new RestIndexerProvider(operatorUrl);
@@ -24,78 +23,86 @@ const connect = () =>
 const AMOUNT = 12_000n;
 const TIMEOUT = 120_000;
 
-it("spends the shipped Forward only to its receiver", { timeout: TIMEOUT }, async () => {
-    const ark = await connect();
-    const receiver = await randomP2TR();
-    const forward = ark.contract(Forward.program, {
-        owner: await randomOwner(),
-        receiverScript: programOf(receiver),
-    });
-    const [vtxo] = await fund(forward);
-    const spend = () => forward.functions.forward().from(vtxo);
+// A BTC/USD intent from DIA's intent registry on chain 1050, and its signer's key.
+const SIGNER = Buffer.from(
+    "02b79a8537202478fb5285c4b580d32160471c2671ad8cc0711f9dd8c88f962277",
+    "hex",
+);
+const INTENT = {
+    price: 47643486009609559212032n,
+    timestamp: 1796642333n,
+    nonce: 1795165907483598809n,
+    expiry: 1796645933n,
+    // r || s: DIA's 65-byte signature without its recovery byte v.
+    sig: Buffer.from(
+        "d36c8431ea22c7ceaddb81a4d6beb27f3bbfcf3cecf7e11b72075de206d1df9265874832609e8fa84380c3a57b44131cea52f677ff21572fac0172245439ca1a",
+        "hex",
+    ),
+};
+// Real intents the BTC/USD contract pinned to SIGNER must refuse: SIGNER's ETH/USD price, and a
+// BTC/USD price from another DIA signer.
+const ETH_USD = {
+    price: 1479766309629784489984n,
+    timestamp: 1796642310n,
+    nonce: 1796238056486253940n,
+    expiry: 1796645910n,
+    sig: Buffer.from(
+        "ae24c09d05dbeb1b4c7974d4d083e470a6f48f98a5e193bfbb2126fca03cb6c807c51a61c15fd4d94e76380eabd0ad9c5d2714f8110c4c7a2a533f476ba1e225",
+        "hex",
+    ),
+};
+const OTHER_SIGNER = {
+    price: 59773108850900001095680n,
+    timestamp: 1796211727n,
+    nonce: 1793790301274611182n,
+    expiry: 1796215327n,
+    sig: Buffer.from(
+        "c55fd310f201f4c7a50af18fc3e2e5c968a397c52917a4788321cb45d29551ba4eea3bd0910a7d8c3126d87f7764e522183436f4248f6abf26af46fb77b628ab",
+        "hex",
+    ),
+};
 
-    await expect(
-        spend()
-            .to(await randomP2TR(), AMOUNT)
-            .send(),
-    ).rejects.toMatchObject({ name: "INVALID_ARK_PSBT" });
-    await spend().to(receiver, AMOUNT).send();
-    expect(await vtxosAt(receiver)).toContainEqual(
-        expect.objectContaining({ value: Number(AMOUNT) }),
-    );
-});
-
-it("uses Outputs from a consumer contract", { timeout: TIMEOUT }, async () => {
+it("spends only with a price DIA signed", { timeout: TIMEOUT }, async () => {
     const { program } = await compile({
-        entry: "contracts/payout.ark",
-        files: { "contracts/payout.ark": payout, ...Outputs.files },
+        entry: "contracts/price-floor.ark",
+        files: { "contracts/price-floor.ark": priceFloor, ...DIA.files },
     });
     const ark = await connect();
-    const payee = await randomP2TR();
     const contract = ark.contract(program, {
         owner: await randomOwner(),
-        payeeScript: programOf(payee),
-        amount: AMOUNT,
+        signer: SIGNER,
+        symbol: new TextEncoder().encode("BTC/USD"),
+        floor: 1n,
     });
     const [vtxo] = await fund(contract);
-    const spend = () => contract.functions.pay().from(vtxo);
-
-    await expect(
-        spend()
-            .to(payee, AMOUNT - 1_000n)
-            .change(await randomP2TR())
-            .send(),
-    ).rejects.toMatchObject({ name: "INVALID_ARK_PSBT" });
-    await spend().to(payee, AMOUNT).send();
-    expect(await vtxosAt(payee)).toContainEqual(expect.objectContaining({ value: Number(AMOUNT) }));
-});
-
-it("pins the shipped Forward's address with `new Forward`", { timeout: TIMEOUT }, async () => {
-    const { program } = await compile({
-        entry: "contracts/relay.ark",
-        files: { "contracts/relay.ark": relay, ...Forward.files },
-    });
-    const ark = await connect();
-    const owner = await randomOwner();
     const receiver = await randomP2TR();
-    const params = { owner, receiverScript: programOf(receiver) };
-    const relayContract = ark.contract(program, params);
-    const forward = ark.contract(Forward.program, params);
-    const other = ark.contract(Forward.program, {
-        owner,
-        receiverScript: programOf(await randomP2TR()),
-    });
-    const [vtxo] = await fund(relayContract);
-    const spend = () => relayContract.functions.relay().from(vtxo);
+    const spend = (intent: typeof INTENT) =>
+        contract.functions
+            .spend({
+                arkadeScript: [
+                    intent.price,
+                    intent.timestamp,
+                    intent.nonce,
+                    intent.expiry,
+                    intent.sig,
+                ],
+            })
+            .from(vtxo)
+            .to(receiver, AMOUNT)
+            .send();
 
-    await expect(spend().to(other.pkScript, AMOUNT).send()).rejects.toMatchObject({
-        name: "INVALID_ARK_PSBT",
-    });
-    await spend().to(forward.pkScript, AMOUNT).send();
-    const [forwarded] = await vtxosAt(forward.pkScript);
-    expect(forwarded.value).toBe(Number(AMOUNT));
-
-    await forward.functions.forward().from(forwarded).to(receiver, AMOUNT).send();
+    const forged = [
+        ...(["price", "timestamp", "nonce", "expiry"] as const).map((field) => ({
+            ...INTENT,
+            [field]: INTENT[field] + 1n,
+        })),
+        ETH_USD,
+        OTHER_SIGNER,
+    ];
+    for (const intent of forged) {
+        await expect(spend(intent)).rejects.toMatchObject({ name: "INVALID_ARK_PSBT" });
+    }
+    await spend(INTENT);
     expect(await vtxosAt(receiver)).toContainEqual(
         expect.objectContaining({ value: Number(AMOUNT) }),
     );
@@ -107,8 +114,6 @@ const randomOwner = () => SingleKey.fromRandomBytes().xOnlyPublicKey();
 async function randomP2TR() {
     return new Uint8Array([0x51, 0x20, ...(await randomOwner())]);
 }
-
-const programOf = (script: Uint8Array) => script.slice(2);
 
 function regtest(args: string, timeout = 60_000) {
     return execSync(`node regtest/regtest.mjs ${args}`, { encoding: "utf8", timeout });
