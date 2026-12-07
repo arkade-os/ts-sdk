@@ -18,9 +18,9 @@
  *
  * Trust model: from a quote the user uses only the binding fields (`solver_pubkey`,
  * `refund_locktime`, `valid_until`, the amounts, and `profile.refund_without_receiver_delay` on
- * sends). Everything else is the user's own data or a trusted constant (the emulator key
- * defaults to the operator's signer key). Anything address-shaped from the solver is compare-only:
- * a mismatch means refuse-to-fund, never "use theirs".
+ * sends and unified receives). The remaining inputs come from the user or a trusted source
+ * (the emulator key defaults to the operator's signer key). The solver's quoted address
+ * must match the one derived locally.
  *
  * @deprecated Internal to `client.quote()` and `client.accept()`. Moved off the package root to `@arkade-os/swap/protocol`.
  */
@@ -30,6 +30,7 @@ import { isAmount } from "@arkade-os/solver-discovery";
 import { ripemd160 } from "@noble/hashes/legacy.js";
 import {
     ArkAddress,
+    UnifiedHTLC,
     assertTimerMs,
     VHTLC,
     asset,
@@ -40,12 +41,14 @@ import {
 } from "@arkade-os/sdk";
 
 import {
+    LOCKTIME_THRESHOLD,
     MAX_MIN_CONFIRMATIONS,
     ONCHAIN_CLAIM_MARGIN_SECONDS,
     ONCHAIN_ORDER_MARGIN_SECONDS,
     ONCHAIN_SECONDS_PER_BLOCK,
     gateError,
     onchainHtlcScript,
+    taprootProgram,
     paymentHashOf,
     type OnchainHtlc,
     type OnchainHtlcParams,
@@ -66,7 +69,7 @@ import {
 } from "@arkade-os/sdk";
 import { bindsClaimAmount } from "./claimAmountGate";
 import { sealClaimPacket } from "./claimPacket";
-import { registerLockupContract } from "./lockupContract";
+import { registerLockupContract, type SwapLockupScript } from "./lockupContract";
 // Type-only: `evmRfq.ts` imports from here, so a value import would be a runtime cycle.
 import type { EvmRfqQuote } from "./evmRfq";
 import {
@@ -76,7 +79,7 @@ import {
     resolveReceivePkScript,
 } from "./offer";
 import {
-    ASSET_SWAP_CONTRACT_VERSIONS,
+    assetSwapContractVersionsFor,
     type AssetSwapContractVersion,
     assetRfqNonce,
     assetSwapContractVersion,
@@ -88,6 +91,7 @@ import {
     RFQ_CONTRACT_VERSION_KEY,
     RFQ_CONTRACT_VERSION_UNSUPPORTED,
     RFQ_CONTRACT_VERSIONS_KEY,
+    UNIFIED_HTLC_V1,
 } from "./rfq-contract";
 import type { AttestingRfqTransport } from "./client/transport";
 
@@ -181,6 +185,7 @@ export const RFQ_REFUSAL_ERROR_CODES = [
     "invoice_sub_satoshi_amount",
     "invoice_too_long",
     "invoice_wrong_network",
+    "unsupported_emulator_pubkey",
 ] as const;
 
 export type RfqRefusalErrorCode = (typeof RFQ_REFUSAL_ERROR_CODES)[number];
@@ -778,26 +783,15 @@ export const requestVersionedQuote = async (
     if (advertised.length === 0) {
         throw new Error("contractVersions is empty: advertise at least one contract version");
     }
-    let sent: Record<string, unknown> & { rfq_id: string } = request;
-    let quote: RfqQuote;
-    try {
-        quote = await transport.requestQuote(request);
-    } catch (error) {
-        if (
-            !(error instanceof SwapRefusal) ||
-            error.reason !== "unsupported_payload" ||
-            error.errorCode !== undefined ||
-            !advertised.includes(ASSET_SWAP_BASELINE)
-        ) {
-            throw error;
-        }
-        const { [RFQ_CONTRACT_VERSIONS_KEY]: _, ...baseline } = request;
-        sent = { ...baseline, rfq_id: newRfqId() };
-        quote = await transport.requestQuote(sent);
-    }
+    const { [RFQ_CONTRACT_VERSIONS_KEY]: _, ...baseline } = request;
+    const { quote, rfqId, usedFallback } = await exchangeVersionedQuote(
+        transport,
+        request,
+        advertised.includes(ASSET_SWAP_BASELINE) && (() => ({ ...baseline, rfq_id: newRfqId() })),
+    );
     const selected = quote[RFQ_CONTRACT_VERSION_KEY];
     // A version this client cannot take condemns this solver's reply, not the swap: routing tries the next.
-    if (sent !== request && selected !== undefined) {
+    if (usedFallback && selected !== undefined) {
         throw new SolverResponseInvalid(
             `solver chose contract version ${selected}, but none was advertised`,
         );
@@ -810,8 +804,54 @@ export const requestVersionedQuote = async (
                 : `solver chose contract version ${version}, not one of ${advertised.join(", ")}`,
         );
     }
-    return { quote, rfqId: sent.rfq_id, contractVersion: assetSwapContractVersion(version) };
+    return { quote, rfqId, contractVersion: assetSwapContractVersion(version) };
 };
+
+type VersionedRequest = Record<string, unknown> & { rfq_id: string };
+
+async function exchangeVersionedQuote(
+    transport: RfqTransport,
+    request: VersionedRequest,
+    fallback: false | (() => VersionedRequest | Promise<VersionedRequest>),
+): Promise<{ quote: RfqQuote; rfqId: string; usedFallback: boolean }> {
+    try {
+        return {
+            quote: await transport.requestQuote(request),
+            rfqId: request.rfq_id,
+            usedFallback: false,
+        };
+    } catch (error) {
+        const retryable =
+            error instanceof SwapRefusal &&
+            error.reason === "unsupported_payload" &&
+            error.errorCode === undefined;
+        if (!fallback || !retryable) throw error;
+        const baseline = await fallback();
+        return {
+            quote: await transport.requestQuote(baseline),
+            rfqId: baseline.rfq_id,
+            usedFallback: true,
+        };
+    }
+}
+
+export async function requestUnifiedHtlcQuote(
+    transport: RfqTransport,
+    makeRequest: (rfqId: string) => Record<string, unknown>,
+): Promise<{ quote: RfqQuote; rfqId: string; contractVersion: typeof UNIFIED_HTLC_V1 }> {
+    const rfqId = newRfqId();
+    const quote = await transport.requestQuote({
+        ...makeRequest(rfqId),
+        rfq_id: rfqId,
+        [RFQ_CONTRACT_VERSIONS_KEY]: [UNIFIED_HTLC_V1],
+    });
+    if (quote[RFQ_CONTRACT_VERSION_KEY] !== UNIFIED_HTLC_V1) {
+        throw new SolverResponseInvalid(
+            `solver chose contract version ${String(quote[RFQ_CONTRACT_VERSION_KEY])}; expected ${UNIFIED_HTLC_V1}`,
+        );
+    }
+    return { quote, rfqId, contractVersion: UNIFIED_HTLC_V1 };
+}
 
 /** The pair of a request we built, when it named one. */
 export const pairOf = (payload: Record<string, unknown>): string | undefined =>
@@ -1036,36 +1076,40 @@ const seconds = (value: number): { type: "seconds"; value: bigint } => ({
     value: BigInt(value),
 });
 
-/** The VHTLC both directions compile; only `roles` differ between them. */
+interface LockupTerms {
+    operatorPubkey: Uint8Array;
+    paymentHash: string;
+    refundLocktime: number;
+    claimDelay: number;
+}
+
+interface LockupRoles {
+    sender: Uint8Array;
+    receiver: Uint8Array;
+    senderPkScript: Uint8Array;
+    receiverPkScript: Uint8Array;
+    refundWithoutReceiverDelay?: number;
+}
+
+const baseLockupOptions = (params: LockupTerms, roles: LockupRoles) => ({
+    sender: roles.sender,
+    receiver: roles.receiver,
+    server: params.operatorPubkey,
+    preimageHash: ripemd160(hex.decode(params.paymentHash)),
+    refundLocktime: BigInt(params.refundLocktime),
+    unilateralClaimDelay: seconds(params.claimDelay),
+    unilateralRefundDelay: seconds(unilateralRefundDelay(params.claimDelay)),
+    unilateralRefundWithoutReceiverDelay: seconds(
+        roles.refundWithoutReceiverDelay ?? unilateralRefundWithoutReceiverDelay(params.claimDelay),
+    ),
+});
+
 const suiteVhtlc = (
-    params: {
-        operatorPubkey: Uint8Array;
-        paymentHash: string;
-        refundLocktime: number;
-        claimDelay: number;
-        emulatorPubkey: Uint8Array;
-        legacy?: "preTimelockedRefund";
-    },
-    roles: {
-        sender: Uint8Array;
-        receiver: Uint8Array;
-        senderPkScript: Uint8Array;
-        receiverPkScript: Uint8Array;
-        refundWithoutReceiverDelay?: number;
-    },
+    params: LockupTerms & { emulatorPubkey: Uint8Array; legacy?: "preTimelockedRefund" },
+    roles: LockupRoles,
 ): InstanceType<typeof VHTLC.ScriptV2> =>
     new VHTLC.ScriptV2({
-        sender: roles.sender,
-        receiver: roles.receiver,
-        server: params.operatorPubkey,
-        preimageHash: ripemd160(hex.decode(params.paymentHash)),
-        refundLocktime: BigInt(params.refundLocktime),
-        unilateralClaimDelay: seconds(params.claimDelay),
-        unilateralRefundDelay: seconds(unilateralRefundDelay(params.claimDelay)),
-        unilateralRefundWithoutReceiverDelay: seconds(
-            roles.refundWithoutReceiverDelay ??
-                unilateralRefundWithoutReceiverDelay(params.claimDelay),
-        ),
+        ...baseLockupOptions(params, roles),
         nonInteractiveParameters: {
             receiverPkScript: roles.receiverPkScript,
             senderPkScript: roles.senderPkScript,
@@ -1073,6 +1117,52 @@ const suiteVhtlc = (
             ...(params.legacy !== undefined && { legacy: params.legacy }),
         },
     });
+
+function matchVersionedLockup(
+    quote: RfqQuote,
+    hrp: string,
+    params: LockupTerms & { emulatorPubkey: Uint8Array },
+    roles: LockupRoles,
+    amountSide: "from_amount" | "to_amount",
+    contractVersion?: string,
+) {
+    if (contractVersion === undefined) {
+        const quoted = matchQuotedLockup(quote, hrp, params.operatorPubkey, (legacy) =>
+            suiteVhtlc({ ...params, ...(legacy === undefined ? {} : { legacy }) }, roles),
+        );
+        return { ...quoted, options: undefined };
+    }
+    if (contractVersion !== UNIFIED_HTLC_V1) {
+        throw new Error(`unsupported HTLC contract version ${contractVersion}`);
+    }
+    const amount = quoteAmountSats(quote[amountSide], amountSide);
+    if (amount <= 0n || quote.profile.amount !== amount.toString()) {
+        throw new Error(`unified HTLC quote profile.amount must equal ${amountSide}`);
+    }
+    if (quote.profile.asset !== undefined || quote.profile.emulator_pubkey !== undefined) {
+        throw new Error("unified HTLC quote must omit asset and emulator_pubkey");
+    }
+    const terms = baseLockupOptions(params, roles);
+    const options: UnifiedHTLC.Options & { rail: "arkade" } = {
+        rail: "arkade",
+        sender: terms.sender,
+        receiver: terms.receiver,
+        operatorKey: terms.server,
+        preimageHash: terms.preimageHash,
+        refundLocktime: terms.refundLocktime,
+        claimDelay: terms.unilateralClaimDelay,
+        jointRefundDelay: terms.unilateralRefundDelay,
+        soloRefundDelay: terms.unilateralRefundWithoutReceiverDelay,
+        senderScript: taprootProgram(roles.senderPkScript, "sender destination"),
+        receiverScript: taprootProgram(roles.receiverPkScript, "receiver destination"),
+        minClaimSat: amount,
+        claimFeeCapSat: 0n,
+    };
+    const script = UnifiedHTLC.script(options);
+    const address = script.address(hrp, params.operatorPubkey).encode();
+    verifyLockupAddress(quote, address);
+    return { address, script, legacy: undefined, options };
+}
 
 /** Compile the lightning-send VHTLC from the quote's binding fields plus the
  * trader's own data. `paymentHash` is the BOLT11 payment hash (`sha256(P)`,
@@ -1158,6 +1248,23 @@ const quotedSoloRefundDelay = (
     return delay;
 };
 
+const requireSoloRefundDelay = (
+    quote: RfqQuote,
+    claimDelay: number,
+    refundLocktime: number,
+    now: number,
+    corridor: string,
+): number => {
+    const delay = quotedSoloRefundDelay(quote, claimDelay, corridor);
+    if (delay === undefined) {
+        throw new Error(`${corridor} quote is missing profile.refund_without_receiver_delay`);
+    }
+    if (delay < refundLocktime - now) {
+        throw new Error(`${corridor} quote lets the solo refund open before refund_locktime`);
+    }
+    return delay;
+};
+
 /**
  * The pure core of {@link requestLightningSend}: derive the Arkade lockup from
  * the quote's binding fields plus the trader's own data, and refuse on a
@@ -1167,7 +1274,7 @@ const quotedSoloRefundDelay = (
  * Pure, like its siblings, so the v2 quote path (which registers nothing until `accept()`) shares
  * this one derivation instead of copying it.
  */
-export function deriveLightningSend(input: {
+interface DeriveLightningSendInput {
     quote: RfqQuote;
     /** BOLT11 payment hash, hex — from the trader's OWN invoice decode. */
     paymentHash: string;
@@ -1181,30 +1288,39 @@ export function deriveLightningSend(input: {
     hrp: string;
     /** Unix seconds used to prove the negotiated CSV covers the absolute refund. */
     now: number;
-}): {
+}
+
+interface DerivedLightningSend {
     /** The trader's OWN derivation — the only address to fund. */
     address: string;
     swapPkScript: Uint8Array;
-    script: InstanceType<typeof VHTLC.ScriptV2>;
+    script: SwapLockupScript;
     contractParams: LightningSendContractParams;
     /** The deadline the covenant was built with. */
     refundLocktime: number;
-} {
+}
+export function deriveLightningSend(
+    input: DeriveLightningSendInput,
+): DerivedLightningSend & { script: InstanceType<typeof VHTLC.ScriptV2> };
+export function deriveLightningSend(
+    input: DeriveLightningSendInput,
+    contractVersion: string | undefined,
+): DerivedLightningSend;
+export function deriveLightningSend(
+    input: DeriveLightningSendInput,
+    contractVersion?: string,
+): DerivedLightningSend {
     const { quote } = input;
     if (quote.refund_locktime === undefined) {
         throw new Error("lightning-send quote is missing refund_locktime");
     }
-    const refundWithoutReceiverDelay = quotedSoloRefundDelay(
+    const refundWithoutReceiverDelay = requireSoloRefundDelay(
         quote,
         input.claimDelay,
+        quote.refund_locktime,
+        input.now,
         "lightning-send",
     );
-    if (refundWithoutReceiverDelay === undefined) {
-        throw new Error("lightning-send quote is missing profile.refund_without_receiver_delay");
-    }
-    if (refundWithoutReceiverDelay < quote.refund_locktime - input.now) {
-        throw new Error("lightning-send quote lets the solo refund open before refund_locktime");
-    }
     const receiverPkScriptHex = quote.profile?.receiver_pk_script as string | undefined;
     if (receiverPkScriptHex === undefined) {
         throw new Error("lightning-send quote is missing profile.receiver_pk_script");
@@ -1222,8 +1338,19 @@ export function deriveLightningSend(input: {
         refundPkScript: input.refundPkScript,
     };
     // `contractParams` echoes the MATCHED build: downstream re-derives from it.
-    const matched = matchQuotedLockup(quote, input.hrp, input.operatorPubkey, (legacy) =>
-        lightningSendContract({ ...contractParams, ...(legacy !== undefined && { legacy }) }),
+    const matched = matchVersionedLockup(
+        quote,
+        input.hrp,
+        contractParams,
+        {
+            sender: contractParams.senderPubkey,
+            receiver: contractParams.solverPubkey,
+            senderPkScript: contractParams.refundPkScript,
+            receiverPkScript: contractParams.receiverPkScript,
+            refundWithoutReceiverDelay: contractParams.refundWithoutReceiverDelay,
+        },
+        "from_amount",
+        contractVersion,
     );
     return {
         address: matched.address,
@@ -1546,9 +1673,12 @@ export async function requestArkadeSwap(
         params.wantAsset ? arkadeAssetLeg(params.wantAsset) : ARKADE_BTC,
     );
     const twoAssetSwap = params.offerAsset !== undefined && params.wantAsset !== undefined;
-    const contractVersions = twoAssetSwap
-        ? ASSET_SWAP_CONTRACT_VERSIONS.filter(bindsNonce)
-        : ASSET_SWAP_CONTRACT_VERSIONS;
+    const emulatorPubkey = emulatorPubkeyFor(info, params.emulatorPubkey);
+    const contractVersions = assetSwapContractVersionsFor(
+        twoAssetSwap,
+        emulatorPubkey,
+        toXOnly(hex.decode(info.signerPubkey), "ark signer key"),
+    );
     const { quote, rfqId, contractVersion } = await requestVersionedQuote(
         transport,
         arkadeSwapRequest({
@@ -1560,7 +1690,7 @@ export async function requestArkadeSwap(
             makerPkScript,
             makerPublicKey,
             contractVersions,
-            emulatorPubkey: emulatorPubkeyFor(info, params.emulatorPubkey),
+            emulatorPubkey,
         }),
         contractVersions,
     );
@@ -1680,6 +1810,7 @@ export const onchainSendRequest = (input: {
     amount: number;
     amountSide: "from" | "to";
     emulatorPubkey?: Uint8Array;
+    l1Covenant?: { payoutPkScript: Uint8Array; maxNetworkFee: bigint };
 }): Record<string, unknown> => ({
     v: 1,
     type: "rfq_request",
@@ -1692,6 +1823,12 @@ export const onchainSendRequest = (input: {
         payout_pubkey: hex.encode(input.payoutPubkey),
         refund_address: input.refundAddress,
         client_refund_pubkey: hex.encode(input.senderPubkey),
+        ...(input.l1Covenant
+            ? {
+                  payout_pk_script: hex.encode(input.l1Covenant.payoutPkScript),
+                  max_network_fee: input.l1Covenant.maxNetworkFee.toString(),
+              }
+            : {}),
         ...namedEmulatorKey(input.emulatorPubkey),
     },
 });
@@ -1770,6 +1907,9 @@ export function deriveOnchainSend(input: {
     expectedAmount: number;
 } {
     const { quote } = input;
+    if (quote.contract_version === UNIFIED_HTLC_V1) {
+        throw new Error("onchain-send unified HTLC quotes require a covenant Bitcoin HTLC");
+    }
     const profile = quote.profile ?? {};
     const refundLocktime = quote.refund_locktime ?? (profile.refund_locktime as number | undefined);
     const htlcPubkey = profile.htlc_pubkey as string | undefined;
@@ -2135,6 +2275,7 @@ export function lightningReceiveContract(params: {
     paymentHash: string;
     /** From {@link unilateralClaimDelay} over the trader's OWN operator info. */
     claimDelay: number;
+    refundWithoutReceiverDelay?: number;
     /** Emulator x-only key — see {@link requestLightningSend}'s parameter. */
     emulatorPubkey: Uint8Array;
     /** The solver's covenant refund destination, from the quote
@@ -2155,6 +2296,7 @@ export function lightningReceiveContract(params: {
         receiver: params.payoutPubkey,
         senderPkScript: params.solverRefundPkScript,
         receiverPkScript: params.payoutPkScript,
+        refundWithoutReceiverDelay: params.refundWithoutReceiverDelay,
     });
 }
 
@@ -2176,9 +2318,11 @@ const matchReceiveLockup = (
         emulatorPubkey: Uint8Array;
         claimDelay: number;
         hrp: string;
+        refundWithoutReceiverDelay?: number;
     },
     refundLocktime: number,
     solverRefundPkScriptHex: string,
+    contractVersion?: string,
 ) => {
     const contractParams = {
         solverPubkey: toXOnly(hex.decode(input.quote.solver_pubkey), "solver key"),
@@ -2190,9 +2334,23 @@ const matchReceiveLockup = (
         solverRefundPkScript: solverHex(solverRefundPkScriptHex, "profile.solver_refund_pk_script"),
         payoutPubkey: input.payoutPubkey,
         payoutPkScript: ArkAddress.decode(input.payoutAddress).pkScript,
+        ...(input.refundWithoutReceiverDelay !== undefined && {
+            refundWithoutReceiverDelay: input.refundWithoutReceiverDelay,
+        }),
     };
-    const matched = matchQuotedLockup(input.quote, input.hrp, input.operatorPubkey, (legacy) =>
-        lightningReceiveContract({ ...contractParams, ...(legacy !== undefined && { legacy }) }),
+    const matched = matchVersionedLockup(
+        input.quote,
+        input.hrp,
+        contractParams,
+        {
+            sender: contractParams.solverPubkey,
+            receiver: contractParams.payoutPubkey,
+            senderPkScript: contractParams.solverRefundPkScript,
+            receiverPkScript: contractParams.payoutPkScript,
+            refundWithoutReceiverDelay: contractParams.refundWithoutReceiverDelay,
+        },
+        "to_amount",
+        contractVersion,
     );
     return { contractParams, matched };
 };
@@ -2203,7 +2361,7 @@ const matchReceiveLockup = (
  * and refuse on any address mismatch. The trader funds nothing on Arkade here, but this is what
  * makes paying the hold invoice safe: the lockup must be a tree whose claim paths pay the trader.
  */
-export function deriveLightningReceive(input: {
+interface DeriveLightningReceiveInput {
     quote: RfqQuote;
     paymentHash: string;
     payoutPubkey: Uint8Array;
@@ -2212,16 +2370,32 @@ export function deriveLightningReceive(input: {
     emulatorPubkey: Uint8Array;
     claimDelay: number;
     hrp: string;
-}): {
+}
+
+interface DerivedLightningReceive {
     address: string;
     swapPkScript: Uint8Array;
-    script: InstanceType<typeof VHTLC.ScriptV2>;
+    script: SwapLockupScript;
     /** The solver's hold invoice on `H` — what the trader pays to arm the swap. */
     invoice: string;
     refundLocktime: number;
     /** Every input the covenant was built from; see `requestLightningSend`'s result. */
     contractParams: LightningReceiveContractParams;
-} {
+    /** The unified lockup's own terms, which an Executor claim is built from. */
+    unifiedLockup?: UnifiedHTLC.Options & { rail: "arkade" };
+}
+export function deriveLightningReceive(
+    input: DeriveLightningReceiveInput,
+    contractVersion?: undefined,
+): DerivedLightningReceive & { script: InstanceType<typeof VHTLC.ScriptV2> };
+export function deriveLightningReceive(
+    input: DeriveLightningReceiveInput & { now: number },
+    contractVersion: string | undefined,
+): DerivedLightningReceive;
+export function deriveLightningReceive(
+    input: DeriveLightningReceiveInput & { now?: number },
+    contractVersion?: string,
+): DerivedLightningReceive {
     const { quote } = input;
     const profile = quote.profile ?? {};
     const refundLocktime = quote.refund_locktime;
@@ -2235,11 +2409,29 @@ export function deriveLightningReceive(input: {
         throw new Error("lightning-receive quote is missing a binding field");
     }
 
+    let refundWithoutReceiverDelay: number | undefined;
+    if (contractVersion === UNIFIED_HTLC_V1) {
+        if (refundLocktime < LOCKTIME_THRESHOLD) {
+            throw new Error("unified lightning-receive quote requires a timestamp refund_locktime");
+        }
+        if (input.now === undefined || !Number.isSafeInteger(input.now)) {
+            throw new Error("unified lightning-receive quote requires a Unix seconds clock");
+        }
+        refundWithoutReceiverDelay = requireSoloRefundDelay(
+            quote,
+            input.claimDelay,
+            refundLocktime,
+            input.now,
+            "lightning-receive",
+        );
+    }
+
     // `contractParams` echoes the MATCHED build, so a persisted record rebuilds the funded lockup.
     const { contractParams, matched } = matchReceiveLockup(
-        input,
+        { ...input, refundWithoutReceiverDelay },
         refundLocktime,
         solverRefundPkScriptHex,
+        contractVersion,
     );
     return {
         address: matched.address,
@@ -2251,6 +2443,7 @@ export function deriveLightningReceive(input: {
             ...contractParams,
             ...(matched.legacy !== undefined && { legacy: matched.legacy }),
         },
+        ...(matched.options !== undefined && { unifiedLockup: matched.options }),
     };
 }
 

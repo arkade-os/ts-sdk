@@ -65,22 +65,37 @@ describe("resolveCorridorDeps", () => {
         });
     });
 
-    describe("the covclaimd deployment key", () => {
-        it("defaults to absent, which is the internal ephemeral seal", () => {
-            expect(
-                resolveCorridorDeps("lightning", undefined, corridorBaseFor("regtest")).covclaimd,
-            ).toBe(undefined);
+    describe("the deprecated covclaimd deployment key", () => {
+        // A fresh module per test: the warning is once per process.
+        const freshResolve = async () => {
+            vi.resetModules();
+            return (await import("../../../src/client/corridors/deps")).resolveCorridorDeps;
+        };
+
+        it("is silent when absent", async () => {
+            const resolve = await freshResolve();
+            const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+            expect(resolve("lightning", undefined, corridorBaseFor("regtest"))).not.toHaveProperty(
+                "covclaimd",
+            );
+            expect(warn).not.toHaveBeenCalled();
+            warn.mockRestore();
         });
 
-        it("takes a deployment key", () => {
-            const covclaimd = { pubkey: `02${"11".repeat(32)}` };
-            expect(
-                resolveCorridorDeps(
-                    "lightning",
-                    { lightning: { covclaimd } },
-                    corridorBaseFor("regtest"),
-                ).covclaimd,
-            ).toEqual(covclaimd);
+        it("is ignored when configured, warning once", async () => {
+            const resolve = await freshResolve();
+            const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+            const overrides: CorridorOverrides = {
+                lightning: { covclaimd: { pubkey: `02${"11".repeat(32)}` } },
+            };
+            for (let i = 0; i < 2; i++) {
+                expect(
+                    resolve("lightning", overrides, corridorBaseFor("regtest")),
+                ).not.toHaveProperty("covclaimd");
+            }
+            expect(warn).toHaveBeenCalledTimes(1);
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining("covclaimd is deprecated"));
+            warn.mockRestore();
         });
 
         it("refuses `null`", () => {

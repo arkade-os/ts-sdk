@@ -21,6 +21,7 @@ import type {
     Recipient,
     SendParams,
     SendOnchainParams,
+    CosignOnchainOptions,
 } from "..";
 import type { OperatorInfo, SettlementEvent } from "../../providers/ark";
 import type { Identity } from "../../identity";
@@ -308,10 +309,6 @@ export class ExpoWallet
         return this.wallet.getAddress();
     }
 
-    getOwnAddress(): Promise<string> {
-        return this.wallet.getOwnAddress();
-    }
-
     getBoardingAddress(): Promise<string> {
         return this.wallet.getBoardingAddress();
     }
@@ -435,8 +432,8 @@ export class ExpoWallet
         return this.wallet.send(...args);
     }
 
-    cosignOnchainTx(psbt: string | Transaction): Promise<string> {
-        return this.wallet.cosignOnchainTx(psbt);
+    cosignOnchainTx(psbt: string | Transaction, options?: CosignOnchainOptions): Promise<string> {
+        return this.wallet.cosignOnchainTx(psbt, options);
     }
 
     sendOnchain(params: SendOnchainParams): Promise<string> {

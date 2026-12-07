@@ -9,12 +9,14 @@ import {
     ServiceWorkerWallet,
     WalletMessageHandler,
     SendDeadlineExceededError,
+    OnchainCosignNotSubmittedError,
     type ExtendedVirtualCoin,
 } from "../src";
 import { jsonResponse } from "./helpers/response";
 import { MockEventSource } from "./mocks/eventSource";
 import { DEFAULT_OPERATOR_URL } from "../src/networks";
 import { bindTestWallet, testWalletBinding, walletRequestOf } from "./helpers/walletRequest";
+import { ownAddress } from "./helpers/ownAddress";
 
 const { mockFetch } = vi.hoisted(() => ({ mockFetch: vi.fn() }));
 
@@ -85,7 +87,7 @@ function sendParams(
     selectedVtxos: ExtendedVirtualCoin[] = [{} as never],
 ) {
     return {
-        recipients: [{ address: wallet.arkAddress.encode(), amount: 2000 }],
+        recipients: [{ address: ownAddress(wallet), amount: 2000 }],
         selectedVtxos,
         validUntil,
     } as never;
@@ -186,6 +188,52 @@ async function deadlinePage(
 }
 
 describe("Wallet.send validUntil", () => {
+    it.each([
+        new SendDeadlineExceededError(1_700_000_001),
+        new OnchainCosignNotSubmittedError(new Error("could not read chain tip")),
+    ])("preserves the timed onchain worker refusal %s", async (failure) => {
+        const { wallet } = await makeWallet();
+        const validUntil = 1_700_000_001;
+        vi.spyOn(Date, "now").mockReturnValue((validUntil - 1) * 1000);
+        const cosign = vi.spyOn(wallet, "cosignOnchainTx").mockRejectedValue(failure);
+        const { page, worker } = await deadlinePage(wallet);
+        try {
+            await expect(page.cosignOnchainTx("psbt", { validUntil })).rejects.toBeInstanceOf(
+                failure.constructor,
+            );
+            expect(cosign).toHaveBeenCalledWith("psbt", { validUntil });
+            expect(
+                worker.postMessage.mock.calls.map(([request]) => walletRequestOf(request).type),
+            ).toEqual(["GET_STATUS", "COSIGN_ONCHAIN_TX_WITH_DEADLINE"]);
+        } finally {
+            await wallet.dispose();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it("keeps a timed PSBT out of a worker without deadline support", async () => {
+        const { wallet } = await makeWallet();
+        const validUntil = 1_700_000_001;
+        vi.spyOn(Date, "now").mockReturnValue((validUntil - 1) * 1000);
+        const cosign = vi.spyOn(wallet, "cosignOnchainTx");
+        const { page, worker } = await deadlinePage(wallet, (response, request, source) => {
+            if (request.type === "GET_STATUS") delete response.payload.supportsTimedOnchainCosign;
+            return [{ data: response, source }];
+        });
+        try {
+            await expect(page.cosignOnchainTx("psbt", { validUntil })).rejects.toBeInstanceOf(
+                OnchainCosignNotSubmittedError,
+            );
+            expect(cosign).not.toHaveBeenCalled();
+            expect(
+                worker.postMessage.mock.calls.map(([request]) => walletRequestOf(request).type),
+            ).toEqual(["GET_STATUS"]);
+        } finally {
+            await wallet.dispose();
+            vi.unstubAllGlobals();
+        }
+    });
+
     it("preserves real pre-submit deadline proof through the handler and structured clone", async () => {
         const { wallet, walletRepository } = await makeWallet();
         let now = 1_700_000_000_000;
@@ -324,7 +372,7 @@ describe("Wallet.send validUntil", () => {
         ]);
         try {
             const error = await page
-                .send({ address: wallet.arkAddress.encode(), amount: 2000 })
+                .send({ address: ownAddress(wallet), amount: 2000 })
                 .catch((value) => value);
             expect(error).toBeInstanceOf(Error);
             expect(error).not.toBeInstanceOf(SendDeadlineExceededError);
@@ -479,7 +527,7 @@ describe("Wallet.send validUntil", () => {
         const blocker = (wallet as any)._withTxLock(() => blocked.promise);
         await Promise.resolve();
         const params = {
-            recipients: [{ address: wallet.arkAddress.encode(), amount: 2000 }],
+            recipients: [{ address: ownAddress(wallet), amount: 2000 }],
             selectedVtxos: [coin(wallet)],
             validUntil: 1_700_000_001,
         };

@@ -12,6 +12,7 @@ import {
     Network,
     NetworkName,
     networkFromOperatorInfo,
+    pinnedEmulatorPubkeys,
     retiredDelegatePubKeys,
 } from "../networks";
 import { ESPLORA_URL, EsploraProvider, OnchainProvider } from "../providers/onchain";
@@ -78,6 +79,7 @@ import {
     Outpoint,
     ReadonlyWalletConfig,
     Recipient,
+    CosignOnchainOptions,
     SendOnchainParams,
     SendParams,
     InputExpiryFloor,
@@ -89,7 +91,12 @@ import {
 } from ".";
 import { createAssetPacket, selectCoinsWithAsset, selectedCoinsToAssetInputs } from "./asset";
 import { providerFeeRate } from "./onchain";
-import { assertSendDeadline, captureSendDeadline } from "./sendDeadline";
+import {
+    assertSendDeadline,
+    captureSendDeadline,
+    OnchainCosignNotSubmittedError,
+    SendDeadlineExceededError,
+} from "./sendDeadline";
 import { captureInputExpiryFloor, meetsInputExpiryFloor } from "./sendInputExpiry";
 import { toBIP371TapTree, VtxoScript } from "../script/base";
 import { CSVMultisigTapscript, RelativeTimelock } from "../script/tapscript";
@@ -265,6 +272,7 @@ import {
     assertOperatorPacketSignatures,
     prepareOwnedInput,
     submitOnchainSpend,
+    type OnchainSpendDeps,
 } from "../contracts/onchainSpend";
 import { attachPrevoutTxs } from "../utils/prevoutTx";
 import { Transaction as SdkTransaction } from "../utils/transaction";
@@ -1420,19 +1428,6 @@ export class ReadonlyWallet implements IReadonlyWallet {
     }
 
     /**
-     * The wallet's own address, under its own key: what its hrp and operator key are read from.
-     * Not where to receive; that is {@link getAddress}, which answers the delegated twin once the
-     * executor watches this key.
-     */
-    get arkAddress(): ArkAddress {
-        return this.offchainTapscript.address(this.network.hrp, this.operatorPubkey);
-    }
-
-    async getOwnAddress(): Promise<string> {
-        return this.arkAddress.encode();
-    }
-
-    /**
      * Get the pkScript hex for the wallet's primary offchain address.
      * For the full wallet-owned script set registered in ContractManager, use getWalletScripts().
      */
@@ -1447,7 +1442,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
      * {@link IExecutorManager.registerRenewal}.
      *
      * The answer changes without a receipt when a watch registers or ends, and when the operator
-     * signer rotates: do not store it. Use {@link arkAddress} for the wallet's own address.
+     * signer rotates: see {@link IReadonlyWallet.getAddress} for keeping what holds it bound.
      */
     async getAddress(): Promise<string> {
         // Both read before the first await: a rotation in between must not mix two epochs.
@@ -4180,10 +4175,20 @@ export class Wallet
             }
         }
         // a renewal row's delegation is its boarding rows', minus the boarding delay
-        return [
+        const templates = [
             ...boarding.values(),
             ...[...renewalOnly].filter(([base]) => !boardingBases.has(base)).map(([, t]) => t),
         ];
+        // A wallet restored from its seed registers the contracts the operator signs alone. What it
+        // delegated under the network's emulator sits at the other contract of the same params.
+        const emulated = pinnedEmulatorPubkeys(this.network).flatMap((emulatorPubkey) =>
+            templates
+                .filter(({ keys }) => keys.emulatorPubkey === undefined)
+                .map((t) => ({ ...t, keys: { ...t.keys, emulatorPubkey } })),
+        );
+        const key = (t: ExecutorWatchTemplate) => JSON.stringify([t.keys, t.params]);
+        const stored = new Set(templates.map(key));
+        return [...templates, ...emulated.filter((t) => !stored.has(key(t)))];
     }
 
     private async _runRestore(gapLimit: number): Promise<void> {
@@ -5663,12 +5668,40 @@ export class Wallet
     }
 
     /** @see IWallet.cosignOnchainTx */
-    async cosignOnchainTx(psbt: string | Transaction): Promise<string> {
-        const tx = typeof psbt === "string" ? SdkTransaction.fromPSBT(base64.decode(psbt)) : psbt;
-        return this._withTxLock(async () => {
-            await (await this.getContractManager()).syncOnchain();
-            return this._cosignOnchainTxImpl(tx);
-        });
+    async cosignOnchainTx(
+        psbt: string | Transaction,
+        options?: CosignOnchainOptions,
+    ): Promise<string> {
+        const validUntil = captureSendDeadline(options?.validUntil);
+        let handedToProvider = false;
+        const submission = {
+            validUntil,
+            beforeSubmit: () => {
+                handedToProvider = true;
+            },
+        };
+        try {
+            assertSendDeadline(validUntil);
+            const tx =
+                typeof psbt === "string" ? SdkTransaction.fromPSBT(base64.decode(psbt)) : psbt;
+            return await this._withTxLock(async () => {
+                await (await this.getContractManager()).syncOnchain();
+                return this._cosignOnchainTxImpl(tx, submission);
+            });
+        } catch (error) {
+            if (validUntil === undefined) throw error;
+            if (!handedToProvider) {
+                if (error instanceof SendDeadlineExceededError) throw error;
+                throw new OnchainCosignNotSubmittedError(error);
+            }
+            if (
+                error instanceof SendDeadlineExceededError ||
+                error instanceof OnchainCosignNotSubmittedError
+            ) {
+                throw new OnchainCosignAmbiguousError(error.message, { cause: error });
+            }
+            throw error;
+        }
     }
 
     /** @see IWallet.sendOnchain */
@@ -5792,7 +5825,10 @@ export class Wallet
         return tx;
     }
 
-    private async _cosignOnchainTxImpl(tx: Transaction): Promise<string> {
+    private async _cosignOnchainTxImpl(
+        tx: Transaction,
+        submission?: Pick<OnchainSpendDeps, "validUntil" | "beforeSubmit">,
+    ): Promise<string> {
         const manager = await this.getContractManager();
         const tip = await this.onchainProvider.getChainTip();
         const owned = new Map(
@@ -5883,6 +5919,7 @@ export class Wallet
                     emulator: this._emulator,
                     onchainProvider: this.onchainProvider,
                     viaOperator,
+                    ...submission,
                 });
             } catch (e) {
                 // Segwit txids ignore witnesses, so the unsigned id is the one arkd may have broadcast.

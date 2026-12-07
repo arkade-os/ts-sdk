@@ -20,6 +20,7 @@ pnpm run test:integration:sdk          # sdk only
 pnpm run test:integration:sdk-executor  # sdk executor e2e, on its own stack
 pnpm run test:integration:swap         # swap only
 pnpm run test:integration:swap-rfq     # swap's RFQ corridor only
+pnpm run test:integration:spellbook    # spellbook only
 ```
 
 Each package's stack is configured by its own env file — `packages/<pkg>/.env.regtest` — except
@@ -31,7 +32,7 @@ matrix jobs.
 
 ### Per-package stack control
 
-Replace `:sdk` with `:swap` or `:swap-rfq` for the other packages.
+Replace `:sdk` with `:swap`, `:swap-rfq` or `:spellbook` for the other packages.
 
 ```bash
 pnpm run regtest:up:sdk

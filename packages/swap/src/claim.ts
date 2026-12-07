@@ -1,3 +1,4 @@
+import { lockupSpendPath, lockupTerms, type SwapLockupScript } from "./lockupContract";
 /**
  * The receive corridors' completion: the trader claims the solver-funded
  * lockup with its own preimage.
@@ -18,7 +19,6 @@ import {
     CSVMultisigTapscript,
     type Identity,
     type Network,
-    type VHTLC,
     type VirtualCoin,
     Transaction,
     buildOffchainTx,
@@ -93,7 +93,7 @@ export async function pushClaim(
     operator: SwapOperator,
     input: {
         /** The receive-direction covenant (see `lightningReceiveContract`). */
-        contract: InstanceType<typeof VHTLC.ScriptV2>;
+        contract: SwapLockupScript;
         /** The trader's `receiver` signer, built from the swap's `secrets` with `contractSigner`. */
         receiver: Identity;
         /** `P`, 32 bytes — the trader generated it at request time. */
@@ -135,23 +135,24 @@ export async function pushClaim(
     const vtxos = boundedLockupSpend(live);
     const locked = vtxos.reduce((sum, vtxo) => sum + vtxo.value, 0);
 
-    assertPreimageMatches(input.preimage, input.contract.options.preimageHash);
+    const terms = lockupTerms(input.contract);
+    assertPreimageMatches(input.preimage, terms.preimageHash);
 
     const serverUnrollScript = await operatorUnrollScript(operator, input.network);
 
-    const leaf = input.contract.claim();
+    const path = lockupSpendPath(input.contract, "claim");
 
     const txid = await signAndSubmitOffchainTx({
         identity: claimWithPreimageIdentity(input.receiver, input.preimage),
         provider: operator,
-        inputs: lockupInputs(vtxos, input.contract, leaf),
+        inputs: lockupInputs(vtxos, input.contract, path),
         // One aggregate output: this leaf inspects nothing about the output set.
         outputs: [
             { script: input.destinationPkScript, amount: BigInt(locked) },
             ...lockupAssetOutputs(vtxos),
         ],
         serverUnrollScript,
-        verifyServerSignatures: { serverPubkey: input.contract.options.server },
+        verifyServerSignatures: { serverPubkey: terms.server },
         oneShot: input.oneShot,
     });
     return { txid, amount: locked, left: live.length - vtxos.length, spent: vtxos };
@@ -175,7 +176,7 @@ export async function findPendingClaims(
     operator: SwapOperator,
     indexer: LockupSpendIndexer,
     input: {
-        contract: InstanceType<typeof VHTLC.ScriptV2>;
+        contract: SwapLockupScript;
         /** @see operatorUnrollScript */
         network?: Network;
     },
@@ -220,7 +221,11 @@ export async function findPendingClaims(
             .map(
                 (unroll) =>
                     buildOffchainTx(
-                        lockupInputs(live, input.contract, input.contract.claim()),
+                        lockupInputs(
+                            live,
+                            input.contract,
+                            lockupSpendPath(input.contract, "claim"),
+                        ),
                         [{ script: input.contract.pkScript, amount: BigInt(total) }],
                         unroll,
                     ).checkpoints,
@@ -246,7 +251,7 @@ export async function finalizePendingClaim(
     operator: SwapOperator,
     indexer: LockupSpendIndexer,
     input: {
-        contract: InstanceType<typeof VHTLC.ScriptV2>;
+        contract: SwapLockupScript;
         /** The trader's `receiver` signer, as for {@link pushClaim}. */
         receiver: Identity;
         preimage: Uint8Array;
@@ -257,7 +262,7 @@ export async function finalizePendingClaim(
     const claims = await findPendingClaims(operator, indexer, input);
     if (claims.length === 0) return [];
 
-    assertPreimageMatches(input.preimage, input.contract.options.preimageHash);
+    assertPreimageMatches(input.preimage, lockupTerms(input.contract).preimageHash);
     const signer = claimWithPreimageIdentity(input.receiver, input.preimage);
     const ours = hex.encode(await input.receiver.xOnlyPublicKey());
     const finalized: string[] = [];

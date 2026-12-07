@@ -25,7 +25,9 @@ import {
     type Row,
     type RowOptions,
 } from "./helpers/delegatedRows";
+import { executorStub } from "./helpers/executorStub";
 import { jsonResponse } from "./helpers/response";
+import { ownAddress } from "./helpers/ownAddress";
 
 const { mockFetch } = vi.hoisted(() => ({ mockFetch: vi.fn() }));
 vi.mock("../src/utils/fetch", async (importActual) => ({
@@ -68,16 +70,7 @@ describe("getAddress with an Executor watch", () => {
         const { wallet } = await walletWith([row]);
 
         expect(await wallet.getAddress()).toBe(row.contract.address);
-        expect(wallet.arkAddress.encode()).not.toBe(row.contract.address);
-        await wallet.dispose();
-    });
-
-    it("keeps the own address at getOwnAddress() while a twin is live", async () => {
-        const row = await renewalRow();
-        const { wallet } = await walletWith([row]);
-
-        expect(await wallet.getOwnAddress()).toBe(wallet.arkAddress.encode());
-        expect(await wallet.getOwnAddress()).not.toBe(await wallet.getAddress());
+        expect(ownAddress(wallet)).not.toBe(row.contract.address);
         await wallet.dispose();
     });
 
@@ -101,7 +94,7 @@ describe("getAddress with an Executor watch", () => {
     ])("is the own address when the only watch is %s", async (_, options) => {
         const { wallet } = await walletWith([await renewalRow(options)]);
 
-        expect(await wallet.getAddress()).toBe(wallet.arkAddress.encode());
+        expect(await wallet.getAddress()).toBe(ownAddress(wallet));
         await wallet.dispose();
     });
 
@@ -109,11 +102,23 @@ describe("getAddress with an Executor watch", () => {
         const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
         const { wallet } = await walletWith([await renewalRow({ metadata: {}, maxFee: 321 })]);
 
-        expect(await wallet.getAddress()).toBe(wallet.arkAddress.encode());
-        expect(await wallet.getAddress()).toBe(wallet.arkAddress.encode());
+        expect(await wallet.getAddress()).toBe(ownAddress(wallet));
+        expect(await wallet.getAddress()).toBe(ownAddress(wallet));
 
         const warned = warn.mock.calls.filter(([m]) => String(m).includes("no delegation status"));
         expect(warned).toHaveLength(1);
+        await wallet.dispose();
+    });
+
+    it("is the live twin, without a warning, beside a newer watch restored without a status", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const live = await renewalRow();
+        const restored = await renewalRow({ metadata: {}, maxFee: 654 });
+        restored.contract.createdAt = live.contract.createdAt + 1;
+        const { wallet } = await walletWith([live, restored]);
+
+        expect(await wallet.getAddress()).toBe(live.contract.address);
+        expect(warn).not.toHaveBeenCalled();
         await wallet.dispose();
     });
 
@@ -125,7 +130,7 @@ describe("getAddress with an Executor watch", () => {
         read.mockClear();
         xOnlyPublicKey.mockClear();
 
-        expect(await wallet.getAddress()).toBe(wallet.arkAddress.encode());
+        expect(await wallet.getAddress()).toBe(ownAddress(wallet));
 
         expect(read).toHaveBeenCalledOnce();
         expect(operatorInfo).not.toHaveBeenCalled();
@@ -135,7 +140,7 @@ describe("getAddress with an Executor watch", () => {
 
     it("reads the rows on every call, so a watch registered elsewhere is followed", async () => {
         const { wallet, contractRepository } = await walletWith([]);
-        expect(await wallet.getAddress()).toBe(wallet.arkAddress.encode());
+        expect(await wallet.getAddress()).toBe(ownAddress(wallet));
 
         const row = await renewalRow();
         await contractRepository.saveContract(row.contract);
@@ -149,7 +154,7 @@ describe("getAddress with an Executor watch", () => {
         const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
         vi.spyOn(contractRepository, "getContractsPage").mockRejectedValue(new Error("down"));
 
-        expect(await wallet.getAddress()).toBe(wallet.arkAddress.encode());
+        expect(await wallet.getAddress()).toBe(ownAddress(wallet));
         expect(warn).toHaveBeenCalledWith(
             "Unable to inspect executor renewal watches",
             expect.any(Error),
@@ -183,7 +188,7 @@ describe("getAddress with an Executor watch", () => {
         expect(rotated()).toBe(true);
         expect(address).toBe(row.contract.address);
         // the new epoch has no watch under its signer: the own address, under the new one
-        expect(await wallet.getAddress()).toBe(wallet.arkAddress.encode());
+        expect(await wallet.getAddress()).toBe(ownAddress(wallet));
         expect(hex.encode(ArkAddress.decode(await wallet.getAddress()).serverPubKey)).toBe(
             hex.encode(otherSigner.subarray(1)),
         );
@@ -195,7 +200,7 @@ describe("getAddress with an Executor watch", () => {
         const { wallet, walletRepository, contractRepository } = await walletWith([row]);
         const input = await seed(
             walletRepository,
-            { script: wallet.defaultContractScript, address: wallet.arkAddress.encode() },
+            { script: wallet.defaultContractScript, address: ownAddress(wallet) },
             "aa",
         );
         const submit = vi
@@ -231,7 +236,7 @@ describe("where the wallet's own outputs go", () => {
         const { wallet, walletRepository } = await walletWith([row]);
         await seed(
             walletRepository,
-            { script: wallet.defaultContractScript, address: wallet.arkAddress.encode() },
+            { script: wallet.defaultContractScript, address: ownAddress(wallet) },
             "aa",
         );
 
@@ -246,7 +251,7 @@ describe("where the wallet's own outputs go", () => {
         const { wallet, walletRepository } = await walletWith([row]);
         const input = await seed(
             walletRepository,
-            { script: wallet.defaultContractScript, address: wallet.arkAddress.encode() },
+            { script: wallet.defaultContractScript, address: ownAddress(wallet) },
             "aa",
         );
         const assets = [{ assetId: "ab".repeat(32) + "0000", amount: 5n }];
@@ -264,26 +269,41 @@ describe("where the wallet's own outputs go", () => {
         await wallet.dispose();
     });
 
-    it("keeps the Executor manager reading the own address while a twin is live", async () => {
+    it("registers and refreshes watches, reading the twin from getAddress() once a call", async () => {
         const row = await renewalRow();
-        const getInfo = vi.fn(async () => ({
-            version: "test",
-            network: "mutinynet",
-            batchCosignerPubkey: vectors.batchCosignerPubkey,
-            operatorPubkey: vectors.operatorPubkey,
-            emulatorPubkey: vectors.emulatorPubkey,
-        }));
-        const { wallet } = await walletWith([row], { getInfo });
-        const getAddress = vi.spyOn(wallet, "getAddress");
+        const executor = executorStub();
+        const { wallet } = await walletWith([row], executor.provider);
+        await (wallet as any)._executorBoot;
         const manager = (await wallet.getExecutorManager()) as ExecutorManagerImpl;
+        const trusted = { emulatorPubkey: vectors.emulatorPubkey };
+        const options = { renewalWindow: 1000, maxFee: 100, exitDelay: 144 };
+        const getAddress = vi.spyOn(wallet, "getAddress");
 
-        const registration = await manager.registerRenewal(
-            { renewalWindow: 1000, maxFee: 100, exitDelay: 144 },
-            { emulatorPubkey: vectors.emulatorPubkey },
-        );
+        const stored = await manager.registerRenewal(options, trusted);
 
-        expect(registration.address).toBe(row.contract.address);
-        expect(getAddress).not.toHaveBeenCalled();
+        expect(stored.address).toBe(row.contract.address);
+        expect(executor.registerDelegation).not.toHaveBeenCalled();
+        expect(getAddress).toHaveBeenCalledOnce();
+
+        // the stub derives the address on its own, and the manager refuses a mismatch
+        getAddress.mockClear();
+        const moved = await manager.registerRenewal({ ...options, maxFee: 200 }, trusted);
+
+        expect(getAddress).toHaveBeenCalledOnce();
+        expect(await wallet.getAddress()).toBe(moved.address);
+        expect(moved.address).not.toBe(row.contract.address);
+
+        getAddress.mockClear();
+        executor.registerDelegation.mockClear();
+        executor.state.status = "missing";
+        await manager.refreshWatches();
+
+        expect(getAddress).toHaveBeenCalledOnce();
+        for (const address of [row.contract.address, moved.address]) {
+            expect(executor.getDelegation).toHaveBeenCalledWith(address, expect.anything());
+        }
+        expect(executor.registerDelegation).toHaveBeenCalledTimes(2);
+        expect(await wallet.getAddress()).toBe(moved.address);
         await wallet.dispose();
     });
 

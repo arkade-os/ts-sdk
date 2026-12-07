@@ -1,10 +1,9 @@
 /**
- * `arkade -> onchain` against the REAL intent-solver: the v2 client funds the lockup and claims the
- * L1 HTLC itself. Every case pins the no-double-payment invariants: the solver funds the HTLC
- * once, the recipient is paid once, and the solver takes no more of the lockup than it quoted.
+ * The released two-leaf Bitcoin path against the real solver. The protocol helper obtains the
+ * legacy quote, and the swap client's accept and drive paths fund and recover that lockup.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { execSync } from "child_process";
+import { execFileSync, execSync } from "child_process";
 import {
     EsploraProvider,
     InMemoryContractRepository,
@@ -14,27 +13,40 @@ import {
     RestOperatorProvider,
     SingleKey,
     Wallet,
+    provisionRefundKey,
 } from "@arkade-os/sdk";
 import { indexMarketFromCard, type DiscoveredMarket } from "@arkade-os/solver-discovery";
-import { httpTransport } from "../../src/protocol";
+import { hex } from "@scure/base";
+import { httpTransport, requestOnchainSend } from "../../src/protocol";
 import {
     createSwapClient,
     InMemoryAssetSwapRepository,
     quoteIdOfSwapId,
     type CorridorSwapRecord,
+    type Quote,
     type Swap,
     type SwapClient,
 } from "../../src";
 import { attesting } from "../../src/client/transport";
-import { ONCHAIN_CLAIM_BUMP_SECONDS } from "../../src/onchainHtlc";
+import { acceptQuote } from "../../src/client/accept";
+import { btcOn } from "../../src/client/assetId";
+import { ONCHAIN_CLAIM_FEE_RATE_SATVB, resolveCorridorBase } from "../../src/client/corridors/deps";
+import { corridorSet } from "../../src/client/corridors/registry";
+import type { CorridorRfqPreparation } from "../../src/client/quoteRfq";
+import { assembleRoute } from "../../src/client/resolve";
+import { parseRfqQuote } from "../../src/client/rfqWire";
+import { ONCHAIN_CLAIM_BUMP_SECONDS, l1ScriptForAddress } from "../../src/onchainHtlc";
+import { claimFeeSats } from "../../src/payment/onchainSwap";
+import { walletOperator } from "../../src/refund";
+import { collectSwapRecords } from "../../src/repository";
 import { restartRegtestSolver } from "./regtestSolver";
 
-const OPERATOR_URL = "http://localhost:7070";
-const ESPLORA_API_URL = "http://localhost:3000/api";
-const SOLVER_URL = "http://localhost:8787";
-const SOLVER = "intent-solver";
-const bccli = "docker exec bitcoin bitcoin-cli -regtest -rpcuser=admin1 -rpcpassword=123";
-const lncli = "docker exec lnd lncli --network=regtest";
+const OPERATOR_URL = process.env.OPERATOR_URL ?? "http://localhost:7070";
+const ESPLORA_API_URL = process.env.ESPLORA_URL ?? "http://localhost:3000/api";
+const SOLVER_URL = process.env.SOLVER_URL ?? "http://localhost:8787";
+const prefix = process.env.REGTEST_CONTAINER_PREFIX ?? "";
+const SOLVER = `${prefix}intent-solver`;
+const lncli = `docker exec ${prefix}lnd lncli --network=regtest`;
 
 const PAYOUT_SATS = 20_000n;
 const EXTRA_SATS = 1_000;
@@ -47,13 +59,28 @@ const sh = (command: string): string =>
         .join("\n")
         .trim();
 
+const bitcoin = (...args: string[]): string =>
+    execFileSync(
+        "docker",
+        [
+            "exec",
+            `${prefix}bitcoin`,
+            "bitcoin-cli",
+            "-regtest",
+            "-rpcuser=admin1",
+            "-rpcpassword=123",
+            ...args,
+        ],
+        { encoding: "utf8" },
+    ).trim();
+
 const mine = (blocks = 1): void => {
-    sh(`${bccli} generatetoaddress ${blocks} ${sh(`${bccli} getnewaddress`)}`);
+    bitcoin("generatetoaddress", String(blocks), bitcoin("getnewaddress"));
 };
 
 /** A block with no mempool transactions in it, so an unconfirmed claim stays unconfirmed. */
 const mineEmpty = (): void => {
-    sh(`${bccli} generateblock ${sh(`${bccli} getnewaddress`)} '[]'`);
+    bitcoin("generateblock", bitcoin("getnewaddress"), "[]");
 };
 
 const waitFor = async (
@@ -106,7 +133,7 @@ const confirmed = async (txid: string): Promise<boolean> =>
         .confirmed;
 
 const receivedBy = (address: string): bigint =>
-    BigInt(Math.round(Number(sh(`${bccli} getreceivedbyaddress ${address} 1`)) * 1e8));
+    BigInt(Math.round(Number(bitcoin("getreceivedbyaddress", address, "1")) * 1e8));
 
 const indexer = new RestIndexerProvider(OPERATOR_URL);
 const repository = new InMemoryAssetSwapRepository();
@@ -140,37 +167,83 @@ const lockupVtxos = async (record: CorridorSwapRecord) =>
 const htlcOutputs = async (record: CorridorSwapRecord) =>
     outputsPaying(record.profile.htlcAddress as string);
 
-const quotePayout = async (client: SwapClient) => {
-    const destination = sh(`${bccli} getnewaddress "" bech32m`);
-    let quote: Awaited<ReturnType<SwapClient["quote"]>> | undefined;
+const quotePayout = async () => {
+    const destination = bitcoin("getnewaddress", "", "bech32m");
+    const payoutKey = await provisionRefundKey(wallet);
+    const transport = httpTransport(SOLVER_URL);
+    const claimFee = claimFeeSats({ claimFeeRateSatVb: ONCHAIN_CLAIM_FEE_RATE_SATVB.regtest! });
+    let result: Awaited<ReturnType<typeof requestOnchainSend>> | undefined;
     await waitFor(
         "a quote",
         async () => {
-            quote = await client
-                .quote({
-                    to: destination,
-                    amount: PAYOUT_SATS,
-                    amountOn: "take",
-                })
-                .catch((e: unknown) => {
-                    if (String(e).includes("exposure_cap")) return undefined;
-                    throw e;
-                });
-            return quote !== undefined;
+            result = await requestOnchainSend(wallet, transport, {
+                amount: Number(PAYOUT_SATS + claimFee),
+                amountSide: "to",
+                payoutPubkey: payoutKey.pubkey,
+                emulatorPubkey: REGTEST_EMULATOR_PUBKEY,
+            }).catch((e: unknown) => {
+                if (String(e).includes("exposure_cap")) return undefined;
+                throw e;
+            });
+            return result !== undefined;
         },
         { timeout: 120_000, mining: true },
     );
-    if (!quote) throw new Error("unreachable");
+    if (!result) throw new Error("missing legacy Bitcoin quote");
+    const wire = parseRfqQuote(result.quote);
+    const give = { asset: btcOn("arkade", "regtest"), amount: wire.give };
+    const take = { asset: btcOn("bitcoin", "regtest"), amount: wire.take - claimFee };
+    const quote: Quote = {
+        id: result.rfqId,
+        route: assembleRoute(
+            { ...give, corridor: "arkade", instrument: { kind: "wallet" } },
+            { ...take, corridor: "onchain", instrument: { kind: "address", address: destination } },
+        ),
+        give,
+        take,
+        market: { kind: "restored", backend: "rfq" },
+        solver: wire.solver,
+        lock: { hash: hex.encode(result.secrets.paymentHash) },
+        expiresAt: wire.validUntil,
+        refundLocktime: result.refundLocktime,
+        fee: { asset: give.asset, amount: give.amount - take.amount },
+    };
+    const preparation: CorridorRfqPreparation = {
+        ...result,
+        backend: "rfq",
+        route: "arkade->onchain",
+        card: market,
+        wire,
+        lockup: { address: result.address, script: result.script, pkScript: result.swapPkScript },
+        fundAmount: BigInt(result.fundAmount),
+        expectedAmount: BigInt(result.expectedAmount),
+        payoutKey,
+        payoutPkScript: l1ScriptForAddress(destination, result.l1Network),
+    };
     expect(quote.take.amount).toBe(PAYOUT_SATS);
     const balanceBefore = BigInt((await wallet.getBalance()).available);
-    return { quote, destination, balanceBefore };
+    return { quote, preparation, destination, balanceBefore };
 };
 
-const send = async (client: SwapClient, payout?: Awaited<ReturnType<typeof quotePayout>>) => {
-    payout ??= await quotePayout(client);
-    const swap = await client.accept(payout.quote);
+const send = async (payout?: Awaited<ReturnType<typeof quotePayout>>) => {
+    payout ??= await quotePayout();
+    const base = await resolveCorridorBase({
+        wallet,
+        operator: walletOperator(wallet),
+        repository,
+    });
+    const swap = await acceptQuote({
+        ...payout,
+        wallet,
+        repository,
+        corridors: corridorSet(base),
+        now: Math.floor(Date.now() / 1000),
+    });
+    const client = clientOn();
+    await client.ready;
     return {
         ...payout,
+        client,
         swap,
         record: await recordOf(swap),
     };
@@ -221,10 +294,10 @@ describe("arkade -> onchain against the real solver (regtest)", () => {
             },
             settlementConfig: false,
         });
-        const note = sh("docker exec arkd arkd note --amount 300000");
-        sh(`docker exec arkd ark redeem-notes -n ${note} --password secret`);
+        const note = sh(`docker exec ${prefix}arkd arkd note --amount 300000`);
+        sh(`docker exec ${prefix}arkd ark redeem-notes -n ${note} --password secret`);
         sh(
-            `docker exec arkd ark send --to ${await wallet.getAddress()} --amount 250000 --password secret`,
+            `docker exec ${prefix}arkd ark send --to ${await wallet.getAddress()} --amount 250000 --password secret`,
         );
         await waitFor("the faucet", async () => (await wallet.getBalance()).available >= 250_000);
 
@@ -238,7 +311,7 @@ describe("arkade -> onchain against the real solver (regtest)", () => {
                     0.01,
                 ]),
             );
-            sh(`${bccli} sendmany "" '${JSON.stringify(outputs)}'`);
+            bitcoin("sendmany", "", JSON.stringify(outputs));
             await waitFor(
                 "LND to see its float confirmed",
                 async () => lndConfirmed() >= 4_000_000,
@@ -266,19 +339,33 @@ describe("arkade -> onchain against the real solver (regtest)", () => {
         await Promise.all(clients.map((c) => c[Symbol.asyncDispose]()));
     });
 
-    it("pays once, and a second accept of the same quote funds nothing", async () => {
+    it("refuses a unified Bitcoin quote before any funding takes place", async () => {
         const client = clientOn();
-        const s = await send(client);
+        const destination = bitcoin("getnewaddress", "", "bech32m");
+        const balance = (await wallet.getBalance()).available;
+        const records = await collectSwapRecords(repository);
+        await expect(
+            client.quote({ to: destination, amount: PAYOUT_SATS, amountOn: "take" }),
+        ).rejects.toMatchObject({
+            reason: "unsupported_payload",
+            errorCode: "contract_version_unsupported",
+        });
+        expect((await wallet.getBalance()).available).toBe(balance);
+        expect(await collectSwapRecords(repository)).toEqual(records);
+    }, 120_000);
+
+    it("pays once, and a second accept of the same quote funds nothing", async () => {
+        const s = await send();
         expect(s.swap.fundingTxid).toEqual(expect.any(String));
 
-        const again = await client.accept(s.quote);
+        const again = await s.client.accept(s.quote);
         expect(again.id).toBe(s.swap.id);
 
         await settles(s);
     }, 600_000);
 
     it("returns a second funding of the lockup to the client at once", async () => {
-        const s = await send(clientOn());
+        const s = await send();
         await waitFor(
             "the solver's HTLC funding",
             async () => (await htlcOutputs(s.record)).length > 0,
@@ -293,10 +380,9 @@ describe("arkade -> onchain against the real solver (regtest)", () => {
     }, 600_000);
 
     it("funds the HTLC once across solver restarts before and after funding", async () => {
-        const client = clientOn();
-        const payout = await quotePayout(client);
+        const payout = await quotePayout();
         const s = await restartRegtestSolver(SOLVER_URL, async () => {
-            const sent = await send(client, payout);
+            const sent = await send(payout);
             expect(await htlcOutputs(sent.record)).toHaveLength(0);
             return sent;
         });
@@ -311,9 +397,8 @@ describe("arkade -> onchain against the real solver (regtest)", () => {
     }, 900_000);
 
     it("claims once from a second client restored after the first is disposed", async () => {
-        const first = clientOn();
-        const s = await send(first);
-        await first[Symbol.asyncDispose]();
+        const s = await send();
+        await s.client[Symbol.asyncDispose]();
         expect(seen.get(s.swap.id)?.outcome).not.toBe("claimed");
         seen.delete(s.swap.id);
         await waitFor(
@@ -327,13 +412,13 @@ describe("arkade -> onchain against the real solver (regtest)", () => {
     }, 600_000);
 
     it("bumps a stuck claim while a later output sits at the HTLC script", async () => {
-        const s = await send(clientOn());
+        const s = await send();
         const htlcAddress = s.record.profile.htlcAddress as string;
         await waitFor(
             "the solver's HTLC funding",
             async () => (await htlcOutputs(s.record)).length > 0,
         );
-        sh(`${bccli} sendtoaddress ${htlcAddress} ${EXTRA_SATS / 1e8}`);
+        bitcoin("sendtoaddress", htlcAddress, String(EXTRA_SATS / 1e8));
         await waitFor(
             "both outputs at the HTLC",
             async () => (await unspentAt(htlcAddress)).length === 2,

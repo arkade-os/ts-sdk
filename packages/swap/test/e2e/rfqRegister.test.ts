@@ -43,9 +43,9 @@ import {
     type RfqTransport,
 } from "../../src/protocol";
 
-const OPERATOR_URL = "http://localhost:7070";
-const ESPLORA_API_URL = "http://localhost:3000/api";
-const arkdExec = "docker exec -t arkd";
+const OPERATOR_URL = process.env.OPERATOR_URL ?? "http://localhost:7070";
+const ESPLORA_API_URL = process.env.ESPLORA_URL ?? "http://localhost:3000/api";
+const arkdExec = `docker exec -t ${process.env.REGTEST_CONTAINER_PREFIX ?? ""}arkd`;
 
 const FAUCET_SATS = 30_000;
 const LOCKUP_SATS = 1_000;

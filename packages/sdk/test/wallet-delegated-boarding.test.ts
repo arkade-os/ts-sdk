@@ -27,7 +27,9 @@ import { DEFAULT_TEMPLATE_IDS } from "../src/script/executor/executorTemplate";
 import { getOwnBoardingAddress } from "../src/wallet/utils";
 import { createMockExtendedVtxo } from "./contracts/helpers";
 import vectors from "./fixtures/executor/vectors.json";
+import { defaultTemplateOf, EMULATOR_TEMPLATE_IDS } from "./helpers/executorStub";
 import { jsonResponse } from "./helpers/response";
+import { ownAddress } from "./helpers/ownAddress";
 
 const { mockFetch } = vi.hoisted(() => ({ mockFetch: vi.fn() }));
 vi.mock("../src/utils/fetch", async (importActual) => ({
@@ -38,6 +40,7 @@ vi.mock("../src/utils/fetch", async (importActual) => ({
 
 const OPERATOR_PUBKEY_HEX = vectors.operatorPubkey;
 const arkInfo = {
+    version: "v0.9.27",
     signerPubkey: OPERATOR_PUBKEY_HEX,
     forfeitPubkey: OPERATOR_PUBKEY_HEX,
     batchExpiry: BigInt(144),
@@ -220,7 +223,7 @@ async function hdWalletWithWatch({
                 ]);
             }
             if (refuse) throw new Error("Executor unavailable");
-            const template = templateId === DEFAULT_TEMPLATE_IDS.boarding ? "boarding" : "renewal";
+            const { template, emulator: emulated } = defaultTemplateOf(templateId);
             if (template === "renewal") await renewalGate;
             if (failRenewal && template === "renewal") throw new Error("Executor unavailable");
             const num = (name: string) => Number(ScriptNum().decode(hex.decode(variables[name])));
@@ -236,7 +239,7 @@ async function hdWalletWithWatch({
                         : {}),
                     batchCosignerPubKey: hex.decode(vectors.batchCosignerPubkey),
                     operatorPubKey: hex.decode(OPERATOR_PUBKEY_HEX),
-                    emulatorPubKey: hex.decode(emulator),
+                    ...(emulated ? { emulatorPubKey: hex.decode(emulator) } : {}),
                 }),
             );
             return {
@@ -477,8 +480,8 @@ describe("delegated boarding address on an HD wallet", () => {
         await boardChainIdle(wallet);
         // the new key got a boarding watch and the renewal watch its deposits land in
         expect(registerDelegation.mock.calls.map(([id]) => id).sort()).toEqual([
-            DEFAULT_TEMPLATE_IDS.boarding,
-            DEFAULT_TEMPLATE_IDS.renewal,
+            EMULATOR_TEMPLATE_IDS.boarding,
+            EMULATOR_TEMPLATE_IDS.renewal,
         ]);
         const [[, boardingVars], [, renewalVars]] = registerDelegation.mock.calls;
         expect(renewalVars.owner).toBe(boardingVars.owner);
@@ -570,7 +573,7 @@ describe("delegated boarding address on an HD wallet", () => {
 
         await wallet.getNewBoardingAddress();
         expect(registerDelegation).toHaveBeenCalledOnce();
-        expect(registerDelegation.mock.calls[0][0]).toBe(DEFAULT_TEMPLATE_IDS.boarding);
+        expect(registerDelegation.mock.calls[0][0]).toBe(EMULATOR_TEMPLATE_IDS.boarding);
         await wallet.dispose();
     });
 
@@ -588,7 +591,7 @@ describe("delegated boarding address on an HD wallet", () => {
         await boardChainIdle(wallet);
         // both were attempted; only the boarding one took
         expect(registerDelegation).toHaveBeenCalledTimes(2);
-        expect(registerDelegation.mock.calls[0][0]).toBe(DEFAULT_TEMPLATE_IDS.boarding);
+        expect(registerDelegation.mock.calls[0][0]).toBe(EMULATOR_TEMPLATE_IDS.boarding);
         expect(warn).toHaveBeenCalled();
         warn.mockRestore();
         await wallet.dispose();
@@ -884,7 +887,7 @@ describe("delegated boarding address on an HD wallet", () => {
 
             await boardChainIdle(wallet);
             expect(registerDelegation).toHaveBeenCalledOnce();
-            expect(registerDelegation.mock.calls[0][0]).toBe(DEFAULT_TEMPLATE_IDS.boarding);
+            expect(registerDelegation.mock.calls[0][0]).toBe(EMULATOR_TEMPLATE_IDS.boarding);
             expect(await wallet.getBoardingAddress()).toBe(boardingAddress(boarding));
             await wallet.dispose();
         });
@@ -907,7 +910,7 @@ describe("delegated boarding address on an HD wallet", () => {
 
             await boardChainIdle(wallet);
             expect(registerDelegation).toHaveBeenCalledOnce();
-            expect(registerDelegation.mock.calls[0][0]).toBe(DEFAULT_TEMPLATE_IDS.boarding);
+            expect(registerDelegation.mock.calls[0][0]).toBe(EMULATOR_TEMPLATE_IDS.boarding);
             expect(await wallet.getBoardingAddress()).toBe(boardingAddress(boarding));
             await wallet.dispose();
         });
@@ -1108,28 +1111,23 @@ describe("a rotated boarding key after the emulator pin rotated", () => {
         vi.restoreAllMocks();
     });
 
-    it("shows its own address while the Executor still reports the retired key", async () => {
-        const { wallet, registerDelegation } = await hdWalletWithWatch();
-        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    it.each([
+        ["still reports the retired key", vectors.emulatorPubkey],
+        ["reports the current pin", MUTINYNET_EMULATOR_PUBKEY],
+    ])(
+        "registers the contract the operator signs alone when the Executor %s",
+        async (_, emulator) => {
+            const { wallet, boarding, registerDelegation } = await hdWalletWithWatch({ emulator });
 
-        const next = await wallet.getNewBoardingAddress();
-        expect(registerDelegation).not.toHaveBeenCalled();
-        expect(next).toBe(wallet.ownBoardingAddress());
-        expect(warn).toHaveBeenCalled();
-        await wallet.dispose();
-    });
-
-    it("registers under the current pin once the Executor reports it", async () => {
-        const { wallet, boarding, registerDelegation } = await hdWalletWithWatch({
-            emulator: MUTINYNET_EMULATOR_PUBKEY,
-        });
-
-        const next = await wallet.getNewBoardingAddress();
-        expect(registerDelegation).toHaveBeenCalledOnce();
-        expect(next).not.toBe(wallet.ownBoardingAddress());
-        expect(next).not.toBe(boarding.script.onchainAddress(networks.mutinynet));
-        await wallet.dispose();
-    });
+            const next = await wallet.getNewBoardingAddress();
+            expect(registerDelegation.mock.calls.map(([id]) => id)).toEqual([
+                DEFAULT_TEMPLATE_IDS.boarding,
+            ]);
+            expect(next).not.toBe(wallet.ownBoardingAddress());
+            expect(next).not.toBe(boarding.script.onchainAddress(networks.mutinynet));
+            await wallet.dispose();
+        },
+    );
 
     it("still revives a watch of the retired key under that key", async () => {
         const { wallet, boarding, registerDelegation } = await hdWalletWithWatch({
@@ -1167,7 +1165,7 @@ describe("delegated boarding address", () => {
         expect(await wallet.getBoardingAddress()).toBe(
             boarding.script.onchainAddress(networks.mutinynet),
         );
-        expect(await wallet.getAddress()).toBe(wallet.arkAddress.encode());
+        expect(await wallet.getAddress()).toBe(ownAddress(wallet));
     });
 
     it("keeps the wallet's own boarding address without an Executor", async () => {

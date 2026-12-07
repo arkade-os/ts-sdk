@@ -1287,12 +1287,12 @@ describe("Wallet HD rotation", () => {
                 .mockResolvedValue(undefined);
 
             // Output script: any well-formed pkScript works since
-            // submitTx is mocked. Use the wallet's own arkAddress so
+            // submitTx is mocked. Use the wallet's own script so
             // we don't have to invent one.
             const outputs = [
                 {
                     amount: BigInt(coin.value - 1000),
-                    script: wallet.arkAddress.pkScript,
+                    script: wallet.offchainTapscript.pkScript,
                 },
             ];
 
@@ -1345,7 +1345,7 @@ describe("Wallet HD rotation", () => {
                 [
                     {
                         amount: BigInt(coin.value - 1000),
-                        script: wallet.arkAddress.pkScript,
+                        script: wallet.offchainTapscript.pkScript,
                     },
                 ],
             );
@@ -1525,7 +1525,7 @@ describe("Wallet batch signing (BatchSignableIdentity)", () => {
                 [
                     {
                         amount: BigInt(coin.value - 1000),
-                        script: wallet.arkAddress.pkScript,
+                        script: wallet.offchainTapscript.pkScript,
                     },
                 ],
             ),
@@ -1573,7 +1573,7 @@ describe("Wallet batch signing (BatchSignableIdentity)", () => {
             [
                 {
                     amount: BigInt(coin.value - 1000),
-                    script: wallet.arkAddress.pkScript,
+                    script: wallet.offchainTapscript.pkScript,
                 },
             ],
         );
@@ -1620,7 +1620,7 @@ describe("Wallet batch signing (BatchSignableIdentity)", () => {
 
         await wallet.buildAndSubmitOffchainTx(
             [coin],
-            [{ amount: BigInt(coin.value - 1000), script: wallet.arkAddress.pkScript }],
+            [{ amount: BigInt(coin.value - 1000), script: wallet.offchainTapscript.pkScript }],
         );
 
         // Batch path taken: one signMultiple, no per-tx sign.
@@ -1653,7 +1653,7 @@ describe("Wallet batch signing (BatchSignableIdentity)", () => {
 
         await wallet.buildAndSubmitOffchainTx(
             [coin],
-            [{ amount: BigInt(coin.value - 1000), script: wallet.arkAddress.pkScript }],
+            [{ amount: BigInt(coin.value - 1000), script: wallet.offchainTapscript.pkScript }],
         );
 
         expect(tapscriptSignerPubkeysHex(submitSpy.mock.calls[0][1][0], 0)).toEqual([]);
@@ -1690,7 +1690,7 @@ describe("Wallet batch signing (BatchSignableIdentity)", () => {
         await expect(
             wallet.buildAndSubmitOffchainTx(
                 [coin],
-                [{ amount: BigInt(coin.value - 1000), script: wallet.arkAddress.pkScript }],
+                [{ amount: BigInt(coin.value - 1000), script: wallet.offchainTapscript.pkScript }],
             ),
         ).rejects.toThrow(/submitTx returned 2 checkpoints, expected 1/);
 
@@ -1718,7 +1718,7 @@ describe("Wallet batch signing (BatchSignableIdentity)", () => {
         // returns from submitTx and persists for recovery.
         const offchain = buildOffchainTx(
             [{ ...coin, tapLeafScript: coin.forfeitTapLeafScript }],
-            [{ amount: BigInt(coin.value - 1000), script: wallet.arkAddress.pkScript }],
+            [{ amount: BigInt(coin.value - 1000), script: wallet.offchainTapscript.pkScript }],
             wallet.serverUnrollScript,
         );
         const serverCheckpointB64 = await serverSignCheckpoint(
@@ -1772,7 +1772,7 @@ describe("Wallet batch signing (BatchSignableIdentity)", () => {
     ) {
         const offchain = buildOffchainTx(
             [{ ...coin, tapLeafScript: coin.forfeitTapLeafScript }],
-            [{ amount: BigInt(coin.value - 1000), script: wallet.arkAddress.pkScript }],
+            [{ amount: BigInt(coin.value - 1000), script: wallet.offchainTapscript.pkScript }],
             unroll,
         );
         return {
@@ -1896,7 +1896,7 @@ describe("Wallet batch signing (BatchSignableIdentity)", () => {
         const coin = makeBaselineCoin(wallet);
         const offchain = buildOffchainTx(
             [{ ...coin, tapLeafScript: coin.forfeitTapLeafScript }],
-            [{ amount: BigInt(coin.value - 1000), script: wallet.arkAddress.pkScript }],
+            [{ amount: BigInt(coin.value - 1000), script: wallet.offchainTapscript.pkScript }],
             wallet.serverUnrollScript,
         );
         const serverOnly = await SERVER_KEY.sign(offchain.arkTx, [0]);

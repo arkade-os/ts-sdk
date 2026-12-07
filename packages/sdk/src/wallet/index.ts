@@ -527,6 +527,12 @@ export interface SendParams {
     maxChangeFee?: number;
 }
 
+/** Options for {@link IWallet.cosignOnchainTx}. */
+export type CosignOnchainOptions = {
+    /** Exclusive UNIX-seconds deadline for the first provider submission. */
+    validUntil?: number;
+};
+
 /** Arguments of {@link IWallet.sendOnchain}. */
 export type SendOnchainParams = {
     outputs: { address: string; amount: number }[];
@@ -1109,9 +1115,12 @@ export interface IWallet extends IReadonlyWallet {
      * finalizes the transaction itself.
      *
      * @param psbt - Base64 PSBT or transaction
+     * @param options - An optional first-submission deadline
      * @returns Onchain transaction id
+     * @throws SendDeadlineExceededError if the deadline elapsed before submission
+     * @throws OnchainCosignNotSubmittedError for other pre-submit failures on timed calls
      */
-    cosignOnchainTx(psbt: string | Transaction): Promise<string>;
+    cosignOnchainTx(psbt: string | Transaction, options?: CosignOnchainOptions): Promise<string>;
 
     /**
      * Spend onchain contract coins (boarding, unrolled) immediately via
@@ -1145,17 +1154,11 @@ export interface IReadonlyWallet {
 
     /**
      * @returns Arkade address to receive offchain funds at. It can change without a receipt,
-     * for instance once an executor watches the wallet's key: do not store it. See
-     * {@link getOwnAddress}.
+     * for instance once an executor watches the wallet's key: read it each time it is shown or
+     * handed out. Whatever holds it, such as an LNURL handle, must be bound again when it
+     * changes; no event reports a change, so read it again at startup and periodically.
      */
     getAddress(): Promise<string>;
-
-    /**
-     * @returns The wallet's own Arkade address under its current receive key, which
-     * {@link getAddress} answers until an executor watches that key. For an address bound to the
-     * wallet, such as an LNURL handle's. It rotates with an HD wallet's receive key.
-     */
-    getOwnAddress?(): Promise<string>;
 
     /** @returns Onchain boarding address used to move funds into Arkade. */
     getBoardingAddress(): Promise<string>;

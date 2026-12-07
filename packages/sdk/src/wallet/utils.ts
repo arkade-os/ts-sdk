@@ -1,4 +1,4 @@
-import type { IReadonlyWallet, IWallet, Recipient } from ".";
+import type { IReadonlyWallet, IWallet, OperatorKeyTweaks, Recipient } from ".";
 import {
     ArkAddress,
     type Coin,
@@ -40,14 +40,16 @@ export function getDustAmount(wallet: IReadonlyWallet | undefined): bigint {
  * each UTXO is extended with the tapscript of its own address (plan §6-III.2).
  */
 export function extendCoinWithTapscript(
-    boardingTapscript: DefaultVtxo.Script,
+    boardingTapscript: DefaultVtxo.Script & OperatorKeyTweaks,
     utxo: Coin,
 ): ExtendedCoin {
+    const { operatorKeyTweaks } = boardingTapscript;
     return {
         ...utxo,
         forfeitTapLeafScript: boardingTapscript.forfeit(),
         proofTapLeafScript: boardingTapscript.forfeit(),
         tapTree: boardingTapscript.encode(),
+        ...(operatorKeyTweaks?.length ? { operatorKeyTweaks } : {}),
     };
 }
 

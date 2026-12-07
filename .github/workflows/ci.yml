@@ -60,6 +60,12 @@ jobs:
       - name: Verify swap publish shape
         run: cd packages/swap && npm pack --dry-run --ignore-scripts
 
+      - name: Type-check spellbook
+        run: pnpm -C packages/spellbook run typecheck
+
+      - name: Verify spellbook publish shape
+        run: cd packages/spellbook && npm pack --dry-run --ignore-scripts
+
       - name: Unit tests
         run: pnpm run test:unit
 
@@ -119,12 +125,19 @@ jobs:
           - package: sdk
             group: onchain-cosign
             test_files: test/e2e/onchain-cosign.test.ts
+          # Needs an arkd with CosignOnchainTx whose signer runs Arkade Script (ArkLabsHQ/arkd#127).
+          - package: sdk
+            group: unified-htlc
+            test_files: test/e2e/unified-htlc.test.ts
           - package: swap
             group: all
             test_files: ""
           # Same package, second stack: the RFQ corridor needs seconds-typed
           # arkd timelocks and the offer corridor needs block-typed ones.
           - package: swap-rfq
+            group: all
+            test_files: ""
+          - package: spellbook
             group: all
             test_files: ""
 
@@ -152,7 +165,7 @@ jobs:
         run: chmod +x scripts/regtest.sh
 
       - name: Use signer-enabled arkd images
-        if: matrix.package == 'sdk' && contains(fromJSON('["arkade-assets", "onchain-cosign"]'), matrix.group)
+        if: matrix.package == 'sdk' && contains(fromJSON('["arkade-assets", "onchain-cosign", "unified-htlc"]'), matrix.group)
         run: |
           {
             echo "ARKD_IMAGE=ghcr.io/arkade-os/arkd:v0.9.27@sha256:34ffd4d7e12bb870b2f71cf79af9769b4999e8afe2197e9d00d251210aa93a13"
@@ -160,13 +173,13 @@ jobs:
             echo "ARKD_WALLET_IMAGE=ghcr.io/arkade-os/arkd-wallet:v0.9.27@sha256:f1f674cce066bec11329c6784a55d373a05269d5e2a91a7080c8b35627575f51"
           } >> "$GITHUB_ENV"
 
-      # The published solver image still predates RFQ co-signer negotiation.
-      - name: Check out compatible RFQ solver
+      # The published solver image still predates unified HTLC negotiation.
+      - name: Check out unified HTLC RFQ solver
         if: matrix.package == 'swap-rfq'
         uses: actions/checkout@v6
         with:
           repository: arkade-os/intent-solver
-          ref: b9bb0e0033654bb0ffa8fc77ab14eb4467659b24
+          ref: 406553db0dfbad3eb4da082bdaf0cfdbf3865838
           path: .ci/intent-solver
           persist-credentials: false
 

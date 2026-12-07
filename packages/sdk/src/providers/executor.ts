@@ -482,11 +482,13 @@ function parseExecutorInfo(value: unknown): ExecutorInfo {
         network: requiredString(value, "network"),
         batchCosignerPubkey: requiredString(value, "batchCosignerPubkey"),
         operatorPubkey: requiredString(value, "operatorPubkey"),
-        emulatorPubkey: requiredString(value, "emulatorPubkey"),
     };
     decodeCompressed(info.batchCosignerPubkey, "batchCosignerPubkey");
     decodeCompressed(info.operatorPubkey, "operatorPubkey");
-    decodeCompressed(info.emulatorPubkey, "emulatorPubkey");
+    if (value.emulatorPubkey !== undefined && value.emulatorPubkey !== "") {
+        info.emulatorPubkey = requiredString(value, "emulatorPubkey");
+        decodeCompressed(info.emulatorPubkey, "emulatorPubkey");
+    }
     if (value.sealingPubkey !== undefined && value.sealingPubkey !== "") {
         info.sealingPubkey = requiredString(value, "sealingPubkey");
         decodeCompressed(info.sealingPubkey, "sealingPubkey");

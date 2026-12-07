@@ -1,7 +1,8 @@
 {
     "name": "@arkade-os/sdk",
-    "version": "0.5.17",
+    "version": "0.5.20",
     "description": "TypeScript SDK for building Bitcoin wallets using the Arkade protocol",
+    "homepage": "https://docs.arkadeos.com",
     "repository": {
         "type": "git",
         "url": "git+https://github.com/arkade-os/ts-sdk.git",
@@ -112,7 +113,7 @@
         "node": ">=22.13.0 <27"
     },
     "scripts": {
-        "build": "tsup",
+        "build": "NODE_OPTIONS=\"--max-old-space-size=4096\" tsup",
         "smoke:dist": "node scripts/smoke-dist.mjs",
         "typecheck": "tsc --noEmit && pnpm run typecheck:tests",
         "typecheck:tests": "tsc -p tsconfig.tests.json --noEmit",
@@ -142,7 +143,9 @@
     "dependencies": {
         "@bitcoinerlab/descriptors-scure": "3.1.7",
         "@marcbachmann/cel-js": "8.0.0",
+        "@noble/ciphers": "2.1.1",
         "@noble/curves": "2.4.0",
+        "@noble/hashes": "2.4.0",
         "@noble/secp256k1": "3.0.0",
         "@scure/base": "2.4.0",
         "@scure/bip39": "2.4.0",
@@ -152,14 +155,15 @@
         "ws-electrumx-client": "1.0.5"
     },
     "devDependencies": {
-        "@arkade-os/compiler": "0.1.0",
+        "@arkade-os/compiler": "0.2.0",
+        "@arkade-os/compiler-0.1.0": "npm:@arkade-os/compiler@0.1.0",
         "@vitest/coverage-v8": "4.1.12",
         "tsup": "^8.5.0",
         "typedoc": "^0.28.19",
         "typescript": "5.9.2"
     },
     "peerDependencies": {
-        "@arkade-os/compiler": "^0.1.0",
+        "@arkade-os/compiler": "^0.1.0 || ^0.2.0",
         "@react-native-async-storage/async-storage": ">=1.0.0",
         "expo": ">=54.0.0",
         "expo-background-task": "~1.0.10 || >=55.0.0",

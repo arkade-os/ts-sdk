@@ -402,13 +402,22 @@ function advertisedLimit(fromServer: unknown): bigint | undefined {
     return limit > 0n ? limit : undefined;
 }
 
-/** `POST /v1/tx/onchain/cosign` arrived in arkd v0.9.22; an unreadable version is not judged. */
-function predatesOnchainCosign(version: string): boolean {
-    const [major, minor, patch] = (/^v?(\d+)\.(\d+)\.(\d+)/.exec(version) ?? [])
-        .slice(1)
-        .map(Number);
-    return major === 0 && (minor < 9 || (minor === 9 && patch < 22));
+/**
+ * Whether arkd `version` predates v0.`minor`.`patch`, as its pre-releases do; undefined when the
+ * version is unreadable.
+ *
+ * @internal
+ */
+export function arkdPredates(version: string, minor: number, patch: number): boolean | undefined {
+    const match = /^v?(\d+)\.(\d+)\.(\d+)(-)?/.exec(version);
+    if (!match) return undefined;
+    const [major, m, p] = match.slice(1, 4).map(Number);
+    if (major !== 0) return false;
+    return m < minor || (m === minor && (p < patch || (p === patch && match[4] !== undefined)));
 }
+
+/** `POST /v1/tx/onchain/cosign` arrived in arkd v0.9.22; an unreadable version is not judged. */
+const predatesOnchainCosign = (version: string): boolean => arkdPredates(version, 9, 22) === true;
 
 /**
  * REST-based operator provider implementation.

@@ -97,6 +97,27 @@ describe("requestArkadeSwap contract version negotiation", () => {
         });
     });
 
+    it("advertises the single-key nonce version first when arkd co-signs by default", async () => {
+        const f = await setup(ASSET_SWAP_DIRECTED_NONCE_V2, ASSET_SWAP_DIRECTED_NONCE_V2);
+        await requestArkadeSwap(
+            f.wallet,
+            {
+                requestQuote: f.requestQuote,
+                attestedResponder: TAKER,
+                status: async () => null,
+                close: async () => {},
+            },
+            { wantAsset, amount: 700n, rfqId: RFQ_ID, now: 1_800_000_000 },
+        ).catch(() => {});
+        expect(f.requestQuote.mock.calls[0]?.[0]).toMatchObject({
+            contract_versions: [
+                ASSET_SWAP_DIRECTED_NONCE_V2,
+                ASSET_SWAP_DIRECTED_NONCE,
+                ASSET_SWAP_DIRECTED,
+            ],
+        });
+    });
+
     it.each([ASSET_SWAP_DIRECTED_NONCE, ASSET_SWAP_DIRECTED_NONCE_V2] as const)(
         "derives a %s offer bound to the requested RFQ id",
         async (version) => {

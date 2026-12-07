@@ -161,6 +161,23 @@ export const ASSET_SWAP_CONTRACT_VERSIONS = [
 export const bindsNonce = (version: string): boolean =>
     version === ASSET_SWAP_DIRECTED_NONCE || version === ASSET_SWAP_DIRECTED_NONCE_V2;
 
+/** One request's advertise order. With arkd as co-signer v2 comes first: solvers refuse arkd's
+ * key under the emulator versions, and negotiation never falls through to a later one. */
+export const assetSwapContractVersionsFor = (
+    twoAssetSwap: boolean,
+    cosigner: Uint8Array,
+    operatorPubkey: Uint8Array,
+): AssetSwapContractVersion[] => {
+    const versions: AssetSwapContractVersion[] = twoAssetSwap
+        ? ASSET_SWAP_CONTRACT_VERSIONS.filter(bindsNonce)
+        : [...ASSET_SWAP_CONTRACT_VERSIONS];
+    if (hex.encode(cosigner) !== hex.encode(operatorPubkey)) return versions;
+    return [
+        ASSET_SWAP_DIRECTED_NONCE_V2,
+        ...versions.filter((version) => version !== ASSET_SWAP_DIRECTED_NONCE_V2),
+    ];
+};
+
 /** Every version this build derives: the registry's keys, not a preference. */
 export const ASSET_SWAP_DERIVABLE_VERSIONS = [
     ...ASSET_SWAP_CONTRACT_VERSIONS,

@@ -21,6 +21,7 @@ import type { Hex, Pubkey } from "./primitives";
 import type { Outcome } from "./outcome";
 import type { Artifact, Instrument, Route } from "./route";
 import type { MarketRef, QuoteId, QuoteLeg } from "./quote";
+import { executorClaimOf } from "./offlineClaim";
 
 /** Which family a record belongs to — what the drive's outcome table branches on without a read. */
 export type SwapFamily = "offer" | "rfq";
@@ -190,6 +191,7 @@ export interface CorridorSwapRecord extends SwapRecordCommon {
     /** The Arkade address that was funded, and the swap's handle on its
      * covenant row. */
     readonly lockupAddress: string;
+    readonly contractVersion?: string;
     /** Its pkScript, hex — the row's key and the reconcile's match key. */
     readonly lockupPkScript: string;
     /** The hash both covenants commit to. `sha256(P)`, hex. */
@@ -246,6 +248,9 @@ export interface Swap {
     readonly expiresAt: number;
     /** Absent until the funding is broadcast and its txid written. */
     readonly fundingTxid?: string;
+    /** `"executor"` once an Executor holds a receive's claim: it completes even while this
+     * client is offline. */
+    readonly offlineClaim?: "executor";
     /** Why the swap `failed`, when it did — only the record knows why. */
     readonly failure?: string;
     /** Why this wallet will not act, while `needs_recovery`. Under `drive: "manual"`/`"readonly"` the
@@ -382,6 +387,9 @@ export const swapOf = (record: SwapRecord, outcome: Outcome): Swap => ({
     ...(record.artifact === undefined ? {} : { artifact: artifactOf(record.artifact) }),
     expiresAt: record.expiresAt,
     ...(record.fundingTxid === undefined ? {} : { fundingTxid: record.fundingTxid }),
+    ...(record.family === "rfq" && executorClaimOf(record.profile)?.delegationId !== undefined
+        ? { offlineClaim: "executor" as const }
+        : {}),
     ...(record.failure === undefined ? {} : { failure: record.failure }),
     ...(record.blockedReason === undefined ? {} : { blockedReason: record.blockedReason }),
     createdAt: record.createdAt,
