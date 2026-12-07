@@ -1076,8 +1076,9 @@ export class ExecutorManagerImpl implements IExecutorManager {
                 `executor's emulator key ${info.emulatorPubkey ?? "(none)"} is not the trusted ${emulator}`,
             );
         }
-        // Fails closed: an unreadable version may be an operator whose signer cannot co-sign.
-        if (emulator === undefined && arkdPredates(operator.version, 9, 27) !== false) {
+        // Only a version read as older is refused: operators do not always advertise one (mutinynet's
+        // `/v1/info` leaves it empty), and an unreadable version is not judged, as for onchain cosign.
+        if (emulator === undefined && arkdPredates(operator.version, 9, 27) === true) {
             throw new Error(
                 `operator version "${operator.version}" is not arkd 0.9.27 or later, whose signer co-signs the executor's default templates`,
             );
