@@ -783,9 +783,8 @@ held a coin. See `registerBoarding` and `registerRenewal` for the details.
 - After `registerRenewal`, `getAddress()` answers the receive key's renewal contract, its
   delegated twin, while that watch is live, and the wallet's own address otherwise. It can
   change without a payment (a watch registers or ends, the operator signer rotates): read it
-  when you show it, never store it.
-- `getOwnAddress()` is the wallet's own address, for anything bound to the wallet, such as an
-  LNURL handle. On an HD wallet it rotates with the receive key.
+  when you show it, never store it. Bind it wherever a service holds the wallet's address, such
+  as an LNURL handle, and refresh the binding when it changes.
 - `getBoardingAddress()` answers the delegated boarding address; the executor boards a deposit
   there into the renewal contract.
 - Not delegated: look-ahead addresses and `getNewAddresses`. What lands there is renewed by the

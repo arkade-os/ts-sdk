@@ -25,6 +25,7 @@ import {
     type RowOptions,
 } from "./helpers/delegatedRows";
 import { jsonResponse } from "./helpers/response";
+import { ownAddress } from "./helpers/ownAddress";
 
 const { mockFetch } = vi.hoisted(() => ({ mockFetch: vi.fn() }));
 vi.mock("../src/utils/fetch", async (importActual) => ({
@@ -58,7 +59,7 @@ async function walletWith(...rows: Row[]) {
 }
 
 async function ownBucket(wallet: Wallet) {
-    return { script: wallet.defaultContractScript, address: wallet.arkAddress.encode() };
+    return { script: wallet.defaultContractScript, address: ownAddress(wallet) };
 }
 
 /** Sends `amount` to bob from `inputs`; what the operator was asked for and what was stored. */
@@ -92,7 +93,7 @@ describe("a send's change from a delegated coin", () => {
         const [change] = await stored(row.contract.address);
         expect(change).toMatchObject({ vout: 1, value: 6_000, script: row.contract.script });
         expect(hex.encode(change.tapTree)).toBe(hex.encode(row.script.encode()));
-        expect(await stored(fx.wallet.arkAddress.encode())).toHaveLength(0);
+        expect(await stored(ownAddress(fx.wallet))).toHaveLength(0);
         await fx.wallet.dispose();
     });
 
@@ -108,7 +109,7 @@ describe("a send's change from a delegated coin", () => {
         const { changeOutput, stored } = await sendTo(fx, [input], 4_000);
 
         expect(changeOutput).toBe(fx.wallet.defaultContractScript);
-        expect(await stored(fx.wallet.arkAddress.encode())).toHaveLength(1);
+        expect(await stored(ownAddress(fx.wallet))).toHaveLength(1);
         expect(await stored(row.contract.address)).toHaveLength(0);
         await fx.wallet.dispose();
     });
@@ -233,7 +234,7 @@ describe("the wallet's own renewals", () => {
         const local = await renewalRow({ metadata: { [DELEGATION_STATUS_KEY]: "local" } });
         const { wallet } = await walletWith(local);
 
-        expect(await wallet.renewalAddress(10_000n)).toBe(wallet.arkAddress.encode());
+        expect(await wallet.renewalAddress(10_000n)).toBe(ownAddress(wallet));
         await wallet.dispose();
     });
 
@@ -242,7 +243,7 @@ describe("the wallet's own renewals", () => {
         const { wallet } = await walletWith(row);
         const floor = BigInt(MAX_FEE + DUST);
 
-        expect(await wallet.renewalAddress(floor)).toBe(wallet.arkAddress.encode());
+        expect(await wallet.renewalAddress(floor)).toBe(ownAddress(wallet));
         expect(await wallet.renewalAddress(floor + 1n)).toBe(row.contract.address);
         await wallet.dispose();
     });
@@ -265,7 +266,7 @@ describe("the wallet's own renewals", () => {
         const { wallet } = await walletWith(row);
 
         expect(await wallet.renewalAddress(10_000n, [row.contract.script])).toBe(
-            wallet.arkAddress.encode(),
+            ownAddress(wallet),
         );
         await wallet.dispose();
     });
@@ -304,7 +305,7 @@ describe("the wallet's own renewals", () => {
         const { wallet } = await walletWith(displayed, rotated);
 
         expect(await wallet.renewalAddress(10_000n, [rotated.contract.script])).toBe(
-            wallet.arkAddress.encode(),
+            ownAddress(wallet),
         );
         await wallet.dispose();
     });
@@ -317,7 +318,7 @@ describe("the wallet's own renewals", () => {
             new Error("repository down"),
         );
 
-        expect(await wallet.renewalAddress(10_000n)).toBe(wallet.arkAddress.encode());
+        expect(await wallet.renewalAddress(10_000n)).toBe(ownAddress(wallet));
         expect(warn).toHaveBeenCalledWith(
             "Unable to inspect executor renewal watches",
             expect.any(Error),

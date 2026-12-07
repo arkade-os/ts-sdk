@@ -28,6 +28,7 @@ import {
     saveValidatedArkInfoSnapshot,
     serializeArkInfoSnapshot,
 } from "../src/wallet/arkInfoSnapshot";
+import { ownAddress } from "./helpers/ownAddress";
 
 // 33-byte compressed key (setupWalletConfig slices the parity byte off).
 const serverKeyHex = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
@@ -379,14 +380,14 @@ describe("wallet boot: cache fallback derives identical construction metadata", 
 
         const online = await createWallet(async () => info, repos);
         expect(online.serverInfoSource).toBe("live");
-        const onlineAddress = online.arkAddress.encode();
+        const onlineAddress = ownAddress(online);
 
         // Operator now unreachable → construct from the snapshot written above.
         const offline = await createWallet(async () => {
             throw new ProviderUnavailableError("operator down");
         }, repos);
         expect(offline.serverInfoSource).toBe("cache");
-        expect(offline.arkAddress.encode()).toBe(onlineAddress);
+        expect(ownAddress(offline)).toBe(onlineAddress);
         expect(offline.network).toEqual(online.network);
         expect(offline.dustAmount).toBe(online.dustAmount);
     });

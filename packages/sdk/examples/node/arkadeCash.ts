@@ -68,7 +68,7 @@ async function createWallet(name: string): Promise<WalletInstance> {
     });
 
     console.log(`[${name}]\tWallet created successfully!`);
-    console.log(`[${name}]\tArk Address:`, wallet.arkAddress.encode());
+    console.log(`[${name}]\tArk Address:`, await wallet.getAddress());
 
     return wallet;
 }
