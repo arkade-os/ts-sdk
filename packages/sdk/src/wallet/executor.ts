@@ -99,14 +99,10 @@ export interface RegistrationOptions {
     emulatorPubkey?: string;
 }
 
-/**
- * What the manager needs of a wallet: its key, its operator and its contracts. Its hrp and
- * operator key come from `getOwnAddress()`: `getAddress()` reads the rows a registration is about
- * to write. A wallet without it answers from `getAddress()`.
- */
+/** What the manager needs of a wallet: its key, its operator and its contracts. */
 export type DelegatedWallet = Pick<
     IWallet,
-    "identity" | "getAddress" | "getOwnAddress" | "getContractManager" | "getOperatorInfo"
+    "identity" | "getAddress" | "getContractManager" | "getOperatorInfo"
 > & {
     /** The displayed receive tapscript, whose key a refresh keeps alive. */
     readonly offchainTapscript?: { readonly options: { readonly pubKey: Uint8Array } };
@@ -114,8 +110,13 @@ export type DelegatedWallet = Pick<
     onRenewalRegistered?(): void;
 };
 
-async function ownAddress(wallet: Pick<DelegatedWallet, "getOwnAddress" | "getAddress">) {
-    return ArkAddress.decode(await (wallet.getOwnAddress?.() ?? wallet.getAddress()));
+/** What the wallet's own address and a receive twin share. */
+type AddressParts = Pick<ArkAddress, "hrp" | "serverPubKey">;
+
+// Not `getOperatorInfo().signerPubkey`: between a signer rotation and the wallet's migration the
+// live signer is not the wallet's, and a watch address commits to the wallet's.
+async function addressParts(wallet: Pick<DelegatedWallet, "getAddress">): Promise<AddressParts> {
+    return ArkAddress.decode(await wallet.getAddress());
 }
 
 export interface DelegatedContractWatch {
@@ -272,10 +273,19 @@ function warnStatusless(contract: Contract): void {
  * it (a restore) the rows carry no status.
  */
 export async function watchExecutorContracts(
-    wallet: Pick<
-        DelegatedWallet,
-        "identity" | "getAddress" | "getOwnAddress" | "getContractManager"
-    >,
+    wallet: Pick<DelegatedWallet, "identity" | "getAddress" | "getContractManager">,
+    keys: ExecutorContractKeys,
+    params: DelegationParams,
+    registered?: ExecutorWatchMetadata,
+    descriptor?: string,
+): Promise<Contract[]> {
+    return watchContractsUnder(addressParts(wallet), wallet, keys, params, registered, descriptor);
+}
+
+/** {@link watchExecutorContracts} with the wallet's hrp and operator key in hand. */
+async function watchContractsUnder(
+    address: AddressParts | Promise<AddressParts>,
+    wallet: Pick<DelegatedWallet, "identity" | "getContractManager">,
     keys: ExecutorContractKeys,
     params: DelegationParams,
     registered?: ExecutorWatchMetadata,
@@ -285,7 +295,7 @@ export async function watchExecutorContracts(
         descriptor === undefined
             ? wallet.identity.compressedPublicKey()
             : ownerKey(wallet.identity, descriptor),
-        ownAddress(wallet),
+        address,
         wallet.getContractManager(),
     ]);
     // the identity's key needs no descriptor to sign
@@ -594,7 +604,14 @@ export interface IExecutorManager {
     ): Promise<ExecutorWatchRegistration>;
 }
 
-/** What a public call reads once, however many keys it registers. */
+/** What a public call reads once, however many keys it registers, and only when it needs it. */
+interface CallReads {
+    /** A repository read, or a round trip to the service worker. */
+    address(): Promise<AddressParts>;
+    /** Asks the service. */
+    context(): Promise<RegistrationContext>;
+}
+
 interface RegistrationContext {
     info: ExecutorInfo;
     operator: Awaited<ReturnType<DelegatedWallet["getOperatorInfo"]>>;
@@ -640,14 +657,20 @@ export class ExecutorManagerImpl implements IExecutorManager {
         options: DelegationOptions,
         registration: RegistrationOptions = {},
     ): Promise<ExecutorWatchRegistration> {
+        const reads = this.lazyReads();
         // Resolved once: a rotation during the call must not change which key is the displayed one.
-        const displayed = await this.displayedDescriptor();
-        const context = this.lazyContext();
+        const displayed = await this.displayedDescriptor(await this.operatorSigner(reads));
         const first =
-            (await this.storedWatch(displayed, options, registration, "renewal")) ??
-            (await this.registerAt(await context(), displayed, options, registration, "renewal"));
+            (await this.storedWatch(reads, displayed, options, registration, "renewal")) ??
+            (await this.registerAt(
+                await reads.context(),
+                displayed,
+                options,
+                registration,
+                "renewal",
+            ));
         const [server, { vtxoTreeExpiry }] = await Promise.all([
-            this.operatorSigner(),
+            this.operatorSigner(reads),
             this.wallet.getOperatorInfo(),
         ]);
         const registered = new Set([
@@ -679,7 +702,8 @@ export class ExecutorManagerImpl implements IExecutorManager {
                 // would repeat at every startup. The wallet renews the coins itself.
                 if (
                     keys.emulatorPubkey !== undefined &&
-                    keys.emulatorPubkey !== (await context()).info.emulatorPubkey?.toLowerCase()
+                    keys.emulatorPubkey !==
+                        (await reads.context()).info.emulatorPubkey?.toLowerCase()
                 ) {
                     console.warn(
                         `Skipping the held key ${watch.owner}: its watch uses an emulator key the executor does not hold`,
@@ -690,7 +714,7 @@ export class ExecutorManagerImpl implements IExecutorManager {
                 // Stamped as its boarding watch, not now: registering it must not make it the
                 // receive twin.
                 await this.registerAt(
-                    await context(),
+                    await reads.context(),
                     await watchDescriptor(watch, this.wallet.identity),
                     reRegistrationOf(watch).options,
                     { expiresAt: registration.expiresAt, emulatorPubkey: keys.emulatorPubkey },
@@ -721,10 +745,16 @@ export class ExecutorManagerImpl implements IExecutorManager {
         options: DelegationOptions,
         registration: RegistrationOptions = {},
     ): Promise<ExecutorWatchRegistration> {
-        const context = this.lazyContext();
+        const reads = this.lazyReads();
         return (
-            (await this.storedWatch(descriptor, options, registration, "renewal")) ??
-            (await this.registerAt(await context(), descriptor, options, registration, "renewal"))
+            (await this.storedWatch(reads, descriptor, options, registration, "renewal")) ??
+            (await this.registerAt(
+                await reads.context(),
+                descriptor,
+                options,
+                registration,
+                "renewal",
+            ))
         );
     }
 
@@ -738,12 +768,13 @@ export class ExecutorManagerImpl implements IExecutorManager {
         registration: RegistrationOptions = {},
         { pair = true }: { pair?: boolean } = {},
     ): Promise<ExecutorWatchRegistration> {
-        const key = descriptor ?? (await this.displayedDescriptor());
-        const context = this.lazyContext();
+        const reads = this.lazyReads();
+        const key =
+            descriptor ?? (await this.displayedDescriptor(await this.operatorSigner(reads)));
         const boarding =
-            (await this.storedWatch(key, options, registration, "boarding")) ??
-            (await this.registerAt(await context(), key, options, registration, "boarding"));
-        if (pair) await this.pairRenewalAt(key, boarding, options, registration);
+            (await this.storedWatch(reads, key, options, registration, "boarding")) ??
+            (await this.registerAt(await reads.context(), key, options, registration, "boarding"));
+        if (pair) await this.pairRenewalAt(key, boarding, options, registration, reads);
         return boarding;
     }
 
@@ -756,9 +787,11 @@ export class ExecutorManagerImpl implements IExecutorManager {
         boarding: ExecutorWatchRegistration,
         options: DelegationOptions,
         registration: RegistrationOptions = {},
+        /** The caller's, when pairing is part of its call. */
+        reads: CallReads = this.lazyReads(),
     ): Promise<void> {
         try {
-            await this.pairRenewal(this.lazyContext(), descriptor, boarding, options, registration);
+            await this.pairRenewal(reads, descriptor, boarding, options, registration);
         } catch (e) {
             console.warn("Failed to register the executor renewal watch paired with boarding", e);
         }
@@ -798,7 +831,7 @@ export class ExecutorManagerImpl implements IExecutorManager {
             renewal: (await this.heldWatches("renewal")).filter((w) => w.live),
         };
         if (!held.boarding.length && !held.renewal.length) return;
-        const context = await this.registrationContext();
+        const context = await this.lazyReads().context();
         for (const template of ["boarding", "renewal"] as const) {
             for (const watch of held[template]) {
                 if (stopped()) return;
@@ -904,7 +937,10 @@ export class ExecutorManagerImpl implements IExecutorManager {
      * watch.
      */
     private async keyInUse(owner: string, server: string): Promise<boolean> {
-        const displayed = await ownerKey(this.wallet.identity, await this.displayedDescriptor());
+        const displayed = await ownerKey(
+            this.wallet.identity,
+            await this.displayedDescriptor(server),
+        );
         const displayedOwner = hex.encode(displayed.subarray(1));
         const receiveOwner = this.wallet.offchainTapscript
             ? hex.encode(this.wallet.offchainTapscript.options.pubKey)
@@ -931,7 +967,7 @@ export class ExecutorManagerImpl implements IExecutorManager {
      * boarded coins fall back to the wallet.
      */
     private async pairRenewal(
-        context: () => Promise<RegistrationContext>,
+        reads: CallReads,
         descriptor: string,
         boarding: ExecutorWatchRegistration,
         options: DelegationOptions,
@@ -942,12 +978,12 @@ export class ExecutorManagerImpl implements IExecutorManager {
             boarding.keys,
             boarding.params,
         );
-        const server = await this.operatorSigner();
+        const server = await this.operatorSigner(reads);
         const renewals = (await this.heldWatches("renewal")).filter(
             (w) => w.live && w.signer === server,
         );
         if (renewals.length === 0 || renewals.some((w) => w.contract.script === contract)) return;
-        await this.registerAt(await context(), descriptor, options, registration, "renewal");
+        await this.registerAt(await reads.context(), descriptor, options, registration, "renewal");
     }
 
     /**
@@ -959,13 +995,14 @@ export class ExecutorManagerImpl implements IExecutorManager {
      * move the boarding address back.
      */
     private async storedWatch(
+        reads: CallReads,
         descriptor: string,
         options: DelegationOptions,
         { emulatorPubkey }: RegistrationOptions,
         template: ExecutorDefault,
     ): Promise<ExecutorWatchRegistration | undefined> {
         const [{ hrp, serverPubKey }, owner] = await Promise.all([
-            ownAddress(this.wallet),
+            reads.address(),
             ownerKey(this.wallet.identity, descriptor),
         ]);
         const server = hex.encode(serverPubKey);
@@ -1001,15 +1038,19 @@ export class ExecutorManagerImpl implements IExecutorManager {
         };
     }
 
-    /** {@link registrationContext}, read once, and only when the service is asked. */
-    private lazyContext(): () => Promise<RegistrationContext> {
+    private lazyReads(): CallReads {
+        let address: Promise<AddressParts> | undefined;
         let context: Promise<RegistrationContext> | undefined;
-        return () => (context ??= this.registrationContext());
+        const readAddress = () => (address ??= addressParts(this.wallet));
+        return {
+            address: readAddress,
+            context: () => (context ??= this.registrationContext(readAddress)),
+        };
     }
 
     /** The wallet's operator key, x-only hex: the signer a live watch is registered under. */
-    private async operatorSigner(): Promise<string> {
-        return hex.encode((await ownAddress(this.wallet)).serverPubKey);
+    private async operatorSigner(reads: CallReads): Promise<string> {
+        return hex.encode((await reads.address()).serverPubKey);
     }
 
     /**
@@ -1017,8 +1058,8 @@ export class ExecutorManagerImpl implements IExecutorManager {
      * keeps the renewal contract that receives them alive. It falls back to the identity's, so a
      * static wallet registers its identity key.
      */
-    private async displayedDescriptor(): Promise<string> {
-        return boardingDescriptor(this.wallet, await this.operatorSigner());
+    private displayedDescriptor(server: string): Promise<string> {
+        return boardingDescriptor(this.wallet, server);
     }
 
     /** The wallet's watches of `template`, from the repository rows. */
@@ -1030,7 +1071,7 @@ export class ExecutorManagerImpl implements IExecutorManager {
         );
     }
 
-    private async registrationContext(): Promise<RegistrationContext> {
+    private async registrationContext(address: CallReads["address"]): Promise<RegistrationContext> {
         const [info, operator] = await Promise.all([
             this.executorProvider.getInfo(),
             this.wallet.getOperatorInfo({ requireLive: true }),
@@ -1041,7 +1082,7 @@ export class ExecutorManagerImpl implements IExecutorManager {
             );
         }
         // the watch address commits to the service's operator key, so it must be the wallet's
-        const { hrp, serverPubKey } = await ownAddress(this.wallet);
+        const { hrp, serverPubKey } = await address();
         const server = hex.encode(serverPubKey);
         if (info.operatorPubkey.slice(2).toLowerCase() !== server) {
             throw new Error(
@@ -1133,7 +1174,8 @@ export class ExecutorManagerImpl implements IExecutorManager {
             status: delegation.status,
             expiresAt: delegation.expiresAt,
         };
-        const contracts = await watchExecutorContracts(
+        const contracts = await watchContractsUnder(
+            { hrp, serverPubKey },
             this.wallet,
             keys,
             params,

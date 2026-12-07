@@ -16,6 +16,7 @@ import { jsonResponse } from "./helpers/response";
 import { MockEventSource } from "./mocks/eventSource";
 import { DEFAULT_OPERATOR_URL } from "../src/networks";
 import { bindTestWallet, testWalletBinding, walletRequestOf } from "./helpers/walletRequest";
+import { ownAddress } from "./helpers/ownAddress";
 
 const { mockFetch } = vi.hoisted(() => ({ mockFetch: vi.fn() }));
 
@@ -86,7 +87,7 @@ function sendParams(
     selectedVtxos: ExtendedVirtualCoin[] = [{} as never],
 ) {
     return {
-        recipients: [{ address: wallet.arkAddress.encode(), amount: 2000 }],
+        recipients: [{ address: ownAddress(wallet), amount: 2000 }],
         selectedVtxos,
         validUntil,
     } as never;
@@ -371,7 +372,7 @@ describe("Wallet.send validUntil", () => {
         ]);
         try {
             const error = await page
-                .send({ address: wallet.arkAddress.encode(), amount: 2000 })
+                .send({ address: ownAddress(wallet), amount: 2000 })
                 .catch((value) => value);
             expect(error).toBeInstanceOf(Error);
             expect(error).not.toBeInstanceOf(SendDeadlineExceededError);
@@ -526,7 +527,7 @@ describe("Wallet.send validUntil", () => {
         const blocker = (wallet as any)._withTxLock(() => blocked.promise);
         await Promise.resolve();
         const params = {
-            recipients: [{ address: wallet.arkAddress.encode(), amount: 2000 }],
+            recipients: [{ address: ownAddress(wallet), amount: 2000 }],
             selectedVtxos: [coin(wallet)],
             validUntil: 1_700_000_001,
         };

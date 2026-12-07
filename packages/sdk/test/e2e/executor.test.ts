@@ -33,6 +33,7 @@ import {
 import { ArkAddress } from "../../src/script/address";
 import { networks } from "../../src/networks";
 import { ESPLORA_API_URL, faucetOnchain, mineBlocks, waitFor } from "./utils";
+import { ownAddress } from "../helpers/ownAddress";
 
 // The Executor of the sdk-executor stack (arkade-regtest `executor` profile), which seeds and
 // trusts its default templates at startup.
@@ -270,7 +271,7 @@ describe.skipIf(!reachable).sequential("Executor renewal delegation", () => {
         );
         renewalScript = row.script;
         expect(await alice.getAddress()).toBe(renewal.address);
-        expect(alice.arkAddress.encode()).not.toBe(renewal.address);
+        expect(ownAddress(alice)).not.toBe(renewal.address);
     });
 
     // covers every wait below: two funding waits of 170 s and the renewal wait of 600 s

@@ -1428,19 +1428,6 @@ export class ReadonlyWallet implements IReadonlyWallet {
     }
 
     /**
-     * The wallet's own address, under its own key: what its hrp and operator key are read from.
-     * Not where to receive; that is {@link getAddress}, which answers the delegated twin once the
-     * executor watches this key.
-     */
-    get arkAddress(): ArkAddress {
-        return this.offchainTapscript.address(this.network.hrp, this.operatorPubkey);
-    }
-
-    async getOwnAddress(): Promise<string> {
-        return this.arkAddress.encode();
-    }
-
-    /**
      * Get the pkScript hex for the wallet's primary offchain address.
      * For the full wallet-owned script set registered in ContractManager, use getWalletScripts().
      */
@@ -1455,7 +1442,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
      * {@link IExecutorManager.registerRenewal}.
      *
      * The answer changes without a receipt when a watch registers or ends, and when the operator
-     * signer rotates: do not store it. Use {@link arkAddress} for the wallet's own address.
+     * signer rotates: see {@link IReadonlyWallet.getAddress} for keeping what holds it bound.
      */
     async getAddress(): Promise<string> {
         // Both read before the first await: a rotation in between must not mix two epochs.
