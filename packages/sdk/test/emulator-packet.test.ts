@@ -3,6 +3,7 @@ import { hex } from "@scure/base";
 import { deflateSync } from "fflate";
 import { EmulatorPacket, type EmulatorEntry } from "../src/extension/emulator";
 import fixtures from "./fixtures/emulator_packet.json";
+import compressedFixtures from "./fixtures/emulator_packet_compressed.json";
 
 interface RawEntry {
     vin: number;
@@ -97,6 +98,27 @@ describe("EmulatorPacket", () => {
                 "max emulator script length exceeded",
             );
         });
+
+        // Vectors shared with the emulator, which pin decoding only.
+        for (const f of compressedFixtures.valid) {
+            it(`decodes fixture: ${f.name}`, () => {
+                const decoded = EmulatorPacket.fromBytes(hex.decode(f.encoded), true);
+                expect(decoded.entries.length).toBe(f.entries.length);
+                f.entries.forEach((e, i) => {
+                    const items = e.witness.map((w) => hex.decode(w));
+                    const witness = [items.length, ...items.flatMap((w) => [w.length, ...w])];
+                    expect(decoded.entries[i].vin).toBe(e.vin);
+                    expect(hex.encode(decoded.entries[i].script)).toBe(e.script);
+                    expect(Array.from(decoded.entries[i].witness ?? [])).toEqual(witness);
+                });
+            });
+        }
+
+        for (const f of compressedFixtures.invalid) {
+            it(`rejects fixture: ${f.name}`, () => {
+                expect(() => EmulatorPacket.fromBytes(hex.decode(f.encoded), true)).toThrow();
+            });
+        }
 
         it("rejects a packet whose scripts inflate past the total budget", () => {
             const entry = (vin: number) => ({ vin, script: new Uint8Array(10_000) });

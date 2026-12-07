@@ -23,13 +23,29 @@ const MAX_TOTAL_ENTRY_SIZE = MAX_SCRIPT_LENGTH + 1_000_000;
 const inflateBuffer = new Uint8Array(MAX_SCRIPT_LENGTH + 1);
 
 function inflateScript(data: Uint8Array): Uint8Array {
-    // Unlike the emulator, fflate ignores bytes after the end of the stream.
-    const script = inflateSync(data, { out: inflateBuffer });
+    // fflate returns a view of the shared buffer.
+    const script = inflateSync(data, { out: inflateBuffer }).slice();
     if (script.length > MAX_SCRIPT_LENGTH) {
         throw new Error(`max emulator script length exceeded, max=${MAX_SCRIPT_LENGTH}`);
     }
-    // fflate returns a view of the shared buffer.
-    return script.slice();
+    if (endsEarly(data)) {
+        throw new Error("unexpected trailing bytes after deflate stream");
+    }
+    return script;
+}
+
+/**
+ * fflate ignores bytes after the end of a stream, which the emulator rejects.
+ * The last byte of a stream always holds part of it, so a field that still
+ * inflates without its last byte ended earlier.
+ */
+function endsEarly(data: Uint8Array): boolean {
+    try {
+        inflateSync(data.subarray(0, data.length - 1), { out: inflateBuffer });
+        return true;
+    } catch {
+        return false;
+    }
 }
 
 function deflateScript(script: Uint8Array): Uint8Array {
