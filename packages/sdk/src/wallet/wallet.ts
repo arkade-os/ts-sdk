@@ -12,6 +12,7 @@ import {
     Network,
     NetworkName,
     networkFromOperatorInfo,
+    pinnedEmulatorPubkeys,
     retiredDelegatePubKeys,
 } from "../networks";
 import { ESPLORA_URL, EsploraProvider, OnchainProvider } from "../providers/onchain";
@@ -78,6 +79,7 @@ import {
     Outpoint,
     ReadonlyWalletConfig,
     Recipient,
+    CosignOnchainOptions,
     SendOnchainParams,
     SendParams,
     InputExpiryFloor,
@@ -89,7 +91,12 @@ import {
 } from ".";
 import { createAssetPacket, selectCoinsWithAsset, selectedCoinsToAssetInputs } from "./asset";
 import { providerFeeRate } from "./onchain";
-import { assertSendDeadline, captureSendDeadline } from "./sendDeadline";
+import {
+    assertSendDeadline,
+    captureSendDeadline,
+    OnchainCosignNotSubmittedError,
+    SendDeadlineExceededError,
+} from "./sendDeadline";
 import { captureInputExpiryFloor, meetsInputExpiryFloor } from "./sendInputExpiry";
 import { toBIP371TapTree, VtxoScript } from "../script/base";
 import { CSVMultisigTapscript, RelativeTimelock } from "../script/tapscript";
@@ -261,8 +268,11 @@ import {
     exitCsvOf,
     emulatorInputIndexes,
     estimateOnchainCosignFee,
+    operatorCosignedInputs,
+    assertOperatorPacketSignatures,
     prepareOwnedInput,
     submitOnchainSpend,
+    type OnchainSpendDeps,
 } from "../contracts/onchainSpend";
 import { attachPrevoutTxs } from "../utils/prevoutTx";
 import { Transaction as SdkTransaction } from "../utils/transaction";
@@ -517,6 +527,18 @@ export function filterFlatVtxos(
         }
         return true;
     });
+}
+
+/** `inputs` with their virtual coins' never-persisted `operatorKeyTweaks` re-derived. */
+async function withOperatorKeyTweaks<T extends ExtendedCoin>(
+    wallet: Pick<ReadonlyWallet, "getContractManager">,
+    inputs: T[],
+): Promise<T[]> {
+    const cm = await wallet.getContractManager();
+    if (!cm.withOperatorKeyTweaks) return inputs;
+    const tweaked = await cm.withOperatorKeyTweaks(inputs.filter(isVirtualCoin));
+    let k = 0;
+    return inputs.map((input) => (isVirtualCoin(input) ? (tweaked[k++] as T) : input));
 }
 
 /**
@@ -4171,10 +4193,20 @@ export class Wallet
             }
         }
         // a renewal row's delegation is its boarding rows', minus the boarding delay
-        return [
+        const templates = [
             ...boarding.values(),
             ...[...renewalOnly].filter(([base]) => !boardingBases.has(base)).map(([, t]) => t),
         ];
+        // A wallet restored from its seed registers the contracts the operator signs alone. What it
+        // delegated under the network's emulator sits at the other contract of the same params.
+        const emulated = pinnedEmulatorPubkeys(this.network).flatMap((emulatorPubkey) =>
+            templates
+                .filter(({ keys }) => keys.emulatorPubkey === undefined)
+                .map((t) => ({ ...t, keys: { ...t.keys, emulatorPubkey } })),
+        );
+        const key = (t: ExecutorWatchTemplate) => JSON.stringify([t.keys, t.params]);
+        const stored = new Set(templates.map(key));
+        return [...templates, ...emulated.filter((t) => !stored.has(key(t)))];
     }
 
     private async _runRestore(gapLimit: number): Promise<void> {
@@ -5034,6 +5066,11 @@ export class Wallet
             signingPublicKeys.push(hex.encode(await session.getPublicKey()));
         }
 
+        // SDK picks were read through the contract manager, so they already carry the tweaks.
+        if (!picked) {
+            params = { ...params, inputs: await withOperatorKeyTweaks(this, params.inputs) };
+        }
+
         const [intent, deleteIntent] = await Promise.all([
             this.makeRegisterIntentSignature(
                 params.inputs,
@@ -5649,12 +5686,40 @@ export class Wallet
     }
 
     /** @see IWallet.cosignOnchainTx */
-    async cosignOnchainTx(psbt: string | Transaction): Promise<string> {
-        const tx = typeof psbt === "string" ? SdkTransaction.fromPSBT(base64.decode(psbt)) : psbt;
-        return this._withTxLock(async () => {
-            await (await this.getContractManager()).syncOnchain();
-            return this._cosignOnchainTxImpl(tx);
-        });
+    async cosignOnchainTx(
+        psbt: string | Transaction,
+        options?: CosignOnchainOptions,
+    ): Promise<string> {
+        const validUntil = captureSendDeadline(options?.validUntil);
+        let handedToProvider = false;
+        const submission = {
+            validUntil,
+            beforeSubmit: () => {
+                handedToProvider = true;
+            },
+        };
+        try {
+            assertSendDeadline(validUntil);
+            const tx =
+                typeof psbt === "string" ? SdkTransaction.fromPSBT(base64.decode(psbt)) : psbt;
+            return await this._withTxLock(async () => {
+                await (await this.getContractManager()).syncOnchain();
+                return this._cosignOnchainTxImpl(tx, submission);
+            });
+        } catch (error) {
+            if (validUntil === undefined) throw error;
+            if (!handedToProvider) {
+                if (error instanceof SendDeadlineExceededError) throw error;
+                throw new OnchainCosignNotSubmittedError(error);
+            }
+            if (
+                error instanceof SendDeadlineExceededError ||
+                error instanceof OnchainCosignNotSubmittedError
+            ) {
+                throw new OnchainCosignAmbiguousError(error.message, { cause: error });
+            }
+            throw error;
+        }
     }
 
     /** @see IWallet.sendOnchain */
@@ -5778,7 +5843,10 @@ export class Wallet
         return tx;
     }
 
-    private async _cosignOnchainTxImpl(tx: Transaction): Promise<string> {
+    private async _cosignOnchainTxImpl(
+        tx: Transaction,
+        submission?: Pick<OnchainSpendDeps, "validUntil" | "beforeSubmit">,
+    ): Promise<string> {
         const manager = await this.getContractManager();
         const tip = await this.onchainProvider.getChainTip();
         const owned = new Map(
@@ -5825,18 +5893,31 @@ export class Wallet
         let outSum = 0n;
         for (let i = 0; i < tx.outputsLength; i++) outSum += tx.getOutput(i).amount ?? 0n;
         if (outSum > inSum) throw new Error(`outputs ${outSum} exceed inputs ${inSum}`);
-        if (arkInputs.size > 0 && tx.inputsLength > MAX_COSIGN_INPUTS) {
+
+        // Includes deprecated keys past their cutoff, which the operator no longer signs with; the
+        // emulator can't sign them either, so routing one to the operator only changes the refusal.
+        const operated = operatorCosignedInputs(tx, [
+            this._operatorPubkey,
+            ...[...this._deprecatedSigners.keys()].map((k) => hex.decode(k)),
+        ]);
+        const viaOperator = emulated.size > 0 && operated.size === emulated.size;
+        if ((arkInputs.size > 0 || viaOperator) && tx.inputsLength > MAX_COSIGN_INPUTS) {
             throw new OnchainCosignPreflightError(
                 `${tx.inputsLength} inputs exceed arkd's limit of ${MAX_COSIGN_INPUTS}`,
             );
         }
-
-        if (emulated.size > 0) await attachPrevoutTxs(tx, this.onchainProvider);
+        if (operated.size > 0 && !viaOperator) {
+            throw new OnchainCosignPreflightError(
+                "inputs that need the emulator and inputs the operator cosigns itself cannot share a transaction; spend them separately",
+            );
+        }
+        if (emulated.size > 0 && !viaOperator) await attachPrevoutTxs(tx, this.onchainProvider);
         const signed = (await this._signerRouter.sign(
             tx,
             this.inputSigningJobsFromWitnessUtxos(tx, ownedIndexes),
             { onUnknownScript: "sign" },
         )) as Transaction;
+        if (viaOperator) assertOperatorPacketSignatures(signed, operated);
         const markPending = async (txid: string) => {
             try {
                 // The preflight tip: a fresh fetch failing here would leave the spend unmarked.
@@ -5855,6 +5936,8 @@ export class Wallet
                     arkProvider: this.arkProvider,
                     emulator: this._emulator,
                     onchainProvider: this.onchainProvider,
+                    viaOperator,
+                    ...submission,
                 });
             } catch (e) {
                 // Segwit txids ignore witnesses, so the unsigned id is the one arkd may have broadcast.
@@ -7560,6 +7643,7 @@ export class Wallet
         // the tapscripts stored on each coin, and only `updateDbAfterOffchainTx`
         // would fail — after the broadcast. @see IContractManager.assertAnnotatable
         await (await this.getContractManager()).assertAnnotatable(inputs);
+        inputs = await withOperatorKeyTweaks(this, inputs);
         const offchainTx = buildOffchainTx(
             inputs.map((input) => {
                 return {

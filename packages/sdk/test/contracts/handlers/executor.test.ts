@@ -1,22 +1,31 @@
 import { describe, it, expect, vi } from "vitest";
 import { hex } from "@scure/base";
+import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
+import { bytesToNumberBE } from "@noble/curves/utils.js";
 import {
     contractHandlers,
+    ContractManager,
     ExecutorContractHandler,
     InMemoryContractRepository,
+    InMemoryWalletRepository,
     networks,
     type Contract,
     type ExecutorDefault,
 } from "../../../src";
+import { deriveContractTapscripts, extendCoinWithTapscript } from "../../../src/wallet/utils";
 import { resolveUnilateralPath } from "../../../src/wallet/exit/path";
 import { exitCsvOf } from "../../../src/contracts/onchainSpend";
 import { sequenceToTimelock } from "../../../src/utils/timelock";
-import { defaultVariables, instantiate } from "../../../src/script/executor/executorTemplate";
+import {
+    defaultTemplateId,
+    defaultVariables,
+    instantiate,
+} from "../../../src/script/executor/executorTemplate";
 import { ArkadeScript } from "../../../src/arkade/script";
 import { computeArkadeScriptPublicKey } from "../../../src/arkade/tweak";
 import { concatBytes } from "@scure/btc-signer/utils.js";
 import vectors from "../../fixtures/executor/vectors.json";
-import { createMockIndexerProvider, createMockVtxo } from "../helpers";
+import { createMockExtendedVtxo, createMockIndexerProvider, createMockVtxo } from "../helpers";
 import type { DiscoveryDeps } from "../../../src/contracts/types";
 
 const keys = {
@@ -227,6 +236,85 @@ describe("ExecutorContractHandler", () => {
         });
         expect(script(resolved.selection.leaf)).toEqual(leaves("renewal")[1]);
         expect(resolved.selection.sequence).toBe(delegation.exitDelay);
+    });
+});
+
+describe("an Executor contract the operator signs alone", () => {
+    const operatorOnly = (template: ExecutorDefault): Contract => {
+        const { emulatorPubKey: _, ...p } = params(template);
+        const s = ExecutorContractHandler.createScript(p);
+        return { ...contractOf(template), params: p, script: hex.encode(s.pkScript) };
+    };
+    const paths = (template: ExecutorDefault, contract = operatorOnly(template)) =>
+        ExecutorContractHandler.getAllSpendingPaths(
+            ExecutorContractHandler.createScript(contract.params),
+            contract,
+            { collaborative: true, currentTime: 0 },
+        );
+
+    it.each(["renewal", "boarding"] as const)(
+        "derives the %s leaves, script and template id of the Go engine",
+        (template) => {
+            const { params: p, script: pkScript } = operatorOnly(template);
+            const s = ExecutorContractHandler.createScript(p);
+            expect(s.scripts.map((l) => hex.encode(l))).toEqual(
+                vectors.operatorOnly[template].tapscripts,
+            );
+            expect(pkScript).toBe(vectors.operatorOnly[template].pkScript);
+            expect(defaultTemplateId(template, {})).toBe(vectors.operatorOnly[template].templateId);
+            const typed = ExecutorContractHandler.deserializeParams(p);
+            expect(ExecutorContractHandler.serializeParams(typed)).toEqual(p);
+        },
+    );
+
+    it.each(["renewal", "boarding"] as const)(
+        "reveals through forfeit the hash that tweaks the operator's key in the %s function, never through the exit",
+        (template) => {
+            const [forfeit, exit] = paths(template);
+            expect(exit.operatorKeyTweaks).toBeUndefined();
+            const [hash, ...others] = forfeit.operatorKeyTweaks!;
+            const { Point } = secp256k1;
+            const tweaked = schnorr.utils
+                .lift_x(bytesToNumberBE(operatorXOnly))
+                .add(Point.BASE.multiply(bytesToNumberBE(hash) % Point.CURVE().n));
+            expect(others).toEqual([]);
+            expect(`20${hex.encode(schnorr.utils.pointToBytes(tweaked))}ac`).toBe(
+                vectors.operatorOnly[template].tapscripts[0],
+            );
+            for (const path of paths(template, contractOf(template))) {
+                expect(path.operatorKeyTweaks).toBeUndefined();
+            }
+        },
+    );
+
+    it("carries the hash on the deposits and coins the wallet spends itself", async () => {
+        const [forfeit] = paths("boarding");
+        const deposit = extendCoinWithTapscript(
+            ExecutorContractHandler.createScript(operatorOnly("boarding").params),
+            { txid: "aa".repeat(32), vout: 0, value: 1000, status: { confirmed: true } },
+        );
+        expect(deposit.operatorKeyTweaks).toEqual(forfeit.operatorKeyTweaks);
+
+        for (const [contract, reveals] of [
+            [operatorOnly("renewal"), true],
+            [contractOf("renewal"), false],
+        ] as const) {
+            const contractRepository = new InMemoryContractRepository();
+            await contractRepository.saveContract(contract);
+            const manager = await ContractManager.create({
+                indexerProvider: createMockIndexerProvider(),
+                contractRepository,
+                walletRepository: new InMemoryWalletRepository(),
+            });
+            const { operatorKeyTweaks: _, ...leaves } = deriveContractTapscripts(contract);
+            const [coin] = await manager.withOperatorKeyTweaks([
+                createMockExtendedVtxo({ script: contract.script, ...leaves }),
+            ]);
+            expect(coin.operatorKeyTweaks).toEqual(
+                reveals ? paths("renewal")[0].operatorKeyTweaks : undefined,
+            );
+            manager.dispose?.();
+        }
     });
 });
 

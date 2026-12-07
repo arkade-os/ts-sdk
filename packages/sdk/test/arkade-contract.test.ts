@@ -1,18 +1,20 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { base64, hex } from "@scure/base";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { RawWitness, Script } from "@scure/btc-signer";
-import { ConditionWitness, getArkPsbtFields } from "../src/utils/unknownFields";
+import { OperatorKeyTweak, ConditionWitness, getArkPsbtFields } from "../src/utils/unknownFields";
 import {
     arkade,
+    ArkadeContractHandler,
     ConditionMultisigTapscript,
     CSVMultisigTapscript,
     Extension,
     networks,
     Transaction,
     VtxoScript,
+    type Contract,
     type EmulatorInfo,
     type EmulatorProvider,
     type IContractManager,
@@ -186,10 +188,6 @@ describe("arkade.Arkade / ArkadeContract", () => {
             identity: opts.identity,
             contractManager: opts.contractManager,
             network: networks.regtest,
-            // connect() takes the co-signer key from the network, not from the
-            // emulator's own getInfo, so this fixture key has to come in as the
-            // override or the tree below would be built against regtest's
-            // pinned key instead. "02"-prefixed like the operator key above.
             emulatorPubkey: "02" + hex.encode(emulatorKey),
         });
         return { ark, captured };
@@ -344,7 +342,7 @@ describe("arkade.Arkade / ArkadeContract", () => {
         const storedUser = xOnly();
         const args = { server, user: storedUser };
         const contract = new arkade.ArkadeContract(ark, exitProgram(), args, {
-            serverKey: server,
+            operatorKey: server,
             userKey: storedUser,
         });
         expect({ ...contract.args }).toEqual(args);
@@ -382,7 +380,7 @@ describe("arkade.Arkade / ArkadeContract", () => {
                     },
                 },
                 { server, user: receiver },
-                { serverKey: server, userKey: storedUser, emulatorKey },
+                { operatorKey: server, userKey: storedUser, emulatorKey },
             );
             const restored = arkade.ArkadeContract.fromContract(
                 ark,
@@ -433,6 +431,13 @@ describe("arkade.Arkade / ArkadeContract", () => {
         });
     }
 
+    it("keeps serverKey and serverExitDelay as deprecated aliases", async () => {
+        const ark = await compilerClient(144n);
+        expect(ark.serverKey).toBe(ark.operatorKey);
+        expect(ark.serverExitDelay).toBe(144n);
+        expect(ark.operatorExitDelay).toBe(144n);
+    });
+
     it.each([undefined, -1n, 0n])("rejects unusable server exit delay %s", async (delay) => {
         const ark = await compilerClient(delay);
         expect(() => ark.contract(compilerExit())).toThrow(/positive unilateral exit delay/);
@@ -455,7 +460,7 @@ describe("arkade.Arkade / ArkadeContract", () => {
         const stored = arkade.serializeArkadeContractParams({
             program,
             args: contract.args,
-            serverKey: server,
+            operatorKey: server,
             userKey: receiver,
         });
         const changed = await compilerClient(86_400n);
@@ -771,7 +776,7 @@ describe("arkade.Arkade / ArkadeContract", () => {
         const { program } = await compile({
             entry: "grid.ark",
             files: {
-                "grid.ark": `pragma arkade ^0.1.0;
+                "grid.ark": `pragma arkade ^0.2.0;
 struct Board { pubkey owner; int[2][2] cells; }
 contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
   function spend(int[2][2] m, AssetGroupInput record) {
@@ -927,6 +932,90 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
         expect(captured.arkTx).toBeUndefined();
     });
 
+    describe("OperatorKeyTweak", () => {
+        const user = xOnly();
+        const out = new Uint8Array([0x51, 0x20, ...receiver]);
+        const program = (pay: arkade.TapscriptSegment) =>
+            ({
+                version: 1,
+                params: [
+                    { name: "receiver", type: "pubkey" },
+                    { name: "amount", type: "int" },
+                    { name: "server", type: "pubkey" },
+                    { name: "user", type: "pubkey" },
+                ],
+                functions: {
+                    collab: { tapscript: { signers: ["$user", "$server"] } },
+                    pay: { tapscript: pay, arkadeScript: { asm: payTo } },
+                    refund: { tapscript: { signers: ["$server"] }, arkadeScript: { asm: [1] } },
+                },
+            }) satisfies arkade.Program;
+        const tweakOnly = program({ signers: [{ tweak: "$server", fn: "pay" }], emulator: null });
+        const payHash = arkade.arkadeScriptHash(arkade.resolveAsm(payTo, args));
+
+        it("reveals the Arkade Script hash of each other function that names only the tweaked operator key", async () => {
+            const { ark } = await connect();
+            const contract = ark.contract(tweakOnly, { receiver, amount: AMOUNT, user });
+            const { arkTx } = await ark
+                .transaction()
+                .from(COIN, contract.unlock.collab())
+                .from(mintCoin(10_000), contract.unlock.refund())
+                .to(out, 2n * AMOUNT)
+                .build();
+
+            // `refund` keeps the plain operator key, so the operator accepts it without its tweak.
+            expect(getArkPsbtFields(arkTx, 0, OperatorKeyTweak)).toEqual([[payHash]]);
+            expect(getArkPsbtFields(arkTx, 1, OperatorKeyTweak)).toEqual([[payHash]]);
+        });
+
+        it("adds no field when every function names the plain operator key", async () => {
+            const { ark } = await connect();
+            const contract = ark.contract(program({ signers: ["$server"] }), {
+                receiver,
+                amount: AMOUNT,
+                user,
+            });
+            const { arkTx } = await contract.functions.collab().from(COIN).to(out, AMOUNT).build();
+
+            expect(getArkPsbtFields(arkTx, 0, OperatorKeyTweak)).toEqual([]);
+        });
+
+        it("reads a spliced emulator key as the operator's only when it is the operator's key", async () => {
+            const { ark } = await connect();
+            const tweaks = (emulator: Uint8Array) => {
+                const { vtxoScript } = new arkade.ArkadeContract(
+                    ark,
+                    program({ signers: [] }),
+                    { receiver, amount: AMOUNT, server, user },
+                    { operatorKey: server, emulatorKey: emulator },
+                );
+                return vtxoScript.operatorKeyTweaks(vtxoScript.functionByName("collab")!);
+            };
+
+            expect(tweaks(server)).toEqual([payHash]);
+            expect(tweaks(emulatorKey)).toEqual([]);
+        });
+
+        it("refuses at creation a contract whose spend would reveal more than 16 hashes", async () => {
+            const { ark } = await connect();
+            const extra = Array.from({ length: 16 }, (_, i) => [
+                `c${i}`,
+                {
+                    tapscript: { signers: [{ tweak: "$server", fn: `c${i}` }], emulator: null },
+                    arkadeScript: { asm: [i + 2] },
+                },
+            ]);
+            const program = {
+                ...tweakOnly,
+                functions: { ...tweakOnly.functions, ...Object.fromEntries(extra) },
+            };
+
+            expect(() => ark.contract(program, { receiver, amount: AMOUNT, user })).toThrow(
+                "collab: a spend would reveal 17 Arkade Script hashes; the operator accepts at most 16",
+            );
+        });
+    });
+
     // A client connected for derivation/registration alone — `getInfo` and
     // nothing else. This is the shape `@arkade-os/swap`'s createOffer uses now
     // that it sources the operator info from `wallet.getOperatorInfo()` instead of
@@ -949,7 +1038,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             const lean = await connectInfoOnly();
 
             expect(lean.contract(exitProgram()).address).toBe(full.contract(exitProgram()).address);
-            expect(hex.encode(lean.serverKey)).toBe(hex.encode(full.serverKey));
+            expect(hex.encode(lean.operatorKey)).toBe(hex.encode(full.operatorKey));
         });
 
         it("registers through the contract manager without touching the network", async () => {
@@ -995,17 +1084,17 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
         } satisfies arkade.Program;
 
         function arkProviderReporting(
-            serverKey: Uint8Array,
+            operatorKey: Uint8Array,
             network?: string,
             timelock: RelativeTimelock = { type: "seconds", value: 86_016n },
         ) {
             const checkpointTapscript = hex.encode(
-                CSVMultisigTapscript.encode({ timelock, pubkeys: [serverKey] }).script,
+                CSVMultisigTapscript.encode({ timelock, pubkeys: [operatorKey] }).script,
             );
             return {
                 async getInfo() {
                     return {
-                        signerPubkey: "02" + hex.encode(serverKey),
+                        signerPubkey: "02" + hex.encode(operatorKey),
                         checkpointTapscript,
                         network,
                     } as any;
@@ -1062,6 +1151,222 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
         });
     });
 
+    describe("with the operator's key as the emulator key", () => {
+        const pub = (byte: number) => schnorr.getPublicKey(new Uint8Array(32).fill(byte));
+        const operator = pub(0x11);
+        const escrow = arkade.programFromArtifact(
+            JSON.parse(
+                readFileSync(
+                    new URL("./fixtures/arkadec/escrow.artifact.json", import.meta.url),
+                    "utf8",
+                ),
+            ),
+        );
+        const escrowArgs = {
+            partyAPk: pub(0x12),
+            partyBPk: pub(0x13),
+            oraclePk: pub(0x14),
+            oracleMessageHash: new Uint8Array(32).fill(0x7a),
+            partyAScript: new Uint8Array(32).fill(0xa1),
+            partyBScript: new Uint8Array(32).fill(0xb2),
+            settlementAmount: 500_000n,
+            timeoutHeight: 900_000n,
+            exit: 1_008n,
+        };
+        // Derived by master 182ee7f6, before the rewrite existed.
+        const LEGACY_SCRIPT =
+            "512092a3d16f0eeda358e513a669530e80053b824ce14c086e11af3303a7ca66ebfd";
+        const LEGACY_ADDRESS =
+            "tark1qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc64y4r69hsamdrtrj38fnf2v8gqpfmsfxwznqgdcg67vcr5l9xd6lakg0uv9";
+
+        async function connectToOperator(emulatorPubkey = "02" + hex.encode(operator)) {
+            const { arkProvider, indexer, emulator, captured } = stubProviders(operator, operator);
+            const toOperator: { arkTx?: string } = {};
+            const ark = await arkade.Arkade.connect({
+                arkade: {
+                    ...arkProvider,
+                    async submitTx(arkTx: string, checkpointTxs: string[]) {
+                        toOperator.arkTx = arkTx;
+                        return {
+                            arkTxid: Transaction.fromPSBT(base64.decode(arkTx)).id,
+                            finalArkTx: arkTx,
+                            signedCheckpointTxs: checkpointTxs,
+                        };
+                    },
+                },
+                emulator,
+                indexer,
+                network: networks.regtest,
+                emulatorPubkey,
+            });
+            return { ark, captured, toOperator };
+        }
+
+        it("persists the rewritten program, which a restore compiles as stored", async () => {
+            const { ark } = await connectToOperator();
+            const contract = ark.contract(escrow, escrowArgs);
+            const row = contract.toContractParams() as Contract;
+
+            const stored = arkade.deserializeArkadeContractParams(row.params).program;
+            expect(stored.functions.complete.tapscript).toMatchObject({
+                signers: [{ tweak: "$operatorKey", fn: "complete" }],
+                emulator: null,
+            });
+            expect(stored.functions.complete.tapscript.emulatorIndex).toBeUndefined();
+            expect(hex.encode(ArkadeContractHandler.createScript(row.params).pkScript)).toBe(
+                row.script,
+            );
+            expect(arkade.ArkadeContract.fromContract(ark, row).address).toBe(contract.address);
+            expect(row.script).not.toBe(LEGACY_SCRIPT);
+        });
+
+        it("restores a row stored before the rewrite at its original address", async () => {
+            const { ark } = await connectToOperator();
+            const params = arkade.serializeArkadeContractParams({
+                program: escrow,
+                args: { ...escrowArgs, server: operator },
+                operatorKey: operator,
+                emulatorKey: hex.decode("02" + hex.encode(operator)),
+            });
+            const restored = arkade.ArkadeContract.fromContract(ark, {
+                type: "arkade",
+                params,
+            } as Contract);
+
+            expect(hex.encode(ArkadeContractHandler.createScript(params).pkScript)).toBe(
+                LEGACY_SCRIPT,
+            );
+            expect(hex.encode(restored.pkScript)).toBe(LEGACY_SCRIPT);
+            expect(restored.address).toBe(LEGACY_ADDRESS);
+            expect(ark.contract(escrow, escrowArgs).address).not.toBe(LEGACY_ADDRESS);
+        });
+
+        it("spends a rewritten contract through the operator, which holds its emulator key", async () => {
+            const { ark, captured, toOperator } = await connectToOperator();
+            const contract = ark.contract(htlcProgram(), args);
+            const leaf = ConditionMultisigTapscript.encode({
+                conditionScript: arkade.resolveAsm(["HASH160", "$hash", "EQUALVERIFY"], args),
+                pubkeys: [
+                    arkade.computeArkadeScriptPublicKey(operator, arkade.resolveAsm(payTo, args)),
+                ],
+            }).script;
+            expect(hex.encode(contract.pkScript)).toBe(hex.encode(new VtxoScript([leaf]).pkScript));
+
+            const out = new Uint8Array([0x51, 0x20, ...receiver]);
+            await contract.functions
+                .claim({ tapscript: [new Uint8Array(32)] })
+                .to(out, AMOUNT)
+                .send();
+            expect(toOperator.arkTx).toBeDefined();
+            expect(captured.arkTx).toBeUndefined();
+        });
+
+        it("routes a function that names only the tweaked operator key to the operator, whatever the contract's emulator key", async () => {
+            const { ark, captured, toOperator } = await connectToOperator(
+                "02" + hex.encode(pub(0x15)),
+            );
+            const program = htlcProgram();
+            const contract = ark.contract(
+                {
+                    ...program,
+                    functions: {
+                        claim: {
+                            ...program.functions.claim,
+                            tapscript: {
+                                ...program.functions.claim.tapscript,
+                                signers: [{ tweak: "$server", fn: "claim" }],
+                                emulator: null,
+                            },
+                        },
+                    },
+                },
+                args,
+            );
+
+            await contract.functions
+                .claim({ tapscript: [new Uint8Array(32)] })
+                .to(new Uint8Array([0x51, 0x20, ...receiver]), AMOUNT)
+                .send();
+            expect(toOperator.arkTx).toBeDefined();
+            expect(captured.arkTx).toBeUndefined();
+        });
+    });
+
+    describe("a leaf that needs both co-signers", () => {
+        const operator = xOnly();
+        const MIXED =
+            "claim: the leaf needs the operator's and the emulator's co-signatures, and no submit path collects both";
+        /** `claim` names the operator key tweaked by its own script beside the emulator splice. */
+        const mixed = () => {
+            const { claim } = htlcProgram().functions;
+            return {
+                ...htlcProgram(),
+                functions: {
+                    claim: {
+                        ...claim,
+                        tapscript: {
+                            ...claim.tapscript,
+                            signers: [{ tweak: "$server", fn: "claim" }],
+                        },
+                    },
+                },
+            };
+        };
+
+        async function connectWith(emulatorKey: Uint8Array) {
+            const { arkProvider, indexer, emulator, captured } = stubProviders(
+                operator,
+                emulatorKey,
+            );
+            const submitTx = vi.fn(async (arkTx: string, checkpointTxs: string[]) => ({
+                arkTxid: Transaction.fromPSBT(base64.decode(arkTx)).id,
+                finalArkTx: arkTx,
+                signedCheckpointTxs: checkpointTxs,
+            }));
+            const getVtxos = vi.spyOn(indexer, "getVtxos");
+            const ark = await arkade.Arkade.connect({
+                arkade: { ...arkProvider, submitTx },
+                emulator,
+                indexer,
+                network: networks.regtest,
+                emulatorPubkey: "02" + hex.encode(emulatorKey),
+            });
+            return { ark, captured, submitTx, getVtxos };
+        }
+
+        const claim = (contract: arkade.ArkadeContract<ReturnType<typeof mixed>>) =>
+            contract.functions
+                .claim({ tapscript: [new Uint8Array(32)] })
+                .to(new Uint8Array([0x51, 0x20, ...receiver]), AMOUNT)
+                .send();
+
+        it("is refused at creation, before the contract can be funded", async () => {
+            const { ark } = await connectWith(emulatorKey);
+            expect(() => ark.contract(mixed(), args)).toThrow(MIXED);
+        });
+
+        it("compiles from storage and refuses only the spend, before any provider call", async () => {
+            const { ark, captured, submitTx, getVtxos } = await connectWith(emulatorKey);
+            const restored = new arkade.ArkadeContract(ark, mixed(), {
+                ...args,
+                server: operator,
+            });
+
+            await expect(claim(restored)).rejects.toThrow(MIXED);
+            expect(getVtxos).not.toHaveBeenCalled();
+            expect(submitTx).not.toHaveBeenCalled();
+            expect(captured.arkTx).toBeUndefined();
+        });
+
+        it("goes through the operator when it holds the emulator key too", async () => {
+            const { ark, captured, submitTx } = await connectWith(operator);
+
+            await claim(ark.contract(mixed(), args));
+            expect(submitTx).toHaveBeenCalledTimes(1);
+            expect(captured.arkTx).toBeUndefined();
+        });
+    });
+
     describe("instantiated contracts", () => {
         // Compiled by arkadec v0.1.0 (4075d82c): htlc, single_sig and struct_vault from its
         // examples, and relay beside copies of the last two. Each bundles its source.
@@ -1086,25 +1391,25 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             hex.encode(contract.vtxoScript.functionByName(fn)!.arkadeScript!);
         const key = (contract: arkade.ArkadeContract) => hex.encode(contract.pkScript.slice(2));
 
-        async function client() {
+        async function client(pinEmulator = true) {
             const { arkProvider, emulator } = stubProviders(server, emulatorKey);
             const info = await arkProvider.getInfo();
             return arkade.Arkade.connect({
                 arkade: { getInfo: async () => ({ ...info, unilateralExitDelay: 144n }) },
                 emulator,
                 network: networks.regtest,
-                emulatorPubkey: "02" + hex.encode(emulatorKey),
+                ...(pinEmulator ? { emulatorPubkey: "02" + hex.encode(emulatorKey) } : {}),
             });
         }
 
-        it("binds each one, matched by the compiler's code hash, to its witness program", async () => {
-            const ark = await client();
+        it.each([
+            ["standalone emulator", true],
+            ["default operator", false],
+        ] as const)("derives the pinned children's witness programs with %s", async (_, pin) => {
+            const ark = await client(pin);
             const build = (child: arkade.CompilerArtifact, args: Args) =>
                 ark.contract(arkade.programFromArtifact(child), args);
 
-            expect(covenant(ark.contract(linked(), htlcArgs), "claim")).toContain(
-                key(build(SINGLE_SIG, { user: receiver })),
-            );
             const policy = {
                 primary: { key: receiver, weight: 5n },
                 limits: [2n, 3n],
@@ -1122,12 +1427,15 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
                 "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
             );
             expect(relay).toContain(key(build(SINGLE_SIG, { user: literal })));
+            expect(covenant(ark.contract(linked(), htlcArgs), "claim")).toContain(
+                key(build(SINGLE_SIG, { user: receiver })),
+            );
         });
 
         it("derives the key with the keys the contract is built against", async () => {
             const ark = await client();
-            const keys = { serverKey: xOnly(), emulatorKey: ark.emulatorKey };
-            const reserved = { server: keys.serverKey, SERVER_EXIT_DELAY: 144n };
+            const keys = { operatorKey: xOnly(), emulatorKey: ark.emulatorKey };
+            const reserved = { server: keys.operatorKey, SERVER_EXIT_DELAY: 144n };
             const parent = new arkade.ArkadeContract(
                 ark,
                 linked(),
@@ -1160,11 +1468,22 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             );
         });
 
-        it("compiles a parent with the artifacts of the contracts it instantiates", async () => {
+        it("compiles a parent linked to the contracts it instantiates", async () => {
             const ark = await client();
-            const input = (HTLC as { source?: CompileInput }).source!;
-            const child = await compile({ ...input, entry: "single_sig/single_sig.ark" });
-            const { program } = await compile(input, { contracts: [child.artifact] });
+            const { entry, files } = (HTLC as { source?: CompileInput }).source!;
+            // The 0.1.0 source compiles to the same scripts under the current pragma.
+            const input = {
+                entry,
+                files: Object.fromEntries(
+                    Object.entries(files).map(([path, text]) => [
+                        path,
+                        text.replace("^0.1.0", "^0.2.0"),
+                    ]),
+                ),
+            };
+
+            const { program, contracts } = await compile(input);
+            expect(contracts.map((c) => c.contractName)).toEqual(["SingleSig"]);
             expect(ark.contract(program, htlcArgs).pkScript).toEqual(
                 ark.contract(linked(), htlcArgs).pkScript,
             );
@@ -1242,6 +1561,95 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             const child = build(mid, { k });
             expect(covenant(build(top, { k }), "go")).toContain(key(child));
             expect(covenant(child, "go")).toContain(key(build(SINGLE_SIG, { user: k })));
+        });
+
+        // `count` functions, each naming only the operator key tweaked by its own Arkade Script.
+        const tweakedOnly = (count: number): arkade.CompilerArtifact => ({
+            contractName: "Wide",
+            constructorInputs: [{ name: "k", type: "pubkey" }],
+            functions: Array.from({ length: count }, (_, i) => ({
+                name: `f${i}`,
+                arkade: { inputs: [], asm: [`${i + 2}`, "OP_DROP", "OP_1"] },
+                leaves: [{ name: `f${i}`, asm: [`<TWEAK:operatorKey:f${i}>`, "OP_CHECKSIG"] }],
+            })),
+        });
+        const overChild = (count: number) => {
+            const child = tweakedOnly(count);
+            const top = covenantArtifact("Top", pay([child], "<k>"), [child]);
+            return arkade.programFromArtifact(top, { contracts: [child] });
+        };
+        const overGrandchild = (count: number) => {
+            const child = tweakedOnly(count);
+            const mid = covenantArtifact("Mid", pay([child], "<k>"), [child]);
+            const top = covenantArtifact("Top", pay([mid], "<k>"), [mid]);
+            return arkade.programFromArtifact(top, { contracts: [mid, child] });
+        };
+
+        it.each([
+            ["child", overChild],
+            ["grandchild", overGrandchild],
+        ])(
+            "refuses at creation a %s whose spend would reveal more than 16 hashes",
+            async (_, build) => {
+                const ark = await client();
+                expect(() => ark.contract(build(18), { k: receiver })).toThrow(
+                    "Wide.f0: a spend would reveal 17 Arkade Script hashes; the operator accepts at most 16",
+                );
+                expect(() => ark.contract(build(17), { k: receiver })).not.toThrow();
+            },
+        );
+
+        it("restores a parent of such a child, whose address may already be funded", async () => {
+            const ark = await client();
+            const restore = () =>
+                new arkade.ArkadeContract(ark, overChild(18), {
+                    k: receiver,
+                    server: ark.operatorKey,
+                });
+            expect(restore).not.toThrow();
+        });
+
+        // `go` names the operator's tweaked key beside the emulator's.
+        const mixed = (): arkade.CompilerArtifact => {
+            const artifact = covenantArtifact("Mixed", []);
+            artifact.functions[0].leaves[0].asm[0] = "<TWEAK:operatorKey:go>";
+            return artifact;
+        };
+        const overMixedChild = () => {
+            const child = mixed();
+            const top = covenantArtifact("Top", pay([child], "<k>"), [child]);
+            return arkade.programFromArtifact(top, { contracts: [child] });
+        };
+        const overMixedGrandchild = () => {
+            const child = mixed();
+            const mid = covenantArtifact("Mid", pay([child], "<k>"), [child]);
+            const top = covenantArtifact("Top", pay([mid], "<k>"), [mid]);
+            return arkade.programFromArtifact(top, { contracts: [mid, child] });
+        };
+
+        it.each([
+            ["child", overMixedChild],
+            ["grandchild", overMixedGrandchild],
+        ])("refuses at creation a %s needing both co-signers", async (_, build) => {
+            const ark = await client();
+            expect(() => ark.contract(build(), { k: receiver })).toThrow(
+                "Mixed.go: the leaf needs the operator's and the emulator's co-signatures",
+            );
+        });
+
+        it("accepts such a child when the operator holds the emulator key", async () => {
+            const ark = await client(false);
+            expect(() => ark.contract(overMixedChild(), { k: receiver })).not.toThrow();
+        });
+
+        it("restores a parent of a child needing both co-signers", async () => {
+            const ark = await client();
+            const restore = () =>
+                new arkade.ArkadeContract(ark, overMixedChild(), {
+                    k: receiver,
+                    server: ark.operatorKey,
+                });
+            expect(restore).not.toThrow();
         });
 
         it("matches arkadec 0.2.0's name-free code hash, so renamed children still link", () => {

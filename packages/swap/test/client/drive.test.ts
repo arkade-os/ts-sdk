@@ -23,14 +23,7 @@ const migration = vi.hoisted(() =>
 vi.mock("../../src/migrateOfferRows", () => ({
     migrateV0OfferRows: (...args: unknown[]) => migration(...args),
 }));
-import {
-    CSVMultisigTapscript,
-    ConditionWitness,
-    SingleKey,
-    Transaction,
-    buildOffchainTx,
-    setArkPsbtField,
-} from "@arkade-os/sdk";
+import { SingleKey, Transaction } from "@arkade-os/sdk";
 import { bindingFromOffer, recordOfferBinding } from "../../src/offer";
 import { createSwapDrive, SwapDriveRefusedError, type SwapDrive } from "../../src/client/drive";
 import { corridorOutcome, type SwapUpdate } from "../../src/client/outcome";
@@ -52,13 +45,13 @@ import type { AssetSwap } from "../../src/store";
 import {
     AFTER,
     BEFORE,
+    LOCKUP_OUTPOINT,
     RECOVERY_ROUND,
     OFFER,
     OFFER_ADDRESS,
     OFFER_SCRIPT,
     OPERATOR,
     PAYMENT_HASH,
-    PAYOUT,
     PREIMAGE,
     RECEIVE_LOCKUP,
     REFUND_LOCKTIME,
@@ -78,6 +71,7 @@ import {
     type FakeContracts,
     type FakeFunded,
     type FakeVtxo,
+    claimSpend,
 } from "./driveFixtures";
 
 /** A wallet that can sign the send lockup's refund, and the descriptor naming
@@ -108,37 +102,11 @@ const settleable = (over: Partial<CorridorSwapRecord> = {}): CorridorSwapRecord 
         ...over,
     });
 
-const LOCKUP_OUTPOINT = { txid: "99".repeat(32), vout: 0 };
 /** An unspent output at the lockup — the shape `readLockupFate` reads as `open`. */
 const unspent = (): FakeVtxo[] => [{ ...LOCKUP_OUTPOINT, spentBy: "" }];
 const funded = (over: Partial<FakeFunded> = {}): FakeFunded[] => [
     { ...LOCKUP_OUTPOINT, value: 100_000, ...over },
 ];
-
-/** The solver's claim of the send lockup, with the preimage attached the way a
- * condition closure is finalized — Ark's `ConditionWitness` PSBT field.
- * `buildOffchainTx` emits one checkpoint per input, and that checkpoint is the
- * transaction the indexer names in `spentBy`, so it is the one handed back. */
-const claimSpend = (): { txid: string; psbt: string } => {
-    const { checkpoints } = buildOffchainTx(
-        [
-            {
-                ...LOCKUP_OUTPOINT,
-                value: 100_000,
-                tapLeafScript: SEND_LOCKUP.claim(),
-                tapTree: SEND_LOCKUP.encode(),
-            },
-        ],
-        [{ script: PAYOUT, amount: BigInt(100_000) }],
-        CSVMultisigTapscript.encode({
-            timelock: { type: "blocks", value: BigInt(144) },
-            pubkeys: [OPERATOR],
-        }),
-    );
-    const checkpoint = checkpoints[0];
-    setArkPsbtField(checkpoint, 0, ConditionWitness, [PREIMAGE]);
-    return { txid: checkpoint.id, psbt: base64.encode(checkpoint.toPSBT()) };
-};
 
 interface Harness {
     readonly drive: SwapDrive;

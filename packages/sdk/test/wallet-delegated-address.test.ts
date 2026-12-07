@@ -117,6 +117,18 @@ describe("getAddress with an Executor watch", () => {
         await wallet.dispose();
     });
 
+    it("is the live twin, without a warning, beside a newer watch restored without a status", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const live = await renewalRow();
+        const restored = await renewalRow({ metadata: {}, maxFee: 654 });
+        restored.contract.createdAt = live.contract.createdAt + 1;
+        const { wallet } = await walletWith([live, restored]);
+
+        expect(await wallet.getAddress()).toBe(live.contract.address);
+        expect(warn).not.toHaveBeenCalled();
+        await wallet.dispose();
+    });
+
     it("is the own address without a watch, reading the repository once and nothing else", async () => {
         const { wallet, contractRepository } = await walletWith([]);
         const read = vi.spyOn(contractRepository, "getContractsPage");

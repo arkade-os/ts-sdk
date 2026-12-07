@@ -33,15 +33,18 @@ import {
     CLTVMultisigTapscript,
     ConditionMultisigTapscript,
     ConditionCSVMultisigTapscript,
+    decodeTapscript,
     type ArkTapscript,
     type RelativeTimelock,
     type TapscriptType,
 } from "../script/tapscript";
 import { VtxoScript, type TapLeafScript } from "../script/base";
+import { toXOnly } from "../utils/keys";
 import { sequenceToCanonicalTimelock } from "../utils/timelock";
+import { MAX_OPERATOR_KEY_TWEAKS } from "../utils/unknownFields";
 import { ArkadeScript } from "./script";
 import { ARKADE_OP } from "./opcodes";
-import { computeArkadeScriptPublicKey } from "./tweak";
+import { arkadeScriptHash, computeArkadeScriptPublicKey } from "./tweak";
 
 const MinimalScriptNum = ScriptNum(undefined, true);
 
@@ -496,11 +499,24 @@ export interface ProgramKeys {
      * The operator's signer key (x-only), used to derive addresses and to find the functions that
      * need the operator's signature. `$param` references don't resolve to it.
      */
-    serverKey: Uint8Array;
+    operatorKey: Uint8Array;
     /** The wallet's x-only key — identifies which inputs the wallet signs. */
     userKey?: Uint8Array;
     /** The co-signer (emulator) key — required only for covenant (`arkadeScript`) functions. */
     emulatorKey?: Uint8Array;
+}
+
+/** {@link ProgramKeys} that name the operator key `serverKey`, as SDK 0.5.15 and earlier did. */
+export type LegacyProgramKeys = Omit<ProgramKeys, "operatorKey"> & {
+    /** @deprecated Use {@link ProgramKeys.operatorKey}. */
+    serverKey: Uint8Array;
+};
+
+/** Read keys that may name the operator key `serverKey`, its deprecated name. */
+export function toProgramKeys(keys: ProgramKeys | LegacyProgramKeys): ProgramKeys {
+    if ("operatorKey" in keys) return keys;
+    const { serverKey, ...rest } = keys;
+    return { ...rest, operatorKey: serverKey };
 }
 
 /**
@@ -593,7 +609,7 @@ function compileFunctions(
     const operatorArg = operatorKey === undefined ? undefined : args[operatorKey];
     if (
         operatorArg !== undefined &&
-        (!(operatorArg instanceof Uint8Array) || !equalBytes(operatorArg, keys.serverKey))
+        (!(operatorArg instanceof Uint8Array) || !equalBytes(operatorArg, keys.operatorKey))
     ) {
         throw new Error(
             `ArkadeContract: reserved ${operatorKey} parameter must match the contract's operator key`,
@@ -681,18 +697,24 @@ function compileFunctions(
 export class ArkadeProgramScript extends VtxoScript {
     /** Spending paths in declaration order. */
     readonly compiled: CompiledProgramFunction[];
+    /** The signer keys the program is compiled against. */
+    readonly keys: ProgramKeys;
     /** The constructor args, with each reserved param under the name `program` declares. */
     readonly args: Record<string, ArkadeParamValue>;
+    /** {@link scriptsToReveal}, memoized: finding them takes an EC tweak per Arkade Script. */
+    private revealed?: ReadonlyMap<string, Uint8Array>;
 
     constructor(
         readonly program: Program,
         args: Record<string, ArkadeParamValue>,
-        readonly keys: ProgramKeys,
+        keys: ProgramKeys | LegacyProgramKeys,
     ) {
+        const programKeys = toProgramKeys(keys);
         const bound = withDeclaredParamNames(program, args);
-        const partial = compileFunctions(program, bound, keys);
+        const partial = compileFunctions(program, bound, programKeys);
         super(partial.map((p) => p.leafScript));
         this.args = bound;
+        this.keys = programKeys;
         this.compiled = partial.map((p) => ({
             ...p,
             tapLeafScript: this.findLeaf(hex.encode(p.leafScript)),
@@ -703,6 +725,117 @@ export class ArkadeProgramScript extends VtxoScript {
     functionByName(name: string): CompiledProgramFunction | undefined {
         return this.compiled.find((f) => f.name === name);
     }
+
+    /**
+     * Hashes of the contract's Arkade Scripts other than `spent`'s, which the emulator packet
+     * carries, for its input's `OperatorKeyTweak` field: the operator checks that every function
+     * without a CSV delay names its key, and recognizes a tweaked key only by a script hash it
+     * knows. Empty unless such a function names the operator key only tweaked.
+     */
+    operatorKeyTweaks(spent: CompiledProgramFunction): Uint8Array[] {
+        if (spent.def.tapscript.csv) return [];
+        const own = spent.arkadeScript && hex.encode(spent.arkadeScript);
+        return [...this.scriptsToReveal()]
+            .filter(([id]) => id !== own)
+            .map(([, script]) => arkadeScriptHash(script));
+    }
+
+    /** The Arkade Scripts a collaborative spend must make known to the operator, by script hex. */
+    private scriptsToReveal(): ReadonlyMap<string, Uint8Array> {
+        if (this.revealed) return this.revealed;
+        const { operatorKey } = this.keys;
+        const scripts = new Map<string, Uint8Array>();
+        for (const { arkadeScript } of this.compiled) {
+            if (arkadeScript) scripts.set(hex.encode(arkadeScript), arkadeScript);
+        }
+        // A function that names the plain operator key needs no tweak revealed.
+        const unnamed = this.compiled
+            .filter(({ def }) => !def.tapscript.csv)
+            .map(({ leafScript }): Uint8Array[] => decodeTapscript(leafScript).params.pubkeys)
+            .filter((keys) => !keys.some((k) => equalBytes(k, operatorKey)));
+        const needed = new Map<string, Uint8Array>();
+        for (const [id, script] of unnamed.length > 0 ? scripts : []) {
+            const key = computeArkadeScriptPublicKey(operatorKey, script);
+            if (unnamed.some((keys) => keys.some((k) => equalBytes(k, key))))
+                needed.set(id, script);
+        }
+        this.revealed = needed;
+        return needed;
+    }
+}
+
+/**
+ * @throws If a spend through a function of `script` would reveal more Arkade Script hashes than
+ * the operator accepts. `contract` names a linked child in the error.
+ */
+export function assertOperatorKeyTweakLimit(script: ArkadeProgramScript, contract?: string): void {
+    for (const fn of script.compiled) {
+        const count = script.operatorKeyTweaks(fn).length;
+        if (count > MAX_OPERATOR_KEY_TWEAKS) {
+            const label = contract === undefined ? fn.name : `${contract}.${fn.name}`;
+            throw new Error(
+                `${label}: a spend would reveal ${count} Arkade Script hashes; the operator accepts at most ${MAX_OPERATOR_KEY_TWEAKS}`,
+            );
+        }
+    }
+}
+
+/**
+ * For an emulator key that is the operator's own: a function with Arkade Script that names
+ * the reserved operator parameter beside the spliced emulator key names only that key tweaked
+ * by the script, in its original place. All else is unchanged.
+ */
+export function rewriteToTweakedOperatorKey<P extends Program>(program: P, keys: ProgramKeys): P {
+    const { operatorKey, emulatorKey } = keys;
+    if (!emulatorKey || !equalBytes(toXOnly(emulatorKey, "emulator key"), operatorKey)) {
+        return program;
+    }
+    const operatorParam = declaredParamName(program, "operatorKey");
+    if (!operatorParam) return program;
+    const operatorSigner = `$${operatorParam}`;
+    const functions: Record<string, ArkadeFunction> = Object.create(null);
+    for (const [name, fn] of Object.entries(program.functions)) {
+        const { emulatorIndex: _, ...tapscript } = fn.tapscript;
+        const target = fn.group ? (tapscript.emulator ?? fn.group) : name;
+        // A splice naming another function's Arkade Script stays, so compiling still checks it
+        // against this one.
+        const ownScript = target === name || target === fn.group;
+        functions[name] =
+            fn.arkadeScript &&
+            tapscript.emulator !== null &&
+            ownScript &&
+            tapscript.signers.includes(operatorSigner)
+                ? {
+                      ...fn,
+                      tapscript: {
+                          ...tapscript,
+                          emulator: null,
+                          signers: tapscript.signers.map((signer) =>
+                              signer === operatorSigner
+                                  ? { tweak: operatorSigner, fn: target }
+                                  : signer,
+                          ),
+                      },
+                  }
+                : fn;
+    }
+    return { ...program, functions } as P;
+}
+
+/**
+ * Whether `key`, named in `fn`'s Tapscript, is the operator key, plain or tweaked by `fn`'s
+ * Arkade Script.
+ */
+export function isOperatorKey(
+    fn: Pick<CompiledProgramFunction, "arkadeScript">,
+    operatorKey: Uint8Array,
+    key: Uint8Array,
+): boolean {
+    return (
+        equalBytes(key, operatorKey) ||
+        (fn.arkadeScript !== undefined &&
+            equalBytes(key, computeArkadeScriptPublicKey(operatorKey, fn.arkadeScript)))
+    );
 }
 
 // --- Program JSON -----------------------------------------------------------
@@ -903,7 +1036,7 @@ export const stringifyArtifact = stringifyProgram;
 export interface ArkadeContractParams {
     program: Program;
     args: Record<string, ArkadeParamValue>;
-    serverKey: Uint8Array;
+    operatorKey: Uint8Array;
     userKey?: Uint8Array;
     emulatorKey?: Uint8Array;
 }
@@ -933,7 +1066,10 @@ function parseTypedArgValue(name: string, type: ArkadeArgType, v: unknown): Arka
 }
 
 /** Serialize {@link ArkadeContractParams} to the string map `Contract.params` requires. */
-export function serializeArkadeContractParams(typed: ArkadeContractParams): Record<string, string> {
+export function serializeArkadeContractParams(
+    typed: ArkadeContractParams | (Omit<ArkadeContractParams, "operatorKey"> & LegacyProgramKeys),
+): Record<string, string> {
+    const { operatorKey, userKey, emulatorKey } = toProgramKeys(typed);
     const args: Record<string, string | number> = Object.create(null);
     for (const [k, v] of Object.entries(withDeclaredParamNames(typed.program, typed.args))) {
         args[k] = serializeArgValue(v);
@@ -941,9 +1077,10 @@ export function serializeArkadeContractParams(typed: ArkadeContractParams): Reco
     return {
         program: stringifyProgram(typed.program),
         args: JSON.stringify(args),
-        serverKey: hex.encode(typed.serverKey),
-        ...(typed.userKey ? { userKey: hex.encode(typed.userKey) } : {}),
-        ...(typed.emulatorKey ? { emulatorKey: hex.encode(typed.emulatorKey) } : {}),
+        // The row keeps the name `serverKey`, which SDK 0.5.15 and earlier require.
+        serverKey: hex.encode(operatorKey),
+        ...(userKey ? { userKey: hex.encode(userKey) } : {}),
+        ...(emulatorKey ? { emulatorKey: hex.encode(emulatorKey) } : {}),
     };
 }
 
@@ -970,7 +1107,7 @@ export function deserializeArkadeContractParams(
     return {
         program,
         args,
-        serverKey: hex.decode(params.serverKey),
+        operatorKey: hex.decode(params.serverKey),
         ...(params.userKey ? { userKey: hex.decode(params.userKey) } : {}),
         ...(params.emulatorKey ? { emulatorKey: hex.decode(params.emulatorKey) } : {}),
     };

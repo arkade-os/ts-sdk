@@ -393,6 +393,7 @@ describe("wallet request scope", () => {
         "RENEW_VTXOS",
         "SWEEP_EXPIRED_BOARDING_UTXOS",
         "COSIGN_ONCHAIN_TX",
+        "COSIGN_ONCHAIN_TX_WITH_DEADLINE",
         "SEND_ONCHAIN",
         "MIGRATE_DEPRECATED_SIGNER_VTXOS",
         "RESTORE_WALLET",

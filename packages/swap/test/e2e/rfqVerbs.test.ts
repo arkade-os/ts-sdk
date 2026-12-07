@@ -1,3 +1,5 @@
+import { UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
+import { unifiedLightningReceive, unifiedLightningSend } from "./unifiedLightningLockup";
 import { collectSwapRecords } from "../../src/repository";
 /**
  * The verbs and the `lightning` rail against the real regtest stack.
@@ -36,7 +38,6 @@ import {
     EsploraProvider,
     InMemoryContractRepository,
     InMemoryWalletRepository,
-    REGTEST_EMULATOR_PUBKEY,
     RestOperatorProvider,
     SingleKey,
     Wallet,
@@ -45,8 +46,6 @@ import type { DiscoveredMarket } from "@arkade-os/solver-discovery";
 import {
     LIGHTNING_RECEIVE_PAIR,
     LIGHTNING_SEND_PAIR,
-    lightningReceiveContract,
-    lightningSendContract,
     unilateralClaimDelay,
     type RfqQuote,
 } from "../../src/protocol";
@@ -63,9 +62,9 @@ import {
 import type { AttestingRfqTransport } from "../../src/client/transport";
 import { encodeInvoice } from "../helpers/bolt11";
 
-const OPERATOR_URL = "http://localhost:7070";
-const ESPLORA_API_URL = "http://localhost:3000/api";
-const arkdExec = "docker exec -t arkd";
+const OPERATOR_URL = process.env.OPERATOR_URL ?? "http://localhost:7070";
+const ESPLORA_API_URL = process.env.ESPLORA_URL ?? "http://localhost:3000/api";
+const arkdExec = `docker exec -t ${process.env.REGTEST_CONTAINER_PREFIX ?? ""}arkd`;
 
 const FAUCET_SATS = 30_000;
 const LOCKUP_SATS = 1_000;
@@ -98,7 +97,6 @@ const waitFor = async (
 };
 
 let wallet: Wallet;
-let emulatorPubkey: Uint8Array;
 let operatorPubkey: Uint8Array;
 let claimDelay: number;
 let hrp: string;
@@ -153,8 +151,9 @@ const stubTransport = (
     async requestQuote(payload) {
         const profile = (payload as { profile: Record<string, unknown> }).profile;
         // Far enough out to clear both legs' headroom gates.
-        const refundLocktime = NOW() + 200 * 3600;
-        const refundWithoutReceiverDelay = Math.ceil((refundLocktime - NOW()) / 512) * 512;
+        const now = NOW();
+        const refundLocktime = now + 200 * 3600;
+        const refundWithoutReceiverDelay = Math.ceil((refundLocktime - now) / 512) * 512;
         const base = {
             v: 1 as const,
             type: "rfq_quote" as const,
@@ -165,48 +164,58 @@ const stubTransport = (
         };
         if (payload.pair === LIGHTNING_RECEIVE_PAIR) {
             const paymentHash = profile.payment_hash as string;
-            const contract = lightningReceiveContract({
-                solverPubkey: SOLVER,
-                refundLocktime,
-                operatorPubkey,
-                paymentHash,
-                claimDelay,
-                emulatorPubkey,
-                solverRefundPkScript: SOLVER_PK_SCRIPT,
-                payoutPubkey: hex.decode(profile.payout_pubkey as string),
-                payoutPkScript: ArkAddress.decode(profile.payout_address as string).pkScript,
-            });
+            const contract = unifiedLightningReceive(
+                {
+                    solverPubkey: SOLVER,
+                    refundLocktime,
+                    operatorPubkey,
+                    paymentHash,
+                    claimDelay,
+                    refundWithoutReceiverDelay,
+                    solverRefundPkScript: SOLVER_PK_SCRIPT,
+                    payoutPubkey: hex.decode(profile.payout_pubkey as string),
+                    payoutPkScript: ArkAddress.decode(profile.payout_address as string).pkScript,
+                },
+                amounts.to,
+            );
             return {
                 ...base,
+                contract_version: UNIFIED_HTLC_V1,
                 pair: LIGHTNING_RECEIVE_PAIR,
                 from_amount: amounts.from,
                 to_amount: amounts.to,
                 profile: {
+                    amount: String(amounts.to),
                     payment_hash: paymentHash,
                     invoice: invoiceFor(paymentHash, amounts.from),
                     lockup_address: contract.address(hrp, operatorPubkey).encode(),
                     solver_refund_pk_script: hex.encode(SOLVER_PK_SCRIPT),
+                    refund_without_receiver_delay: refundWithoutReceiverDelay,
                 },
             } satisfies RfqQuote;
         }
-        const contract = lightningSendContract({
-            solverPubkey: SOLVER,
-            refundLocktime,
-            refundWithoutReceiverDelay,
-            operatorPubkey,
-            paymentHash: PAYMENT_HASH,
-            claimDelay,
-            emulatorPubkey,
-            senderPubkey: hex.decode(profile.client_refund_pubkey as string),
-            receiverPkScript: SOLVER_PK_SCRIPT,
-            refundPkScript: ArkAddress.decode(profile.refund_address as string).pkScript,
-        });
+        const contract = unifiedLightningSend(
+            {
+                solverPubkey: SOLVER,
+                refundLocktime,
+                refundWithoutReceiverDelay,
+                operatorPubkey,
+                paymentHash: PAYMENT_HASH,
+                claimDelay,
+                senderPubkey: hex.decode(profile.client_refund_pubkey as string),
+                receiverPkScript: SOLVER_PK_SCRIPT,
+                refundPkScript: ArkAddress.decode(profile.refund_address as string).pkScript,
+            },
+            amounts.from,
+        );
         return {
             ...base,
+            contract_version: UNIFIED_HTLC_V1,
             pair: LIGHTNING_SEND_PAIR,
             from_amount: amounts.from,
             to_amount: amounts.to,
             profile: {
+                amount: String(amounts.from),
                 receiver_pk_script: hex.encode(SOLVER_PK_SCRIPT),
                 lockup_address: contract.address(hrp, operatorPubkey).encode(),
                 refund_without_receiver_delay: refundWithoutReceiverDelay,
@@ -254,7 +263,6 @@ beforeAll(async () => {
     operatorPubkey = xOnly(hex.decode(info.signerPubkey));
     claimDelay = unilateralClaimDelay(Number(info.unilateralExitDelay));
     hrp = ArkAddress.decode(address).hrp;
-    emulatorPubkey = xOnly(hex.decode(REGTEST_EMULATOR_PUBKEY));
 }, 180_000);
 
 describe("the verbs (regtest)", () => {

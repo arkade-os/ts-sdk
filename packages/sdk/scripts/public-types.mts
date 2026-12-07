@@ -1,4 +1,9 @@
-import { type arkade, type ServiceWorkerWallet, type WalletUpdate } from "@arkade-os/sdk";
+import {
+    type arkade,
+    type ServiceWorkerWallet,
+    type UnifiedHTLC,
+    type WalletUpdate,
+} from "@arkade-os/sdk";
 
 export interface ProgramTypes {
     argType: arkade.ArkadeArgType;
@@ -14,6 +19,7 @@ export interface ProgramTypes {
     operatorConfig: arkade.OperatorConfig;
     program: arkade.Program;
     keys: arkade.ProgramKeys;
+    legacyKeys: arkade.LegacyProgramKeys;
     resolvedOperator: arkade.ResolvedOperator;
     script: arkade.ScriptType;
     signerRef: arkade.SignerRef;
@@ -26,6 +32,7 @@ export interface ProgramTypes {
 export type CallableFunctions = arkade.CallableFunctions;
 export type ContractFunctions = arkade.ContractFunctions<arkade.Program>;
 export type ContractUnlockers = arkade.ContractUnlockers<arkade.Program>;
+export type UnifiedHTLCOptions = UnifiedHTLC.Options;
 
 declare const wallet: ServiceWorkerWallet;
 const unsubscribe: () => void = wallet.onWalletUpdate((update: WalletUpdate) => {

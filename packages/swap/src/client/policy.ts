@@ -15,9 +15,12 @@ import type { SolverRoutingPolicy } from "./solverRouting";
  */
 export interface RfqAuctionPolicy {
     /** How long to hold the bid window open, in ms. */
-    readonly windowMs: number;
+    readonly windowMs?: number;
     /** Default relays for explicit openRfq calls; absent means the current cards or public defaults. */
     readonly relays?: readonly string[];
+    /** Override the Bitcoin claim fee budget in sats. Default: priced from the configured L1 claim
+     * rate, or from the live estimate plus 50% headroom where that is higher. */
+    readonly onchainHtlcMaxNetworkFeeSat?: bigint;
 }
 
 /**
@@ -87,7 +90,7 @@ export interface SwapPolicy {
     readonly maxRefundWindowSeconds?: number;
 
     /**
-     * Defaults for explicit openRfq calls; never makes quote() public.
+     * RFQ preferences and defaults for explicit openRfq calls.
      */
     readonly rfq?: RfqAuctionPolicy;
 }

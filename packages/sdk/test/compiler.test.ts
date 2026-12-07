@@ -11,7 +11,7 @@ import { MultisigTapscript } from "../src/script/tapscript";
 
 const ENTRY = "contracts/vault.ark";
 const FILES = {
-    [ENTRY]: `pragma arkade ^0.1.0;
+    [ENTRY]: `pragma arkade ^0.2.0;
 import "../shared/limits.ark";
 
 contract Vault(pubkey owner, int minimum, int unused) {
@@ -73,7 +73,7 @@ describe("@arkade-os/sdk/compiler", () => {
                 server: key(0x01),
                 SERVER_EXIT_DELAY: 144n,
             },
-            { serverKey: key(0x01), emulatorKey },
+            { operatorKey: key(0x01), emulatorKey },
         );
         expect(script.compiled.map((f) => f.name)).toEqual([
             "withdraw",

@@ -79,6 +79,7 @@ import type {
 } from "./wallet/hdWalletCapable";
 import { ArkAddress } from "./script/address";
 import { VHTLC } from "./script/vhtlc";
+import { UnifiedHTLC } from "./script/contracts/unifiedHtlc";
 import { DefaultVtxo } from "./script/default";
 import { DelegateVtxo } from "./script/delegate";
 import { MessageHandler, RequestEnvelope, ResponseEnvelope, MessageBus } from "./worker/messageBus";
@@ -140,6 +141,7 @@ import {
     Recipient,
     SendParams,
     InputExpiryFloor,
+    CosignOnchainOptions,
     SendOnchainParams,
     IssuanceParams,
     IssuanceResult,
@@ -251,6 +253,7 @@ import {
     ExplorerTransaction,
 } from "./providers/onchain";
 import {
+    ELECTRUM_TCP_ENDPOINT,
     ELECTRUM_TCP_HOST,
     ELECTRUM_WS_URL,
     ElectrumOnchainProvider,
@@ -258,6 +261,7 @@ import {
 } from "./providers/electrum";
 import type {
     ElectrumSocket,
+    ElectrumTcpEndpoint,
     TransactionHistory as ElectrumTransactionHistory,
     BlockHeader as ElectrumBlockHeader,
     Unspent as ElectrumUnspent,
@@ -312,6 +316,7 @@ import {
     ExecutorTemplateParam,
     RestExecutorProvider,
 } from "./providers/executor";
+import { seal as sealTemplateSecret } from "./arkade/template/ecies";
 import {
     CLTVMultisigTapscript,
     ConditionCSVMultisigTapscript,
@@ -346,6 +351,7 @@ import {
     ConditionWitness,
     PrevArkTxField,
     PrevoutTxField,
+    OperatorKeyTweak,
     getArkPsbtFields,
     setArkPsbtField,
     ArkPsbtFieldCoder,
@@ -479,6 +485,7 @@ import {
 import type { ProviderKind } from "./providers/errors";
 import { isRetryableProviderError } from "./providers/availability";
 import {
+    OnchainCosignNotSubmittedError,
     SendDeadlineExceededError,
     assertSendDeadline,
     captureSendDeadline,
@@ -778,10 +785,12 @@ export {
     DELEGATION_STATUS_KEY,
     ExecutorRequestError,
     RestExecutorProvider,
+    sealTemplateSecret,
     // Providers
     ESPLORA_URL,
     EsploraProvider,
     ELECTRUM_WS_URL,
+    ELECTRUM_TCP_ENDPOINT,
     ELECTRUM_TCP_HOST,
     ElectrumOnchainProvider,
     WsElectrumChainSource,
@@ -805,6 +814,7 @@ export {
     DelegateVtxo,
     VtxoScript,
     VHTLC,
+    UnifiedHTLC,
     assembleBtcdTaprootTree,
     scriptFromTapLeafScript,
     // Enums
@@ -848,6 +858,7 @@ export {
     ConditionWitness,
     PrevArkTxField,
     PrevoutTxField,
+    OperatorKeyTweak,
     // Prevout tx resolution (emulator v0.0.7+)
     resolvePrevTxs,
     attachPrevArkTxs,
@@ -962,6 +973,7 @@ export {
     HttpResponseError,
     ProviderUnavailableError,
     ServerResponseMismatchError,
+    OnchainCosignNotSubmittedError,
     SendDeadlineExceededError,
     assertSendDeadline,
     captureSendDeadline,
@@ -1128,6 +1140,7 @@ export type {
     SweepTxNotification,
     ExplorerTransaction,
     ElectrumSocket,
+    ElectrumTcpEndpoint,
     ElectrumTransactionHistory,
     ElectrumBlockHeader,
     ElectrumUnspent,
@@ -1193,6 +1206,7 @@ export type {
     Recipient,
     SendParams,
     InputExpiryFloor,
+    CosignOnchainOptions,
     SendOnchainParams,
     IssuanceParams,
     IssuanceResult,
@@ -1327,3 +1341,12 @@ export type {
     ExecutorContractKeys,
     ExecutorDefault,
 } from "./script/executor/executorTemplate";
+export {
+    UNIFIED_CLAIM_TEMPLATE_ID,
+    UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
+} from "./script/executor/executorTemplate";
+export {
+    assertClaimDelegation,
+    UnifiedClaimDelegationError,
+    unifiedClaimDelegation,
+} from "./script/executor/unifiedClaim";

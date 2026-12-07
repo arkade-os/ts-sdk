@@ -30,7 +30,9 @@ import {
     watchStateOf,
 } from "./types";
 import { ContractWatcher, ContractWatcherConfig } from "./contractWatcher";
-import { contractHandlers, ExecutorContractHandler } from "./handlers";
+import { ArkadeContractHandler, contractHandlers, ExecutorContractHandler } from "./handlers";
+import { equalBytes } from "@scure/btc-signer/utils.js";
+import { proofTapLeafScriptOf, scriptFromTapLeafScript, type TapLeafScript } from "../script/base";
 import { speculativeReceiveMetadata } from "./handlers/helpers";
 import { Coin, ExtendedVirtualCoin, Outpoint, VirtualCoin } from "../wallet";
 import {
@@ -100,6 +102,31 @@ type TapscriptMemo = Map<
     { key: string; handler: ContractHandler<unknown>; tapscripts: ContractTapscripts }
 >;
 const TAPSCRIPT_MEMO_MAX_ENTRIES = 1024;
+
+/**
+ * Only Arkade programs name tweaked operator keys, and the Executor's contracts no emulator
+ * co-signs; deriving any other contract is wasted work.
+ */
+const carriesOperatorKeyTweaks = (contract: Contract): boolean =>
+    contract.type === ArkadeContractHandler.type ||
+    (contract.type === ExecutorContractHandler.type &&
+        contract.params.emulatorPubKey === undefined);
+
+const sameLeaf = (a: TapLeafScript, b: TapLeafScript): boolean => equalBytes(a[1], b[1]);
+
+/** The hashes `derived` holds for the leaves `coin` carries, if it holds any. */
+function operatorKeyTweaksFor(coin: ExtendedVirtualCoin, derived: ContractTapscripts) {
+    const forfeit = coin.forfeitTapLeafScript;
+    const proof = proofTapLeafScriptOf(coin);
+    if (
+        sameLeaf(forfeit, derived.forfeitTapLeafScript) &&
+        sameLeaf(proof, derived.proofTapLeafScript)
+    ) {
+        return derived.operatorKeyTweaks;
+    }
+    if (!sameLeaf(forfeit, proof)) return undefined;
+    return derived.operatorKeyTweaksByLeaf?.get(hex.encode(scriptFromTapLeafScript(forfeit)));
+}
 
 /** Deriving a contract's script is pure in this key, so memoized verdicts are keyed by it. */
 function contractKey(contract: Contract): string {
@@ -382,6 +409,18 @@ export interface IContractManager extends Disposable {
     assertAnnotatable(
         vtxos: readonly { txid: string; vout: number; script: string }[],
     ): Promise<void>;
+
+    /**
+     * `vtxos` with the `operatorKeyTweaks` their contract derives for the leaf they carry.
+     *
+     * The field is never persisted, so a coin read other than through this manager (the service
+     * worker's repository read, a caller's own store) arrives without it, and the operator refuses
+     * the spend. Coins that already carry tweaks, or leaves the contract derives none for, are
+     * returned unchanged. The result keeps the order and length of `vtxos`.
+     *
+     * Optional so embedders' own `IContractManager`s keep compiling.
+     */
+    withOperatorKeyTweaks?<T extends ExtendedVirtualCoin>(vtxos: readonly T[]): Promise<T[]>;
 
     /**
      * Throw when one of `vtxos` belongs to a contract that provably cannot be spent right now,
@@ -1814,6 +1853,30 @@ export class ContractManager implements IContractManager {
     }
 
     /** @inheritdoc */
+    async withOperatorKeyTweaks<T extends ExtendedVirtualCoin>(vtxos: readonly T[]): Promise<T[]> {
+        const bare = vtxos.filter((vtxo) => !vtxo.operatorKeyTweaks);
+        if (bare.length === 0) return [...vtxos];
+        const contracts = await collectContracts(this.config.contractRepository, {
+            script: Array.from(new Set(bare.map((vtxo) => vtxo.script))),
+        });
+        const { cache } = annotatableIn(
+            new Map(
+                contracts
+                    .filter(carriesOperatorKeyTweaks)
+                    .map((contract) => [contract.script, contract]),
+            ),
+            bare,
+            this.tapscriptMemo,
+        );
+        return vtxos.map((vtxo) => {
+            const derived = cache.get(vtxo.script);
+            if (vtxo.operatorKeyTweaks || !derived) return vtxo;
+            const tweaks = operatorKeyTweaksFor(vtxo, derived);
+            return tweaks ? { ...vtxo, operatorKeyTweaks: tweaks.map((h) => h.slice()) } : vtxo;
+        });
+    }
+
+    /** @inheritdoc */
     async assertSpendableNow(
         vtxos: readonly AssertSpendableInput[],
         walletDescriptor?: () => Promise<string | undefined>,
@@ -2543,17 +2606,34 @@ export class ContractManager implements IContractManager {
         contracts: Contract[],
         options?: { unspentOnly?: boolean },
     ): Promise<ExtendedContractVtxo[]> {
+        // Re-derived rather than read back: no repository backend persists `operatorKeyTweaks`.
+        // Spends re-derive them too (`withOperatorKeyTweaks`), for coins read elsewhere.
+        const tweaked = contracts.filter(carriesOperatorKeyTweaks);
+        const { cache } = annotatableIn(
+            new Map(tweaked.map((contract) => [contract.script, contract])),
+            tweaked,
+            this.tapscriptMemo,
+        );
         const res = await Promise.all(
-            contracts.map((contract) =>
-                getVtxosForContract(this.config.walletRepository, contract, options).then((vtxos) =>
-                    vtxos.map(
-                        (vtxo): ExtendedContractVtxo => ({
-                            ...vtxo,
-                            contractScript: contract.script,
-                        }),
-                    ),
-                ),
-            ),
+            contracts.map((contract) => {
+                const operatorKeyTweaks = cache.get(contract.script)?.operatorKeyTweaks;
+                return getVtxosForContract(this.config.walletRepository, contract, options).then(
+                    (vtxos) =>
+                        vtxos.map(
+                            (vtxo): ExtendedContractVtxo => ({
+                                ...vtxo,
+                                contractScript: contract.script,
+                                ...(operatorKeyTweaks
+                                    ? {
+                                          operatorKeyTweaks: operatorKeyTweaks.map((hash) =>
+                                              hash.slice(),
+                                          ),
+                                      }
+                                    : {}),
+                            }),
+                        ),
+                );
+            }),
         );
         return res.flat();
     }

@@ -59,7 +59,11 @@ import {
 } from "../wallet";
 import { computeOffchainBalance, toWalletBalance } from "../balance";
 import { getDustAmount } from "../utils";
-import { captureSendDeadline, SendDeadlineExceededError } from "../sendDeadline";
+import {
+    captureSendDeadline,
+    OnchainCosignNotSubmittedError,
+    SendDeadlineExceededError,
+} from "../sendDeadline";
 import { captureInputExpiryFloor } from "../sendInputExpiry";
 import type { InputExpiryFloor } from "../index";
 import { isHDAllocationCapable, isHDWalletCapable } from "../hdWalletCapable";
@@ -369,6 +373,7 @@ export type ResponseGetStatus = ResponseEnvelope & {
         walletInitialized: boolean;
         xOnlyPublicKey: Uint8Array | undefined;
         walletRequestBinding?: WalletRequestBinding;
+        supportsTimedOnchainCosign?: true;
         // Wallet-level provider-connection freshness (boot operator info source
         // composed with contract-manager sync health). Optional so a status
         // response can predate a fully wired worker; always set for an
@@ -855,6 +860,11 @@ export type RequestCosignOnchainTx = RequestEnvelope & {
     /** Base64 PSBT. */
     payload: { psbt: string };
 };
+export type RequestCosignOnchainTxWithDeadline = RequestEnvelope & {
+    type: "COSIGN_ONCHAIN_TX_WITH_DEADLINE";
+    payload: { psbt: string; validUntil: number };
+};
+
 export type ResponseCosignOnchainTx = ResponseEnvelope & {
     type: "COSIGN_ONCHAIN_TX_SUCCESS";
     payload: { txid: string };
@@ -863,6 +873,11 @@ export type ResponseCosignOnchainTx = ResponseEnvelope & {
 export type RequestSendOnchain = RequestEnvelope & {
     type: "SEND_ONCHAIN";
     payload: SendOnchainParams;
+};
+export type ResponseOnchainCosignNotSubmitted = ResponseEnvelope & {
+    type: "ONCHAIN_COSIGN_NOT_SUBMITTED";
+    error: Error;
+    payload: { validUntil: number };
 };
 export type ResponseSendOnchain = ResponseEnvelope & {
     type: "SEND_ONCHAIN_SUCCESS";
@@ -1096,6 +1111,7 @@ export type WalletRequest =
     | RequestGetExpiredBoardingUtxos
     | RequestSweepExpiredBoardingUtxos
     | RequestCosignOnchainTx
+    | RequestCosignOnchainTxWithDeadline
     | RequestSendOnchain
     | RequestMigrateDeprecatedSignerVtxos
     | RequestGetDeprecatedSignerStatus
@@ -1177,6 +1193,7 @@ export type WalletUpdaterResponse = ResponseEnvelope & {
         | ResponseGetExpiredBoardingUtxos
         | ResponseSweepExpiredBoardingUtxos
         | ResponseCosignOnchainTx
+        | ResponseOnchainCosignNotSubmitted
         | ResponseSendOnchain
         | ResponseMigrateDeprecatedSignerVtxos
         | ResponseMigrateDeprecatedSignerVtxosEvent
@@ -1498,6 +1515,7 @@ export class WalletMessageHandler
             // finished handler could still deliver.
             (message.type === "ARKADE_CASH" && isLongRunningCashAction(message.payload)) ||
             message.type === "COSIGN_ONCHAIN_TX" ||
+            message.type === "COSIGN_ONCHAIN_TX_WITH_DEADLINE" ||
             message.type === "SEND_ONCHAIN"
         );
     }
@@ -1829,6 +1847,7 @@ export class WalletMessageHandler
                             walletInitialized: true,
                             xOnlyPublicKey: pubKey,
                             walletRequestBinding: binding,
+                            supportsTimedOnchainCosign: true,
                             providerConnectionState: readonlyWallet.getProviderConnectionState(),
                         },
                     });
@@ -2335,6 +2354,38 @@ export class WalletMessageHandler
                         type: "COSIGN_ONCHAIN_TX_SUCCESS",
                         payload: { txid },
                     });
+                }
+                case "COSIGN_ONCHAIN_TX_WITH_DEADLINE": {
+                    const { psbt, validUntil: wireDeadline } = (
+                        message as RequestCosignOnchainTxWithDeadline
+                    ).payload;
+                    const validUntil = captureSendDeadline(wireDeadline, true)!;
+                    try {
+                        const txid = await this.requireWallet(context).cosignOnchainTx(psbt, {
+                            validUntil,
+                        });
+                        return this.tagged({
+                            id,
+                            type: "COSIGN_ONCHAIN_TX_SUCCESS",
+                            payload: { txid },
+                        });
+                    } catch (error) {
+                        if (error instanceof OnchainCosignNotSubmittedError) {
+                            return this.tagged({
+                                id,
+                                type: "ONCHAIN_COSIGN_NOT_SUBMITTED",
+                                error: new Error(error.message),
+                                payload: { validUntil },
+                            });
+                        }
+                        if (!(error instanceof SendDeadlineExceededError)) throw error;
+                        return this.tagged({
+                            id,
+                            type: "SEND_DEADLINE_EXCEEDED",
+                            error,
+                            payload: { validUntil },
+                        });
+                    }
                 }
                 case "SEND_ONCHAIN": {
                     const params = (message as RequestSendOnchain).payload;

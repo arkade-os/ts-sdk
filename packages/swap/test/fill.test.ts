@@ -16,7 +16,7 @@ import {
  * covenant derivation underneath, and record what the builder was asked for.
  */
 const state = vi.hoisted(() => ({
-    serverKey: new Uint8Array(0) as Uint8Array,
+    operatorKey: new Uint8Array(0) as Uint8Array,
     utxos: [] as {
         txid: string;
         vout: number;
@@ -40,7 +40,7 @@ vi.mock("@arkade-os/sdk", async (importOriginal) => {
             Arkade: {
                 connect: async (opts: { emulator?: unknown }) => {
                     state.connects.push(opts);
-                    return { serverKey: state.serverKey };
+                    return { operatorKey: state.operatorKey };
                 },
             },
             ArkadeContract: class {
@@ -135,7 +135,7 @@ const fundingCoin = (
 const fund = fundingCoin();
 
 const reset = (deposit: (typeof coin)[] = [coin]) => {
-    state.serverKey = fundedServerKey;
+    state.operatorKey = fundedServerKey;
     state.utxos = deposit;
     state.calls = [];
     state.connects = [];
@@ -180,7 +180,7 @@ describe("fillOffer refuses what it cannot build correctly", () => {
 
     it("diagnoses a rotated server key instead of reporting a missing deposit", async () => {
         reset();
-        state.serverKey = rotatedServerKey;
+        state.operatorKey = rotatedServerKey;
         // Same failure mode cancelOffer names: a mismatched rebuild makes
         // getUtxos return nothing, and "no deposit" is the wrong diagnosis.
         await expect(
@@ -461,7 +461,7 @@ describe("fillOffer builds the spend the covenant inspects", () => {
 
     it("pins the funded server key when swapAddress is given, past a rotation", async () => {
         reset();
-        state.serverKey = rotatedServerKey;
+        state.operatorKey = rotatedServerKey;
         const txid = await fillOffer(wallet, "http://ark", wantBtcHex, {
             fund,
             emulator: EMULATOR,

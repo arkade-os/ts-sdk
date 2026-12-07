@@ -527,6 +527,12 @@ export interface SendParams {
     maxChangeFee?: number;
 }
 
+/** Options for {@link IWallet.cosignOnchainTx}. */
+export type CosignOnchainOptions = {
+    /** Exclusive UNIX-seconds deadline for the first provider submission. */
+    validUntil?: number;
+};
+
 /** Arguments of {@link IWallet.sendOnchain}. */
 export type SendOnchainParams = {
     outputs: { address: string; amount: number }[];
@@ -852,7 +858,10 @@ export type TapLeaves = {
  * @see Coin
  * @see TapLeaves
  */
-export type ExtendedCoin = TapLeaves & EncodedVtxoScript & Coin & { extraWitness?: Bytes[] };
+export type ExtendedCoin = TapLeaves &
+    EncodedVtxoScript &
+    Coin &
+    OperatorKeyTweaks & { extraWitness?: Bytes[] };
 
 /**
  * Virtual output data enriched with tapscript and witness data.
@@ -862,7 +871,14 @@ export type ExtendedCoin = TapLeaves & EncodedVtxoScript & Coin & { extraWitness
  */
 export type ExtendedVirtualCoin = TapLeaves &
     EncodedVtxoScript &
-    VirtualCoin & { extraWitness?: Bytes[] };
+    VirtualCoin &
+    OperatorKeyTweaks & { extraWitness?: Bytes[] };
+
+/**
+ * The Arkade Script hashes a spend of this coin must reveal, so the operator can recognize its key,
+ * tweaked by them, in the functions the spend does not use. Absent when no function needs one.
+ */
+export type OperatorKeyTweaks = { operatorKeyTweaks?: Bytes[] };
 
 import type { NormalizedExtendedVirtualCoin, NormalizedVtxoPage } from "./vtxo";
 
@@ -1099,9 +1115,12 @@ export interface IWallet extends IReadonlyWallet {
      * finalizes the transaction itself.
      *
      * @param psbt - Base64 PSBT or transaction
+     * @param options - An optional first-submission deadline
      * @returns Onchain transaction id
+     * @throws SendDeadlineExceededError if the deadline elapsed before submission
+     * @throws OnchainCosignNotSubmittedError for other pre-submit failures on timed calls
      */
-    cosignOnchainTx(psbt: string | Transaction): Promise<string>;
+    cosignOnchainTx(psbt: string | Transaction, options?: CosignOnchainOptions): Promise<string>;
 
     /**
      * Spend onchain contract coins (boarding, unrolled) immediately via

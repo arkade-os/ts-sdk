@@ -56,7 +56,7 @@ const NOW = 1_700_000_000;
 // Only the network seam. The covenant derivation, the leaf lookup and the spend
 // classification underneath are the production ones.
 const state = vi.hoisted(() => ({
-    serverKey: new Uint8Array(0) as Uint8Array,
+    operatorKey: new Uint8Array(0) as Uint8Array,
     utxos: [] as { txid: string; vout: number; value: number }[],
     sends: 0,
     sendError: undefined as Error | undefined,
@@ -68,7 +68,7 @@ vi.mock("@arkade-os/sdk", async (importOriginal) => {
         ...mod,
         arkade: {
             ...mod.arkade,
-            Arkade: { connect: async () => ({ serverKey: state.serverKey }) },
+            Arkade: { connect: async () => ({ operatorKey: state.operatorKey }) },
             ArkadeContract: class {
                 getUtxos = async () => state.utxos;
                 functions = {
@@ -134,7 +134,7 @@ const build = async (
         txs?: { txid: string; psbt: string }[];
     } = {},
 ): Promise<Harness> => {
-    state.serverKey = OPERATOR;
+    state.operatorKey = OPERATOR;
     state.utxos = [{ txid: FUNDING_TXID, vout: 0, value: 100_000 }];
     state.sends = 0;
     state.sendError = undefined;
@@ -275,7 +275,7 @@ describe("cancel() — a record that carries only its binding", () => {
 
     it("cancels from the binding's own operator key across a rotation", async () => {
         const h = await build({ record: bound() });
-        state.serverKey = key(4);
+        state.operatorKey = key(4);
         await expect(h.cancel()).resolves.toEqual({ outcome: "cancelled" });
         expect(state.sends).toBe(1);
         await h.drive.dispose();
@@ -386,7 +386,7 @@ describe("cancel() — the pinned operator key", () => {
         // `swapAddress` as a required field pinned at accept, so #680's
         // fall-back-to-the-current-key case cannot arise here.
         const h = await build();
-        state.serverKey = key(4);
+        state.operatorKey = key(4);
 
         await expect(h.cancel()).resolves.toEqual({ outcome: "cancelled" });
         await h.drive.dispose();
@@ -469,7 +469,7 @@ describe("the drive cancels a directed deposit its quote let lapse", () => {
 
     /** Restored without arming, so a test can stage the chain before `start()` sweeps. */
     const drive = async (records: OfferSwapRecord[], mode: "manual" | "readonly" = "manual") => {
-        state.serverKey = OPERATOR;
+        state.operatorKey = OPERATOR;
         state.utxos = [{ txid: FUNDING_TXID, vout: 0, value: 100_000 }];
         state.sends = 0;
         state.sendError = undefined;

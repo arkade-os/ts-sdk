@@ -1,26 +1,30 @@
 /**
- * The `arkade -> onchain` withdrawal, made recipient-exact and self-claiming.
- *
- * Two defects shared one root: the take leg was forwarded verbatim, so the
- * claim's miner fee came out of the recipient's payout; and no L1 claim
- * callback was wired by default, so the swap parked at `needs_recovery` with
- * the fill sitting on L1. The fix also shares one root: the corridor carries
- * a fee rate, which prices BOTH the gross-up on the quote path and the
- * default claim the drive synthesizes. These tests pin each half, and the
- * places the rate is allowed to come from — the per-network floor table, the
- * caller's override, or a deliberate `null` that keeps manual mode.
+ * Unified Bitcoin quotes reserve the claim fee before funding. The wallet
+ * also restores and claims already funded two-leaf Bitcoin swaps.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hex } from "@scure/base";
 import type { DiscoveredMarket } from "@arkade-os/solver-discovery";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { SingleKey } from "@arkade-os/sdk";
+import {
+    SingleKey,
+    UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
+    type ExecutorProvider,
+} from "@arkade-os/sdk";
 import { createSwapClient } from "../../src/client/client";
 import { createSwapDrive } from "../../src/client/drive";
+import { offlineClaimExecutor } from "../../src/client/offlineClaim";
 import { ONCHAIN_CLAIM_FEE_RATE_SATVB, resolveCorridorDeps } from "../../src/client/corridors/deps";
-import { ONCHAIN_CLAIM_VSIZE, ONCHAIN_DUST_SATS, onchainHtlcScript } from "../../src/onchainHtlc";
+import {
+    ONCHAIN_CLAIM_VSIZE,
+    ONCHAIN_DUST_SATS,
+    buildHtlcClaim,
+    onchainHtlcScript,
+} from "../../src/onchainHtlc";
+import { UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
 import { RFQ_CONFIGURATION_REFUSAL } from "../../src/swapManager";
 import {
+    BITCOIN_PAYOUT_ADDRESS,
     EMULATOR_PUBKEY_HEX,
     clockAt,
     feedServing,
@@ -30,11 +34,14 @@ import {
     solverFor,
     solverTransport,
     spotCard,
+    stubFeeEstimate,
 } from "./fixtures";
 import {
     BEFORE,
+    LOCKUP_OUTPOINT,
     REFUND_LOCKTIME,
     SEND_LOCKUP,
+    claimSpend,
     corridorRecord,
     fakeContracts,
     fakeCorridors,
@@ -47,18 +54,13 @@ import { corridorBaseFor } from "./corridors/fixtures";
 
 const NOW = 1_700_000_000;
 const CLOCK = clockAt(NOW);
-const BCRT1 = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
-
-/** The claim fee the regtest floor prices: the claim's vsize at 1 sat/vB. */
-const DEFAULT_CLAIM_FEE = BigInt(
-    Math.ceil(ONCHAIN_CLAIM_VSIZE * (ONCHAIN_CLAIM_FEE_RATE_SATVB.regtest ?? 0)),
-);
 
 const setup = async (
     over: {
         corridors?: Parameters<typeof createSwapClient>[0]["corridors"];
         answer?: Parameters<typeof solverTransport>[0];
         onchain?: DiscoveredMarket;
+        claimFeeCap?: bigint;
     } = {},
 ) => {
     const wallet = await hdWallet();
@@ -71,11 +73,15 @@ const setup = async (
         transportFor: () => transport,
         fetchImpl: feed.fetch,
         ...(over.corridors === undefined ? {} : { corridors: over.corridors }),
+        ...(over.claimFeeCap === undefined
+            ? {}
+            : { policy: { rfq: { onchainHtlcMaxNetworkFeeSat: over.claimFeeCap } } }),
     });
     return { client, transport, wallet };
 };
 
 beforeEach(() => {
+    stubFeeEstimate();
     vi.useFakeTimers();
     vi.setSystemTime(NOW * 1000);
 });
@@ -87,64 +93,93 @@ afterEach(() => {
 describe("the recipient-exact take leg", () => {
     it("asks the solver for the amount plus the claim the recipient will pay", async () => {
         const { client, transport } = await setup();
-        const quote = await client.quote({ to: BCRT1, amount: 99_000n, amountOn: "take" });
+        const quote = await client.quote({
+            to: BITCOIN_PAYOUT_ADDRESS,
+            amount: 99_000n,
+            amountOn: "take",
+        });
 
-        // The wire's take pin is the GROSSED one: what the recipient nets
-        // after the claim's fee is exactly the requested amount.
-        expect(transport.sent[0]).toMatchObject({ amount: "99152", amount_side: "to" });
-        // The quote restates it recipient-exact, and the fee carries both
-        // halves of the cost — the solver's spread and the claim the trader
-        // pays for out of the payout.
+        expect(transport.sent[0]).toMatchObject({
+            amount: "99369",
+            amount_side: "to",
+            contract_versions: [UNIFIED_HTLC_V1],
+            profile: { max_network_fee: "369" },
+        });
         expect(quote.take.amount).toBe(99_000n);
         expect(quote.fee.amount).toBe(quote.give.amount - quote.take.amount);
-        // The floor table's own arithmetic, not a second constant: 152 vB at
-        // the regtest floor, over the double's 848 sat spread.
         expect(quote.fee.amount).toBe(1_000n);
         expect(quote.give.amount).toBe(100_000n);
-        expect(DEFAULT_CLAIM_FEE).toBe(152n);
     });
 
     it("prices the same gross-up off a BIP21 destination pin", async () => {
         const { client } = await setup();
-        const quote = await client.quote({ to: `bitcoin:${BCRT1}?amount=0.00099` });
+        const quote = await client.quote({
+            to: `bitcoin:${BITCOIN_PAYOUT_ADDRESS}?amount=0.00099`,
+        });
         expect(quote.take.amount).toBe(99_000n);
         expect(quote.fee.amount).toBe(1_000n);
     });
 
-    it("grosses up by the caller's fee rate when one overrides the floor", async () => {
+    it.each([
+        [100, 1_107n],
+        [420, 1_260n],
+    ] as const)("applies the fee rate with a configured size of %i vB", async (claimVsize, fee) => {
         const { client, transport } = await setup({
-            corridors: { onchain: { claimFeeRateSatVb: 3 } },
+            corridors: { onchain: { claimFeeRateSatVb: 3, claimVsize } },
         });
-        const quote = await client.quote({ to: BCRT1, amount: 99_000n, amountOn: "take" });
-        // 152 vB at 3 sat/vB is 456, and the recipient's pin is unchanged:
-        // the GROSSED take is what the solver is asked for, and the double's
-        // spread shrinks around it — the reported fee absorbs exactly the
-        // claim fee, holding `give = take + fee`.
-        expect(transport.sent[0]).toMatchObject({ amount: "99456", amount_side: "to" });
-        expect(quote.take.amount).toBe(99_000n);
+        const quote = await client.quote({
+            to: BITCOIN_PAYOUT_ADDRESS,
+            amount: 98_000n,
+            amountOn: "take",
+        });
+        expect(transport.sent[0]).toMatchObject({
+            amount: String(98_000n + fee),
+            amount_side: "to",
+            profile: { max_network_fee: String(fee) },
+        });
+        expect(quote.take.amount).toBe(98_000n);
         expect(quote.fee.amount).toBe(quote.give.amount - quote.take.amount);
-        expect(quote.fee.amount).toBe(544n + 456n);
     });
 
-    it("forwards the take leg verbatim when the corridor cannot price a claim", async () => {
-        // `claimFeeRateSatVb: null` is manual mode's whole signal: no
-        // gross-up, no default claim, and no invented fee.
+    it("requires a fee budget when the corridor has no fee rate", async () => {
         const { client, transport } = await setup({
             corridors: { onchain: { claimFeeRateSatVb: null } },
         });
-        const quote = await client.quote({ to: BCRT1, amount: 99_000n, amountOn: "take" });
-        expect(transport.sent[0]).toMatchObject({ amount: "99000", amount_side: "to" });
-        expect(quote.take.amount).toBe(99_000n);
-        expect(quote.fee.amount).toBe(1_000n);
+        await expect(
+            client.quote({ to: BITCOIN_PAYOUT_ADDRESS, amount: 99_000n, amountOn: "take" }),
+        ).rejects.toThrow(/claim fee|onchainHtlcMaxNetworkFeeSat/i);
+        expect(transport.sent).toHaveLength(0);
     });
 
-    it("leaves the give-pinned case on the wire's own arithmetic", async () => {
+    it("uses an explicit fee budget without a configured fee rate", async () => {
+        const { client, transport } = await setup({
+            corridors: { onchain: { claimFeeRateSatVb: null } },
+            claimFeeCap: 500n,
+        });
+        const quote = await client.quote({
+            to: BITCOIN_PAYOUT_ADDRESS,
+            amount: 99_000n,
+            amountOn: "take",
+        });
+        expect(transport.sent[0]).toMatchObject({
+            amount: "99500",
+            amount_side: "to",
+            profile: { max_network_fee: "500" },
+        });
+        expect(quote.take.amount).toBe(99_000n);
+    });
+
+    it("keeps the give pin fixed and reports the net payout", async () => {
         const { client, transport } = await setup();
-        const quote = await client.quote({ to: BCRT1, amount: 100_000n, amountOn: "give" });
+        const quote = await client.quote({
+            to: BITCOIN_PAYOUT_ADDRESS,
+            amount: 100_000n,
+            amountOn: "give",
+        });
         expect(transport.sent[0]).toMatchObject({ amount: "100000", amount_side: "from" });
         expect(quote.give.amount).toBe(100_000n);
-        expect(quote.take.amount).toBe(99_000n);
-        expect(quote.fee.amount).toBe(1_000n);
+        expect(quote.take.amount).toBe(98_631n);
+        expect(quote.fee.amount).toBe(1_369n);
     });
 });
 
@@ -156,11 +191,9 @@ describe("the dust floor", () => {
         const { client, transport } = await setup({
             onchain: { ...onchainCard, min_base_amount: "1", min_quote_amount: "1" },
         });
-        // 200 sats pinned for the recipient: net of the 152 sat claim fee
-        // that is a 200 sat payout, which `buildHtlcClaim` would refuse at
-        // claim time with the lockup already funded.
+        // The recipient is left with 200 sats after the claim fee.
         const error = await client
-            .quote({ to: BCRT1, amount: 200n, amountOn: "take" })
+            .quote({ to: BITCOIN_PAYOUT_ADDRESS, amount: 200n, amountOn: "take" })
             .catch((e) => e);
         expect(error).toBeInstanceOf(Error);
         expect(String(error)).toMatch(/dust limit/);
@@ -286,6 +319,120 @@ const chainWithFill = (
     };
     return { chain, broadcasts };
 };
+
+describe("the drive's offline claim of a withdrawal", () => {
+    it("registers a pending claim with the onchain corridor's Executor", async () => {
+        const { htlc, record } = await onchainSendRecord();
+        const script = hex.encode(htlc.pkScript);
+        const claim = {
+            templateId: UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
+            variables: { preimage: "aa" },
+            script,
+        };
+        const repository = memoryRepository();
+        await repository.saveSwapRecord({
+            ...record,
+            profile: { ...record.profile, executorClaim: claim },
+        });
+        const registerDelegation = vi.fn(async () => ({
+            id: 9,
+            status: "active",
+            templateId: claim.templateId,
+            variables: claim.variables,
+            inputs: [{ name: "htlc", onchain: true, script, address: htlc.address }],
+        }));
+        const contracts = fakeContracts([SEND_LOCKUP]);
+        const executor = offlineClaimExecutor(
+            { registerDelegation } as unknown as ExecutorProvider,
+            "bitcoin",
+        );
+        const drive = createSwapDrive({
+            wallet: fakeWallet({ contracts, identity: SENDER }).wallet,
+            repository,
+            corridors: fakeCorridors({
+                chain: chainWithFill(htlc, 0n).chain,
+                onchainExecutor: executor,
+            }),
+            network: async () => "regtest",
+            operator: fakeOperator(),
+            indexer: fakeIndexer({ vtxos: [{ txid: "99".repeat(32), vout: 0, spentBy: "" }] }),
+            contracts,
+            now: () => BEFORE,
+            pollIntervalMs: 10 * 60 * 1000,
+        });
+        await drive.ready;
+        await drive.idle();
+
+        expect(registerDelegation).toHaveBeenCalledWith(claim.templateId, claim.variables, {
+            signal: expect.any(AbortSignal),
+        });
+        const stored = await repository.getSwapRecord(record.id);
+        expect(stored?.family === "rfq" && stored.profile.executorClaim).toEqual({
+            ...claim,
+            delegationId: 9,
+        });
+        await drive.dispose();
+    });
+
+    it("settles a withdrawal the Executor claimed while the client was away", async () => {
+        const { htlc, payoutPkScript, record } = await onchainSendRecord();
+        const fill = { txid: "bb".repeat(32), vout: 0, amount: 99_152n };
+        const l1Claim = await buildHtlcClaim({
+            htlc,
+            utxo: fill,
+            preimage: PREIMAGE,
+            payoutPkScript,
+            feeRateSatVb: 1,
+            sign: (sighash) => SENDER.signMessage(sighash, "schnorr"),
+        });
+        const repository = memoryRepository();
+        await repository.saveSwapRecord({
+            ...record,
+            profile: {
+                ...record.profile,
+                executorClaim: {
+                    templateId: UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
+                    variables: { preimage: "aa" },
+                    script: hex.encode(htlc.pkScript),
+                    delegationId: 9,
+                },
+            },
+        });
+        // The client never saw the fill: nothing is left at the script, only its history.
+        const chain = {
+            ...chainWithFill(htlc, 0n).chain,
+            getScriptUtxos: async () => [],
+            getScriptFundings: async () => [fill],
+            getSpendingTx: async () => ({ txHex: l1Claim.txHex }),
+            getTxStatus: async () => "confirmed",
+        };
+        const lockupSpend = claimSpend(PREIMAGE);
+        const contracts = fakeContracts([SEND_LOCKUP]);
+        const drive = createSwapDrive({
+            wallet: fakeWallet({ contracts, identity: SENDER }).wallet,
+            repository,
+            corridors: fakeCorridors({ chain }),
+            network: async () => "regtest",
+            operator: fakeOperator(),
+            indexer: fakeIndexer({
+                vtxos: [{ ...LOCKUP_OUTPOINT, spentBy: lockupSpend.txid }],
+                txs: [lockupSpend],
+            }),
+            contracts,
+            now: () => BEFORE,
+            pollIntervalMs: 10 * 60 * 1000,
+        });
+        await drive.ready;
+        await drive.idle();
+
+        expect(drive.swap("q1")?.outcome).toBe("claimed");
+        expect(await repository.getSwapRecord("q1")).toMatchObject({
+            state: "settled",
+            profile: { claimTxid: l1Claim.txid },
+        });
+        await drive.dispose();
+    });
+});
 
 describe("the wallet-backed default claim", () => {
     it("claims the fill itself when no claim callback is wired, at the default rate", async () => {

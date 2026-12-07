@@ -6,8 +6,10 @@
  *   -> QuoteExpired
  *   -> InsufficientFunds                     [funding routes]
  *   -> derive the covenant and REGISTER its row
+ *   -> seal the Executor claim               [Lightning receives and withdrawals, if configured]
  *   -> create the record and its secrets     <- throwing and atomic; nothing past
  *                                               here happens without it
+ *   -> register the claim                    [best effort; the drive's, if one just hung]
  *   -> fund                                  [funding routes]
  *   -> write the funding txid                [funding routes, best effort]
  * ```
@@ -84,6 +86,13 @@ import {
     type Swap,
     type SwapRecord,
 } from "./record";
+import {
+    executorBudget,
+    registerExecutorClaim,
+    registrationStalled,
+    sealExecutorClaim,
+    type ExecutorClaim,
+} from "./offlineClaim";
 
 /** What a quote derived, kept in memory for the accept that may follow. */
 export type QuotePreparation = RfqPreparation | OfferPreparation;
@@ -325,6 +334,7 @@ const corridorRecord = (
     quote: Quote,
     preparation: CorridorRfqPreparation,
     now: number,
+    executorClaim?: ExecutorClaim,
 ): CorridorSwapRecord => {
     if (quote.lock === undefined || quote.refundLocktime === undefined) {
         // Unreachable from `quote()` (verification refuses it); keeps the fields below uncast.
@@ -337,10 +347,13 @@ const corridorRecord = (
         kind: KIND_OF[preparation.route],
         rfqId: preparation.rfqId,
         lockupAddress: preparation.lockup.address,
+        ...(preparation.contractVersion === undefined
+            ? {}
+            : { contractVersion: preparation.contractVersion }),
         lockupPkScript: hex.encode(preparation.lockup.pkScript),
         lock: { hash: quote.lock.hash },
         refundLocktime: quote.refundLocktime,
-        profile: profileOf(preparation, quote.lock.hash),
+        profile: profileOf(preparation, quote.lock.hash, executorClaim),
     };
 };
 
@@ -358,6 +371,7 @@ const KIND_OF = {
 const profileOf = (
     preparation: CorridorRfqPreparation,
     paymentHash: string,
+    executorClaim?: ExecutorClaim,
 ): Record<string, unknown> => {
     const secrets = rfqSecretsProfile(preparation.secrets, paymentHash);
     switch (preparation.route) {
@@ -368,13 +382,16 @@ const profileOf = (
                 ...secrets,
                 expectedAmount: toSafeNumber(preparation.expectedAmount, "expectedAmount"),
                 payoutAddress: preparation.payoutAddress,
+                ...(executorClaim === undefined ? {} : { executorClaim }),
             };
         case "arkade->onchain":
             return {
                 ...secrets,
+                ...(executorClaim === undefined ? {} : { executorClaim }),
                 ...onchainSendProfile({
                     htlc: preparation.htlc,
                     htlcParams: preparation.htlcParams,
+                    ...(preparation.onchainHtlc ? { onchainHtlc: preparation.onchainHtlc } : {}),
                     l1Network: preparation.l1Network,
                     minConfirmations: preparation.minConfirmations,
                     expectedAmount: toSafeNumber(preparation.expectedAmount, "expectedAmount"),
@@ -477,12 +494,13 @@ const acceptQuoteBody = async (input: AcceptInput): Promise<Swap> => {
     const funds = fundsFromWallet(quote.route);
     if (funds) await assertFundable(wallet, quote, input.funding?.selectedVtxos);
 
+    const offline = await sealForExecutor(input, preparation);
     const built =
         preparation.backend === "feed"
             ? await registeredOfferRecord(input, preparation)
             : preparation.route === "arkade->arkade"
               ? await registeredAssetRecord(input, preparation)
-              : await registeredCorridorRecord(input, preparation);
+              : await registeredCorridorRecord(input, preparation, offline?.claim);
     const record: SwapRecord = {
         ...built,
         ...(built.family === "offer" && input.attachOfferPacket === false
@@ -499,8 +517,53 @@ const acceptQuoteBody = async (input: AcceptInput): Promise<Swap> => {
         return resume(winner);
     }
 
-    if (!funds) return answer(record);
-    return answer(await fundAndStamp(input, record, repository));
+    const settled = funds ? await fundAndStamp(input, record, repository) : record;
+    if (!offline || settled.family !== "rfq" || registrationStalled(offline.executor)) {
+        return answer(settled);
+    }
+    // Before `answer()` arms the drive, so no pass writes the record meanwhile. A funding may have
+    // spent the seal's budget, so a withdrawal's registration gets its own.
+    const registered = await registerExecutorClaim(
+        offline.executor,
+        repository,
+        settled,
+        funds ? executorBudget() : offline.signal,
+    );
+    return answer(registered ?? settled);
+};
+
+/** A unified Lightning receive's claim, sealed before the insert so a retry can resend it. */
+const sealForExecutor = async (input: AcceptInput, preparation: QuotePreparation) => {
+    const target = claimTarget(input, preparation);
+    if (target === undefined) return;
+    const { executor, lockup, preimage } = target;
+    // One budget for the probe and the registration.
+    const signal = executorBudget();
+    const claim = await sealExecutorClaim(executor, lockup, preimage, signal);
+    return claim && { executor, claim, signal };
+};
+
+/** The unified lockup this client claims, and the Executor configured for its rail. */
+const claimTarget = (input: AcceptInput, preparation: QuotePreparation) => {
+    if (preparation.backend !== "rfq") return;
+    if (preparation.route === "lightning->arkade") {
+        const { executor } = input.corridors.get("lightning").deps;
+        const lockup = preparation.unifiedLockup;
+        return executor && lockup && { executor, lockup, preimage: preparation.secrets.preimage };
+    }
+    if (preparation.route !== "arkade->onchain" || !("covenant" in preparation.htlc)) return;
+    const { executor } = input.corridors.get("onchain").deps;
+    if (!executor) return;
+    if (preparation.minConfirmations !== 1) {
+        executor.skip(
+            new Error(
+                `the quote asks for ${preparation.minConfirmations} confirmations, and the Executor claims after one`,
+            ),
+        );
+        return;
+    }
+    const lockup = preparation.htlc.covenant;
+    return { executor, lockup, preimage: preparation.secrets.preimage };
 };
 
 /** The offer covenant, derived and registered by `createOffer`, and the record keeping its TLV. */
@@ -604,6 +667,7 @@ const registeredAssetRecord = async (
 const registeredCorridorRecord = async (
     input: AcceptInput,
     preparation: CorridorRfqPreparation,
+    executorClaim?: ExecutorClaim,
 ): Promise<CorridorSwapRecord> => {
     const contracts = await input.wallet.getContractManager();
     await registerLockupContract(contracts, preparation.lockup.script, preparation.lockup.address, {
@@ -619,7 +683,7 @@ const registeredCorridorRecord = async (
             scope: input.wallet,
         },
     );
-    return corridorRecord(input.quote, preparation, input.now);
+    return corridorRecord(input.quote, preparation, input.now, executorClaim);
 };
 
 /**

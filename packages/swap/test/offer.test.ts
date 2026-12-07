@@ -372,13 +372,13 @@ describe("swap offer", () => {
             const stored = arkade.serializeArkadeContractParams({
                 program,
                 args,
-                serverKey: bound.serverKey,
+                operatorKey: bound.operatorKey,
                 userKey: bound.userKey,
                 emulatorKey: bound.emulatorKey,
             });
             const back = arkade.deserializeArkadeContractParams(stored);
             const rebuilt = new arkade.ArkadeProgramScript(back.program, back.args, {
-                serverKey: back.serverKey,
+                operatorKey: back.operatorKey,
                 userKey: back.userKey,
                 emulatorKey: back.emulatorKey,
             });

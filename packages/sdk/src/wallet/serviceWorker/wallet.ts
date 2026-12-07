@@ -20,6 +20,7 @@ import {
     BurnParams,
     Recipient,
     SendParams,
+    CosignOnchainOptions,
     SendOnchainParams,
     Outpoint,
 } from "..";
@@ -155,6 +156,7 @@ import {
     RequestSweepExpiredBoardingUtxos,
     ResponseSweepExpiredBoardingUtxos,
     RequestCosignOnchainTx,
+    RequestCosignOnchainTxWithDeadline,
     ResponseCosignOnchainTx,
     RequestSendOnchain,
     ResponseSendOnchain,
@@ -186,7 +188,12 @@ import {
     isSerializedArkadeCashCreateError,
     isSerializedAggregateError,
 } from "./wallet-message-handler";
-import { captureSendDeadline, SendDeadlineExceededError } from "../sendDeadline";
+import {
+    assertSendDeadline,
+    captureSendDeadline,
+    OnchainCosignNotSubmittedError,
+    SendDeadlineExceededError,
+} from "../sendDeadline";
 import { captureInputExpiryFloor } from "../sendInputExpiry";
 import type {
     Contract,
@@ -339,6 +346,7 @@ export const DEFAULT_MESSAGE_TIMEOUTS: Readonly<Record<RequestType, number>> = {
     // Only `get`/`activities`/`reveal`: `create` and `claim` stream with no deadline.
     ARKADE_CASH: 50_000,
     COSIGN_ONCHAIN_TX: 50_000,
+    COSIGN_ONCHAIN_TX_WITH_DEADLINE: 50_000,
     SEND_ONCHAIN: 50_000,
     // Streaming/long-running like RENEW_VTXOS (rotation + settle); the value is
     // kept for type completeness and is never enforced as an inactivity deadline.
@@ -903,20 +911,30 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
                     return;
                 }
 
-                if (response.type === "SEND_DEADLINE_EXCEEDED") {
+                if (
+                    response.type === "SEND_DEADLINE_EXCEEDED" ||
+                    response.type === "ONCHAIN_COSIGN_NOT_SUBMITTED"
+                ) {
                     const operation = walletOperation(request);
+                    const onchainRefusal = response.type === "ONCHAIN_COSIGN_NOT_SUBMITTED";
                     if (event.source !== this.serviceWorker || response.tag !== request.tag) return;
                     cleanup();
                     if (
                         (operation?.type === "SEND_WITH_DEADLINE" ||
-                            operation?.type === "SEND_WITH_INPUT_EXPIRY_FLOOR") &&
+                            operation?.type === "SEND_WITH_INPUT_EXPIRY_FLOOR" ||
+                            operation?.type === "COSIGN_ONCHAIN_TX_WITH_DEADLINE") &&
+                        (!onchainRefusal || operation.type === "COSIGN_ONCHAIN_TX_WITH_DEADLINE") &&
                         response.error instanceof Error &&
                         (response.broadcast === undefined || response.broadcast === false) &&
                         Number.isSafeInteger(response.payload?.validUntil) &&
                         response.payload.validUntil > 0 &&
                         response.payload.validUntil === operation.payload.validUntil
                     ) {
-                        reject(new SendDeadlineExceededError(operation.payload.validUntil));
+                        reject(
+                            onchainRefusal
+                                ? new OnchainCosignNotSubmittedError(response.error)
+                                : new SendDeadlineExceededError(operation.payload.validUntil),
+                        );
                     } else {
                         reject(new Error("Invalid timed-send refusal response"));
                     }
@@ -2494,13 +2512,38 @@ export class ServiceWorkerWallet
         }
     }
 
-    async cosignOnchainTx(psbt: string | Transaction): Promise<string> {
-        const message: RequestCosignOnchainTx = {
-            tag: this.messageTag,
-            type: "COSIGN_ONCHAIN_TX",
-            id: getRandomId(),
-            payload: { psbt: typeof psbt === "string" ? psbt : base64.encode(psbt.toPSBT()) },
-        };
+    async cosignOnchainTx(
+        psbt: string | Transaction,
+        options?: CosignOnchainOptions,
+    ): Promise<string> {
+        const validUntil = captureSendDeadline(options?.validUntil);
+        if (validUntil !== undefined) {
+            assertSendDeadline(validUntil);
+            const status = await this.getStatus().catch((error) => {
+                throw new OnchainCosignNotSubmittedError(error);
+            });
+            if (status?.supportsTimedOnchainCosign !== true) {
+                throw new OnchainCosignNotSubmittedError(
+                    new Error("Service worker does not support timed onchain cosigning"),
+                );
+            }
+        }
+        let packet: string;
+        try {
+            packet = typeof psbt === "string" ? psbt : base64.encode(psbt.toPSBT());
+        } catch (error) {
+            if (validUntil !== undefined) throw new OnchainCosignNotSubmittedError(error);
+            throw error;
+        }
+        const envelope = { tag: this.messageTag, id: getRandomId() };
+        const message: RequestCosignOnchainTx | RequestCosignOnchainTxWithDeadline =
+            validUntil === undefined
+                ? { ...envelope, type: "COSIGN_ONCHAIN_TX", payload: { psbt: packet } }
+                : {
+                      ...envelope,
+                      type: "COSIGN_ONCHAIN_TX_WITH_DEADLINE",
+                      payload: { psbt: packet, validUntil },
+                  };
         try {
             const response = await this.sendMessage(message);
             return (response as ResponseCosignOnchainTx).payload.txid;

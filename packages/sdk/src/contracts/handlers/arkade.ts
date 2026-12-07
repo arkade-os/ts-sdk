@@ -8,10 +8,12 @@ import {
     TapscriptDeriving,
 } from "../types";
 import { isCltvSatisfied, isCsvSpendable } from "./helpers";
+import { scriptFromTapLeafScript } from "../../script/base";
 import { timelockToSequence } from "../../utils/timelock";
 import { extractPubKey } from "../../identity/descriptor";
 import {
     ArkadeProgramScript,
+    type CompiledProgramFunction,
     deserializeArkadeContractParams,
     resolveTimelockValue,
     resolveCsvTimelock,
@@ -31,6 +33,15 @@ function walletKeyFrom(context: PathContext): string | undefined {
     } catch {
         return undefined;
     }
+}
+
+/** The `arkadetweak` field of a spend through `fn`, omitted when no function needs one. */
+function tweaksOf(
+    script: ArkadeProgramScript,
+    fn: CompiledProgramFunction,
+): { operatorKeyTweaks?: Uint8Array[] } {
+    const operatorKeyTweaks = script.operatorKeyTweaks(fn);
+    return operatorKeyTweaks.length > 0 ? { operatorKeyTweaks } : {};
 }
 
 /**
@@ -54,7 +65,7 @@ function pathsFor(
     opts: { checkTimelocks: boolean },
 ): PathSelection[] {
     const walletKey = walletKeyFrom(context);
-    const serverHex = hex.encode(script.keys.serverKey);
+    const operatorHex = hex.encode(script.keys.operatorKey);
     const paths: PathSelection[] = [];
 
     for (const fn of script.compiled) {
@@ -64,12 +75,12 @@ function pathsFor(
         if (witness === null) continue;
 
         const signerHexes = fn.signerKeys.map((s) => hex.encode(s));
-        const requiresServer = signerHexes.includes(serverHex);
-        const nonServer = signerHexes.filter((s) => s !== serverHex);
+        const requiresOperator = signerHexes.includes(operatorHex);
+        const otherSigners = signerHexes.filter((s) => s !== operatorHex);
 
-        // If we know who the wallet is and the path needs non-server
-        // signatures, the wallet must be one of those signers.
-        if (walletKey && nonServer.length > 0 && !nonServer.includes(walletKey)) {
+        // If we know who the wallet is and the function needs signers besides the operator,
+        // the wallet must be one of them.
+        if (walletKey && otherSigners.length > 0 && !otherSigners.includes(walletKey)) {
             continue;
         }
 
@@ -90,17 +101,19 @@ function pathsFor(
             paths.push({
                 leaf: fn.tapLeafScript,
                 ...(witness.length > 0 ? { extraWitness: witness } : {}),
+                ...tweaksOf(script, fn),
             });
             continue;
         }
 
         // Outside a collaborative context, the operator won't cosign.
-        if (requiresServer) continue;
+        if (requiresOperator) continue;
         const sequence = csv ? Number(timelockToSequence(csv)) : undefined;
         if (opts.checkTimelocks && csv && !isCsvSpendable(context, sequence)) continue;
         if (opts.checkTimelocks && cltv !== undefined && !isCltvSatisfied(context, cltv)) {
             continue;
         }
+        // No operatorKeyTweaks: the operator never sees a spend it doesn't cosign.
         paths.push({
             leaf: fn.tapLeafScript,
             ...(sequence !== undefined ? { sequence } : {}),
@@ -128,7 +141,7 @@ export const ArkadeContractHandler: ContractHandler<ArkadeContractParams, Arkade
     createScript(params: Record<string, string>): ArkadeProgramScript {
         const typed = this.deserializeParams(params);
         return new ArkadeProgramScript(typed.program, typed.args, {
-            serverKey: typed.serverKey,
+            operatorKey: typed.operatorKey,
             userKey: typed.userKey,
             emulatorKey: typed.emulatorKey,
         });
@@ -185,6 +198,7 @@ export const ArkadeContractHandler: ContractHandler<ArkadeContractParams, Arkade
      * first function a `collaborative` context offers, like `forfeit()` on the built-in scripts.
      * Without one, it is the first function with Arkade Script, whose forfeit transaction the
      * operator cosigns during a batch swap. Failing both, it is the first declared function.
+     * Tweaks by leaf cover the `collaborative` functions only, so no other spend reveals them.
      */
     deriveTapscripts(script: ArkadeProgramScript, _contract: Contract): DerivedContractTapscripts {
         const collaborative = pathsFor(
@@ -192,14 +206,26 @@ export const ArkadeContractHandler: ContractHandler<ArkadeContractParams, Arkade
             { collaborative: true, currentTime: 0 },
             { checkTimelocks: false },
         );
-        const leaf =
-            collaborative[0]?.leaf ??
-            script.compiled.find((f) => f.arkadeScript)?.tapLeafScript ??
-            script.compiled[0].tapLeafScript;
+        const byLeaf = new Map(
+            collaborative.flatMap(({ leaf, operatorKeyTweaks }) =>
+                operatorKeyTweaks
+                    ? [[hex.encode(scriptFromTapLeafScript(leaf)), operatorKeyTweaks] as const]
+                    : [],
+            ),
+        );
+        let [selection] = collaborative;
+        if (!selection) {
+            const fn = script.compiled.find((f) => f.arkadeScript) ?? script.compiled[0];
+            selection = { leaf: fn.tapLeafScript, ...tweaksOf(script, fn) };
+        }
         return {
-            forfeitTapLeafScript: leaf,
-            proofTapLeafScript: leaf,
+            forfeitTapLeafScript: selection.leaf,
+            proofTapLeafScript: selection.leaf,
             tapTree: script.encode(),
+            ...(selection.operatorKeyTweaks
+                ? { operatorKeyTweaks: selection.operatorKeyTweaks }
+                : {}),
+            ...(byLeaf.size > 0 ? { operatorKeyTweaksByLeaf: byLeaf } : {}),
         };
     },
 };

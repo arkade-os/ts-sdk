@@ -11,6 +11,7 @@ import { ARKADE_OPS } from "./script";
 import {
     SUPPORTED_PROGRAM_VERSION,
     ARKADE_TYPE_ENCODINGS,
+    rewriteToTweakedOperatorKey,
     stringifyProgram,
     validateParamValue,
     type ArkadeArgType,
@@ -19,6 +20,7 @@ import {
     type AsmToken,
     type InputDef,
     type Program,
+    type ProgramKeys,
     type SignerRef,
     type SourceRange,
     type TapscriptSegment,
@@ -89,6 +91,12 @@ export interface ProgramFromArtifactOptions {
      * that reaches it.
      */
     contracts?: readonly CompilerArtifact[];
+    /**
+     * Read `<OPERATOR_KEY:f>` as the operator key tweaked by `f` alone, arkd's single co-signer. A leaf
+     * that also names the plain `<OPERATOR_KEY>` keeps both where they stand, unlike
+     * `Arkade.contract()`'s rewrite of the default read, which merges them into one signer.
+     */
+    singleOperatorKey?: boolean;
 }
 
 /** A contract a program instantiates; each constructor param is a parent param or a literal. */
@@ -105,6 +113,26 @@ const INSTANTIATED = Symbol("instantiated contracts");
  */
 export function instantiatedContracts(program: Program): Record<string, Instantiation> {
     return (program as { [INSTANTIATED]?: Record<string, Instantiation> })[INSTANTIATED] ?? {};
+}
+
+/** {@link rewriteToTweakedOperatorKey} for `program` and each contract it instantiates. */
+export function rewriteInstantiatedToTweakedOperatorKey<P extends Program>(
+    program: P,
+    keys: ProgramKeys,
+): P {
+    const tweaked = rewriteToTweakedOperatorKey(program, keys);
+    if (tweaked === program) return program;
+    const children = Object.entries(instantiatedContracts(program));
+    if (children.length === 0) return tweaked;
+    return {
+        ...tweaked,
+        [INSTANTIATED]: Object.fromEntries(
+            children.map(([name, child]) => [
+                name,
+                { ...child, program: rewriteInstantiatedToTweakedOperatorKey(child.program, keys) },
+            ]),
+        ),
+    };
 }
 
 /** The compiler's debug file: each covenant's source map, keyed by spend group. */
@@ -517,13 +545,20 @@ interface Supplied {
     unhashed: string[];
 }
 
+/** Budgets shared by every artifact one read reaches, and how all of them read operator keys. */
+interface ReadContext {
+    links: number;
+    chars: number;
+    singleOperatorKey: boolean;
+}
+
 /** Resolve `<CONTRACT:body>` in `parent` to the supplied artifact its pin names, read in turn. */
 function link(
     parent: CompilerArtifact,
     params: ReadonlySet<string>,
     body: string,
     supplied: Supplied,
-    tree: { links: number; chars: number },
+    tree: ReadContext,
 ): Instantiation {
     const [, name, list] = body.match(/^([A-Za-z]\w*)\((.*)\)$/) ?? fail(`malformed '${body}'`);
     if (--tree.links < 0) {
@@ -619,8 +654,10 @@ function parseLeaf(
     hasCovenant: boolean,
     instantiations: Map<string, string>,
     extras: ArtifactWitnessElement[],
+    singleOperatorKey: boolean,
+    group: string,
 ): TapscriptSegment {
-    const asm = legacyOperatorLeaf(leaf.asm);
+    const asm = singleOperatorKey ? leaf.asm : legacyOperatorLeaf(leaf.asm);
     let index = 0;
 
     let condition: AsmToken[] | undefined;
@@ -655,6 +692,7 @@ function parseLeaf(
     const signers: SignerRef[] = [];
     let emulator: string | undefined;
     let emulatorIndex: number | undefined;
+    let operatorTweaked = false;
     while (index < asm.length) {
         const key = asm[index];
         const terminator = asm[index + 1];
@@ -670,13 +708,27 @@ function parseLeaf(
         }
         const inner = key.slice(1, -1);
         if (inner === "OPERATOR_KEY") signers.push("$operatorKey");
-        else if (inner.startsWith("TWEAK:")) {
+        else if (inner.startsWith("OPERATOR_KEY:")) {
+            if (!hasCovenant) fail(`leaf '${leaf.name}': ${key} needs a covenant`);
+            // The checks the default read makes on the `<EMULATOR_KEY:f>` it rewrites this to.
+            if (operatorTweaked || emulator !== undefined) {
+                fail(`leaf '${leaf.name}': duplicate emulator signer`);
+            }
+            operatorTweaked = true;
+            const fn = inner.slice("OPERATOR_KEY:".length);
+            if (fn !== group) {
+                fail(`leaf '${leaf.name}': emulator covenant '${fn}' must match group '${group}'`);
+            }
+            signers.push({ tweak: "$operatorKey", fn });
+        } else if (inner.startsWith("TWEAK:")) {
             const [, base, fn] = inner.match(/^TWEAK:([^:]+):([^:]+)$/) ?? [];
             if (!base || !fn) fail(`leaf '${leaf.name}': malformed tweak '${key}'`);
             signers.push({ tweak: `$${base}`, fn });
         } else if (inner.startsWith("EMULATOR_KEY:")) {
             if (!hasCovenant) fail(`leaf '${leaf.name}': ${key} needs a covenant`);
-            if (emulator !== undefined) fail(`leaf '${leaf.name}': duplicate emulator signer`);
+            if (emulator !== undefined || operatorTweaked) {
+                fail(`leaf '${leaf.name}': duplicate emulator signer`);
+            }
             emulator = inner.slice("EMULATOR_KEY:".length);
             emulatorIndex = signers.length;
         } else signers.push(`$${inner}`);
@@ -719,14 +771,19 @@ function parseLeaf(
  * `OPERATOR_EXIT_DELAY` param. Programs built by SDK 0.5.15 and earlier name them `server` and
  * `SERVER_EXIT_DELAY`, and args may pass either name. `<OPERATOR_KEY:f>` reads as the operator
  * key followed by the emulator key tweaked by `f`'s Arkade Script, or the tweaked emulator key
- * alone in a function with a CSV, until arkd and the emulator share one operator key.
+ * alone in a function with a CSV, unless `singleOperatorKey` is set.
  */
 export function programFromArtifact(
     artifact: CompilerArtifact,
     options?: ProgramFromArtifactOptions | ContractDebugInfo,
 ): Program {
-    const { debug, contracts = [] }: ProgramFromArtifactOptions =
-        options && "functions" in options ? { debug: options } : (options ?? {});
+    const {
+        debug,
+        contracts = [],
+        singleOperatorKey = false,
+    }: ProgramFromArtifactOptions = options && "functions" in options
+        ? { debug: options }
+        : (options ?? {});
     const supplied: Supplied = { byHash: new Map(), unhashed: [] };
     // ponytail: one budget for the whole list, charged in list order, so its layouts cost what one
     // artifact's may; an artifact whose layout does not fit what is left matches only as-written
@@ -741,6 +798,7 @@ export function programFromArtifact(
     return readArtifact(artifact, debug, supplied, {
         links: MAX_INSTANTIATIONS,
         chars: MAX_INSTANTIATED_CHARS,
+        singleOperatorKey,
     });
 }
 
@@ -748,7 +806,7 @@ function readArtifact(
     artifact: CompilerArtifact,
     debug: ContractDebugInfo | undefined,
     supplied: Supplied,
-    tree: { links: number; chars: number },
+    tree: ReadContext,
 ): Program {
     if (!isCompilerArtifact(artifact)) {
         fail(
@@ -851,6 +909,8 @@ function readArtifact(
                 group.arkade !== undefined,
                 instantiations,
                 extras,
+                tree.singleOperatorKey,
+                group.name,
             );
             if (
                 tapscript.emulator !== undefined &&
