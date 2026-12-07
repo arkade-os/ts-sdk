@@ -1154,7 +1154,9 @@ export interface IReadonlyWallet {
 
     /**
      * @returns Arkade address to receive offchain funds at. It can change without a receipt,
-     * for instance once an executor watches the wallet's key: do not store it.
+     * for instance once an executor watches the wallet's key: read it each time it is shown or
+     * handed out. Whatever holds it, such as an LNURL handle, must be bound again when it
+     * changes; no event reports a change, so read it again at startup and periodically.
      */
     getAddress(): Promise<string>;
 

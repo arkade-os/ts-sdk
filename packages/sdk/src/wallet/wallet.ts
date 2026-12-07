@@ -1442,7 +1442,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
      * {@link IExecutorManager.registerRenewal}.
      *
      * The answer changes without a receipt when a watch registers or ends, and when the operator
-     * signer rotates: do not store it.
+     * signer rotates: see {@link IReadonlyWallet.getAddress} for keeping what holds it bound.
      */
     async getAddress(): Promise<string> {
         // Both read before the first await: a rotation in between must not mix two epochs.
