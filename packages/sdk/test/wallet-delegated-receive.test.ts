@@ -19,6 +19,7 @@ import { createMockExtendedVtxo } from "./contracts/helpers";
 import { arkInfo, renewalRow } from "./helpers/delegatedRows";
 import { executorStub } from "./helpers/executorStub";
 import { jsonResponse } from "./helpers/response";
+import { ownAddress } from "./helpers/ownAddress";
 
 const { mockFetch } = vi.hoisted(() => ({ mockFetch: vi.fn() }));
 vi.mock("../src/utils/fetch", async (importActual) => ({
@@ -139,7 +140,7 @@ describe("an HD wallet's receive address under an Executor", () => {
     it("is the own address until the app opts in", async () => {
         const { wallet } = await hdWallet({ opted: false });
 
-        expect(await wallet.getAddress()).toBe(wallet.arkAddress.encode());
+        expect(await wallet.getAddress()).toBe(ownAddress(wallet));
         expect(await renewalsOf(wallet)).toHaveLength(0);
         await wallet.dispose();
     });
@@ -269,8 +270,8 @@ describe("an HD wallet's receive address under an Executor", () => {
         await receiveAt(wallet, before);
 
         expect(provider).toHaveBeenCalledOnce();
-        expect(await wallet.getAddress()).toBe(wallet.arkAddress.encode());
-        expect(wallet.arkAddress.encode()).not.toBe(before.address);
+        expect(await wallet.getAddress()).toBe(ownAddress(wallet));
+        expect(ownAddress(wallet)).not.toBe(before.address);
         expect(warn).toHaveBeenCalledWith(
             "Failed to register an executor watch for the new receive address",
             expect.any(Error),

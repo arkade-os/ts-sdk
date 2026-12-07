@@ -20,7 +20,7 @@
 # the block stack, so a new seconds-typed suite that forgets the prefix fails on
 # a server it cannot quote against — name it `rfq*`.
 #
-# Usage: scripts/regtest.sh <sdk|sdk-executor|swap|swap-rfq> <up|down|reset|setup|test|cycle|groups> [test file...]
+# Usage: scripts/regtest.sh <sdk|sdk-executor|swap|swap-rfq|spellbook> <up|down|reset|setup|test|cycle|groups> [test file...]
 #   up     – start with the package's .env.regtest (no clean: run reset first to switch packages)
 #   down   – stop the stack (preserves data)
 #   reset  – clean (remove containers, volumes)
@@ -41,7 +41,7 @@ ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 REGTEST_DIR="$ROOT_DIR/regtest"
 
 usage() {
-  echo "Usage: $0 <sdk|sdk-executor|swap|swap-rfq> <up|down|reset|setup|test|cycle|groups> [test file...]" >&2
+  echo "Usage: $0 <sdk|sdk-executor|swap|swap-rfq|spellbook> <up|down|reset|setup|test|cycle|groups> [test file...]" >&2
   exit 1
 }
 
@@ -60,7 +60,7 @@ TEST_FILES=("$@")
 # A profile resolves to a package directory plus an env-file suffix; a plain
 # package name is the profile with no suffix.
 case "$PKG" in
-  sdk|swap) PKG_DIR="$PKG"; ENV_SUFFIX="" ;;
+  sdk|swap|spellbook) PKG_DIR="$PKG"; ENV_SUFFIX="" ;;
   swap-rfq) PKG_DIR="swap"; ENV_SUFFIX=".rfq" ;;
   sdk-executor) PKG_DIR="sdk"; ENV_SUFFIX=".executor" ;;
   *) usage ;;
@@ -99,6 +99,9 @@ cmd_setup() {
     swap)
       pnpm -C "$ROOT_DIR/packages/swap" exec node test/e2e/setup.mjs
       ;;
+    spellbook)
+      pnpm -C "$ROOT_DIR/packages/spellbook" exec node test/e2e/setup.mjs
+      ;;
   esac
 }
 
@@ -125,6 +128,13 @@ cmd_test() {
         pnpm -C "$ROOT_DIR/packages/swap" exec vitest run "${TEST_FILES[@]}"
       else
         pnpm -C "$ROOT_DIR/packages/swap" run test:integration:rfq
+      fi
+      ;;
+    spellbook)
+      if [ "${#TEST_FILES[@]}" -gt 0 ]; then
+        pnpm -C "$ROOT_DIR/packages/spellbook" exec vitest run "${TEST_FILES[@]}"
+      else
+        pnpm -C "$ROOT_DIR/packages/spellbook" run test:integration
       fi
       ;;
   esac

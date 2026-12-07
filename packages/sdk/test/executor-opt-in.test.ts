@@ -12,6 +12,7 @@ import { saveVtxosForContract } from "../src/contracts/vtxoOwnership";
 import { VtxoManager } from "../src/wallet/vtxo-manager";
 import { createMockExtendedVtxo } from "./contracts/helpers";
 import { jsonResponse } from "./helpers/response";
+import { ownAddress } from "./helpers/ownAddress";
 
 const { mockFetch } = vi.hoisted(() => ({ mockFetch: vi.fn() }));
 vi.mock("../src/utils/fetch", async (importActual) => ({
@@ -144,7 +145,7 @@ describe("a wallet without an Executor, on Arkade's operator", () => {
             expect(settle).toHaveBeenCalledOnce();
 
             // the address it shows is the own one, from one repository read
-            expect(await wallet.getAddress()).toBe(wallet.arkAddress.encode());
+            expect(await wallet.getAddress()).toBe(ownAddress(wallet));
 
             expect(operatorInfo).not.toHaveBeenCalled();
             expect(xOnlyPublicKey).not.toHaveBeenCalled();

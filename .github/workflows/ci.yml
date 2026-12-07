@@ -60,6 +60,12 @@ jobs:
       - name: Verify swap publish shape
         run: cd packages/swap && npm pack --dry-run --ignore-scripts
 
+      - name: Type-check spellbook
+        run: pnpm -C packages/spellbook run typecheck
+
+      - name: Verify spellbook publish shape
+        run: cd packages/spellbook && npm pack --dry-run --ignore-scripts
+
       - name: Unit tests
         run: pnpm run test:unit
 
@@ -129,6 +135,9 @@ jobs:
           # Same package, second stack: the RFQ corridor needs seconds-typed
           # arkd timelocks and the offer corridor needs block-typed ones.
           - package: swap-rfq
+            group: all
+            test_files: ""
+          - package: spellbook
             group: all
             test_files: ""
 

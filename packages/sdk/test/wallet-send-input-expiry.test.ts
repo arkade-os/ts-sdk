@@ -22,6 +22,7 @@ import {
     testWalletBinding,
     walletRequestOf,
 } from "./helpers/walletRequest";
+import { ownAddress } from "./helpers/ownAddress";
 
 const { mockFetch } = vi.hoisted(() => ({ mockFetch: vi.fn() }));
 vi.mock("../src/utils/fetch", async (original) => ({
@@ -85,7 +86,7 @@ function coin(
 }
 function params(wallet: Wallet, inputExpiryFloor: unknown, selectedVtxos?: ExtendedVirtualCoin[]) {
     return {
-        recipients: [{ address: wallet.arkAddress.encode(), amount: 2000 }],
+        recipients: [{ address: ownAddress(wallet), amount: 2000 }],
         inputExpiryFloor,
         ...(selectedVtxos ? { selectedVtxos } : {}),
     } as SendParams;
