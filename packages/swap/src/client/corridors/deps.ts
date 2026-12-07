@@ -83,6 +83,13 @@ export interface CorridorOverrides {
         executor?: { provider: ExecutorProvider };
     };
     onchain?: {
+        /**
+         * Opt-in: an Executor that claims a withdrawal's Bitcoin HTLC while this client is offline,
+         * as {@link CorridorOverrides.lightning.executor} does for a receive. Only a quote asking
+         * for one confirmation is delegated: the Executor claims after one, and an earlier claim
+         * would reveal the preimage before the depth the quote asked for.
+         */
+        executor?: { provider: ExecutorProvider };
         /** Default: Esplora at `ESPLORA_URL[network]`. `{ provider }` reads L1 through the caller's
          * own `OnchainProvider` instead, e.g. Electrum: `IWallet` carries none to borrow. */
         chain?: { esploraUrl: string } | { provider: OnchainProvider } | null;
@@ -155,6 +162,7 @@ export interface OnchainCorridorDeps {
      * The configured claim-size estimate. Unified quotes use at least their measured claim size.
      */
     readonly claimVsize?: number;
+    readonly executor?: OfflineClaimExecutor;
 }
 
 /** Which corridor gets which dep record. */
@@ -284,6 +292,14 @@ export function resolveCorridorDeps(
                 ...(claim === undefined ? {} : { claim }),
                 ...(claimFeeRateSatVb === undefined ? {} : { claimFeeRateSatVb }),
                 claimVsize,
+                ...(overrides?.onchain?.executor === undefined
+                    ? {}
+                    : {
+                          executor: offlineClaimExecutor(
+                              overrides.onchain.executor.provider,
+                              "bitcoin",
+                          ),
+                      }),
             };
         }
     }

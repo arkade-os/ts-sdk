@@ -799,8 +799,8 @@ held a coin. See `registerBoarding` and `registerRenewal` for the details.
 
 #### Offline claims of a unified HTLC
 
-An executor can claim an Arkade-rail `UnifiedHTLC` lockup, such as the one a Lightning receive
-is paid into, while the receiver is offline.
+An executor can claim a `UnifiedHTLC` while the receiver is offline: an Arkade-rail lockup, such as
+the one a Lightning receive is paid into, or a Bitcoin-rail HTLC, such as a withdrawal's.
 
 ```typescript
 import { assertClaimDelegation, RestExecutorProvider, unifiedClaimDelegation } from '@arkade-os/sdk'
@@ -809,12 +809,13 @@ const provider = new RestExecutorProvider('https://executor.arkade.sh')
 // throws UnifiedClaimDelegationError when this executor cannot claim the lockup
 const claim = unifiedClaimDelegation(lockup, preimage, await provider.getInfo())
 const delegation = await provider.registerDelegation(claim.templateId, claim.variables)
-assertClaimDelegation(delegation, claim.script)
+assertClaimDelegation(delegation, claim.script, claim.templateId)
 ```
 
 - The claim template, `UNIFIED_CLAIM_TEMPLATE_ID`, is the executor's default `htlc`, registered
   at startup since executor 0.0.7: `listTemplates()` shows the id as `active`. An older executor
-  does not list it.
+  does not list it. A Bitcoin-rail lockup uses `UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID`, its default
+  `htlc_onchain`, which claims after one confirmation for at most `claimFeeCapSat`.
 - The executor can open the preimage as soon as the delegation is registered. One colluding with
   the solver could settle the invoice without the lockup being funded, the same trust covclaimd
   had. It also learns the amount, the payout program and the timing.
@@ -1703,13 +1704,13 @@ await wallet.send({ address: contract.address, amount: 10_000 })
 
 The connected operator supplies the operator placeholders, which [`programFromArtifact`](./src/arkade/artifact.ts) reads as the reserved `operatorKey` and `OPERATOR_EXIT_DELAY` parameters and the emulator key. Args may also pass them as `server` and `SERVER_EXIT_DELAY`, their names in SDK 0.5.15 and earlier. Compiler 0.1.0 accepts constructor parameters named `operatorKey`, `server` or `SERVER_EXIT_DELAY`, but the SDK refuses them, so rename them in the source. Conflicting overrides fail, and time-based delays that are not multiples of 512 seconds fail rather than changing the advertised delay. Resolved bindings are persisted, so restoring the contract keeps its script through operator key or policy changes. When the emulator key is the operator's own, a function naming both the plain operator key and its Arkade Script tweak is built with only the tweaked key, in the plain key's place. A restored contract keeps its stored program. A declared constructor named `user` defaults to the connected identity; other constructor keys remain caller-provided. Pass a struct or array param whole by its source name, such as `{ owners: [{ key }, { key }] }`; the flattened names it binds, such as `owners.0.key`, are also accepted, and a missing, extra or duplicated field fails with its full name. Function parameters used as script operands cannot produce a fixed address and are rejected; raw CSV operands must be canonical BIP68 encodings.
 
-A contract that instantiates another, as in `tx.outputs[0].script == new SingleSig(receiver)`, compiles to a `<CONTRACT:SingleSig(<receiver>)>` placeholder for the child's witness program. Pass the artifact of every contract it instantiates, directly or through another, as one flat list: `arkade.programFromArtifact(htlc, { contracts: [singleSig] })`. Each must have the code hash the parent pins in its `contracts` field; the SDK recomputes that hash from the child's own fields in the order arkadec wrote them, so a missing, edited or re-serialized child is refused, and so is a parent artifact without `contracts` pins, which needs recompiling. Building the contract, with `client.contract()` or `new ArkadeContract(...)`, then compiles each child with the same keys as the contract and the connected exit delay, from only the values the parent passes, and binds its witness program to a `bytes32` param such as `contract_SingleSig_receiver`; a value passed for it by hand must match. Only that key is persisted, so restoring the contract needs no child artifacts. `compile()` from `@arkade-os/sdk/compiler` takes the same `contracts` option, with the artifacts of the child contracts compiled on their own.
+A contract that instantiates another, as in `tx.outputs[0].script == new SingleSig(receiver)`, compiles to a `<CONTRACT:SingleSig(<receiver>)>` placeholder for the child's witness program. Pass the artifact of every contract it instantiates, directly or through another, as one flat list: `arkade.programFromArtifact(htlc, { contracts: [singleSig] })`. Each must have the code hash the parent pins in its `contracts` field; the SDK recomputes that hash from the child's own fields in the order arkadec wrote them, so a missing, edited or re-serialized child is refused, and so is a parent artifact without `contracts` pins, which needs recompiling. Building the contract, with `client.contract()` or `new ArkadeContract(...)`, then compiles each child with the same keys as the contract and the connected exit delay, from only the values the parent passes, and binds its witness program to a `bytes32` param such as `contract_SingleSig_receiver`; a value passed for it by hand must match. Only that key is persisted, so restoring the contract needs no child artifacts. `compile()` from `@arkade-os/sdk/compiler` links the children the compiler returns, or else those passed in its `contracts` option.
 
 Call arguments are grouped by the script whose witness they fill: `arkadeScript` holds the arguments of the Arkade Script, which go into the emulator packet, and `tapscript` holds the Tapscript's non-signature arguments, which go into its `ConditionWitness`, as in `contract.functions.claim({ arkadeScript: [preimage, flag], tapscript: [leafPreimage] })`. Each list follows declaration order with one argument per source parameter, so a struct or array parameter is passed whole, as in `contract.functions.spend({ arkadeScript: [request, oracles] })`. Omit the key of a segment without parameters, and call a function without parameters with no arguments. Same-named parameters in the two scopes stay independent. Hand-written programs declare parameters on the segment whose `witness` names them (`tapscript.inputs`, `arkadeScript.inputs`). Signatures in a function's Tapscript are PSBT signatures, not condition arguments: `send()` supports the connected identity and infrastructure signers. Additional identities need explicit PSBT signing via `build()`, and so do keys tweaked by an Arkade Script, except the operator key tweaked that way. Signature arguments for Arkade Script remain caller-provided; transaction-bound `checkSig` signatures in Arkade Script require a digest helper of their own, which is deferred. Functions with a CSV delay require aged onchain outputs and cannot use this offchain builder. Typed call validation and these spending limits apply to every normalized Program. The public `SignerRef` union is unchanged; version 1 programs store emulator signer placement in optional `emulatorIndex` metadata.
 
 #### Compiling Arkade source
 
-`@arkade-os/sdk/compiler` compiles Arkade source into the same Program, without a separate compile step. It needs the optional peer `@arkade-os/compiler`, which you install and pin yourself: `npm install --save-exact @arkade-os/compiler`. The root SDK never loads it. `files` maps relative `.ark` paths to their source, and imports resolve relative to the importing file.
+`@arkade-os/sdk/compiler` compiles Arkade source into the same Program, without a separate compile step. It needs the optional peer `@arkade-os/compiler`, which you install and pin yourself: `npm install --save-exact @arkade-os/compiler`. The root SDK never loads it. `files` maps `.ark` paths to their source. Imports resolve next to the importing file, and one not starting with `./` or `../` falls back to a key of `files`, so sources keyed as `@scope/pkg/lib/x.ark` import as `import "@scope/pkg/lib/x.ark";` from any file.
 
 ```typescript
 import { compile, CompileError } from '@arkade-os/sdk/compiler'
@@ -1727,7 +1728,7 @@ try {
 }
 ```
 
-Warnings come back in `diagnostics`, and source errors reject with `CompileError`. The result's `artifact` is the compiler's raw output, with the source bundle, compiler version and fingerprint. CommonJS callers can `require('@arkade-os/sdk/compiler')`, which loads the ESM-only compiler through `import()` on the first call. In a browser, the bundler must emit the compiler's WASM asset; see the `@arkade-os/compiler` README.
+Warnings come back in `diagnostics`, and source errors reject with `CompileError`. The result's `artifact` is the compiler's raw output, with the source bundle, compiler version and fingerprint, and `contracts` holds the artifact of each contract it instantiates, which `arkade.programFromArtifact(artifact, { contracts })` needs. CommonJS callers can `require('@arkade-os/sdk/compiler')`, which loads the ESM-only compiler through `import()` on the first call. In a browser, the bundler must emit the compiler's WASM asset; see the `@arkade-os/compiler` README.
 
 By default the result also carries `debug`, the compiler's debug file, and each covenant in `program` carries its `sourceMap`: the `asm` range of each statement, its line and column in the entry file, and its `require()` message when it has one. Pass `{ debug: false }` to leave both out. A file written by `arkadec --debug` attaches the same way through `arkade.programFromArtifact(artifact, debug)`, which refuses a file whose fingerprint does not match the artifact's. Source maps live in memory only: `stringifyProgram` does not write them, so a restored contract has none.
 
