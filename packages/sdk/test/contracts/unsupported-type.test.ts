@@ -98,6 +98,28 @@ describe("contract rows whose type has no handler", () => {
         expect(noHandlerWarnings()).toHaveLength(1);
     });
 
+    it.each(["vhtlc", "vhtlc-v2"] as const)(
+        "treats a stored %s row as unsupported",
+        async (type) => {
+            const row = legacy.rows[type] as Contract;
+            const coin = createMockVtxo({ txid: "cc".repeat(32), script: row.script, value: 3000 });
+            (indexer.getVtxos as ReturnType<typeof vi.fn>).mockImplementation(
+                async (opts: { scripts?: string[] }) => ({
+                    vtxos: [coin].filter((v) => !opts?.scripts || opts.scripts.includes(v.script)),
+                }),
+            );
+            const m = await seededManager(row);
+            expect(await m.getUnsupportedContracts()).toEqual([row]);
+
+            await m.refreshVtxos();
+            await m.refreshVtxos();
+
+            expect(m.getSyncState().mode).toBe("online");
+            expect(await collectVtxos(walletRepository, row.address)).toEqual([]);
+            expect(noHandlerWarnings()).toHaveLength(1);
+        },
+    );
+
     it("reports its event as not synced, so the watcher's poll skips it", async () => {
         const m = await seededManager();
 

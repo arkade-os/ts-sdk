@@ -78,7 +78,6 @@ import type {
     HDWalletCapable,
 } from "./wallet/hdWalletCapable";
 import { ArkAddress } from "./script/address";
-import { VHTLC } from "./script/vhtlc";
 import { UnifiedHTLC } from "./script/contracts/unifiedHtlc";
 import { DefaultVtxo } from "./script/default";
 import { DelegateVtxo } from "./script/delegate";
@@ -633,10 +632,6 @@ import { DefaultContractHandler } from "./contracts/handlers/default";
 import type { DefaultContractParams } from "./contracts/handlers/default";
 import { DelegateContractHandler } from "./contracts/handlers/delegate";
 import type { DelegateContractParams } from "./contracts/handlers/delegate";
-import { VHTLCContractHandler } from "./contracts/handlers/vhtlc";
-import type { VHTLCContractParams } from "./contracts/handlers/vhtlc";
-import { VHTLCV2ContractHandler } from "./contracts/handlers/vhtlcV2";
-import type { VHTLCV2ContractParams } from "./contracts/handlers/vhtlcV2";
 import { isCsvSpendable, isCltvSatisfied } from "./contracts/handlers/helpers";
 import { BoardingContractHandler } from "./contracts/handlers/boarding";
 import type { BoardingContractParams } from "./contracts/handlers/boarding";
@@ -813,7 +808,6 @@ export {
     DefaultVtxo,
     DelegateVtxo,
     VtxoScript,
-    VHTLC,
     UnifiedHTLC,
     assembleBtcdTaprootTree,
     scriptFromTapLeafScript,
@@ -1009,8 +1003,6 @@ export {
     contractHandlers,
     DefaultContractHandler,
     DelegateContractHandler,
-    VHTLCContractHandler,
-    VHTLCV2ContractHandler,
     BoardingContractHandler,
     ArkadeContractHandler,
     ExecutorContractHandler,
@@ -1267,8 +1259,6 @@ export type {
     VtxoExclusion,
     DefaultContractParams,
     DelegateContractParams,
-    VHTLCContractParams,
-    VHTLCV2ContractParams,
     BoardingContractParams,
     ExecutorContractParams,
     ArkadeContractParams,

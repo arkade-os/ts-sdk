@@ -1,21 +1,16 @@
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { hex } from "@scure/base";
-import { describe, expect, it } from "vitest";
-import {
-    contractHandlers,
-    DefaultContractHandler,
-    VHTLCContractHandler,
-} from "../src/contracts/handlers";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { contractHandlers, DefaultContractHandler } from "../src/contracts/handlers";
 import { Contract } from "../src/contracts/types";
 import { InMemoryContractRepository } from "../src/repositories/inMemory/contractRepository";
 import { DefaultVtxo } from "../src/script/default";
-import { VHTLC } from "../src/script/vhtlc";
 import { timelockToSequence } from "../src/utils/timelock";
 import { ExitPathError, resolveUnilateralPath } from "../src/wallet/exit/path";
+import { KEY_GATED, keyGatedHandler } from "./contracts/helpers";
 
 const owner = schnorr.getPublicKey(new Uint8Array(32).fill(0xaa));
 const server = schnorr.getPublicKey(new Uint8Array(32).fill(0xbb));
-const sender = schnorr.getPublicKey(new Uint8Array(32).fill(0xcc));
 const timelock = { type: "blocks", value: 144n } as const;
 const expectedSequence = timelockToSequence(timelock);
 
@@ -40,31 +35,11 @@ function defaultFixture() {
     return { script, contract };
 }
 
-function vhtlcFixture(withPreimage: boolean) {
-    const params = {
-        sender,
-        receiver: owner,
-        server,
-        preimageHash: new Uint8Array(20).fill(7),
-        refundLocktime: 800_000n,
-        unilateralClaimDelay: timelock,
-        unilateralRefundDelay: timelock,
-        unilateralRefundWithoutReceiverDelay: timelock,
-    };
-    const script = new VHTLC.Script(params);
-    const serialized = VHTLCContractHandler.serializeParams(params);
-    if (withPreimage) {
-        serialized.preimage = hex.encode(new Uint8Array(32).fill(5));
-    }
-    const contract: Contract = {
-        type: "vhtlc",
-        params: serialized,
-        script: hex.encode(script.pkScript),
-        address: "unused",
-        state: "active",
-        createdAt: 1,
-    };
-    return { script, contract };
+function keyGatedFixture(withPreimage: boolean) {
+    const { script, contract } = defaultFixture();
+    const params = { ...contract.params };
+    if (withPreimage) params.preimage = hex.encode(new Uint8Array(32).fill(5));
+    return { script, contract: { ...contract, type: KEY_GATED, params } };
 }
 
 async function repoWith(contract: Contract) {
@@ -74,9 +49,12 @@ async function repoWith(contract: Contract) {
 }
 
 describe("resolveUnilateralPath", () => {
+    beforeAll(() => contractHandlers.register(keyGatedHandler));
+    afterAll(() => contractHandlers.unregister(KEY_GATED));
+
     it("registers built-in handlers via the handlers index", () => {
         expect(contractHandlers.has("default")).toBe(true);
-        expect(contractHandlers.has("vhtlc")).toBe(true);
+        expect(contractHandlers.has("arkade")).toBe(true);
     });
 
     it("resolves the default contract exit path through the handler", async () => {
@@ -93,8 +71,8 @@ describe("resolveUnilateralPath", () => {
         expect(resolved.selection.extraWitness).toBeUndefined();
     });
 
-    it("resolves VHTLC receiver unilateralClaim with preimage extraWitness", async () => {
-        const { script, contract } = vhtlcFixture(true);
+    it("resolves a handler's unilateral path with its extraWitness", async () => {
+        const { script, contract } = keyGatedFixture(true);
         const resolved = await resolveUnilateralPath({
             vtxo: { txid: "22".repeat(32), vout: 0, tapTree: script.encode() },
             scriptHex: contract.script,
@@ -102,7 +80,7 @@ describe("resolveUnilateralPath", () => {
             walletDescriptor: `tr(${hex.encode(owner)})`,
             currentTime: 1_000,
         });
-        expect(resolved.label).toBe("vhtlc:unilateral");
+        expect(resolved.label).toBe(`${KEY_GATED}:unilateral`);
         expect(resolved.selection.sequence).toBe(expectedSequence);
         expect(resolved.selection.extraWitness).toEqual([new Uint8Array(32).fill(5)]);
     });
@@ -121,7 +99,7 @@ describe("resolveUnilateralPath", () => {
     });
 
     it("throws no-unilateral-path when the handler offers nothing", async () => {
-        const { script, contract } = vhtlcFixture(false); // receiver without preimage
+        const { script, contract } = keyGatedFixture(false);
         const promise = resolveUnilateralPath({
             vtxo: { txid: "44".repeat(32), vout: 0, tapTree: script.encode() },
             scriptHex: contract.script,
@@ -135,11 +113,10 @@ describe("resolveUnilateralPath", () => {
 
     // Regression for `prepareUnrollTransaction`, which resolves through this
     // helper and previously omitted `walletDescriptor`: a contract-backed VTXO
-    // whose role can only be known from the wallet key swept with "no exit
-    // path found" (VHTLC) or could pre-sign a leaf the wallet cannot sign
-    // (Arkade signer filter). The resolver must see the key.
+    // whose role can only be known from the wallet key could pre-sign a leaf
+    // the wallet cannot sign (Arkade signer filter). The resolver must see the key.
     it("fails a contract-backed VTXO when the wallet descriptor is omitted", async () => {
-        const { script, contract } = vhtlcFixture(true); // receiver WITH preimage
+        const { script, contract } = keyGatedFixture(true);
         const promise = resolveUnilateralPath({
             vtxo: { txid: "66".repeat(32), vout: 0, tapTree: script.encode() },
             scriptHex: contract.script,
@@ -148,19 +125,6 @@ describe("resolveUnilateralPath", () => {
             currentTime: 1_000,
         });
         await expect(promise).rejects.toMatchObject({ reason: "no-unilateral-path" });
-    });
-
-    it("accepts a raw x-only hex key as the descriptor (the unroll path passes one)", async () => {
-        const { script, contract } = vhtlcFixture(true);
-        const resolved = await resolveUnilateralPath({
-            vtxo: { txid: "77".repeat(32), vout: 0, tapTree: script.encode() },
-            scriptHex: contract.script,
-            contractRepository: await repoWith(contract),
-            walletDescriptor: hex.encode(owner), // what prepareUnrollTransaction passes
-            currentTime: 1_000,
-        });
-        expect(resolved.label).toBe("vhtlc:unilateral");
-        expect(resolved.selection.sequence).toBe(expectedSequence);
     });
 
     it("throws no-handler for unregistered contract types", async () => {

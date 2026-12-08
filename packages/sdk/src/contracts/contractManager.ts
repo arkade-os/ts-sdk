@@ -361,7 +361,6 @@ export interface IContractManager extends Disposable {
      *
      * @example
      * ```typescript
-     * const vhtlcs = await manager.getContracts({ type: "vhtlc" });
      * const active = await manager.getContracts({ state: "active" });
      * ```
      */
@@ -782,11 +781,11 @@ type SyncContractsOptions = {
  *   contractRepository: wallet.contractRepository,
  * });
  *
- * // Create a new VHTLC contract
+ * // Register a contract under a registered handler type
  * const contract = await manager.createContract({
  *   label: "Lightning Receive",
- *   type: "vhtlc",
- *   params: { sender: "ark1q...", receiver: "ark1q...", ... },
+ *   type: "arkade",
+ *   params: { ... },
  *   script: "5120...",
  *   address: "ark1q...",
  * });
@@ -1731,9 +1730,6 @@ export class ContractManager implements IContractManager {
      *
      * @example
      * ```typescript
-     * // Get all VHTLC contracts
-     * const vhtlcs = await manager.getContracts({ type: 'vhtlc' });
-     *
      * // Get all active contracts
      * const active = await manager.getContracts({ state: 'active' });
      * ```

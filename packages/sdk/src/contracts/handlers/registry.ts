@@ -3,7 +3,7 @@ import { ContractHandler } from "../types";
 /**
  * Registry for contract handlers.
  *
- * Each contract type ("default", "vhtlc", etc.) has a handler that knows
+ * Each contract type ("default", "arkade", etc.) has a handler that knows
  * how to create VtxoScripts, serialize params, and select spending paths.
  *
  * @example
@@ -12,7 +12,7 @@ import { ContractHandler } from "../types";
  * contractHandlers.register(myCustomHandler);
  *
  * // Get handler for a type
- * const handler = contractHandlers.get("vhtlc");
+ * const handler = contractHandlers.get("arkade");
  * const script = handler.createScript(contract.params);
  * ```
  */

@@ -347,6 +347,22 @@ describe("ArkadeContractHandler", () => {
             expect(selected?.leaf).toEqual(script.compiled[0].tapLeafScript);
         });
 
+        it("matches a wallet key given as raw x-only hex, as unroll and estimate pass it", () => {
+            const contract = makeContract(sequenceExitProgram(), {
+                user: TEST_PUB_KEY,
+                exit: 144n,
+            });
+            const script = ArkadeContractHandler.createScript(contract.params);
+            const unilateral = (walletDescriptor: string) =>
+                ArkadeContractHandler.getAllSpendingPaths(script, contract, {
+                    ...baseContext,
+                    collaborative: false,
+                    walletDescriptor,
+                });
+            expect(unilateral(TEST_PUB_KEY_HEX)).toHaveLength(1);
+            expect(unilateral("ab".repeat(32))).toEqual([]);
+        });
+
         it.each([86_016n, 0x80000000n, -1n])(
             "refuses malformed encoded CSV exits before path selection: %s",
             (exit) => {
