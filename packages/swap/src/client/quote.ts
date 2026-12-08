@@ -186,7 +186,11 @@ export interface Quote {
      * but its preimage secrets are persisted only by `accept()`. `receive()` does both.
      */
     readonly artifact?: Artifact;
-    /** The spread, plus any deposit carrier the payout does not return, on the leg where it is exact. */
+    /**
+     * The spread, plus any deposit carrier the payout does not return, on the leg where it is exact.
+     * What a BTC give pays for the carrier delivered with an asset take is not fee: the trader
+     * receives that carrier under the asset.
+     */
     readonly fee: { readonly amount: bigint; readonly asset: AssetId };
 }
 

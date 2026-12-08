@@ -477,8 +477,7 @@ const quoteArkadeAsset = async (
         };
     }
     if (assetPayment !== undefined) deepFreeze(assetPayment);
-    // The solver's carrier for an asset deposit, parsed before anything is derived. A BTC
-    // deposit funds none, so its wire `carrier_sats` is deliberately not read.
+    // The solver's carrier for an asset deposit, parsed before anything is derived.
     const carrierSats =
         sides.offerAsset === undefined
             ? undefined
@@ -487,6 +486,12 @@ const quoteArkadeAsset = async (
                   input.info.dust,
                   twoAssetSwap ? (input.info.vtxoMinAmount ?? 0n) : undefined,
               );
+    // A BTC deposit funds no carrier, but the solver may charge it for the one it delivers with the
+    // asset: that comes out of `from_amount` before the conversion, and absent means none.
+    const chargedCarrierSats =
+        sides.offerAsset === undefined && wire.carrier_sats !== undefined
+            ? verifiedCarrierSats(wire, input.info.dust)
+            : 0n;
     // The RFQ already disclosed amount, pair and maker script/key; feed failure may try another
     // solver before any covenant is derived or accepted. This asset path sends no invoice.
     const reference = await quoteAdvertisedPlan(
@@ -549,6 +554,7 @@ const quoteArkadeAsset = async (
                     reference,
                     parsed.take,
                     sides.wantAsset === undefined ? carrierSats : undefined,
+                    chargedCarrierSats,
                 ),
                 asset: input.endpoints.take.asset,
             },
