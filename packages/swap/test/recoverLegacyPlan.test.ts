@@ -85,6 +85,26 @@ describe("planRecovery", () => {
         ]);
     });
 
+    it.each([
+        ["funded and pending", "cancel", { offerHex: "00", fundingTxid: "a".repeat(64) }],
+        ["directed and pending", "cancel", { binding: {}, fundingTxid: "a".repeat(64) }],
+        [
+            "funded and swept",
+            "drive",
+            { offerHex: "00", fundingTxid: "a".repeat(64) },
+            "recoverable",
+        ],
+        ["funded and filled", "none", { offerHex: "00", fundingTxid: "a".repeat(64) }, "fulfilled"],
+        ["unfunded", "manual", { offerHex: "00" }],
+    ])("plans a v1 offer that is %s as %s", (_, action, row, status = "pending") => {
+        const [line] = planRecovery({
+            version: 1,
+            swaps: [{ id: "a".repeat(64), status, ...row }],
+            contracts: [],
+        });
+        expect(line).toMatchObject({ store: "offer-v1", action });
+    });
+
     it("reads back every row a wallet's stores hold", async () => {
         const offer = { id: "e".repeat(64), status: "pending", offerHex: "00" };
         const swaps = new InMemoryAssetSwapRepository();

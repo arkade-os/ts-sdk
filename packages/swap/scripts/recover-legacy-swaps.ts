@@ -43,7 +43,13 @@ export interface RecoveryLine extends PlanLine {
     readonly reason?: string;
 }
 
-type Action = { readonly txid?: string; readonly reason: string };
+export type Action = {
+    readonly step: "cancel" | "recover";
+    readonly txid?: string;
+    readonly reason: string;
+    /** The round ran but the client has not seen its outputs arrive: recover again. */
+    readonly retry?: boolean;
+};
 
 const DONE = new Set(["claimed", "paid", "refunded", "lapsed", "cancelled", "filled", "failed"]);
 const nowSeconds = () => Math.floor(Date.now() / 1000);
@@ -95,11 +101,11 @@ export async function recover(options: RecoverOptions): Promise<RecoveryLine[]> 
     }
 }
 
-async function drive(
+export async function drive(
     client: SwapClient,
     plan: readonly PlanLine[],
     acted: Map<string, Action>,
-    options: RecoverOptions,
+    options: Pick<RecoverOptions, "timeoutMs" | "pollMs">,
 ) {
     const swapIds = new Map(
         (await client.swaps()).map((swap) => [quoteIdOfSwapId(swap.id), swap.id]),
@@ -108,36 +114,59 @@ async function drive(
         const id = swapIds.get(line.id);
         if (line.action !== "cancel" || id === undefined) continue;
         try {
-            acted.set(line.id, { reason: `cancel: ${(await client.cancel(id)).outcome}` });
+            const { outcome } = await client.cancel(id);
+            acted.set(line.id, { step: "cancel", reason: `cancel: ${outcome}` });
         } catch (error) {
-            acted.set(line.id, { reason: `cancel refused: ${errorText(error)}` });
+            acted.set(line.id, { step: "cancel", reason: `cancel refused: ${errorText(error)}` });
         }
     }
 
     const opensAt = recoveryOpensAt(plan);
     const settled = new Set(plan.filter((line) => line.action === "none").map((line) => line.id));
-    const finished = (swap: Swap) =>
-        DONE.has(swap.outcome) ||
-        settled.has(quoteIdOfSwapId(swap.id)) ||
-        (swap.refundLocktime !== undefined && nowSeconds() < swap.refundLocktime) ||
-        (swap.outcome === "needs_recovery" && nowSeconds() < opensAt) ||
-        (acted.has(quoteIdOfSwapId(swap.id)) &&
-            !["cancelling", "refunding"].includes(swap.outcome));
+    const stuck = (swap: Swap) => swap.outcome === "needs_recovery" || swap.outcome === "failed";
+    const moving = (swap: Swap) => ["cancelling", "refunding"].includes(swap.outcome);
+    const recovered = (action?: Action) => action?.step === "recover" && !action.retry;
+    const finished = (swap: Swap) => {
+        const key = quoteIdOfSwapId(swap.id);
+        const action = acted.get(key);
+        return (
+            DONE.has(swap.outcome) ||
+            // Nothing the script does moves an unfilled offer once the cancels have run.
+            swap.outcome === "open" ||
+            settled.has(key) ||
+            (swap.refundLocktime !== undefined && nowSeconds() < swap.refundLocktime) ||
+            (swap.outcome === "needs_recovery" && nowSeconds() < opensAt) ||
+            (recovered(action) && !moving(swap)) ||
+            (action?.step === "cancel" && !stuck(swap) && !moving(swap))
+        );
+    };
     const deadline = Date.now() + (options.timeoutMs ?? 10 * 60_000);
     while (Date.now() < deadline) {
         const swaps = await client.swaps();
         for (const swap of swaps) {
             const key = quoteIdOfSwapId(swap.id);
-            const stuck = swap.outcome === "needs_recovery" || swap.outcome === "failed";
-            if (!stuck || acted.has(key) || nowSeconds() < opensAt) continue;
+            const held = acted.get(key)?.txid;
+            if (!stuck(swap) || recovered(acted.get(key)) || nowSeconds() < opensAt) continue;
             try {
                 const result = await client.recover(swap.id);
+                const txid = result.txid ?? held;
                 acted.set(key, {
-                    ...(result.txid === undefined ? {} : { txid: result.txid }),
-                    reason: result.recovered ? "recovered" : "recover found nothing to sweep",
+                    step: "recover",
+                    ...(txid === undefined ? {} : { txid }),
+                    ...(result.recovered
+                        ? { reason: "recovered" }
+                        : {
+                              reason: "recovery round ran; its outputs are not home yet",
+                              retry: true,
+                          }),
                 });
             } catch (error) {
-                acted.set(key, { reason: `recover refused: ${errorText(error)}` });
+                const tried = held === undefined ? "recover" : "recovery round ran; retry";
+                acted.set(key, {
+                    step: "recover",
+                    ...(held === undefined ? {} : { txid: held }),
+                    reason: `${tried} refused: ${errorText(error)}`,
+                });
             }
         }
         if (swaps.every(finished)) return;
@@ -157,6 +186,12 @@ async function report(
     const lines: RecoveryLine[] = [];
     const describe = async (line: PlanLine, swap: Swap | undefined): Promise<RecoveryLine> => {
         if (swap === undefined) {
+            if (
+                line.store === "offer-v1" &&
+                (line.action === "cancel" || line.action === "drive")
+            ) {
+                return { ...line, reason: "the client did not adopt this v1 offer" };
+            }
             const driven = line.store === "record" || line.store === "rfq-v1";
             return driven ? { ...line, reason: "the client does not surface this row" } : line;
         }

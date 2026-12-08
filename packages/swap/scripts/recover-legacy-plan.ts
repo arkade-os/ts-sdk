@@ -61,6 +61,9 @@ const WALLET_OWNED = new Set(["default", "delegate", "boarding"]);
 const text = (value: unknown): string | undefined =>
     typeof value === "string" ? value : undefined;
 
+const offerAction = (state: string): PlanLine["action"] =>
+    OFFER_DONE.has(state) ? "none" : OFFER_CANCEL.has(state) ? "cancel" : "drive";
+
 export function parseExport(json: string): LegacyExport {
     const parsed = JSON.parse(json) as Partial<LegacyExport>;
     if (parsed.version !== 1 || !Array.isArray(parsed.swaps) || !Array.isArray(parsed.contracts)) {
@@ -89,7 +92,7 @@ function planSwap(row: Record<string, unknown>): PlanLine {
             id: String(row.id),
             store: "record",
             kind: text(binding?.version) ?? "offer",
-            action: OFFER_DONE.has(state) ? "none" : OFFER_CANCEL.has(state) ? "cancel" : "drive",
+            action: offerAction(state),
             note: state,
         };
     }
@@ -103,13 +106,16 @@ function planSwap(row: Record<string, unknown>): PlanLine {
         };
     }
     if (typeof row.id === "string" && typeof row.status === "string") {
+        // The rows the client adopts as offers on restore (client/legacyRecords.ts), keyed, like
+        // `row.id`, by the funding txid.
+        const adoptable = (!!row.offerHex || !!row.binding) && !!row.fundingTxid;
         const done = OFFER_DONE.has(state);
         return {
             id: row.id,
             store: "offer-v1",
             kind: row.htlcPkScriptHex === undefined ? "offer" : "onchain-htlc",
-            action: done ? "none" : "manual",
-            note: done ? state : `${state}; the client never drives a v1 row`,
+            action: adoptable ? offerAction(state) : done ? "none" : "manual",
+            note: adoptable || done ? state : `${state}; the client cannot adopt this v1 row`,
         };
     }
     return {

@@ -15,7 +15,8 @@ cancels it. The funds stay in the swap's lockup until this script, or the old re
 2. Loads your export into in-memory swap and contract stores.
 3. Opens the 0.1.23 swap client on them. That client refunds, claims and cancels exactly as the
    wallet did before; the script adds no spend logic.
-4. Cancels each live offer. Once every lockup's refund locktime has passed, it asks the client to
+4. Cancels each live offer. An offer whose deposit the server has swept cannot be cancelled, so the
+   script recovers it instead. Once every lockup's refund locktime has passed, it asks the client to
    recover each stuck swap, then polls until each one is finished or waiting on a timelock.
 5. Prints one line per row.
 
@@ -77,8 +78,8 @@ Running it again with the same export is safe: a refund that has landed cannot l
 ## Reading the output
 
 Each line is `id  kind  outcome  txid  reason`. `outcome` is the client's state for the swap; a row
-the client does not drive shows its planned action instead (`none` or `manual`), and `txid` shows `-`
-until there is one.
+the client does not surface shows its planned action instead, and `txid` shows `-` until there is
+one.
 
 - `refunded`, `claimed` or `cancelled`, with a txid: done.
 - `(unlocks <time>)`: a refund locktime has not passed yet. Run the script again after that time. It
@@ -86,13 +87,20 @@ until there is one.
   recovery sweeps the whole wallet and fails on any lockup that is not yet mature.
 - `the swap was created on another wallet` in the reason: the secret is not the wallet that made the
   swap. Nothing moves with the wrong secret. Only a run without `--dry-run` shows this.
+- `recovery round ran; its outputs are not home yet`: the round's txid is shown, but the client did
+  not see its outputs arrive before the timeout. Run the script again; the client checks for them
+  before it starts another round.
 - `the client does not surface this row`: the row did not load. Report the line.
 
 ## Rows the script does not drive
 
-- **v1 offer rows** (`offer-v1`). The client never drove these. For a row with `offerHex`, call
+- **v1 offers the client does not adopt.** When the client finds the deposit of a funded v1 offer
+  (one with a `fundingTxid`, and an `offerHex` or a `binding`) in the wallet's history, it adopts the
+  row and the script cancels or recovers it like any other offer. A funded one it does not find
+  shows `the client did not adopt this v1 offer`; for one with `offerHex`, call
   `cancelOffer(wallet, row.offerHex, { repository, fundingTxid: row.fundingTxid, swapAddress:
-  row.swapAddress })` from `@arkade-os/swap/protocol`. Report any other v1 row.
+  row.swapAddress })` from `@arkade-os/swap/protocol`. A row marked `the client cannot adopt this v1
+  row` has no `fundingTxid` or no covenant; if you funded it, report the line.
 - **Lockups that no swap row references** (`no swap row references this lockup`), including VHTLC v1
   lockups from the Boltz era. Report the line with its unlock time.
 
