@@ -67,6 +67,9 @@ const EXECUTOR_ARTIFACTS: Record<string, CompilerArtifact> = {
         unifiedHtlc as CompilerArtifact,
 };
 
+/** Compiled with `{ singleOperatorKey: true }`, its `board()` leaf boards a deposit with no owner signature. */
+export const DELEGATED_BOARDING_ARTIFACT: CompilerArtifact = delegatedBoarding;
+
 /** The ids the service computes for the bundled documents; they change with the bundle. */
 export const DEFAULT_TEMPLATE_IDS: Readonly<Record<ExecutorDefault, string>> = {
     renewal: "5751418553ab6f12f3996981da51436148c81a366f3b2e94deac7d66f51ce4e2",

@@ -1342,6 +1342,7 @@ export type {
     ExecutorDefault,
 } from "./script/executor/executorTemplate";
 export {
+    DELEGATED_BOARDING_ARTIFACT,
     UNIFIED_CLAIM_TEMPLATE_ID,
     UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
 } from "./script/executor/executorTemplate";
