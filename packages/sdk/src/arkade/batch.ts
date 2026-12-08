@@ -78,8 +78,9 @@ export function createArkadeBatchHandler(
     inputs: ArkadeBatchInput[],
     /**
      * Signs forfeits and boarding inputs. `undefined` only when every input's forfeit leaf names
-     * just the server and the emulator, which co-signs at finalization: a leaf that also needs a
-     * user key would reach arkd unsigned and fail the batch.
+     * just the server and the emulator, which co-signs at finalization, or, with no emulator, just
+     * the operator, whose signer (arkd 0.9.27 and later) signs a boarding input itself: a leaf that
+     * also needs a user key would reach arkd unsigned and fail the batch.
      */
     signer: Identity | undefined,
     signedProof: string,
@@ -100,8 +101,10 @@ export function createArkadeBatchHandler(
     /** Overrides for the `batchExpiry` bounds; defaults derive from `network`. */
     batchExpiryPolicy?: Partial<BatchExpiryPolicy>,
 ): Batch.Handler {
-    if (!signer && inputs.some((input) => !isVtxoCoin(input))) {
-        throw new Error("createArkadeBatchHandler: boarding inputs need a signer");
+    if (!signer && emulator && inputs.some((input) => !isVtxoCoin(input))) {
+        throw new Error(
+            "createArkadeBatchHandler: boarding inputs need a signer unless the operator runs their Arkade Script",
+        );
     }
     if (!signer && inputs.some((input) => input.arkadeScriptBytes.length === 0)) {
         throw new Error("createArkadeBatchHandler: inputs without an Arkade script need a signer");
@@ -334,8 +337,8 @@ export function createArkadeBatchHandler(
             // Sign boarding inputs on the commitment tx
             // The emulator already knows the arkade scripts from the proof,
             // so we don't modify the commitment tx outputs (which would change the txid).
-            if (boardingIndices.length > 0) {
-                commitmentPsbt = await signer!.sign(commitmentPsbt, boardingIndices);
+            if (boardingIndices.length > 0 && signer) {
+                commitmentPsbt = await signer.sign(commitmentPsbt, boardingIndices);
             }
 
             // Build connector tree nodes for the emulator
