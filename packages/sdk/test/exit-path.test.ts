@@ -127,6 +127,19 @@ describe("resolveUnilateralPath", () => {
         await expect(promise).rejects.toMatchObject({ reason: "no-unilateral-path" });
     });
 
+    it("accepts a raw x-only hex key as the descriptor (the unroll path passes one)", async () => {
+        const { script, contract } = keyGatedFixture(true);
+        const resolved = await resolveUnilateralPath({
+            vtxo: { txid: "77".repeat(32), vout: 0, tapTree: script.encode() },
+            scriptHex: contract.script,
+            contractRepository: await repoWith(contract),
+            walletDescriptor: hex.encode(owner), // what prepareUnrollTransaction passes
+            currentTime: 1_000,
+        });
+        expect(resolved.label).toBe(`${KEY_GATED}:unilateral`);
+        expect(resolved.selection.sequence).toBe(expectedSequence);
+    });
+
     it("throws no-handler for unregistered contract types", async () => {
         const { script, contract } = defaultFixture();
         const promise = resolveUnilateralPath({
