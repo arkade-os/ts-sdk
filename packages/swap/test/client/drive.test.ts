@@ -578,6 +578,10 @@ describe("records under a removed contract version", () => {
     );
     const v1Rows = legacyFixture.v1 as unknown as RfqSwapRecord[];
     const recordOf = (id: string): CorridorSwapRecord => corridor.find((r) => r.id === id)!;
+    const offers = (legacyFixture.records as unknown as SwapRecord[])
+        .filter((record): record is OfferSwapRecord => record.family === "offer")
+        .map((record, i) => ({ ...record, fundingTxid: (0xa0 + i).toString(16).repeat(32) }));
+    const offerOf = (id: string): OfferSwapRecord => offers.find((r) => r.id === id)!;
     const withLegacyRows = (): FakeContracts => {
         const contracts = fakeContracts([SEND_LOCKUP, RECEIVE_LOCKUP]);
         contracts.rows.push(...(legacyFixture.contracts as unknown as CreateContractParams[]));
@@ -611,6 +615,34 @@ describe("records under a removed contract version", () => {
             });
             expect(h.vtxoCalls()).toBe(0);
             expect(h.resolved).not.toContain("onchain");
+            await h.drive.dispose();
+        },
+    );
+
+    it.each(["asset-swap-directed-fulfilled", "asset-swap-directed-nonce-fulfilled"])(
+        "lists a terminal %s offer as history",
+        async (id) => {
+            const h = await build({ records: [offerOf(id)] });
+
+            expect(h.drive.swap(id)?.outcome).toBe("filled");
+            expect(h.drive.swap(id)?.blockedReason).toBeUndefined();
+            await h.drive.dispose();
+        },
+    );
+
+    it.each(["asset-swap-directed-pending", "asset-swap-directed-nonce-pending"])(
+        "holds a live %s offer undriven, with the reason",
+        async (id) => {
+            coverage.mockClear();
+            const h = await build({ records: [offerOf(id)] });
+
+            expect(h.drive.swap(id)).toMatchObject({
+                outcome: "needs_recovery",
+                blockedReason: LEGACY_SWAP_CONTRACT,
+            });
+            expect(coverage).not.toHaveBeenCalled();
+            expect(h.vtxoCalls()).toBe(0);
+            await expect(h.drive.recover(id)).rejects.toMatchObject({ reason: "legacy-contract" });
             await h.drive.dispose();
         },
     );
@@ -655,8 +687,9 @@ describe("records under a removed contract version", () => {
 
     it("leaves every legacy record and row as it found them", async () => {
         const contracts = withLegacyRows();
+        const stored = [...corridor, ...offers];
         const h = await build({
-            records: corridor,
+            records: stored,
             legacy: v1Rows,
             contracts,
             now: AFTER + REFUND_MTP_LAG_SECONDS,
@@ -664,7 +697,7 @@ describe("records under a removed contract version", () => {
         });
         await h.settle();
 
-        for (const record of corridor) {
+        for (const record of stored) {
             expect(await h.repository.getSwapRecord(record.id)).toEqual(record);
         }
         for (const row of v1Rows) expect(await h.repository.getRfqSwap(row.rfqId)).toEqual(row);

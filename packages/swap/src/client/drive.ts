@@ -121,7 +121,7 @@ export type DriveRefusal =
     | "nothing-swept"
     /** This wallet exposes no VTXO manager, so no recovery round can be run. */
     | "no-recovery-support"
-    /** The swap's lockup uses a removed HTLC contract version (`LEGACY_SWAP_CONTRACT`). */
+    /** The swap uses a removed contract version (`LEGACY_SWAP_CONTRACT`). */
     | "legacy-contract";
 
 /**
@@ -381,7 +381,11 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
     const outcomeOfEntry = (record: SwapRecord, current?: RfqSwap): Outcome => {
         if (fundingWasNotSubmitted(record)) return "cancelled";
         // Offers have no live object (the watcher works over the store): the record IS the state.
-        if (record.family === "offer") return recordOutcome(record);
+        if (record.family === "offer") {
+            return OFFER_LIVE(record.status) && !isCurrentContractVersion(record)
+                ? "needs_recovery"
+                : recordOutcome(record);
+        }
         if (!isRfqSwapTerminal(record.state) && !isCurrentContractVersion(record)) {
             return "needs_recovery";
         }
@@ -786,7 +790,8 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
             record.family === "offer" &&
             record.binding !== undefined &&
             record.fundingTxid !== undefined &&
-            !RETIRABLE.includes(record.status)
+            !RETIRABLE.includes(record.status) &&
+            isCurrentContractVersion(record)
                 ? [reopenedDeposit(record, record.fundingTxid)]
                 : [],
         );
@@ -948,6 +953,7 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
             if (
                 record.family !== "offer" ||
                 record.binding?.taker === undefined ||
+                !isCurrentContractVersion(record) ||
                 record.market.kind === "restored" ||
                 record.fundingTxid === undefined ||
                 !OFFER_LIVE(record.status) ||
@@ -1008,7 +1014,10 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
         // Not `OFFER_LIVE`: a swept (`recoverable`) deposit is still the trader's money and must
         // stay watched, which is why `RETIRABLE` excludes it.
         const live = offers.filter(
-            (record) => record.fundingTxid !== undefined && !RETIRABLE.includes(record.status),
+            (record) =>
+                record.fundingTxid !== undefined &&
+                !RETIRABLE.includes(record.status) &&
+                isCurrentContractVersion(record),
         );
         if (live.length === 0) return;
         try {
@@ -1149,7 +1158,9 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
         try {
             offers = await restoreOfferDeposits(
                 offer.flatMap((record) =>
-                    record.status === "recoverable" && record.fundingTxid !== undefined
+                    record.status === "recoverable" &&
+                    record.fundingTxid !== undefined &&
+                    isCurrentContractVersion(record)
                         ? [record.fundingTxid]
                         : [],
                 ),
@@ -1233,15 +1244,15 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
             throw new SwapDriveRefusedError("unknown-swap", `no swap record for ${id}`, id);
         }
         records.set(record.id, record);
+        if (!isCurrentContractVersion(record)) {
+            throw new SwapDriveRefusedError(
+                "legacy-contract",
+                `swap ${id} uses a removed contract version and cannot be recovered here`,
+                id,
+            );
+        }
 
         if (record.family === "rfq") {
-            if (!isCurrentContractVersion(record)) {
-                throw new SwapDriveRefusedError(
-                    "legacy-contract",
-                    `swap ${id}'s lockup uses a removed HTLC contract version and cannot be recovered here`,
-                    id,
-                );
-            }
             // `recoverVtxos` has no CLTV awareness: an early attempt could fail the whole batch.
             if (now() < record.refundLocktime) {
                 throw new SwapDriveRefusedError(
