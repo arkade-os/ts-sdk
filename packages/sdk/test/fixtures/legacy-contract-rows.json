@@ -1,0 +1,129 @@
+{
+    "rows": {
+        "vhtlc-v2": {
+            "type": "vhtlc-v2",
+            "params": {
+                "sender": "0192e796452d6df9697c280542e1560557bcf79a347d925895043136225c7cb4",
+                "receiver": "1e1bb85455fe3f5aed60d101aa4dbdb9e7714f6226769a97a17a5331dadcd53b",
+                "server": "aad52d58162e9eefeafc7ad8a1cdca8060b5f01df1e7583362d052e266208f88",
+                "hash": "4d487dd3753a89bc9fe98401d1196523058251fc",
+                "refundLocktime": "800000",
+                "claimDelay": "10",
+                "refundDelay": "12",
+                "refundNoReceiverDelay": "14",
+                "nonInteractiveClaimReceiverPkScript": "51201e1bb85455fe3f5aed60d101aa4dbdb9e7714f6226769a97a17a5331dadcd53b",
+                "nonInteractiveClaimEmulatorPubkey": "f8352deebdf5658d95875d89656112b1dd150f176c702eea4f91a91527e48e26",
+                "nonInteractiveRefundSenderPkScript": "51200192e796452d6df9697c280542e1560557bcf79a347d925895043136225c7cb4",
+                "nonInteractiveRefundEmulatorPubkey": "f8352deebdf5658d95875d89656112b1dd150f176c702eea4f91a91527e48e26"
+            },
+            "script": "51204be9c51d484ed724be1ad4509921756c169f822deef22725930319ca3b548d47",
+            "address": "tark1qz4d2t2czchfaml2l3ad3gwde2qxpd0srhc7wkpnvtg99cnxyz8csjlfc5w5snkhyjlp44zsnysh2mqkn7pzmmhjyujexqceega4fr289dekvt",
+            "createdAt": 1796740239136,
+            "state": "active"
+        },
+        "vhtlc": {
+            "type": "vhtlc",
+            "params": {
+                "sender": "0192e796452d6df9697c280542e1560557bcf79a347d925895043136225c7cb4",
+                "receiver": "1e1bb85455fe3f5aed60d101aa4dbdb9e7714f6226769a97a17a5331dadcd53b",
+                "server": "aad52d58162e9eefeafc7ad8a1cdca8060b5f01df1e7583362d052e266208f88",
+                "hash": "4d487dd3753a89bc9fe98401d1196523058251fc",
+                "refundLocktime": "800000",
+                "claimDelay": "10",
+                "refundDelay": "12",
+                "refundNoReceiverDelay": "14"
+            },
+            "script": "5120be4a88ac1be064eafc7d572915b95baed7cc9469185c6c391b2161fbe891c9fa",
+            "address": "tark1qz4d2t2czchfaml2l3ad3gwde2qxpd0srhc7wkpnvtg99cnxyz8c30j23zkphcryat7864efzku4htkhej2xjxzudsu3kgtpl05frj06a7hshm",
+            "createdAt": 1796740239114,
+            "state": "active"
+        }
+    },
+    "vtxos": {
+        "vhtlc-v2": [
+            {
+                "txid": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+                "vout": 0,
+                "value": 50000,
+                "status": {
+                    "confirmed": true
+                },
+                "createdAt": "2026-12-08T14:30:39.096Z",
+                "isUnrolled": false,
+                "isSpent": false,
+                "isSwept": false,
+                "isPreconfirmed": false,
+                "commitmentTxIds": [],
+                "spentBy": "",
+                "script": "51204be9c51d484ed724be1ad4509921756c169f822deef22725930319ca3b548d47",
+                "forfeitTapLeafScript": {
+                    "cb": "c150929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0375a9bdea6764bfce2cb66aad331ad49117ed9cbdb431e2e046864f973a007308edbb5bb90fa0b1a9903b53c395a2926cabc66b1664f8a7d1ad23f924f20c2c1806fdd2debd4503c400748bc53a20407f7b014af283372392fb3a7ec28caf749",
+                    "s": "0300350cb175200192e796452d6df9697c280542e1560557bcf79a347d925895043136225c7cb4ad20aad52d58162e9eefeafc7ad8a1cdca8060b5f01df1e7583362d052e266208f88acc0"
+                },
+                "tapTree": "01c06082012088a9144d487dd3753a89bc9fe98401d1196523058251fc8769201e1bb85455fe3f5aed60d101aa4dbdb9e7714f6226769a97a17a5331dadcd53bad20aad52d58162e9eefeafc7ad8a1cdca8060b5f01df1e7583362d052e266208f88ac01c066200192e796452d6df9697c280542e1560557bcf79a347d925895043136225c7cb4ad201e1bb85455fe3f5aed60d101aa4dbdb9e7714f6226769a97a17a5331dadcd53bad20aad52d58162e9eefeafc7ad8a1cdca8060b5f01df1e7583362d052e266208f88ac01c04a0300350cb175200192e796452d6df9697c280542e1560557bcf79a347d925895043136225c7cb4ad20aad52d58162e9eefeafc7ad8a1cdca8060b5f01df1e7583362d052e266208f88ac01c04182012088a9144d487dd3753a89bc9fe98401d1196523058251fc87695ab275201e1bb85455fe3f5aed60d101aa4dbdb9e7714f6226769a97a17a5331dadcd53bac01c0475cb275200192e796452d6df9697c280542e1560557bcf79a347d925895043136225c7cb4ad201e1bb85455fe3f5aed60d101aa4dbdb9e7714f6226769a97a17a5331dadcd53bac01c0255eb275200192e796452d6df9697c280542e1560557bcf79a347d925895043136225c7cb4ac01c06082012088a9144d487dd3753a89bc9fe98401d1196523058251fc876920aad52d58162e9eefeafc7ad8a1cdca8060b5f01df1e7583362d052e266208f88ad206277254a34c145b69b1ceee9feaae12dd6b7b298e2b1c0b318fe99a9df80c8afac01c06620aad52d58162e9eefeafc7ad8a1cdca8060b5f01df1e7583362d052e266208f88ad201e1bb85455fe3f5aed60d101aa4dbdb9e7714f6226769a97a17a5331dadcd53bad2031c46f49ee055c6da6ce86ff28966c43a5a660e77ad4f588a26c9db6345ef871ac",
+                "contractScript": "51204be9c51d484ed724be1ad4509921756c169f822deef22725930319ca3b548d47",
+                "intentTapLeafScript": {
+                    "cb": "c150929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0375a9bdea6764bfce2cb66aad331ad49117ed9cbdb431e2e046864f973a007308edbb5bb90fa0b1a9903b53c395a2926cabc66b1664f8a7d1ad23f924f20c2c1806fdd2debd4503c400748bc53a20407f7b014af283372392fb3a7ec28caf749",
+                    "s": "0300350cb175200192e796452d6df9697c280542e1560557bcf79a347d925895043136225c7cb4ad20aad52d58162e9eefeafc7ad8a1cdca8060b5f01df1e7583362d052e266208f88acc0"
+                }
+            },
+            {
+                "txid": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+                "vout": 0,
+                "value": 7000,
+                "status": {
+                    "confirmed": true
+                },
+                "createdAt": "2026-12-08T14:30:39.096Z",
+                "isUnrolled": false,
+                "isSpent": false,
+                "isSwept": true,
+                "isPreconfirmed": false,
+                "commitmentTxIds": [],
+                "spentBy": "",
+                "script": "51204be9c51d484ed724be1ad4509921756c169f822deef22725930319ca3b548d47",
+                "virtualStatus": {
+                    "state": "swept"
+                },
+                "forfeitTapLeafScript": {
+                    "cb": "c150929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0375a9bdea6764bfce2cb66aad331ad49117ed9cbdb431e2e046864f973a007308edbb5bb90fa0b1a9903b53c395a2926cabc66b1664f8a7d1ad23f924f20c2c1806fdd2debd4503c400748bc53a20407f7b014af283372392fb3a7ec28caf749",
+                    "s": "0300350cb175200192e796452d6df9697c280542e1560557bcf79a347d925895043136225c7cb4ad20aad52d58162e9eefeafc7ad8a1cdca8060b5f01df1e7583362d052e266208f88acc0"
+                },
+                "tapTree": "01c06082012088a9144d487dd3753a89bc9fe98401d1196523058251fc8769201e1bb85455fe3f5aed60d101aa4dbdb9e7714f6226769a97a17a5331dadcd53bad20aad52d58162e9eefeafc7ad8a1cdca8060b5f01df1e7583362d052e266208f88ac01c066200192e796452d6df9697c280542e1560557bcf79a347d925895043136225c7cb4ad201e1bb85455fe3f5aed60d101aa4dbdb9e7714f6226769a97a17a5331dadcd53bad20aad52d58162e9eefeafc7ad8a1cdca8060b5f01df1e7583362d052e266208f88ac01c04a0300350cb175200192e796452d6df9697c280542e1560557bcf79a347d925895043136225c7cb4ad20aad52d58162e9eefeafc7ad8a1cdca8060b5f01df1e7583362d052e266208f88ac01c04182012088a9144d487dd3753a89bc9fe98401d1196523058251fc87695ab275201e1bb85455fe3f5aed60d101aa4dbdb9e7714f6226769a97a17a5331dadcd53bac01c0475cb275200192e796452d6df9697c280542e1560557bcf79a347d925895043136225c7cb4ad201e1bb85455fe3f5aed60d101aa4dbdb9e7714f6226769a97a17a5331dadcd53bac01c0255eb275200192e796452d6df9697c280542e1560557bcf79a347d925895043136225c7cb4ac01c06082012088a9144d487dd3753a89bc9fe98401d1196523058251fc876920aad52d58162e9eefeafc7ad8a1cdca8060b5f01df1e7583362d052e266208f88ad206277254a34c145b69b1ceee9feaae12dd6b7b298e2b1c0b318fe99a9df80c8afac01c06620aad52d58162e9eefeafc7ad8a1cdca8060b5f01df1e7583362d052e266208f88ad201e1bb85455fe3f5aed60d101aa4dbdb9e7714f6226769a97a17a5331dadcd53bad2031c46f49ee055c6da6ce86ff28966c43a5a660e77ad4f588a26c9db6345ef871ac",
+                "contractScript": "51204be9c51d484ed724be1ad4509921756c169f822deef22725930319ca3b548d47",
+                "intentTapLeafScript": {
+                    "cb": "c150929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0375a9bdea6764bfce2cb66aad331ad49117ed9cbdb431e2e046864f973a007308edbb5bb90fa0b1a9903b53c395a2926cabc66b1664f8a7d1ad23f924f20c2c1806fdd2debd4503c400748bc53a20407f7b014af283372392fb3a7ec28caf749",
+                    "s": "0300350cb175200192e796452d6df9697c280542e1560557bcf79a347d925895043136225c7cb4ad20aad52d58162e9eefeafc7ad8a1cdca8060b5f01df1e7583362d052e266208f88acc0"
+                }
+            }
+        ],
+        "vhtlc": [
+            {
+                "txid": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                "vout": 0,
+                "value": 21000,
+                "status": {
+                    "confirmed": true
+                },
+                "createdAt": "2026-12-08T14:30:39.096Z",
+                "isUnrolled": false,
+                "isSpent": false,
+                "isSwept": false,
+                "isPreconfirmed": false,
+                "commitmentTxIds": [],
+                "spentBy": "",
+                "script": "5120be4a88ac1be064eafc7d572915b95baed7cc9469185c6c391b2161fbe891c9fa",
+                "forfeitTapLeafScript": {
+                    "cb": "c050929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0bc0acf14a320d217f6d3dfa4a856ecbf944315329f57bb44cf472486bf12a492285d94dbcf918cb2cdb4cfe57ea60516a79125b921e99077a293e8de5c982954b3520eaf000be76dbceff2b5b4d202cb7c66d118a7e6b81f521d3e72942022f2",
+                    "s": "0300350cb175200192e796452d6df9697c280542e1560557bcf79a347d925895043136225c7cb4ad20aad52d58162e9eefeafc7ad8a1cdca8060b5f01df1e7583362d052e266208f88acc0"
+                },
+                "tapTree": "01c05ca9144d487dd3753a89bc9fe98401d1196523058251fc8769201e1bb85455fe3f5aed60d101aa4dbdb9e7714f6226769a97a17a5331dadcd53bad20aad52d58162e9eefeafc7ad8a1cdca8060b5f01df1e7583362d052e266208f88ac01c066200192e796452d6df9697c280542e1560557bcf79a347d925895043136225c7cb4ad201e1bb85455fe3f5aed60d101aa4dbdb9e7714f6226769a97a17a5331dadcd53bad20aad52d58162e9eefeafc7ad8a1cdca8060b5f01df1e7583362d052e266208f88ac01c04a0300350cb175200192e796452d6df9697c280542e1560557bcf79a347d925895043136225c7cb4ad20aad52d58162e9eefeafc7ad8a1cdca8060b5f01df1e7583362d052e266208f88ac01c03da9144d487dd3753a89bc9fe98401d1196523058251fc87695ab275201e1bb85455fe3f5aed60d101aa4dbdb9e7714f6226769a97a17a5331dadcd53bac01c0475cb275200192e796452d6df9697c280542e1560557bcf79a347d925895043136225c7cb4ad201e1bb85455fe3f5aed60d101aa4dbdb9e7714f6226769a97a17a5331dadcd53bac01c0255eb275200192e796452d6df9697c280542e1560557bcf79a347d925895043136225c7cb4ac",
+                "contractScript": "5120be4a88ac1be064eafc7d572915b95baed7cc9469185c6c391b2161fbe891c9fa",
+                "intentTapLeafScript": {
+                    "cb": "c050929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0bc0acf14a320d217f6d3dfa4a856ecbf944315329f57bb44cf472486bf12a492285d94dbcf918cb2cdb4cfe57ea60516a79125b921e99077a293e8de5c982954b3520eaf000be76dbceff2b5b4d202cb7c66d118a7e6b81f521d3e72942022f2",
+                    "s": "0300350cb175200192e796452d6df9697c280542e1560557bcf79a347d925895043136225c7cb4ad20aad52d58162e9eefeafc7ad8a1cdca8060b5f01df1e7583362d052e266208f88acc0"
+                }
+            }
+        ]
+    }
+}
