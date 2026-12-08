@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { bech32 } from "@scure/base";
 import legacyFixture from "./fixtures/legacy-swap-records.json";
 import { InMemoryContractRepository, MnemonicIdentity, SingleKey } from "@arkade-os/sdk";
 import { InMemoryAssetSwapRepository } from "../src";
@@ -135,6 +136,11 @@ describe("identityFromSecret", () => {
             expect(identity).toBeInstanceOf(SingleKey);
             expect((identity as SingleKey).toHex()).toBe(key);
         }
+    });
+
+    it("refuses an nsec that does not hold a 32-byte key", () => {
+        const short = bech32.encodeFromBytes("nsec", new Uint8Array(31).fill(1));
+        expect(() => identityFromSecret(short, false)).toThrow(/32-byte/);
     });
 
     it("reads anything else as a mnemonic", () => {

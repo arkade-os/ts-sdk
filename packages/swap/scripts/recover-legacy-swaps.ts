@@ -228,6 +228,11 @@ async function main() {
     if (secretFile === undefined || exportFile === undefined || arkUrl === undefined) {
         throw new Error(USAGE);
     }
+    const minutes = Number(values["timeout-minutes"]);
+    if (!Number.isFinite(minutes) || minutes <= 0) {
+        throw new Error(`--timeout-minutes must be a positive number
+${USAGE}`);
+    }
     const network = (await new RestOperatorProvider(arkUrl).getInfo()).network;
     const lines = await recover({
         identity: identityFromSecret(readFileSync(secretFile, "utf8"), network === "bitcoin"),
@@ -235,7 +240,7 @@ async function main() {
         arkUrl,
         ...(values["esplora-url"] === undefined ? {} : { esploraUrl: values["esplora-url"] }),
         dryRun: values["dry-run"],
-        timeoutMs: Number(values["timeout-minutes"]) * 60_000,
+        timeoutMs: minutes * 60_000,
     });
     for (const line of lines) console.log(formatLine(line));
 }

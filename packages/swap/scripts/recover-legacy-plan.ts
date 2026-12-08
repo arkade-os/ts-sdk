@@ -175,7 +175,10 @@ export const recoveryOpensAt = (plan: readonly PlanLine[]): number =>
 export function identityFromSecret(secret: string, isMainnet: boolean): Identity {
     const value = secret.trim();
     if (value.startsWith("nsec1")) {
-        return SingleKey.fromPrivateKey(bech32.decodeToBytes(value as `${string}1${string}`).bytes);
+        const { prefix, bytes } = bech32.decodeToBytes(value as `${string}1${string}`);
+        if (prefix !== "nsec" || bytes.length !== 32)
+            throw new Error("expected an nsec of a 32-byte key");
+        return SingleKey.fromPrivateKey(bytes);
     }
     if (/^[0-9a-f]{64}$/i.test(value)) return SingleKey.fromHex(value);
     return MnemonicIdentity.fromMnemonic(value, { isMainnet });

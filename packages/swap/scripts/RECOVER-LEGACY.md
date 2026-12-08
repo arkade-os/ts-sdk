@@ -82,8 +82,8 @@ until there is one.
 
 - `refunded`, `claimed` or `cancelled`, with a txid: done.
 - `(unlocks <time>)`: a refund locktime has not passed yet. Run the script again after that time. It
-  waits for the latest locktime among the open rows, because one recovery sweeps the whole wallet and
-  fails on any lockup that is not yet mature.
+  waits for the latest locktime among the open rows, including lockups it does not drive, because one
+  recovery sweeps the whole wallet and fails on any lockup that is not yet mature.
 - `the swap was created on another wallet` in the reason: the secret is not the wallet that made the
   swap. Nothing moves with the wrong secret. Only a run without `--dry-run` shows this.
 - `the client does not surface this row`: the row did not load. Report the line.
