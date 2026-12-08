@@ -391,6 +391,23 @@ describe("createArkadeBatchHandler without a signer", () => {
         );
     });
 
+    it("refuses a boarding input whose forfeit leaf is not the leaf its proof spends", () => {
+        const [board, other] = new VtxoScript([new Uint8Array([0x51]), new Uint8Array([0x52])])
+            .leaves;
+        const boarding = {
+            txid: "aa".repeat(32),
+            vout: 0,
+            value: 1000,
+            forfeitTapLeafScript: other,
+            intentTapLeafScript: board,
+            arkadeScriptBytes: new Uint8Array([1]),
+        };
+
+        expect(keyless(boarding as unknown as ArkadeBatchInput)).toThrow(
+            /must spend the leaf its proof spends/,
+        );
+    });
+
     it("refuses a virtual input with no Arkade script, whose forfeit needs a key", () => {
         const plain = {
             txid: "bb".repeat(32),

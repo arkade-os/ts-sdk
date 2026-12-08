@@ -9,7 +9,7 @@
  */
 
 import { base64, hex } from "@scure/base";
-import { sha256 } from "@scure/btc-signer/utils.js";
+import { equalBytes, sha256 } from "@scure/btc-signer/utils.js";
 import { SigHash, OutScript, Address } from "@scure/btc-signer";
 import { tapLeafHash } from "@scure/btc-signer/payment.js";
 
@@ -26,7 +26,7 @@ import type {
     BatchFinalizationEvent,
 } from "../providers/ark";
 
-import { VtxoScript } from "../script/base";
+import { proofTapLeafScriptOf, VtxoScript } from "../script/base";
 import { CSVMultisigTapscript } from "../script/tapscript";
 import { assertValidBatchExpiry, resolveBatchExpiryPolicy } from "../wallet/batchExpiry";
 import type { BatchExpiryPolicy } from "../wallet/batchExpiry";
@@ -79,8 +79,8 @@ export function createArkadeBatchHandler(
     /**
      * Signs forfeits and boarding inputs. `undefined` only when every input's forfeit leaf names
      * just the server and the emulator, which co-signs at finalization, or, with no emulator, just
-     * the operator, whose signer (arkd 0.9.27 and later) signs a boarding input itself: a leaf that
-     * also needs a user key would reach arkd unsigned and fail the batch.
+     * the operator, whose signer (a final arkd 0.9.27 or later) signs a boarding input itself: a
+     * leaf that also needs a user key would reach arkd unsigned and fail the batch.
      */
     signer: Identity | undefined,
     signedProof: string,
@@ -108,6 +108,18 @@ export function createArkadeBatchHandler(
     }
     if (!signer && inputs.some((input) => input.arkadeScriptBytes.length === 0)) {
         throw new Error("createArkadeBatchHandler: inputs without an Arkade script need a signer");
+    }
+    if (
+        !signer &&
+        inputs.some(
+            (input) =>
+                !isVtxoCoin(input) &&
+                !equalBytes(input.forfeitTapLeafScript[1], proofTapLeafScriptOf(input)[1]),
+        )
+    ) {
+        throw new Error(
+            "createArkadeBatchHandler: a boarding input with no signer must spend the leaf its proof spends",
+        );
     }
     let batchId: string;
     let sweepTapTreeRoot: Uint8Array;
