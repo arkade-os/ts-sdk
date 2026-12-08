@@ -14,6 +14,12 @@ style and have not been backfilled.
 
 ### Breaking Changes
 
+- **Legacy swap contracts are removed. `@arkade-os/sdk` 0.5.21 and `@arkade-os/swap` 0.1.23 are the last releases that drive them.** New swaps already lock up in `unified-htlc-v1` (Lightning and Bitcoin) or `asset-swap-directed-nonce-v2` (directed asset swaps). A wallet that holds an older swap still opens, and nothing rewrites its records or contract rows. A live one lists as `needs_recovery` with `blockedReason` `LEGACY_SWAP_CONTRACT`, `recover()` refuses it with `"legacy-contract"`, and `cancel()` throws `NotCancellable` on a legacy offer; a finished one stays in history. Settle or refund such swaps before upgrading, or run the script on the never-merged recovery branch ([#1358](https://github.com/arkade-os/ts-sdk/pull/1358)). `LEGACY_SWAP_CONTRACT` is on the root and `/advanced`, and `isCurrentContractVersion` on `/advanced`.
+
+- **`@arkade-os/sdk` drops VHTLC v1 and v2.** `VHTLC`, `VHTLCContractHandler`, `VHTLCV2ContractHandler`, `VHTLCContractParams` and `VHTLCV2ContractParams` are removed with the `vhtlc` and `vhtlc-v2` handlers. A stored row whose type has no registered handler now loads as unsupported: `getUnsupportedContracts()` lists it, sync skips it without degrading `getSyncState()`, its coins are never spent or exited, and a handler registered later picks it up. A legacy VHTLC coin can no longer be exited unilaterally through this SDK.
+
+- **`@arkade-os/swap` drops the v1 request paths, covclaimd claim packets, the legacy Bitcoin HTLC and the retired directed asset swap versions.** See `packages/swap/MIGRATION.md` for every removed export. `corridors.lightning.covclaimd`, deprecated and already ignored, is removed. An RFQ asset swap advertises and accepts only `asset-swap-directed-nonce-v2`, names no emulator key, and refuses a configured co-signer other than the operator before anything is disclosed.
+
 - **`Arkade.operatorCosigns(key)` is renamed `isOperatorKey(key)`.** It says whether a key is one of the operator's signer keys, current or deprecated, which decides whether the operator runs a contract's Arkade Script itself. The operator cosigns every spend, so the old name read as always true. Code written against 0.5.18 to 0.5.20 must call the new name: no alias keeps the old one.
 
 - **`ArkadeCashUnclaimedReason` drops `"subdust"`.** `claimCash` now imports a subdust voucher for recovery (see Features), so it never reports one as unclaimed. A `switch` or comparison on `"subdust"` no longer compiles; remove that case.
@@ -87,6 +93,10 @@ style and have not been backfilled.
 - **`compile()` links the contracts a source instantiates.** With `@arkade-os/compiler` 0.2.0, a parent that uses `new Child(...)` compiles in one call, and the result's new `contracts` field holds its children's artifacts.
 
 ### Bug Fixes
+
+- **`@arkade-os/swap` adopts a v1 RFQ row locked in the unified HTLC.** Adoption looked the lockup up without its contract version, so the row failed with "Arkade lockup contract version mismatch" and stayed in the v1 store, driven in place.
+
+- **A swept coin under a contract row with no handler no longer breaks recovery.** It reached `recoverVtxos`' batch, and `settle` threw `UnannotatableInputError` for every other coin in it. Such coins are now refused before the batch.
 
 - **ArkadeCash recovery leaves asset-bearing outputs where they are.** `claimCash` reports one as unclaimed with `has-assets`, but it imports the voucher's whole script whenever another output there is recoverable, and the recovery pass then settled every swept output at that script, assets included. The assets moved to the claiming wallet after `claimCash` had reported them left behind. The recovery pass now skips asset-bearing outputs.
 - **Asset RFQ requests co-signed by the operator ask for `asset-swap-directed-nonce-v2` first.** `requestArkadeSwap` and `createSwapClient` name the operator's signer key in `profile.emulator_pubkey` by default, which a solver accepts only for `asset-swap-directed-nonce-v2`. Listed last, that version was never reached: the solver picked `asset-swap-directed-nonce`, refused the key with `unsupported_emulator_pubkey`, and the client did not retry, so every default asset swap failed wherever the pinned emulator key differs from the operator's, as on mainnet and mutinynet. A request co-signed by the operator now lists it first, and one naming another emulator key keeps the previous order. A solver without `asset-swap-directed-nonce-v2` still refuses the operator's key.

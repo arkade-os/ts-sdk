@@ -4,6 +4,49 @@ Newest first. Each section is one upgrade; nothing below `0.1.0` auto-upgrades i
 it under npm's `0.0.x` rules, so a consumer arriving from an old pin meets several of these in one
 jump and should read down until the version it left.
 
+## `0.1.23` → next — legacy swap contracts are removed
+
+`0.1.23` is the last release that drives a swap locked in a VHTLC, in the two-leaf Bitcoin HTLC, or
+under `asset-swap-directed` or `asset-swap-directed-nonce`. New swaps already use `unified-htlc-v1`
+and `asset-swap-directed-nonce-v2`, so only swaps from before those versions are affected.
+
+### Swaps in flight across the upgrade
+
+Settle or refund them on `0.1.23` first. A wallet that still holds one opens normally, and nothing
+rewrites its record, its v1 row or its contract row:
+
+- a live one lists as `needs_recovery` with `blockedReason: LEGACY_SWAP_CONTRACT`;
+- `recover()` refuses it with `"legacy-contract"`, and `cancel()` throws `NotCancellable` on a
+  legacy offer;
+- a finished one stays in history with its stored outcome.
+
+`isCurrentContractVersion` (`/advanced`) says whether this release drives a record's version. To
+move a stuck swap's funds after upgrading, follow `packages/swap/scripts/RECOVER-LEGACY.md` on the
+never-merged recovery branch ([#1358](https://github.com/arkade-os/ts-sdk/pull/1358)).
+
+### Removed exports
+
+- `/protocol`: `requestLightningSend`, `requestLightningReceive`, `requestOnchainSend`,
+  `deriveOnchainSend`, `lightningSendContract`, `lightningReceiveContract`. Use
+  `createSwapClient` (`quote()`, `accept()`).
+- `/protocol`: `solverLightningRail`, `solverOnchainRail`, `solverRendezvous`,
+  `solverLightningRendezvous`, `solverOnchainRendezvous`, `SOLVER_LIGHTNING_RAIL`,
+  `SOLVER_ONCHAIN_RAIL`, `SolverLightningRailDeps`, `SolverOnchainRailDeps`, `SolverLightningSend`,
+  `SolverOnchainSend`, `SolverRendezvous`. Use `createSwapClient`.
+- `/protocol`: `onchainHtlcScript`, `buildHtlcClaim`, `buildHtlcRefund`, `claimOnchainFill`,
+  `OnchainHtlc`. No replacement: the client claims through the unified HTLC.
+- Claim packets. `/protocol`: `sealClaimPacket`, `SealedClaimPacket`, `ClaimPacketInput`. Root:
+  `CLAIM_PACKET_TYPE`, `ClaimPacketShape`, `claimPacketShape`, `SEALED_CIPHERTEXT_LENGTH`,
+  `appendArkadeScript`. `/advanced`: `covclaimdClient`, `CovclaimdClient`, `CovclaimdInfo`,
+  `CovclaimdRevealError`, `RevealParams`, `revealClaimPacket`, `revealFieldsFromScript`. For
+  offline claims, use `corridors.lightning.executor`.
+- `/protocol`: `SWAP_LOCKUP_CONTRACT_TYPE`. No replacement: lockup registration is internal to
+  `accept()`.
+- `/protocol` and `/rfq-contract`: `ASSET_SWAP_DIRECTED`, `ASSET_SWAP_DIRECTED_NONCE`. Use
+  `ASSET_SWAP_DIRECTED_NONCE_V2`.
+
+`corridors.lightning.covclaimd` is removed too; it was already ignored.
+
 ## `@arkade-os/boltz-swap` (any version) → `@arkade-os/swap` — the package is gone
 
 `@arkade-os/boltz-swap` is removed on this release line and will not be published again. Its
