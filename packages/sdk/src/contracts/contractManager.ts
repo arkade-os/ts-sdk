@@ -133,6 +133,11 @@ function contractKey(contract: Contract): string {
     return `${contract.type}\u0000${contract.script}\u0000${JSON.stringify(contract.params)}`;
 }
 
+/** Distinct from {@link contractKey}: a handler registered later must not read this verdict back. */
+function noHandlerKey(contract: Contract): string {
+    return `${contractKey(contract)}\u0000no-handler`;
+}
+
 /**
  * Which of `vtxos`' contracts this runtime can annotate, with the tapscripts built along the way
  * and a reason for each that it cannot.
@@ -149,7 +154,7 @@ function annotatableIn(
     scripts: Set<string>;
     cache: ContractTapscriptCache;
     failures: Map<string, string>;
-    /** Rows in a program version this SDK cannot read, as `script → { key, reason }`. */
+    /** Rows this SDK cannot read (no handler, or an unsupported program version), as `script → { key, reason }`. */
     unsupported: Map<string, { key: string; reason: string }>;
 } {
     const scripts = new Set<string>();
@@ -163,6 +168,13 @@ function annotatableIn(
             // Pure in (type, params) under one handler; a swapped or removed handler must re-derive.
             const key = contractKey(contract);
             const handler = contractHandlers.get(contract.type);
+            if (!handler) {
+                unsupported.set(script, {
+                    key: noHandlerKey(contract),
+                    reason: `'${contract.type}' at ${script}: no handler registered`,
+                });
+                continue;
+            }
             const hit = memo?.get(script);
             let tapscripts: ContractTapscripts;
             if (hit && hit.key === key && hit.handler === handler) {
@@ -438,8 +450,8 @@ export interface IContractManager extends Disposable {
     ): Promise<void>;
 
     /**
-     * Which of `vtxos` their owning handler refuses right now, keyed by outpoint (`txid:vout`)
-     * with the handler's reason. The predicate form of {@link assertSpendableNow}, for callers
+     * Which of `vtxos` their owning handler refuses right now, or that no registered handler can
+     * spend, keyed by outpoint (`txid:vout`) with the reason. The predicate form of {@link assertSpendableNow}, for callers
      * that drop a refused input rather than fail the batch.
      *
      * Keyed per outpoint, not per script: a CSV timelock is measured from each coin's own
@@ -488,10 +500,10 @@ export interface IContractManager extends Disposable {
     getAllSpendingPaths(options: GetAllSpendingPathsOptions): Promise<PathSelection[]>;
 
     /**
-     * Rows whose program version this SDK cannot read. They are kept but not synced, spent or
-     * exited, and do not degrade {@link getSyncState}. Recover one with an SDK that reads its
-     * version, or call {@link createContract} with current params for the same script, which
-     * replaces the row in place.
+     * Rows this SDK cannot read: a type with no registered handler, or a program version it does
+     * not support. They are kept but not synced, spent or exited, and do not degrade
+     * {@link getSyncState}. Recover one with an SDK that reads it, or, for a program version, call
+     * {@link createContract} with current params for the same script, which replaces the row in place.
      */
     getUnsupportedContracts(): Promise<Contract[]>;
 
@@ -935,7 +947,7 @@ export class ContractManager implements IContractManager {
     private annotationFailures = new Map<string, string>();
 
     /**
-     * Rows in a program version this SDK cannot read, as `script → contractKey`. Kept out of
+     * Rows this SDK cannot read, as `script → contractKey` (or {@link noHandlerKey}). Kept out of
      * {@link annotationFailures}: they are expected after an upgrade, so they must not degrade sync.
      */
     private unsupportedContracts = new Map<string, string>();
@@ -972,15 +984,18 @@ export class ContractManager implements IContractManager {
     }
 
     /**
-     * Whether `contract` is in a program version this SDK cannot read. Memoized per
-     * {@link contractKey}, so a re-created row is never answered from its predecessor's verdict.
+     * Whether this SDK cannot read `contract`: no handler is registered for its type, or its
+     * program version is unsupported. The version verdict is memoized per {@link contractKey}, so a
+     * re-created row is never answered from its predecessor's verdict.
      */
     private isUnsupported(contract: Contract): boolean {
+        const handler = contractHandlers.get(contract.type);
+        if (!handler) return true;
         const key = contractKey(contract);
         if (this.unsupportedContracts.get(contract.script) === key) return true;
         if (this.tapscriptMemo.get(contract.script)?.key === key) return false;
         try {
-            contractHandlers.get(contract.type)?.createScript(contract.params);
+            handler.createScript(contract.params);
             return false;
         } catch (err) {
             if (!(err instanceof UnsupportedProgramVersionError)) return false;
@@ -1902,6 +1917,16 @@ export class ContractManager implements IContractManager {
             script: Array.from(new Set(vtxos.map((vtxo) => vtxo.script))),
         });
         const byScript = new Map(contracts.map((contract) => [contract.script, contract]));
+        // Nothing can sign these, so a batch that took one would fail as a whole.
+        for (const vtxo of vtxos) {
+            const type = byScript.get(vtxo.script)?.type;
+            if (type !== undefined && !contractHandlers.has(type)) {
+                refused.set(
+                    `${vtxo.txid}:${vtxo.vout}`,
+                    `no contract handler registered for type '${type}'`,
+                );
+            }
+        }
 
         // Contracts with no opinion must cost nothing: no chain-tip read and no identity access,
         // which is why `walletDescriptor` is a thunk.
@@ -2593,8 +2618,13 @@ export class ContractManager implements IContractManager {
             this.markSyncDegraded(err);
             synced = false;
         }
-        // An unannotatable contract's VTXOs are dropped, so its repository rows never catch up.
-        if (isContractVtxoEvent(event) && this.annotationFailures.has(event.contract.script)) {
+        // An unannotatable or unsupported contract's VTXOs are dropped, so its repository rows
+        // never catch up, and a poll diffing them would report phantom spends.
+        const script = isContractVtxoEvent(event) ? event.contract.script : undefined;
+        if (
+            script !== undefined &&
+            (this.annotationFailures.has(script) || this.unsupportedContracts.has(script))
+        ) {
             synced = false;
         }
 

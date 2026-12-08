@@ -507,6 +507,11 @@ describe("getSpendableVtxos", () => {
         // Its already-persisted funds stay owned and reported — only the
         // refresh of them is skipped.
         expect(scriptsOf(await wallet.getVtxos())).toContain(UNKNOWN_SCRIPT);
+        const manager = await wallet.getContractManager();
+        expect(manager.getSyncState().mode).toBe("online");
+        expect((await manager.getUnsupportedContracts()).map((c) => c.script)).toEqual([
+            UNKNOWN_SCRIPT,
+        ]);
     });
 
     it("takes exactly one contract snapshot per call", async () => {

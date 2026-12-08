@@ -149,6 +149,22 @@ describe("Program v0 rows", () => {
         expect(unsupportedWarnings()).toHaveLength(1);
     });
 
+    it("reports a v0 row's event as not synced, so the watcher's poll skips it", async () => {
+        const m = await seededManager();
+        const row = v0Row();
+
+        await expect(
+            (m as any).handleContractEvent({
+                type: "vtxo_received",
+                contractScript: row.script,
+                contract: row,
+                vtxos: [vtxos[0]],
+                timestamp: Date.now(),
+            }),
+        ).resolves.toBe(false);
+        expect(m.getSyncState().mode).toBe("online");
+    });
+
     it("reports a v0 row before any sync", async () => {
         await repository.saveContract(v0Row());
         manager = await ContractManager.create({
