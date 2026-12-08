@@ -40,6 +40,25 @@ describe("planRecovery", () => {
         expect(byId.get("rfq-v1-0")).toMatchObject({ store: "rfq-v1", action: "drive" });
     });
 
+    it.each([
+        ["pending", "cancel"],
+        ["cancelling", "cancel"],
+        ["fulfilled", "none"],
+        ["cancelled", "none"],
+        ["recoverable", "drive"],
+        ["awaiting_fill", "drive"],
+        ["claimable", "drive"],
+        ["claimed", "drive"],
+        ["refunded_l1", "drive"],
+    ])("plans an offer in status %s as %s", (status, action) => {
+        const [line] = planRecovery({
+            version: 1,
+            swaps: [{ id: "o", family: "offer", status }],
+            contracts: [],
+        });
+        expect(line?.action).toBe(action);
+    });
+
     it("ties each lockup row to the swap that locked it", () => {
         const lockups = planRecovery(exported).filter((line) => line.store === "contract");
         expect(lockups).toHaveLength(legacyFixture.contracts.length);

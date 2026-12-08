@@ -115,8 +115,10 @@ async function drive(
     }
 
     const opensAt = recoveryOpensAt(plan);
+    const settled = new Set(plan.filter((line) => line.action === "none").map((line) => line.id));
     const finished = (swap: Swap) =>
         DONE.has(swap.outcome) ||
+        settled.has(quoteIdOfSwapId(swap.id)) ||
         (swap.refundLocktime !== undefined && nowSeconds() < swap.refundLocktime) ||
         (swap.outcome === "needs_recovery" && nowSeconds() < opensAt) ||
         (acted.has(quoteIdOfSwapId(swap.id)) &&

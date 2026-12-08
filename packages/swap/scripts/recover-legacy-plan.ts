@@ -53,7 +53,9 @@ export async function exportLegacy(
 }
 
 const RFQ_DONE = new Set(["settled", "refunded", "failed"]);
-const OFFER_DONE = new Set(["fulfilled", "cancelled", "claimed", "refunded_l1"]);
+// The client reports every other offer status as needs_recovery (client/outcome.ts OFFER_OUTCOME).
+const OFFER_DONE = new Set(["fulfilled", "cancelled"]);
+const OFFER_CANCEL = new Set(["pending", "cancelling"]);
 const WALLET_OWNED = new Set(["default", "delegate", "boarding"]);
 
 const text = (value: unknown): string | undefined =>
@@ -87,7 +89,7 @@ function planSwap(row: Record<string, unknown>): PlanLine {
             id: String(row.id),
             store: "record",
             kind: text(binding?.version) ?? "offer",
-            action: OFFER_DONE.has(state) ? "none" : "cancel",
+            action: OFFER_DONE.has(state) ? "none" : OFFER_CANCEL.has(state) ? "cancel" : "drive",
             note: state,
         };
     }
