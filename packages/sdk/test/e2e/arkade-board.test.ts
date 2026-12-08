@@ -134,6 +134,8 @@ describe("keyless boarding", () => {
                     amount: Number(amount),
                 },
             ],
+            // the executor stack's arkd expires batches after 1024 s, below the regtest floor
+            { minSeconds: 1n },
         );
         try {
             await Batch.join(events, handler, { abortController: abort });
