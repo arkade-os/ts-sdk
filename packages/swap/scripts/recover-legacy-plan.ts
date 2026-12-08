@@ -177,13 +177,21 @@ export function planRecovery(exported: LegacyExport): PlanLine[] {
 export const recoveryOpensAt = (plan: readonly PlanLine[]): number =>
     Math.max(0, ...plan.filter((line) => line.action !== "none").map((line) => line.unlockAt ?? 0));
 
+const nsecBytes = (value: string): Uint8Array | undefined => {
+    try {
+        const { prefix, bytes } = bech32.decodeToBytes(value as `${string}1${string}`);
+        return prefix === "nsec" && bytes.length === 32 ? bytes : undefined;
+    } catch {
+        return undefined;
+    }
+};
+
 /** A BIP39 mnemonic, or a private key as `nsec` or 64 hex: the forms the web wallet holds. */
 export function identityFromSecret(secret: string, isMainnet: boolean): Identity {
     const value = secret.trim();
     if (value.startsWith("nsec1")) {
-        const { prefix, bytes } = bech32.decodeToBytes(value as `${string}1${string}`);
-        if (prefix !== "nsec" || bytes.length !== 32)
-            throw new Error("expected an nsec of a 32-byte key");
+        const bytes = nsecBytes(value);
+        if (bytes === undefined) throw new Error("expected an nsec of a 32-byte key");
         return SingleKey.fromPrivateKey(bytes);
     }
     if (/^[0-9a-f]{64}$/i.test(value)) return SingleKey.fromHex(value);

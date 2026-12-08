@@ -163,6 +163,11 @@ describe("identityFromSecret", () => {
         expect(() => identityFromSecret(short, false)).toThrow(/32-byte/);
     });
 
+    it("refuses an nsec with a bad checksum with the same message", () => {
+        const typo = "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe6";
+        expect(() => identityFromSecret(typo, false)).toThrow(/32-byte/);
+    });
+
     it("reads anything else as a mnemonic", () => {
         const words = `${"abandon ".repeat(11)}about`;
         expect(

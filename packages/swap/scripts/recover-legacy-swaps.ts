@@ -129,6 +129,7 @@ export async function drive(
     const finished = (swap: Swap) => {
         const key = quoteIdOfSwapId(swap.id);
         const action = acted.get(key);
+        if (action?.retry && stuck(swap)) return false;
         return (
             DONE.has(swap.outcome) ||
             // Nothing the script does moves an unfilled offer once the cancels have run.
@@ -145,7 +146,12 @@ export async function drive(
         const swaps = await client.swaps();
         for (const swap of swaps) {
             const key = quoteIdOfSwapId(swap.id);
-            const held = acted.get(key)?.txid;
+            const prior = acted.get(key);
+            // The client's own test of an offer recovery: it no longer needs recovering.
+            if (prior?.retry && !stuck(swap)) {
+                acted.set(key, { ...prior, reason: "recovered", retry: false });
+            }
+            const held = prior?.txid;
             if (!stuck(swap) || recovered(acted.get(key)) || nowSeconds() < opensAt) continue;
             try {
                 const result = await client.recover(swap.id);
@@ -174,7 +180,7 @@ export async function drive(
     }
 }
 
-async function report(
+export async function report(
     client: SwapClient,
     repository: InMemoryAssetSwapRepository,
     plan: readonly PlanLine[],
@@ -195,7 +201,8 @@ async function report(
             const driven = line.store === "record" || line.store === "rfq-v1";
             return driven ? { ...line, reason: "the client does not surface this row" } : line;
         }
-        const record = (await repository.getSwapRecord(line.id)) as
+        const record = ((await repository.getSwapRecord(line.id)) ??
+            (line.store === "rfq-v1" ? await repository.getRfqSwap(line.id) : undefined)) as
             | Record<string, unknown>
             | undefined;
         const spends = record?.lockupSpendTxids;

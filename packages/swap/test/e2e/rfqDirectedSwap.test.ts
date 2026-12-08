@@ -327,9 +327,13 @@ describe("directed swap, once", () => {
         } finally {
             await stuck[Symbol.asyncDispose]();
         }
-        await waitFor(async () =>
-            (await vtxosAt(deposit.record.swapPkScript)).some((v) => v.txid === deposit.txid),
-        );
+        await waitFor(async () => {
+            const funded = (await vtxosAt(deposit.record.swapPkScript)).find(
+                (v) => v.txid === deposit.txid,
+            );
+            deposit.vout = funded?.vout ?? -1;
+            return funded !== undefined;
+        });
         const exported = await exportLegacy(store, owner.contractRepository);
         await owner.dispose();
 
