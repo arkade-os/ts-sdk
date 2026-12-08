@@ -25,6 +25,7 @@ import {
     offerFromBinding,
     recordOfferBinding,
     storedOffer,
+    type LegacyOfferBinding,
     type OfferBinding,
 } from "./offer";
 import { BTC_ASSET_ID, type AssetSwap, type AssetSwapStatus } from "./store";
@@ -61,7 +62,7 @@ type Found = {
     fundingTx: Tx;
     offer: Offer;
     /** What classifies the spend: the binding when the record has one, which pins its own key. */
-    source: Offer | OfferBinding;
+    source: Offer | OfferBinding | LegacyOfferBinding;
     offerHex?: string;
     existing?: AssetSwap;
 };
@@ -138,7 +139,7 @@ export type SpendKind = "cancelled" | "fulfilled" | "indeterminate";
  *   {@link OfferBinding}, which pins its own.
  */
 export function classifySpend(
-    offer: Offer | OfferBinding,
+    offer: Offer | OfferBinding | LegacyOfferBinding,
     operatorPubkey: Uint8Array,
     spendTx: Transaction,
     deposit: { txid: string; vout: number },
@@ -191,7 +192,7 @@ export const spendTxidsOf = (vtxo: { spentBy?: string; arkTxId?: string }): stri
  * may be the same id for a settlement), taking the first definite answer.
  */
 export function classifyDepositSpend(
-    offer: Offer | OfferBinding,
+    offer: Offer | OfferBinding | LegacyOfferBinding,
     operatorPubkey: Uint8Array,
     spendTxs: Iterable<Transaction>,
     deposit: { txid: string; vout: number },
@@ -228,7 +229,7 @@ export interface OfferRecoverySource {
     }): Promise<{
         readonly found: readonly {
             readonly fundingTxid: string;
-            readonly binding: OfferBinding;
+            readonly binding: OfferBinding | LegacyOfferBinding;
             /** The packet the binding came from, when the source read one. */
             readonly offerHex?: string;
         }[];
@@ -476,7 +477,7 @@ export async function restoreAssetSwaps(
             if (hrp !== undefined) {
                 const { program, args, keys } = bindingProgram(source);
                 const compiled = new arkade.ArkadeProgramScript(program, args, keys);
-                swapAddress = compiled.address(hrp, source.operatorPublicKey).encode();
+                swapAddress = compiled.address(hrp, keys.operatorKey).encode();
             }
         } catch {
             unresolved.add(fundingTx.redeemTxid);

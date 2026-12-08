@@ -368,6 +368,13 @@ describe("a recorded binding", () => {
         expect(offerBindingOf(stored)).toEqual(binding);
     });
 
+    it("accepts the operator key under its deprecated name, serverPublicKey", () => {
+        const { operatorPublicKey, ...rest } = binding;
+        const legacy = { ...rest, serverPublicKey: operatorPublicKey };
+        expect(offerFromBinding(legacy)).toEqual(offerFromBinding(binding));
+        expect(recordOfferBinding(legacy)).toEqual(recordOfferBinding(binding));
+    });
+
     it.each([
         ["an unknown version", { version: "asset-swap-v9" }],
         ["the removed asset-swap-v3", { version: "asset-swap-v3" }],
