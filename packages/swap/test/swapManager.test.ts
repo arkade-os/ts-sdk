@@ -2531,9 +2531,7 @@ describe("RfqSwapManager — the lightning-receive leg", () => {
 
     it("settles on a hash-verified spend made by a txid that is not ours", async () => {
         // `nonInteractiveClaim` is pinned to the trader's own payout script, so
-        // a claim that lands without us still pays us. Matching on the txid we
-        // submitted would turn that success into an anomaly the day covclaimd
-        // starts working.
+        // a claim that lands without us still pays us, so the txid we submitted is not the test.
         const spend = spendOfLockup({ script: RECEIVE_LOCKUP, conditionWitness: [PREIMAGE] });
         expect(spend.txid).not.toBe(CLAIM_TXID);
 
@@ -4285,7 +4283,7 @@ describe("RfqSwapManager — the lockup as a contract", () => {
         });
 
         it("counts a row the request path already wrote, instead of reporting it missing", async () => {
-            // `requestLightningSend` registers before the caller can fund, and
+            // `accept()` registers before the caller can fund, and
             // returns no covenant object a polling caller has to carry — so a
             // record without `lockup` is the normal case, not a broken one.
             // Complaining here would report a problem that was already solved,

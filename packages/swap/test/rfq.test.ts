@@ -256,10 +256,7 @@ describe("lightningSendContract", () => {
     });
 });
 
-// The send-leg twin of rfqReceive's shape pins. They arrived on the receive
-// leg only because the send derivation was reachable then just through
-// `requestLightningSend`, which needs a wallet; as a pure core it takes the
-// same three, and the shape it picks is what gets funded.
+// The send-leg twin of rfqReceive's shape pins.
 describe("deriveLightningSend", () => {
     const PAYMENT_HASH = hex.encode(sha256(new Uint8Array(32).fill(7)));
     const contractParams = {

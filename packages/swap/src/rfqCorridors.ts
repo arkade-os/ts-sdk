@@ -134,7 +134,7 @@ export interface OnchainSendProfile extends Record<string, unknown> {
 }
 
 /**
- * Build the profile's L1 half from what `requestOnchainSend` returned.
+ * Build the profile's L1 half from the onchain send's derivation.
  *
  * Exists because the mapping is easy to get wrong by hand: `htlcParams.refundLocktime` becomes
  * `htlcLocktime` (the record's `refundLocktime` is the arkade lockup's), keys go bytes to hex, and

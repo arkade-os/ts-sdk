@@ -31,7 +31,6 @@ import {
     SOLVER_PUBKEY,
     USD_ASSET_ID,
     clockAt,
-    compressed,
     feedServing,
     hdWallet,
     invoiceFor,
@@ -185,44 +184,25 @@ describe("quote() on lightning -> arkade", () => {
         expect(quote.expiresAt).toBeLessThan(CLOCK.validUntil);
     });
 
-    const withCovclaimd = { lightning: { covclaimd: { pubkey: compressed(7) } } };
-
-    it.each([
-        ["give", 5_000n],
-        ["take", 4_950n],
-    ] as const)(
-        "keeps %s-pinned claims local with covclaimd configured",
-        async (amountOn, amount) => {
-            const { client, transport } = await setup({ corridors: withCovclaimd });
-            await client.quote({ via: "lightning", amount, amountOn });
-            expect(transport.sent[0]?.profile).not.toHaveProperty("claim_packet");
-        },
-    );
-
-    it.each(["give", "take"] as const)(
-        "omits the claim packet for a %s-pinned asset receive",
-        async (amountOn) => {
-            const { client, transport } = await setup({
-                snapshot: [
-                    {
-                        ...lightningCard,
-                        pair: "USD/lightning:BTC",
-                        base_asset: {
-                            id: USD_ASSET_ID,
-                            name: "US Dollar",
-                            ticker: "USD",
-                            decimals: 2,
-                        },
+    it.each(["give", "take"] as const)("refuses a %s-pinned asset receive", async (amountOn) => {
+        const { client } = await setup({
+            snapshot: [
+                {
+                    ...lightningCard,
+                    pair: "USD/lightning:BTC",
+                    base_asset: {
+                        id: USD_ASSET_ID,
+                        name: "US Dollar",
+                        ticker: "USD",
+                        decimals: 2,
                     },
-                ],
-                corridors: withCovclaimd,
-            });
-            await expect(
-                client.quote({ via: "lightning", take: "USD", amount: 1_234n, amountOn }),
-            ).rejects.toBeInstanceOf(QuoteVerificationFailed);
-            expect(transport.sent[0]?.profile).not.toHaveProperty("claim_packet");
-        },
-    );
+                },
+            ],
+        });
+        await expect(
+            client.quote({ via: "lightning", take: "USD", amount: 1_234n, amountOn }),
+        ).rejects.toBeInstanceOf(QuoteVerificationFailed);
+    });
 });
 
 describe("quote() on arkade -> onchain", () => {

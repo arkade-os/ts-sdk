@@ -46,11 +46,6 @@ export {
     pushClaim,
 } from "./claim";
 export {
-    type ClaimPacketInput,
-    sealClaimPacket,
-    type SealedClaimPacket,
-} from "./claimPacket";
-export {
     LockupContractMissing,
     lockupContractParams,
     type LockupContractReader,
@@ -136,24 +131,6 @@ export {
     type CrossAssetSwap,
 } from "./payment/crossAsset";
 export {
-    solverRendezvous,
-    type SolverRendezvous,
-} from "./payment/rendezvous";
-export {
-    SOLVER_LIGHTNING_RAIL,
-    solverLightningRail,
-    type SolverLightningRailDeps,
-    solverLightningRendezvous,
-    type SolverLightningSend,
-} from "./payment/solverLightning";
-export {
-    SOLVER_ONCHAIN_RAIL,
-    solverOnchainRail,
-    type SolverOnchainRailDeps,
-    solverOnchainRendezvous,
-    type SolverOnchainSend,
-} from "./payment/solverOnchain";
-export {
     awaitRfqResolution,
     findLockupVtxos,
     isRfqTerminal,
@@ -190,7 +167,6 @@ export {
     assertArkadeFundable,
     canonicalAssetAmount,
     deriveLightningReceive,
-    deriveOnchainSend,
     httpTransport,
     LIGHTNING_BTC,
     LIGHTNING_RECEIVE_PAIR,
@@ -208,10 +184,7 @@ export {
     onchainSendRequest,
     type RelaySocket,
     relayTransport,
-    requestLightningReceive,
-    requestLightningSend,
     requestArkadeSwap,
-    requestOnchainSend,
     type RfqQuote,
     type RfqRefusalReason,
     type RfqStatus,

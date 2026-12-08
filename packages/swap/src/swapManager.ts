@@ -167,7 +167,7 @@ export interface LightningSendSwap extends RfqSwapCommon {
 /** `arkade:BTC->onchain:BTC`. Carries the L1 half the trader must claim. */
 export interface OnchainSendSwap extends RfqSwapCommon {
     kind: "onchain_send";
-    /** The locally derived HTLC from `requestOnchainSend` — the manager reads
+    /** The locally derived HTLC — the manager reads
      * `pkScript`, `paymentHash` and `refundLocktime` off it to classify. */
     htlc: OnchainHtlc | import("./unifiedOnchainHtlc").CovenantOnchainHtlc;
     /** `profile.min_confirmations` from the quote. */

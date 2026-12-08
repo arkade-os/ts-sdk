@@ -117,7 +117,7 @@ whose signer runs Arkade Script. A solver that doesn't offer the version refuses
 (`contract_version_unsupported`); one that predates contract versions answers with an unversioned
 quote, which the client rejects. Either way nothing is funded. The client claims incoming
 Lightning swaps using their stored preimage, so it must run before `refund_locktime`, unless an
-Executor holds the claim; `corridors.lightning.covclaimd` is deprecated and ignored.
+Executor holds the claim.
 
 ```ts
 import { RestExecutorProvider } from "@arkade-os/sdk";
