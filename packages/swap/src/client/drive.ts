@@ -20,7 +20,6 @@ import {
     ArkadeContractHandler,
     contractSigner,
     getNetwork,
-    identityDescriptor,
     type IWallet,
     type Network,
     type SettlementEvent,
@@ -30,7 +29,6 @@ import { assetPaymentOf } from "./assetPayment";
 import { retireNeverSent, retireUnsubmittedFunding } from "./fundingNotSubmitted";
 import { hex } from "@scure/base";
 import { finalizePendingClaim, findPendingClaims, pushClaim } from "../claim";
-import { claimOnchainFill, nextClaimFeeRate } from "../onchainHtlc";
 import { claimCovenantOnchainFill } from "../unifiedOnchainHtlc";
 import { RETIRABLE, retireSettledOfferContracts } from "../coverage";
 import { migrateV0OfferRows } from "../migrateOfferRows";
@@ -529,8 +527,7 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
     /**
      * The wallet-backed default L1 claim, synthesized when the caller wired none and the corridor
      * can price one. HTLC and payout script come off the rebuilt swap (the store's word), the
-     * preimage via the lightning claim's readers, and the signer is the identity key that
-     * `provisionRefundKey` bound at quote time. Lives here so dep resolution stays pure.
+     * preimage via the lightning claim's readers. Lives here so dep resolution stays pure.
      */
     const defaultOnchainClaim = (
         chain: NonNullable<RfqSwapManagerDeps["chain"]>,
@@ -547,68 +544,20 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
             if (!secret) throw new Error(`rfq swap ${swap.rfqId} carries no claim secret`);
             const preimage = await preimageForSwapRecord(wallet, secret);
 
-            const htlc = swap.htlc;
-            if ("covenant" in htlc) {
-                return track(
-                    claimCovenantOnchainFill({
-                        wallet,
-                        chain,
-                        htlc,
-                        utxo,
-                        preimage,
-                        feeRateSatVb: Math.max(feeRateSatVb, (await liveFeeRate(chain)) ?? 0),
-                        ...(swap.claimTxid || swap.claimSubmittedAt !== undefined
-                            ? { republish: true }
-                            : {}),
-                        ...(options?.beforeSubmit ? { beforeSubmit: options.beforeSubmit } : {}),
-                    }),
-                );
-            }
-
-            // The record stores the payout pubkey but not its descriptor; the equality check turns
-            // a drift from identity-key provisioning into a loud refusal, not a rejected signature.
-            const signer = await contractSigner(wallet, await identityDescriptor(wallet.identity));
-            const claimKey = record.profile.claimKey as string | undefined;
-            if (typeof claimKey === "string") {
-                const held = hex.encode(await signer.xOnlyPublicKey());
-                if (held !== claimKey) {
-                    throw new Error(
-                        `this wallet's identity key ${held} is not the payout key ` +
-                            `${claimKey} rfq swap ${swap.rfqId} was quoted against — ` +
-                            "a wrong seed, or key provisioning has drifted from the identity key",
-                    );
-                }
-            }
-            if (!swap.payoutPkScript) {
-                // Optional only so older records still restore; no claim can be built without it.
-                throw new Error(`rfq swap ${swap.rfqId} carries no claim payout script`);
-            }
-            // The agreed rate is the relay floor on every network — a claim that can sit
-            // unconfirmed until the solver's refund leaf replaces it.
-            const rate = nextClaimFeeRate({
-                configuredSatVb: feeRateSatVb,
-                utxoAmount: utxo.amount,
-                estimateSatVb: await liveFeeRate(chain),
-                ...(swap.claimFeeRateSatVb === undefined
-                    ? {}
-                    : { lastSatVb: swap.claimFeeRateSatVb }),
-                ...(options?.bump ? { bump: true } : {}),
-            });
-            // `now` stays wall-clock: the claim's own deadline check is a consensus-margin probe,
-            // not the drive's (injectable) window clock.
-            // Tracked so `idle()`/`dispose()` drain this money-moving broadcast.
-            const { txid } = await track(
-                claimOnchainFill(chain, {
-                    htlc,
+            return track(
+                claimCovenantOnchainFill({
+                    wallet,
+                    chain,
+                    htlc: swap.htlc,
                     utxo,
                     preimage,
-                    payoutPkScript: swap.payoutPkScript,
-                    feeRateSatVb: rate,
-                    sign: (sighash) => signer.signMessage(sighash, "schnorr"),
-                    ...(swap.claimTxid ? { republish: true } : {}),
+                    feeRateSatVb: Math.max(feeRateSatVb, (await liveFeeRate(chain)) ?? 0),
+                    ...(swap.claimTxid || swap.claimSubmittedAt !== undefined
+                        ? { republish: true }
+                        : {}),
+                    ...(options?.beforeSubmit ? { beforeSubmit: options.beforeSubmit } : {}),
                 }),
             );
-            return { txid, feeRateSatVb: rate };
         };
     };
 

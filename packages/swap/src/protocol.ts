@@ -53,7 +53,6 @@ export {
     registerLockupContract,
     SWAP_LOCKUP_CONTRACT_KIND,
     SWAP_LOCKUP_CONTRACT_LABEL,
-    SWAP_LOCKUP_CONTRACT_TYPE,
 } from "./lockupContract";
 export {
     discoverMarkets,
@@ -101,10 +100,7 @@ export {
 } from "./program";
 export {
     awaitOnchainFill,
-    buildHtlcClaim,
-    buildHtlcRefund,
     type ChainUtxo,
-    claimOnchainFill,
     classifyOnchainHtlc,
     extractPreimage,
     type HtlcUtxo,
@@ -116,10 +112,8 @@ export {
     ONCHAIN_DUST_SATS,
     ONCHAIN_ORDER_MARGIN_SECONDS,
     ONCHAIN_SECONDS_PER_BLOCK,
-    type OnchainHtlc,
     type OnchainHtlcParams,
     type OnchainHtlcPhase,
-    onchainHtlcScript,
     type OnchainNetwork,
     paymentHashOf,
 } from "./onchainHtlc";
@@ -171,10 +165,8 @@ export {
     LIGHTNING_BTC,
     LIGHTNING_RECEIVE_PAIR,
     LIGHTNING_SEND_PAIR,
-    lightningReceiveContract,
     type LightningReceiveContractParams,
     lightningReceiveRequest,
-    lightningSendContract,
     type LightningSendContractParams,
     lightningSendRequest,
     normalizeMakerPkScript,

@@ -38,7 +38,6 @@ import { l1ScriptForAddress, taprootProgram } from "../onchainHtlc";
 import {
     ONCHAIN_DUST_SATS,
     type ChainSource,
-    type OnchainHtlc,
     type OnchainHtlcParams,
     type OnchainNetwork,
 } from "../onchainHtlc";
@@ -194,9 +193,9 @@ export type CorridorRfqPreparation =
           /** Where the claim PAYS — the take endpoint's address, encoded. Distinct from
            * {@link payoutKey}, which only AUTHORISES the claim. */
           readonly payoutPkScript: Uint8Array;
-          readonly htlc: OnchainHtlc | CovenantOnchainHtlc;
+          readonly htlc: CovenantOnchainHtlc;
           readonly htlcParams: OnchainHtlcParams;
-          readonly onchainHtlc?: OnchainHtlcTerms;
+          readonly onchainHtlc: OnchainHtlcTerms;
           readonly l1Network: OnchainNetwork;
           readonly minConfirmations: number;
       });
@@ -241,7 +240,6 @@ export interface RfqQuoteInput {
 /** Everything the covenant derivations read off the trader's own connection. */
 interface CovenantInputs {
     readonly operatorPubkey: Uint8Array;
-    readonly emulatorPubkey: Uint8Array;
     readonly claimDelay: number;
     readonly hrp: string;
 }
@@ -258,10 +256,8 @@ const lockupOf = (derived: {
 
 const covenantInputs = (input: RfqQuoteInput): CovenantInputs => {
     const network = networkFromOperatorInfo(input.info);
-    const arkade = input.corridors.get("arkade").deps;
     return {
         operatorPubkey: toXOnly(hex.decode(input.info.signerPubkey), "operator signer key"),
-        emulatorPubkey: emulatorPubkeyFor(input.info, arkade.emulatorPubkey),
         claimDelay: unilateralClaimDelay(Number(input.info.unilateralExitDelay)),
         hrp: network.hrp,
     };

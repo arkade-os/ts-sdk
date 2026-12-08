@@ -36,6 +36,9 @@ import {
 } from "../src/rfqRecord";
 import { unifiedLightningReceive } from "./e2e/unifiedLightningLockup";
 import type { LightningReceiveSwap, LightningSendSwap, RfqSwapState } from "../src/swapManager";
+import { rfqRecordOf } from "../src/client/driveRecords";
+import type { CorridorSwapRecord, SwapRecord } from "../src/client/record";
+import legacyFixture from "./fixtures/legacy-swap-records.json";
 
 const key = (fill: number): Uint8Array => schnorr.getPublicKey(new Uint8Array(32).fill(fill));
 const p2tr = (program: Uint8Array): Uint8Array => Uint8Array.from([0x51, 0x20, ...program]);
@@ -755,4 +758,22 @@ describe("a record written under the old txid names", () => {
         });
         expect(normalizeRfqSwapRecord(record)).toBe(record);
     });
+});
+
+describe("records under a removed contract version", () => {
+    const corridor = (legacyFixture.records as unknown as SwapRecord[]).filter(
+        (record): record is CorridorSwapRecord => record.family === "rfq",
+    );
+
+    it.each(["lightning_send-pending", "lightning_receive-pending", "onchain_send-pending"])(
+        "refuses to rebuild %s, which has no contractVersion",
+        (id) => {
+            const record = rfqRecordOf(corridor.find((r) => r.id === id)!);
+            const row = legacyFixture.contracts.find((c) => c.address === record.lockupAddress);
+            expect(record.contractVersion).toBeUndefined();
+            expect(() => rebuildRfqSwap(record, (row?.params ?? {}) as LockupParams)).toThrow(
+                /unsupported HTLC contract version/,
+            );
+        },
+    );
 });

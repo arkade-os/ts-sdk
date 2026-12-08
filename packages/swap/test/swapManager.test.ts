@@ -37,7 +37,6 @@ import {
     ONCHAIN_CLAIM_BUMP_SECONDS,
     ONCHAIN_CLAIM_MARGIN_SECONDS,
     ONCHAIN_ORDER_MARGIN_SECONDS,
-    onchainHtlcScript,
     paymentHashOf,
     type ChainSource,
     type ChainUtxo,
@@ -92,8 +91,6 @@ const HTLC_PARAMS = {
     refundKey: key(3),
     refundLocktime: HTLC_LOCKTIME,
 };
-
-const legacyHtlcOf = () => onchainHtlcScript(HTLC_PARAMS, "regtest");
 
 const htlcOf = () =>
     covenantOnchainHtlc(
@@ -688,10 +685,10 @@ describe("nextOnchainAction", () => {
 
     it("refuses to claim inside the margin, though the phase still says claimable", () => {
         // THE trap. classifyOnchainHtlc reports `claimable` right up until
-        // median-time-past reaches refundLocktime, but claimOnchainFill refuses
-        // from ONCHAIN_CLAIM_MARGIN_SECONDS before it — so driving straight off
-        // the phase would spend that whole margin throwing claim_window_closed
-        // at every poll and never fall back to the Arkade refund.
+        // median-time-past reaches refundLocktime, but claimCovenantOnchainFill
+        // refuses from ONCHAIN_CLAIM_MARGIN_SECONDS before it — so driving straight
+        // off the phase would spend that whole margin throwing at every poll and
+        // never fall back to the Arkade refund.
         const inside = HTLC_LOCKTIME - ONCHAIN_CLAIM_MARGIN_SECONDS + 1;
         expect(at({ phase: "claimable", utxo: FILL }, inside)).toBe("claim_window_closed");
         // and the boundary itself is still claimable
@@ -1446,11 +1443,11 @@ describe("RfqSwapManager — an onchain-send payout that has not confirmed", () 
         expect(swap.claimTxid).toBe(claim.txid);
     });
 
-    it("waits the bump interval before replacing a claim it found in the history", async () => {
+    it("never replaces a covenant claim it found in the history", async () => {
         const claim = ourClaim();
         let now = SAFE_NOW;
         const s = spies();
-        const swap = onchainSwap({ htlc: legacyHtlcOf() });
+        const swap = onchainSwap();
         const m = manager({
             indexer: lockupTaken(),
             chain: fakeChain({
@@ -1464,33 +1461,7 @@ describe("RfqSwapManager — an onchain-send payout that has not confirmed", () 
         });
         await m.addSwap(swap);
         await m.poll();
-
-        expect(s.claims).toHaveLength(0);
-        // The rate a replacement has to outbid.
-        expect(swap.claimFeeRateSatVb).toBe(Number(FILL.amount - claim.payoutAmount) / claim.vsize);
-
         now += ONCHAIN_CLAIM_BUMP_SECONDS;
-        await m.poll();
-
-        expect(s.claims.map(({ options }) => options)).toEqual([{ bump: true }]);
-    });
-
-    it("never replaces a covenant claim it found in the history", async () => {
-        const claim = ourClaim();
-        const s = spies();
-        const swap = onchainSwap();
-        const m = manager({
-            indexer: lockupTaken(),
-            chain: fakeChain({
-                utxos: [],
-                fundings: [FILL],
-                spend: { txHex: claim.txHex },
-                status: { [claim.txid]: false },
-            }),
-            now: SAFE_NOW,
-            spies: s,
-        });
-        await m.addSwap(swap);
         await m.poll();
 
         expect(swap.claimTxid).toBe(claim.txid);
@@ -1690,68 +1661,13 @@ describe("RfqSwapManager — an onchain-send payout that has not confirmed", () 
         expect(s.claims).toHaveLength(0);
     });
 
-    it("replaces an unconfirmed claim at a higher fee once the bump interval passes", async () => {
-        const claim = ourClaim();
-        const s = spies();
-        const swap = claimedSwap({
-            htlc: legacyHtlcOf(),
-            claimTxid: claim.txid,
-            claimBroadcastAt: SAFE_NOW - ONCHAIN_CLAIM_BUMP_SECONDS,
-        });
-        const m = manager({
-            chain: fakeChain({
-                utxos: [],
-                spend: { txHex: claim.txHex },
-                status: { [claim.txid]: false },
-            }),
-            now: SAFE_NOW,
-            spies: s,
-        });
-        await m.addSwap(swap);
-        await m.poll();
-
-        expect(s.claims).toHaveLength(1);
-        expect(s.claims[0].options).toEqual({ bump: true });
-        expect(s.claims[0].utxo).toMatchObject({
-            txid: FILL.txid,
-            vout: FILL.vout,
-            amount: FILL.amount,
-        });
-        expect(swap.claimTxid).toBe("dd".repeat(32));
-        expect(swap.claimBroadcastAt).toBe(SAFE_NOW);
-    });
-
-    it("leaves an unconfirmed claim alone inside the bump interval", async () => {
-        const claim = ourClaim();
-        const s = spies();
-        const swap = claimedSwap({
-            htlc: legacyHtlcOf(),
-            claimTxid: claim.txid,
-            claimBroadcastAt: SAFE_NOW - ONCHAIN_CLAIM_BUMP_SECONDS + 60,
-        });
-        const m = manager({
-            chain: fakeChain({
-                utxos: [],
-                spend: { txHex: claim.txHex },
-                status: { [claim.txid]: false },
-            }),
-            now: SAFE_NOW,
-            spies: s,
-        });
-        await m.addSwap(swap);
-        await m.poll();
-
-        expect(s.claims).toHaveLength(0);
-    });
-
     it.each([
         ["an unconfirmed decoy", { amount: BigInt(200_000), confirmations: 0 }],
         ["a confirmed dust decoy", { amount: BigInt(400), confirmations: 3 }],
-    ])("bumps its claim on the fill it spent, past %s paid to the HTLC", async (_case, decoy) => {
+    ])("keeps its claim on the fill it spent, past %s paid to the HTLC", async (_case, decoy) => {
         const claim = ourClaim();
         const s = spies();
         const swap = claimedSwap({
-            htlc: legacyHtlcOf(),
             claimTxid: claim.txid,
             claimBroadcastAt: SAFE_NOW - ONCHAIN_CLAIM_BUMP_SECONDS,
         });
@@ -1765,9 +1681,9 @@ describe("RfqSwapManager — an onchain-send payout that has not confirmed", () 
         await m.addSwap(swap);
         await m.poll();
 
-        expect(s.claims).toHaveLength(1);
-        expect(s.claims[0].options).toEqual({ bump: true });
-        expect(s.claims[0].utxo).toMatchObject({ txid: FILL.txid, vout: FILL.vout });
+        expect(s.claims).toHaveLength(0);
+        expect(swap.state).toBe("claimed");
+        expect(swap.claimTxid).toBe(claim.txid);
     });
 
     it.each([
@@ -1824,59 +1740,6 @@ describe("RfqSwapManager — an onchain-send payout that has not confirmed", () 
 
         expect(s.claims).toHaveLength(1);
         expect(s.claims[0].utxo).toMatchObject({ txid: FILL.txid, vout: FILL.vout });
-    });
-
-    it("bumps the fill it claimed, after the solver replaced the one it first saw", async () => {
-        const claim = ourClaim();
-        let now = SAFE_NOW;
-        const s = spies();
-        const swap = onchainSwap({ htlc: legacyHtlcOf() });
-        const chain = fakeChain({
-            utxos: [{ ...FILL, txid: "33".repeat(32), confirmations: 0 }],
-            mtp: SAFE_NOW,
-            status: { [claim.txid]: false, ["dd".repeat(32)]: false },
-        });
-        const m = manager({ chain, now: () => now, spies: s });
-        await m.addSwap(swap);
-        await m.poll();
-
-        chain.getScriptUtxos = async () => [FILL];
-        await m.poll();
-        expect(s.claims).toHaveLength(1);
-        expect(s.claims[0].utxo.txid).toBe(FILL.txid);
-
-        chain.getScriptUtxos = async () => [];
-        chain.getSpendingTx = async (txid: string) =>
-            txid === FILL.txid ? { txHex: claim.txHex } : null;
-        now = SAFE_NOW + ONCHAIN_CLAIM_BUMP_SECONDS;
-        await m.poll();
-
-        expect(s.claims).toHaveLength(2);
-        expect(s.claims[1].options).toEqual({ bump: true });
-        expect(s.claims[1].utxo).toMatchObject({ txid: FILL.txid, vout: FILL.vout });
-    });
-
-    it("never bumps a confirmed claim", async () => {
-        const claim = ourClaim();
-        const s = spies();
-        const swap = claimedSwap({
-            htlc: legacyHtlcOf(),
-            claimTxid: claim.txid,
-            claimBroadcastAt: SAFE_NOW - ONCHAIN_CLAIM_BUMP_SECONDS,
-        });
-        const m = manager({
-            chain: fakeChain({
-                utxos: [],
-                spend: { txHex: claim.txHex },
-                status: { [claim.txid]: true },
-            }),
-            now: SAFE_NOW,
-            spies: s,
-        });
-        await m.addSwap(swap);
-        await m.poll();
-
-        expect(s.claims).toHaveLength(0);
     });
 
     it("marks a covenant claim confirmed before the solver takes the lockup", async () => {

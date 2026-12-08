@@ -365,10 +365,7 @@ const emulatorKeyOf = (profile: Profile): Uint8Array =>
 
 const seconds = (value: number) => ({ type: "seconds" as const, value: BigInt(value) });
 
-const unifiedArkadeLockup = (
-    params: Omit<LightningSendContractParams, "emulatorPubkey" | "legacy">,
-    amount: bigint,
-) =>
+const unifiedArkadeLockup = (params: LightningSendContractParams, amount: bigint) =>
     UnifiedHTLC.script({
         rail: "arkade",
         sender: params.senderPubkey,

@@ -250,7 +250,7 @@ export type LockupFate =
      * the distinct leaf scripts spent, hex. */
     | { fate: "returned"; spends: readonly LockupSpend[]; leafScripts: readonly string[] }
     /**
-     * At least one output was unilaterally exited: onchain under the VHTLC script, beyond any
+     * At least one output was unilaterally exited: onchain under the lockup script, beyond any
      * offchain claim or refund. Not terminal and not a loss (`completeUnroll` plus an onchain
      * spend can still end it). Outranks `open` and any sibling's verdict: unspent-but-unreachable
      * is not a merely running swap.

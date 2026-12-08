@@ -92,8 +92,8 @@ export function onchainSwapRail(client: SwapRailClient, deps: OnchainSwapRailDep
             const amount = resolveSendAmount(ONCHAIN_SWAP_RAIL, req.raw, req.amount);
             const quote = await client.quote(inputFor(address, amount));
             const payout = quote.take.amount - claimFee;
-            // `buildHtlcClaim` applies the same floor, but only at claim time with the lockup
-            // funded, where the only way out is a refund. Also catches a negative payout.
+            // The claim's dust floor, checked before anything is funded. Also catches a
+            // negative payout.
             if (payout < ONCHAIN_DUST_SATS) {
                 throw new Error(
                     `${ONCHAIN_SWAP_RAIL}: the solver's take leg of ${quote.take.amount} sat ` +

@@ -221,10 +221,7 @@ describe("the quote a rail hands the router", () => {
     });
 
     it("refuses a payout the claim could not build, before a lockup exists", async () => {
-        // 200 sat asked for is 200 sat left after the gross-up — under the L1
-        // dust limit, so `buildHtlcClaim` would refuse. It refuses at claim
-        // time, with the lockup funded; the rail refuses here, with nothing
-        // committed.
+        // 200 sat asked for is 200 sat left after the gross-up, under the L1 dust limit.
         const target = 200n;
         const client = double({ quoted: quoteFor(1_000n, target + CLAIM_FEE, BITCOIN_BTC) });
         const rail = onchainSwapRail(client, { claimFeeRateSatVb: CLAIM_RATE });
