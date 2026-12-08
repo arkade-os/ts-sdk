@@ -81,6 +81,7 @@ export {
     fillOffer,
     type FillFunding,
     type FillOutpoint,
+    type LegacyOfferBinding,
     offerVtxoScript,
     NoSpendableDepositError,
     type Offer,

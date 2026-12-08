@@ -250,15 +250,22 @@ export interface OfferBinding {
     readonly nonce?: Uint8Array;
 }
 
-/** An {@link OfferBinding} that names the operator key `serverPublicKey`, as earlier releases did. */
+/**
+ * An {@link OfferBinding} that names the operator key `serverPublicKey`, its deprecated name.
+ * @deprecated Use `OfferBinding`, which names the key `operatorPublicKey`.
+ */
 export type LegacyOfferBinding = Omit<OfferBinding, "operatorPublicKey"> & {
     /** @deprecated Use `operatorPublicKey`. */
     readonly serverPublicKey: Uint8Array;
 };
 
-/** The operator key of a binding that may name it `serverPublicKey`, its deprecated name. */
+/**
+ * The operator key of a binding that may name it `serverPublicKey`, its deprecated name. Read by
+ * value, not by presence, so an `operatorPublicKey: undefined` spread in does not mask it.
+ */
 const operatorKeyOf = (binding: OfferBinding | LegacyOfferBinding): Uint8Array =>
-    "operatorPublicKey" in binding ? binding.operatorPublicKey : binding.serverPublicKey;
+    (binding as Partial<OfferBinding>).operatorPublicKey ??
+    (binding as LegacyOfferBinding).serverPublicKey;
 
 const isOfferBinding = (
     offer: Offer | OfferBinding | LegacyOfferBinding,
@@ -327,7 +334,10 @@ export interface RecordedOfferBinding {
     readonly wantAsset?: string;
     readonly offerAsset?: string;
     readonly userPublicKey: string;
-    /** {@link OfferBinding.operatorPublicKey}; earlier releases read the record by this name. */
+    /**
+     * {@link OfferBinding.operatorPublicKey}, kept under this name so older releases still read
+     * records this one writes.
+     */
     readonly serverPublicKey: string;
     readonly emulatorPublicKey: string;
     readonly exitDelay?: { readonly type: RelativeTimelock["type"]; readonly value: string };

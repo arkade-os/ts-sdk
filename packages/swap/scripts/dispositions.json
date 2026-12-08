@@ -183,6 +183,7 @@
         "NoSpendableDepositError",
         "Offer",
         "OfferBinding",
+        "LegacyOfferBinding",
         "OFFER_PACKET_TYPE",
         "offerContract",
         "OfferCovenantMismatchError",

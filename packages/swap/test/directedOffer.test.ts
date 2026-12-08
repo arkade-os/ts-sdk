@@ -375,6 +375,16 @@ describe("a recorded binding", () => {
         expect(recordOfferBinding(legacy)).toEqual(recordOfferBinding(binding));
     });
 
+    it("reads serverPublicKey when operatorPublicKey is present but undefined", () => {
+        const { operatorPublicKey, ...rest } = binding;
+        const spread = {
+            ...rest,
+            serverPublicKey: operatorPublicKey,
+            operatorPublicKey: undefined,
+        };
+        expect(offerFromBinding(spread)).toEqual(offerFromBinding(binding));
+    });
+
     it.each([
         ["an unknown version", { version: "asset-swap-v9" }],
         ["the removed asset-swap-v3", { version: "asset-swap-v3" }],
