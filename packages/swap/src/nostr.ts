@@ -265,20 +265,6 @@ const isNewer = (event: Event, held: Event | undefined): boolean =>
     event.created_at > held.created_at ||
     (event.created_at === held.created_at && event.id < held.id);
 
-const parseCardEvents = (events: Iterable<Event>): TransportCard[] => {
-    const cards: TransportCard[] = [];
-    for (const event of events) {
-        let card: unknown;
-        try {
-            card = JSON.parse(event.content);
-        } catch {
-            continue;
-        }
-        cards.push({ pubkey: event.pubkey, createdAt: event.created_at, card });
-    }
-    return cards;
-};
-
 /**
  * Reads listed solvers' {@link SOLVER_CARD_KIND} cards: one REQ over the union of their relays,
  * closed on EOSE or `timeoutMs`, keeping each author's latest event. It authenticates delivery
@@ -342,7 +328,16 @@ export const nostrCardFetcher = (options: NostrCardFetcherOptions = {}): Transpo
                     const best = seen.get(seenKey);
                     if (best) latest.set(author, best);
                 }
-                return parseCardEvents(latest.values());
+                const cards: TransportCard[] = [];
+                for (const event of latest.values()) {
+                    try {
+                        const card: unknown = JSON.parse(event.content);
+                        cards.push({ pubkey: event.pubkey, createdAt: event.created_at, card });
+                    } catch {
+                        // Not an older card instead: the newest event is the solver's current statement.
+                    }
+                }
+                return cards;
             })();
             inflight.set(key, task);
             try {

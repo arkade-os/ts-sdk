@@ -23,6 +23,7 @@ import {
     assetCard,
     clockAt,
     indexOf,
+    lightningCard,
     pointedSolver,
     solverFor,
     solverTransport,
@@ -172,11 +173,11 @@ describe("Nostr solver card discovery", () => {
         );
     });
 
-    it("uses live relay cards when a configured registry is down", async () => {
+    it("joins relay cards with cached feed markets when a configured registry is down", async () => {
         scan.mockResolvedValue([pointedSolver("unlisted").card()]);
         const repository = new InMemoryAssetSwapRepository();
         await repository.saveCachedMarkets("regtest", REGISTRY, {
-            markets: [spotCard],
+            markets: [spotCard, lightningCard],
             fetchedAt: NOW * 1000,
         });
         const index = discoveryIndex({
@@ -193,10 +194,69 @@ describe("Nostr solver card discovery", () => {
 
         const snapshot = await index.load();
         expect(snapshot.ref).toMatchObject({ live: true, source: "nostr" });
-        expect(snapshot.markets.map((market) => market.solver)).toEqual(["unlisted"]);
+        // The cached negotiated card cannot pin a responder, so it stays out.
+        expect(snapshot.markets.map((market) => market.solver).sort()).toEqual(
+            [spotCard.solver, "unlisted"].sort(),
+        );
         expect((await repository.getCachedMarkets("regtest", REGISTRY))?.markets).toEqual([
             spotCard,
+            lightningCard,
         ]);
+    });
+
+    it.each([
+        ["supersedes", [ASSET_FEED], ["transport"]],
+        ["leaves alone when it is refused", [], ["registry"]],
+    ])(
+        "a solver's relay card %s its cached listing while the registry is down",
+        async (_case, allowedPriceFeeds, sourceTypes) => {
+            // It names a price feed, so the allowlist decides whether the relay card is usable.
+            scan.mockResolvedValue([assetDelivery()]);
+            const repository = new InMemoryAssetSwapRepository();
+            await repository.saveCachedMarkets("regtest", REGISTRY, {
+                markets: [
+                    {
+                        ...spotCard,
+                        solver: "unlisted-asset",
+                        discovery_pubkey: SOLVER_DISCOVERY_KEY,
+                    },
+                ],
+                fetchedAt: NOW * 1000,
+            });
+            const index = discoveryIndex({
+                network: "regtest",
+                repository,
+                config: {
+                    registryUrl: REGISTRY,
+                    nostr: { ...NOSTR, allowedPriceFeeds },
+                    fetchImpl: async () => {
+                        throw new Error("registry unavailable");
+                    },
+                },
+            });
+
+            const { markets } = await index.load();
+            expect(markets.map((market) => market.sourceType)).toEqual(sourceTypes);
+        },
+    );
+
+    it.each([
+        ["no relays", { relays: [] }],
+        ["an http relay", { relays: ["https://relay.example"] }],
+        ["relay credentials", { relays: ["wss://user@relay.example"] }],
+        ["a relay fragment", { relays: ["wss://relay.example/#x"] }],
+        ["a relay port out of range", { relays: ["wss://relay.example:99999"] }],
+        ["a relay port that is not a number", { relays: ["wss://relay.example:abc"] }],
+        [
+            "too many relays",
+            { relays: Array.from({ length: 99 }, (_, i) => `wss://r${i}.example`) },
+        ],
+        ["a zero timeout", { ...NOSTR, timeoutMs: 0 }],
+        ["a timeout past the limit", { ...NOSTR, timeoutMs: 30_001 }],
+    ])("refuses a nostr setting with %s", (_case, nostr) => {
+        expect(() => discoveryIndex({ network: "regtest", config: { nostr } })).toThrow(
+            /discovery\.nostr/,
+        );
     });
 
     it("distinguishes an empty relay read from relay unavailability", async () => {
@@ -215,6 +275,46 @@ describe("Nostr solver card discovery", () => {
             DiscoverySnapshotUnavailable,
         );
         expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it("keeps held relay markets through a failed scan until their cards expire", async () => {
+        const card = pointedSolver("unlisted").card();
+        scan.mockResolvedValueOnce([card]).mockRejectedValue(new Error("relays did not answer"));
+        const index = discoveryIndex({
+            network: "regtest",
+            config: {
+                registryUrl: REGISTRY,
+                nostr: NOSTR,
+                fetchImpl: async () => new Response(JSON.stringify(indexOf([spotCard]))),
+            },
+        });
+        const solvers = async () =>
+            (await index.load({ refresh: true })).markets.map((market) => market.solver).sort();
+        const both = [spotCard.solver, "unlisted"].sort();
+
+        expect(await solvers()).toEqual(both);
+        expect(await solvers()).toEqual(both);
+        vi.setSystemTime((NOW + MAX_CARD_AGE_SECONDS) * 1000);
+        expect(await solvers()).toEqual([spotCard.solver]);
+    });
+
+    it("keeps the last snapshot after a refresh that reaches no source", async () => {
+        scan.mockResolvedValueOnce([pointedSolver("unlisted").card()]);
+        scan.mockRejectedValue(new Error("relays did not answer"));
+        const fetchImpl = vi
+            .fn<typeof fetch>()
+            .mockResolvedValueOnce(new Response(JSON.stringify(indexOf([spotCard]))))
+            .mockRejectedValue(new Error("registry unavailable"));
+        const index = discoveryIndex({
+            network: "regtest",
+            config: { registryUrl: REGISTRY, nostr: NOSTR, fetchImpl },
+        });
+
+        const snapshot = await index.load();
+        await expect(index.load({ refresh: true })).rejects.toBeInstanceOf(
+            DiscoverySnapshotUnavailable,
+        );
+        expect(await index.peek()).toEqual(snapshot);
     });
 
     it("refreshes a held Nostr market by the time its card expires", async () => {

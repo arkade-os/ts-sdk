@@ -212,7 +212,7 @@ export const undeliveredCarry = (
 };
 
 /** Ranked as `discover()` ranks: by corridor-qualified leg pair, then fee; stable. */
-const ranked = (markets: DiscoveredMarket[]): DiscoveredMarket[] =>
+export const ranked = (markets: DiscoveredMarket[]): DiscoveredMarket[] =>
     markets.sort((a, b) => {
         const [ka, kb] = [marketPairKey(a), marketPairKey(b)];
         if (ka !== kb) return ka < kb ? -1 : 1;

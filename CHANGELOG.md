@@ -37,7 +37,7 @@ style and have not been backfilled.
 
 ### Features
 
-- **`@arkade-os/swap` discovers solvers directly from configured Nostr relays.** Set `discovery.nostr.relays` to include signed solver cards published by unlisted solvers. Set `discovery.registryUrl: null` for relay-only discovery. Directed quotes use the card's authenticated key and the relays shared by the card and the client configuration. Open card scans use the discovery package's built-in reader on the shared swap relay pool.
+- **`@arkade-os/swap` discovers solvers directly from configured Nostr relays.** Set `discovery.nostr.relays` to include signed solver cards published by unlisted solvers. Set `discovery.registryUrl: null` for relay-only discovery. Directed quotes use the card's authenticated key and the relays shared by the card and the client configuration. Open card scans use the discovery package's built-in reader on the shared swap relay pool, also exported as `nostrDiscoveryFetcher` from `@arkade-os/swap/nostr`. Invalid `discovery.nostr` relays or `timeoutMs` throw when discovery starts. While a registry is down, its cached feed-priced markets stay beside the relay ones unless the same solver's relay card replaces them, and a failed relay scan keeps the relay markets already held until their cards expire.
 
 - **Sealing for Executor template secrets.** `sealTemplateSecret(recipientPubkey, plaintext, templateId)` encrypts a value to an Executor's `sealingPubkey`, bound to one template id.
 
