@@ -115,8 +115,9 @@ style and have not been backfilled.
   `AezeedIdentity.fromMnemonic()` opens, lnd-format 24-word aezeed phrases. Unlike BIP39,
   the words carry the day the wallet was created and a version. The identity exposes them
   as `birthday` and `aezeedVersion`, and keeps them through `toReadonly()` and
-  service-worker serialization. A wrong passphrase is rejected instead of opening an empty
-  wallet. A phrase whose internal version is newer than the SDK is refused, so a later
+  service-worker serialization. `ReadonlyDescriptorIdentity.fromDescriptor()` refuses a
+  `birthday` without an `aezeedVersion`. A wrong passphrase is rejected instead of opening
+  an empty wallet. A phrase whose internal version is newer than the SDK is refused, so a later
   release can retire address variants by bumping the version. As in lnd, the 16-byte
   entropy is the BIP32 root, followed by the usual BIP86 template.
   `isAezeedMnemonic()` tells the two formats apart without the passphrase, since both use

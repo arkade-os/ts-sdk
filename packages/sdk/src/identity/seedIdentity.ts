@@ -22,6 +22,7 @@ import {
     assertAezeedVersion,
     decodeAezeed,
     encodeAezeed,
+    toAezeedBirthday,
     type AezeedSeed,
 } from "./aezeed";
 import {
@@ -499,17 +500,14 @@ export class AezeedIdentity extends SeedIdentity {
         opts: AezeedOptions = {},
     ): Promise<{ identity: AezeedIdentity; mnemonic: string }> {
         const options = { ...opts };
-        const mnemonic = await encodeAezeed(
-            {
-                version: AEZEED_VERSION,
-                birthday: new Date(),
-                entropy: crypto.getRandomValues(new Uint8Array(16)),
-            },
-            { passphrase: options.passphrase },
-        );
-        // Reopened, not built from the entropy: proves the words decode before anyone writes them
-        // down, and truncates the birthday to the day they carry.
-        return { identity: await AezeedIdentity.fromMnemonic(mnemonic, options), mnemonic };
+        const seed = {
+            version: AEZEED_VERSION,
+            birthday: toAezeedBirthday(new Date()),
+            entropy: crypto.getRandomValues(new Uint8Array(16)),
+        };
+        const mnemonic = await encodeAezeed(seed, { passphrase: options.passphrase });
+        // Not reopened from the words: that would run scrypt a second time.
+        return { identity: new AezeedIdentity(seed, options), mnemonic };
     }
 
     /** @internal Service-worker hydrate: rebuilds from an envelope without re-running scrypt. */
@@ -559,7 +557,12 @@ export class ReadonlyDescriptorIdentity implements ReadonlyHDCapableIdentity {
     readonly aezeedVersion?: number;
 
     private constructor(descriptor: string, origin: AezeedOrigin = {}) {
-        if (origin.aezeedVersion !== undefined) assertAezeedVersion(origin.aezeedVersion);
+        if (origin.aezeedVersion !== undefined) {
+            assertAezeedVersion(origin.aezeedVersion);
+        } else if (origin.birthday) {
+            // A birthday prunes restore, so only an aezeed origin may set one.
+            throw new Error("A birthday needs the aezeedVersion of the phrase it came from");
+        }
         const network = isMainnetDescriptor(descriptor) ? networks.bitcoin : networks.testnet;
         // Re-wrap the library's opaque non-ranged error (see SeedIdentity's constructor).
         let expansion;

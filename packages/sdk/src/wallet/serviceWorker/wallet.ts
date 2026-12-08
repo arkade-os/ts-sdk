@@ -48,6 +48,7 @@ import type {
 } from "../hdWalletCapable";
 import { resolveDescriptorSigner } from "../hdWalletCapable";
 import { runWalletRestoreHooks } from "../restoreHooks";
+import { RestoreQueue } from "../restoreQueue";
 import { WalletRepository } from "../../repositories/walletRepository";
 import { ContractRepository } from "../../repositories/contractRepository";
 import { setupServiceWorker } from "../../worker/browser/utils";
@@ -1869,8 +1870,7 @@ export class ServiceWorkerWallet
     public readonly identity: Identity;
     private readonly _assetManager: IAssetManager;
     private readonly hasDelegate: boolean;
-    private _restoreInFlight?: Promise<void>;
-    private _restoreIgnoresBirthday = false;
+    private readonly _restores = new RestoreQueue();
     private _concurrentSpending = false;
 
     /** @see WalletConfig.concurrentSpending */
@@ -2174,19 +2174,10 @@ export class ServiceWorkerWallet
      * reconstructed here so callers can inspect `.errors`.
      */
     async restore(opts?: RequestRestoreWallet["payload"]): Promise<void> {
-        const ignoreBirthday = opts?.ignoreBirthday === true;
-        const inFlight = this._restoreInFlight;
-        if (inFlight && (this._restoreIgnoresBirthday || !ignoreBirthday)) return inFlight;
-        const run: Promise<void> = (async () => {
-            await inFlight?.catch(() => undefined);
+        return this._restores.run(opts?.ignoreBirthday === true, async () => {
             await this._restoreWorkerWallet(opts);
             await runWalletRestoreHooks(this);
-        })().finally(() => {
-            if (this._restoreInFlight === run) this._restoreInFlight = undefined;
         });
-        this._restoreInFlight = run;
-        this._restoreIgnoresBirthday = ignoreBirthday;
-        return run;
     }
 
     private async _restoreWorkerWallet(opts?: RequestRestoreWallet["payload"]): Promise<void> {

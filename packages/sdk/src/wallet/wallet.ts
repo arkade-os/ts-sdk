@@ -101,6 +101,7 @@ import { assertValidBatchExpiry, resolveBatchExpiryPolicy } from "./batchExpiry"
 import type { BatchExpiryPolicy } from "./batchExpiry";
 import { toTimelock } from "./timelockPolicy";
 import { runWalletRestoreHooks } from "./restoreHooks";
+import { RestoreQueue } from "./restoreQueue";
 import { assertValidServerUnrollScript } from "./checkpointExitDelay";
 import { READ_TIMEOUT_MS } from "../utils/fetch";
 import {
@@ -3332,8 +3333,7 @@ export class Wallet
     private readonly _settlingOutpoints = new Set<string>();
 
     /** Coalesces concurrent {@link restore} calls into one scan; cleared on settle. */
-    private _restoreInFlight?: Promise<void>;
-    private _restoreIgnoresBirthday = false;
+    private readonly _restores = new RestoreQueue();
 
     private _addPendingSpends(inputs: readonly ExtendedCoin[]): void {
         for (const input of inputs) {
@@ -3442,25 +3442,21 @@ export class Wallet
      */
     async restore(opts?: { gapLimit?: number; ignoreBirthday?: boolean }): Promise<void> {
         const ignoreBirthday = opts?.ignoreBirthday === true;
-        const inFlight = this._restoreInFlight;
-        // Coalesce FIRST so an ignored `gapLimit` never surfaces a misleading validation error.
-        if (inFlight && (this._restoreIgnoresBirthday || !ignoreBirthday)) return inFlight;
         const gapLimit = opts?.gapLimit ?? 20;
-        if (!Number.isInteger(gapLimit) || gapLimit <= 0) {
-            throw new Error(
-                `restore: gapLimit must be a positive integer (got ${String(opts?.gapLimit)})`,
-            );
-        }
-        const run: Promise<void> = (async () => {
-            await inFlight?.catch(() => undefined);
-            await this._runRestore(gapLimit, ignoreBirthday);
-            await runWalletRestoreHooks(this);
-        })().finally(() => {
-            if (this._restoreInFlight === run) this._restoreInFlight = undefined;
-        });
-        this._restoreInFlight = run;
-        this._restoreIgnoresBirthday = ignoreBirthday;
-        return run;
+        return this._restores.run(
+            ignoreBirthday,
+            async () => {
+                await this._runRestore(gapLimit, ignoreBirthday);
+                await runWalletRestoreHooks(this);
+            },
+            () => {
+                if (!Number.isInteger(gapLimit) || gapLimit <= 0) {
+                    throw new Error(
+                        `restore: gapLimit must be a positive integer (got ${String(opts?.gapLimit)})`,
+                    );
+                }
+            },
+        );
     }
 
     private async _runRestore(gapLimit: number, ignoreBirthday: boolean): Promise<void> {
@@ -3689,7 +3685,7 @@ export class Wallet
     override async dispose(): Promise<void> {
         // Drain an in-flight restore so it can't hit torn-down managers (deadlock-free:
         // _runRestore never calls dispose()).
-        await this._restoreInFlight?.catch(() => undefined);
+        await this._restores.pending?.catch(() => undefined);
 
         this._serverInfoUnsub?.();
         this._serverInfoUnsub = undefined;

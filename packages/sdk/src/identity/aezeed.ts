@@ -30,10 +30,9 @@ export async function decodeAezeed(phrase: string, passphrase?: string): Promise
     if (!plain) throw new Error("Invalid aezeed passphrase");
     const version = plain[0];
     assertAezeedVersion(version);
-    const days = (plain[1] << 8) | plain[2];
     return {
         version,
-        birthday: new Date((GENESIS_SECONDS + days * DAY_SECONDS) * 1000),
+        birthday: dateOfDay((plain[1] << 8) | plain[2]),
         entropy: plain.slice(3),
     };
 }
@@ -50,7 +49,7 @@ export async function encodeAezeed(
     if (!Number.isInteger(seed.version) || seed.version < 0 || seed.version > 0xff) {
         throw new Error(`Invalid aezeed version ${seed.version}`);
     }
-    const days = Math.floor((seed.birthday.getTime() / 1000 - GENESIS_SECONDS) / DAY_SECONDS);
+    const days = dayOf(seed.birthday);
     if (!(days >= 0 && days <= 0xffff)) throw new Error("aezeed birthday out of range");
 
     const plain = new Uint8Array([seed.version, days >> 8, days & 0xff, ...seed.entropy]);
@@ -61,6 +60,13 @@ export async function encodeAezeed(
     new DataView(raw.buffer).setUint32(29, crc32c(raw.subarray(0, 29)));
     return bytesToPhrase(raw);
 }
+
+// aezeed days count from the genesis block's timestamp, not from UTC midnight.
+const dayOf = (date: Date) => Math.floor((date.getTime() / 1000 - GENESIS_SECONDS) / DAY_SECONDS);
+const dateOfDay = (days: number) => new Date((GENESIS_SECONDS + days * DAY_SECONDS) * 1000);
+
+/** @internal `date` at the resolution the words carry. */
+export const toAezeedBirthday = (date: Date): Date => dateOfDay(dayOf(date));
 
 /** @internal Throws for an internal version outside what this SDK opens. */
 export function assertAezeedVersion(version: number): void {

@@ -11,7 +11,11 @@ import {
     encodeAezeed,
     isAezeedMnemonic,
 } from "../src/identity/aezeed";
-import { AezeedIdentity, SeedIdentity } from "../src/identity/seedIdentity";
+import {
+    AezeedIdentity,
+    ReadonlyDescriptorIdentity,
+    SeedIdentity,
+} from "../src/identity/seedIdentity";
 
 // Inputs of lnd's `version0TestVectors`, words from lnd v0.19.1-beta `aezeed.New(...).ToMnemonic`
 // at production scrypt cost: lnd's own expected words use N=16 (set in its test `init()`).
@@ -122,9 +126,17 @@ describe("AezeedIdentity", () => {
         });
         expect(reopened.descriptor).toBe(identity.descriptor);
         expect(await reopened.xOnlyPublicKey()).toEqual(await identity.xOnlyPublicKey());
+        expect(reopened.birthday).toEqual(identity.birthday);
         const age = mintedAt - identity.birthday.getTime();
         expect(age).toBeGreaterThanOrEqual(-1000);
         expect(age).toBeLessThan(86400 * 1000);
+    });
+
+    it("refuses a watch-only birthday that did not come from an aezeed", async () => {
+        const { descriptor } = await AezeedIdentity.fromMnemonic(LND_VECTORS[0].words);
+        expect(() =>
+            ReadonlyDescriptorIdentity.fromDescriptor(descriptor, { birthday: new Date() }),
+        ).toThrow(/aezeedVersion/);
     });
 
     it("keeps birthday and version on the watch-only copy, immune to mutation", async () => {
