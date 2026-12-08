@@ -15,7 +15,7 @@ import { Batch } from "../wallet/batch";
 import { isNoMatchingIntentsError } from "../wallet/intentReconciliation";
 import { createArkadeBatchHandler } from "./batch";
 import type { Arkade, ArkadeContract } from "./contract";
-import { isOperatorKey, staticWitness } from "./program";
+import { isPlainOrTweakedOperatorKey, staticWitness } from "./program";
 
 const ABORTED = "renewProgramContractOutputs: aborted before the batch completed";
 /** What the renewal and its batch handler call on the server. */
@@ -106,7 +106,7 @@ export async function renewProgramContractOutputs(
         // could never complete.
         if (
             compiled.signerKeys.some(
-                (key) => !isOperatorKey(compiled, contract.keys.operatorKey, key),
+                (key) => !isPlainOrTweakedOperatorKey(compiled, contract.keys.operatorKey, key),
             )
         ) {
             throw new Error(

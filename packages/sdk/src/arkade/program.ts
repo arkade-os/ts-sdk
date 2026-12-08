@@ -826,7 +826,7 @@ export function rewriteToTweakedOperatorKey<P extends Program>(program: P, keys:
  * Whether `key`, named in `fn`'s Tapscript, is the operator key, plain or tweaked by `fn`'s
  * Arkade Script.
  */
-export function isOperatorKey(
+export function isPlainOrTweakedOperatorKey(
     fn: Pick<CompiledProgramFunction, "arkadeScript">,
     operatorKey: Uint8Array,
     key: Uint8Array,
