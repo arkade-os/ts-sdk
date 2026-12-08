@@ -69,7 +69,7 @@ let assetId: string;
 let takerHex: string;
 let emulatorPubkey: string;
 /** The operator terms the solver read for itself. */
-let terms: Pick<OfferBinding, "serverPublicKey" | "emulatorPublicKey" | "exitDelay"> & {
+let terms: Pick<OfferBinding, "operatorPublicKey" | "emulatorPublicKey" | "exitDelay"> & {
     hrp: string;
 };
 /** The covenant the solver derived for the latest quote. */
@@ -82,12 +82,12 @@ beforeAll(async () => {
     emulatorPubkey = arkade.validateEmulatorPubkey(emulatorInfo.signerPubkey);
     const delay = BigInt(operatorInfo.unilateralExitDelay);
     terms = {
-        serverPublicKey: hex.decode(toXOnlySignerHex(operatorInfo.signerPubkey)),
+        operatorPublicKey: hex.decode(toXOnlySignerHex(operatorInfo.signerPubkey)),
         emulatorPublicKey: hex.decode(toXOnlySignerHex(emulatorPubkey)),
         exitDelay: { type: delay < 512n ? "blocks" : "seconds", value: delay },
         hrp: network.hrp,
     };
-    expect(terms.emulatorPublicKey).not.toEqual(terms.serverPublicKey);
+    expect(terms.emulatorPublicKey).not.toEqual(terms.operatorPublicKey);
 
     [client, solver, stranger] = await Promise.all([
         walletOf(clientKey),
@@ -370,7 +370,7 @@ function solverTransport(): AttestingRfqTransport {
                 amount: receive.atomic,
                 ...(buying ? { wantAsset: id } : { offerAsset: id }),
                 userPublicKey: hex.decode(profile.maker_public_key),
-                serverPublicKey: terms.serverPublicKey,
+                operatorPublicKey: terms.operatorPublicKey,
                 emulatorPublicKey: terms.emulatorPublicKey,
                 exitDelay: terms.exitDelay,
                 taker: hex.decode(takerHex),
@@ -389,7 +389,7 @@ function solverTransport(): AttestingRfqTransport {
                 valid_until: Math.floor(Date.now() / 1000) + 3_600,
                 contract_version: ASSET_SWAP_DIRECTED,
                 profile: {
-                    offer_address: script.address(terms.hrp, terms.serverPublicKey).encode(),
+                    offer_address: script.address(terms.hrp, terms.operatorPublicKey).encode(),
                     offer_pk_script: hex.encode(script.pkScript),
                 },
             } as RfqQuote;

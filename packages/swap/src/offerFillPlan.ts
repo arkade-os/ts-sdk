@@ -11,6 +11,7 @@ import {
     type FillFunding,
     type FillInputOwner,
     type FillOutpoint,
+    type LegacyOfferBinding,
     type OfferBinding,
     type SponsorFillInput,
 } from "./offer";
@@ -52,7 +53,7 @@ export interface BuildOfferFillPlanOpts {
 export async function buildOfferFillPlan(
     wallet: IWallet,
     operatorUrl: string,
-    offerHex: string | OfferBinding,
+    offerHex: string | OfferBinding | LegacyOfferBinding,
     opts: BuildOfferFillPlanOpts,
 ): Promise<JointGraph> {
     const {
