@@ -17,6 +17,7 @@
  */
 import {
     ArkAddress,
+    ArkadeContractHandler,
     contractSigner,
     getNetwork,
     identityDescriptor,
@@ -34,7 +35,8 @@ import { claimCovenantOnchainFill } from "../unifiedOnchainHtlc";
 import { RETIRABLE, retireSettledOfferContracts } from "../coverage";
 import { migrateV0OfferRows } from "../migrateOfferRows";
 import { restoreOfferCoverage } from "../offer";
-import { LockupContractMissing, lockupContractParams } from "../lockupContract";
+import { LockupContractMissing, lockupContractParams, lockupTerms } from "../lockupContract";
+import { UNIFIED_HTLC_V1 } from "../rfq-contract";
 import { arkadeRefunder } from "../arkadeRefunder";
 import {
     LockupNeedsRecoveryError,
@@ -1076,14 +1078,25 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
             const contracts = await contractsOf();
             for (const v1 of toAdopt) {
                 try {
-                    const params = await lockupContractParams(contracts, v1.lockupAddress).catch(
-                        (error: unknown) => {
-                            if (error instanceof LockupContractMissing) return undefined;
-                            throw error;
-                        },
-                    );
+                    const params = await lockupContractParams(
+                        contracts,
+                        v1.lockupAddress,
+                        v1.contractVersion,
+                    ).catch((error: unknown) => {
+                        if (error instanceof LockupContractMissing) return undefined;
+                        throw error;
+                    });
                     if (params === undefined && !isRfqSwapTerminal(v1.state)) continue;
-                    const refundLocktime = params ? Number(params.refundLocktime) : 0;
+                    // Raw for legacy rows, so they still adopt once their handlers are removed.
+                    const refundLocktime =
+                        params === undefined
+                            ? 0
+                            : v1.contractVersion === UNIFIED_HTLC_V1
+                              ? Number(
+                                    lockupTerms(ArkadeContractHandler.createScript(params))
+                                        .refundLocktime,
+                                )
+                              : Number(params.refundLocktime);
                     await store.saveSwapRecord(restoredCorridorRecord(v1, network, refundLocktime));
                 } catch (error) {
                     console.warn(`[swap] could not adopt v1 rfq swap ${v1.rfqId}`, error);
