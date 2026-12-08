@@ -23,7 +23,8 @@
         "D \u2014 deleted outright, no floor. A vocabulary rather than a capability: keeping",
         "    it reachable would keep the misroute class the closed `Route` union exists",
         "    to end typed and constructible.",
-        "    The legacy HTLC builders came here from P when their contracts were removed.",
+        "    The legacy HTLC builders and the directed asset-swap version ids came here",
+        "    from P when their contracts were removed.",
         "R \u2014 the NAME stays on the root, bound to the v2 declaration; the v1",
         "    declaration behind it is dropped with no floor. Two names only, and the",
         "    reason this file needs a fifth letter the spec's four do not cover."
@@ -97,8 +98,6 @@
         "ASSET_SWAP_CONTRACT_VERSIONS",
         "ASSET_SWAP_DERIVABLE_VERSIONS",
         "ASSET_SWAP_V2",
-        "ASSET_SWAP_DIRECTED",
-        "ASSET_SWAP_DIRECTED_NONCE",
         "ASSET_SWAP_DIRECTED_NONCE_V2",
         "AssetSwapContractVersion",
         "assetRfqNonce",
@@ -303,6 +302,8 @@
     "D": [
         "appendArkadeScript",
         "ARKADE_ASSET",
+        "ASSET_SWAP_DIRECTED",
+        "ASSET_SWAP_DIRECTED_NONCE",
         "buildHtlcClaim",
         "buildHtlcRefund",
         "CLAIM_PACKET_TYPE",
@@ -355,8 +356,5 @@
         "SwapQuoteInput",
         "UnifiedSwap"
     ],
-    "R": [
-        "createSwapClient",
-        "SwapClient"
-    ]
+    "R": ["createSwapClient", "SwapClient"]
 }

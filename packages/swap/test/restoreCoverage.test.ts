@@ -21,12 +21,7 @@ import {
     OFFER_CONTRACT_LABEL,
     type Offer,
 } from "../src/offer";
-import {
-    ASSET_SWAP_DIRECTED,
-    ASSET_SWAP_DIRECTED_NONCE,
-    ASSET_SWAP_DIRECTED_NONCE_V2,
-    assetRfqNonce,
-} from "../src/protocol";
+import { ASSET_SWAP_DIRECTED_NONCE_V2, assetRfqNonce } from "../src/protocol";
 import { retireSettledOfferContracts } from "../src/coverage";
 import type { AssetSwap, AssetSwapStatus } from "../src/store";
 import v0Wallet from "./fixtures/program-v0-offer.json";
@@ -167,29 +162,49 @@ describe("restoreOfferCoverage", () => {
         expect(row.metadata).toEqual({ genericallySpendable: false, kind: OFFER_CONTRACT_KIND });
     });
 
-    it.each([
-        ASSET_SWAP_DIRECTED,
-        ASSET_SWAP_DIRECTED_NONCE,
-        ASSET_SWAP_DIRECTED_NONCE_V2,
-    ] as const)("registers %s from the record's binding alone", async (version) => {
+    const directedRecord = () => {
         const { swapPkScript: _, ...terms } = makeOffer();
-        const directed = {
-            ...terms,
-            taker: EMULATOR_KEY,
-            ...(version !== ASSET_SWAP_DIRECTED && {
-                nonce: assetRfqNonce("ab".repeat(32)),
-            }),
-        };
-        const swapPkScript = offerContract(directed, SERVER_KEY, version).pkScript;
+        const directed = { ...terms, taker: EMULATOR_KEY, nonce: assetRfqNonce("ab".repeat(32)) };
+        const swapPkScript = offerContract(
+            directed,
+            SERVER_KEY,
+            ASSET_SWAP_DIRECTED_NONCE_V2,
+        ).pkScript;
         const offer = { ...directed, swapPkScript };
         const binding = recordOfferBinding(bindingFromOffer(offer, SERVER_KEY));
-        expect(binding.version).toBe(version);
-        const record = restored(offer, { offerHex: undefined, binding });
+        return restored(offer, { offerHex: undefined, binding });
+    };
+
+    it("registers asset-swap-directed-nonce-v2 from the record's binding alone", async () => {
+        const record = directedRecord();
+        expect(record.binding?.version).toBe(ASSET_SWAP_DIRECTED_NONCE_V2);
 
         await restoreOfferCoverage(wallet, [record]);
 
         expect(state.created.map((row) => row.script)).toEqual([record.swapPkScript]);
     });
+
+    it.each(["asset-swap-directed", "asset-swap-directed-nonce"])(
+        "skips a record bound under the removed %s, and keeps going",
+        async (version) => {
+            const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+            const current = directedRecord();
+            const legacy = {
+                ...current,
+                id: "ee".repeat(32),
+                fundingTxid: "ee".repeat(32),
+                swapPkScript: "51" + "ee".repeat(33),
+                binding: { ...current.binding!, version: version as never },
+            };
+            const good = makeOffer();
+
+            await restoreOfferCoverage(wallet, [legacy, restored(good)]);
+
+            expect(state.created.map((row) => row.script)).toEqual([hex.encode(good.swapPkScript)]);
+            expect(warn).toHaveBeenCalled();
+            warn.mockRestore();
+        },
+    );
 
     it("puts the restored script back in the watched set", async () => {
         const offer = makeOffer();

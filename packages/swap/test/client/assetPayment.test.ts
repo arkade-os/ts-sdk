@@ -11,7 +11,6 @@ import {
     NETWORK,
     key,
     USD_ASSET_ID,
-    EMULATOR_PUBKEY_HEX,
     acceptWallet,
     arkadeAssetAnswer,
     assetCard,
@@ -43,7 +42,6 @@ const setup = async (answer?: SolverAnswer) => {
         wallet,
         repository,
         discovery: { snapshot: [assetCard] },
-        emulatorPubkey: EMULATOR_PUBKEY_HEX,
         transportFor: () => transport,
         fetchImpl: feedServing().fetch,
     });
@@ -180,7 +178,6 @@ describe("native asset payment quote", () => {
             wallet,
             repository,
             discovery: { snapshot: [assetCard] },
-            emulatorPubkey: EMULATOR_PUBKEY_HEX,
             transportFor: () => transport,
             fetchImpl: feedServing().fetch,
         });
@@ -208,7 +205,6 @@ describe("native asset payment quote", () => {
             wallet,
             repository,
             discovery: { snapshot: [assetCard] },
-            emulatorPubkey: EMULATOR_PUBKEY_HEX,
             transportFor: () => transport,
             fetchImpl: feedServing().fetch,
         });
@@ -299,7 +295,6 @@ describe("native asset payment quote", () => {
             wallet,
             repository,
             discovery: { snapshot: [assetCard] },
-            emulatorPubkey: EMULATOR_PUBKEY_HEX,
             transportFor: () => transport,
             fetchImpl: feedServing().fetch,
         });
@@ -542,7 +537,6 @@ describe("native asset payment quote", () => {
             wallet,
             repository,
             discovery: { snapshot: [assetCard] },
-            emulatorPubkey: EMULATOR_PUBKEY_HEX,
             transportFor: () => transport,
             fetchImpl: feedServing().fetch,
         });

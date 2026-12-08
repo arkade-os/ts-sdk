@@ -34,7 +34,6 @@ import {
     ASSET_SWAP_CONTRACT_VERSIONS,
     ASSET_SWAP_DERIVABLE_VERSIONS,
     ASSET_SWAP_V2,
-    ASSET_SWAP_DIRECTED,
     ASSET_SWAP_DIRECTED_NONCE_V2,
     assetSwapContractVersion,
 } from "../src/program";
@@ -272,16 +271,21 @@ describe("requests", () => {
         expect("contract_versions" in plain).toBe(false);
         const advertised = arkadeSwapRequest({
             ...base,
-            contractVersions: [ASSET_SWAP_DIRECTED, ASSET_SWAP_V2],
+            contractVersions: [ASSET_SWAP_DIRECTED_NONCE_V2, ASSET_SWAP_V2],
         }) as Record<string, unknown>;
-        expect(advertised.contract_versions).toEqual([ASSET_SWAP_DIRECTED, ASSET_SWAP_V2]);
+        expect(advertised.contract_versions).toEqual([ASSET_SWAP_DIRECTED_NONCE_V2, ASSET_SWAP_V2]);
         expect(advertised.profile).toEqual(plain.profile);
     });
 
     it("resolves a contract version, defaulting to asset-swap-v2", () => {
         expect(assetSwapContractVersion(ASSET_SWAP_V2)).toBe(ASSET_SWAP_V2);
         expect(assetSwapContractVersion(undefined)).toBe(ASSET_SWAP_V2);
-        for (const unknown of ["asset-swap-v3", "asset-swap-v999"]) {
+        for (const unknown of [
+            "asset-swap-v3",
+            "asset-swap-v999",
+            "asset-swap-directed",
+            "asset-swap-directed-nonce",
+        ]) {
             expect(() => assetSwapContractVersion(unknown)).toThrow(
                 `unknown contract version ${unknown}`,
             );
@@ -296,7 +300,6 @@ describe("requests", () => {
             expect(ASSET_SWAP_DERIVABLE_VERSIONS).toContain(version);
         }
         expect(ASSET_SWAP_DERIVABLE_VERSIONS).toContain(ASSET_SWAP_DIRECTED_NONCE_V2);
-        expect(assetSwapContractVersion(ASSET_SWAP_DIRECTED)).toBe(ASSET_SWAP_DIRECTED);
         expect(assetSwapContractVersion("asset-swap-directed-nonce-v2")).toBe(
             ASSET_SWAP_DIRECTED_NONCE_V2,
         );

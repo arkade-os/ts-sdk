@@ -149,7 +149,6 @@ describe("a maker whose Executor watches its key", () => {
                 offerAsset: asset.AssetId.fromString("bb".repeat(32) + "0000"),
                 wantAsset: testAsset,
                 amount: 50_000n,
-                emulatorPubkey,
             }),
         ).rejects.toBe(stop);
 

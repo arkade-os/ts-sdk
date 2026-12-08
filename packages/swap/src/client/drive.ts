@@ -31,7 +31,6 @@ import { hex } from "@scure/base";
 import { finalizePendingClaim, findPendingClaims, pushClaim } from "../claim";
 import { claimCovenantOnchainFill } from "../unifiedOnchainHtlc";
 import { RETIRABLE, retireSettledOfferContracts } from "../coverage";
-import { migrateV0OfferRows } from "../migrateOfferRows";
 import { restoreOfferCoverage } from "../offer";
 import { LockupContractMissing, lockupContractParams, lockupTerms } from "../lockupContract";
 import { UNIFIED_HTLC_V1 } from "../rfq-contract";
@@ -1072,23 +1071,7 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
         }
     };
 
-    /** Needs no repository. Never throws. */
-    const migrateOfferRows = async (): Promise<void> => {
-        if (mode === "readonly") return;
-        try {
-            const { skipped } = await migrateV0OfferRows(await wallet.getContractManager());
-            for (const { script, reason } of skipped) {
-                console.warn(`[swap] could not migrate Program v0 offer row ${script}: ${reason}`);
-            }
-        } catch (error) {
-            console.warn("[swap] Program v0 offer row migration did not complete", error);
-        }
-    };
-
     const restore = async (): Promise<void> => {
-        // Not awaited: each migrated row hydrates from the indexer, which `ready` must not wait
-        // on. Racing the record path is safe: both verify the script and write the same program.
-        void track(migrateOfferRows());
         if (!repository) return;
         await adoptLegacyRfqSwaps(repository);
         // The one read `ready` may reject on: unreadable records cannot be driven safely.

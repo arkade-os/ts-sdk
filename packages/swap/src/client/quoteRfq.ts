@@ -27,12 +27,12 @@ import type { SwapLockupScript } from "../lockupContract";
 import { QUOTE_OPTIONS } from "../markets";
 import {
     ASSET_CARRIER_SATS,
+    assertOperatorCosigner,
     deriveOffer,
-    emulatorPubkeyFor,
     resolveReceivePkScript,
     type DerivedOffer,
 } from "../offer";
-import { assetRfqNonce, assetSwapContractVersionsFor, bindsNonce } from "../program";
+import { ASSET_SWAP_CONTRACT_VERSIONS, assetRfqNonce } from "../program";
 import { BTC_ASSET_ID } from "../store";
 import { l1ScriptForAddress, taprootProgram } from "../onchainHtlc";
 import {
@@ -50,7 +50,6 @@ import {
     type OnchainHtlcTerms,
 } from "../unifiedOnchainHtlc";
 import { claimFeeSats } from "../payment/onchainSwap";
-import { ASSET_SWAP_DIRECTED } from "../rfq-contract";
 import {
     AddressMismatch,
     arkadeSwapRequest,
@@ -339,15 +338,7 @@ const quoteArkadeAsset = async (
     if (payment !== undefined && sides.wantAsset === undefined)
         throw new Error("assetPayment requires an Arkade asset payout");
     const twoAssetSwap = sides.offerAsset !== undefined && sides.wantAsset !== undefined;
-    const emulatorPubkey = emulatorPubkeyFor(
-        input.info,
-        input.corridors.get("arkade").deps.emulatorPubkey,
-    );
-    const contractVersions = assetSwapContractVersionsFor(
-        twoAssetSwap,
-        emulatorPubkey,
-        toXOnly(hex.decode(input.info.signerPubkey), "ark signer key"),
-    );
+    assertOperatorCosigner(input.info, input.corridors.get("arkade").deps.emulatorPubkey);
     // The fee is measured against the card's own feed, so a card without one is refused before the
     // request discloses anything, not after the solver has already answered.
     if (input.candidate.card.price_feed === undefined) {
@@ -394,8 +385,7 @@ const quoteArkadeAsset = async (
         amountSide: toRfqAmountSide(pinned.on),
         makerPkScript: receivePkScript,
         makerPublicKey: maker.publicKey,
-        contractVersions,
-        emulatorPubkey,
+        contractVersions: ASSET_SWAP_CONTRACT_VERSIONS,
     });
     const {
         quote: wire,
@@ -412,17 +402,14 @@ const quoteArkadeAsset = async (
                     : { carrier: encodeCarrierRequest(carrierRequest) }),
             },
         },
-        contractVersions,
+        ASSET_SWAP_CONTRACT_VERSIONS,
     );
     verifyPair(wire.pair, pair);
     const parsed = parseRfqQuote(wire, input.policy);
-    const taker =
-        contractVersion === ASSET_SWAP_DIRECTED || bindsNonce(contractVersion)
-            ? verifyTaker({
-                  attested: input.transport.attestedResponder,
-                  solverPubkey: parsed.solver,
-              })
-            : undefined;
+    const taker = verifyTaker({
+        attested: input.transport.attestedResponder,
+        solverPubkey: parsed.solver,
+    });
     verifyCrossAssetAmount({ pair, pinned, give: parsed.give, take: parsed.take });
     verifyQuoteTtl({
         quoteId: input.quoteId,
@@ -507,13 +494,12 @@ const quoteArkadeAsset = async (
         wantAmount: terms.wantAmount,
         ...(terms.wantAsset === undefined ? {} : { wantAsset: terms.wantAsset }),
         ...(terms.offerAsset === undefined ? {} : { offerAsset: terms.offerAsset }),
-        emulatorPubkey: input.corridors.get("arkade").deps.emulatorPubkey,
         maker,
         ...(receiveAddress === undefined ? {} : { receiveAddress }),
         info: input.info,
         contractVersion,
-        ...(taker === undefined ? {} : { taker }),
-        ...(bindsNonce(contractVersion) ? { nonce: assetRfqNonce(rfqId) } : {}),
+        taker,
+        nonce: assetRfqNonce(rfqId),
     });
     // Compare-only, and never the other way round: the address the trader funds
     // is the one the trader derived, and a solver naming another one is refused

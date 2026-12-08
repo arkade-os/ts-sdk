@@ -60,20 +60,18 @@ import { type SwapLockupScript } from "./lockupContract";
 import type { EvmRfqQuote } from "./evmRfq";
 import {
     ASSET_CARRIER_SATS,
+    assertOperatorCosigner,
     createOffer,
-    emulatorPubkeyFor,
     resolveReceivePkScript,
 } from "./offer";
 import {
-    assetSwapContractVersionsFor,
+    ASSET_SWAP_CONTRACT_VERSIONS,
     type AssetSwapContractVersion,
     assetRfqNonce,
     assetSwapContractVersion,
-    bindsNonce,
 } from "./program";
 import {
     ASSET_SWAP_BASELINE,
-    ASSET_SWAP_DIRECTED,
     RFQ_CONTRACT_VERSION_KEY,
     RFQ_CONTRACT_VERSION_UNSUPPORTED,
     RFQ_CONTRACT_VERSIONS_KEY,
@@ -1381,7 +1379,7 @@ export async function requestArkadeSwap(
         maxFromAmount?: bigint | number | string;
         minToAmount?: bigint | number | string;
         rfqId?: string;
-        /** Co-signer key override (33-byte compressed hex); see `createOffer`. */
+        /** Only the operator's own key (33-byte compressed hex): nonce-v2 names no other co-signer. */
         emulatorPubkey?: string;
         /** Canonical Arkade payout destination; the maker signing key stays this wallet's. */
         receiveAddress?: string;
@@ -1428,12 +1426,7 @@ export async function requestArkadeSwap(
         params.wantAsset ? arkadeAssetLeg(params.wantAsset) : ARKADE_BTC,
     );
     const twoAssetSwap = params.offerAsset !== undefined && params.wantAsset !== undefined;
-    const emulatorPubkey = emulatorPubkeyFor(info, params.emulatorPubkey);
-    const contractVersions = assetSwapContractVersionsFor(
-        twoAssetSwap,
-        emulatorPubkey,
-        toXOnly(hex.decode(info.signerPubkey), "ark signer key"),
-    );
+    assertOperatorCosigner(info, params.emulatorPubkey);
     const { quote, rfqId, contractVersion } = await requestVersionedQuote(
         transport,
         arkadeSwapRequest({
@@ -1444,22 +1437,18 @@ export async function requestArkadeSwap(
             amountSide,
             makerPkScript,
             makerPublicKey,
-            contractVersions,
-            emulatorPubkey,
+            contractVersions: ASSET_SWAP_CONTRACT_VERSIONS,
         }),
-        contractVersions,
+        ASSET_SWAP_CONTRACT_VERSIONS,
     );
     if (quote.pair !== pair) {
         throw new Error(`solver quoted ${JSON.stringify(quote.pair)}, not the requested ${pair}`);
     }
     // Imported here: client/verify.ts imports this module, and a static cycle breaks the CJS build.
-    const taker =
-        contractVersion === ASSET_SWAP_DIRECTED || bindsNonce(contractVersion)
-            ? (await import("./client/verify")).verifyTaker({
-                  attested: transport.attestedResponder,
-                  solverPubkey: quote.solver_pubkey,
-              })
-            : undefined;
+    const taker = (await import("./client/verify")).verifyTaker({
+        attested: transport.attestedResponder,
+        solverPubkey: quote.solver_pubkey,
+    });
     assertArkadeFundable({ quote, ...(params.now !== undefined ? { now: params.now } : {}) });
     const terms = offerTermsFromQuote(quote, {
         ...(params.offerAsset !== undefined ? { offerAsset: params.offerAsset } : {}),
@@ -1504,10 +1493,9 @@ export async function requestArkadeSwap(
         wantAmount: terms.wantAmount,
         ...(terms.wantAsset !== undefined ? { wantAsset: terms.wantAsset } : {}),
         ...(terms.offerAsset !== undefined ? { offerAsset: terms.offerAsset } : {}),
-        ...(params.emulatorPubkey !== undefined ? { emulatorPubkey: params.emulatorPubkey } : {}),
         contractVersion,
-        ...(taker === undefined ? {} : { taker }),
-        ...(bindsNonce(contractVersion) ? { nonce: assetRfqNonce(rfqId) } : {}),
+        taker,
+        nonce: assetRfqNonce(rfqId),
     });
     verifyOfferAddress(quote, offer);
     const fundAmount = BigInt(quote.from_amount);

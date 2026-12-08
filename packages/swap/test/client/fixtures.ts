@@ -34,12 +34,8 @@ import {
     type TransportCard,
 } from "@arkade-os/solver-discovery";
 import { offerContract } from "../../src/offer";
-import { ASSET_SWAP_V2, ASSET_SWAP_DIRECTED } from "../../src/program";
-import {
-    ASSET_SWAP_DIRECTED_NONCE,
-    ASSET_SWAP_DIRECTED_NONCE_V2,
-    assetRfqNonce,
-} from "../../src/protocol";
+import { ASSET_SWAP_V2 } from "../../src/program";
+import { ASSET_SWAP_DIRECTED_NONCE_V2, assetRfqNonce } from "../../src/protocol";
 import {
     LIGHTNING_RECEIVE_PAIR,
     LIGHTNING_SEND_PAIR,
@@ -361,7 +357,9 @@ type Profile = Record<string, unknown>;
 const profileOf = (payload: Payload): Profile => payload.profile as Profile;
 
 const emulatorKeyOf = (profile: Profile): Uint8Array =>
-    hex.decode(profile.emulator_pubkey as string);
+    profile.emulator_pubkey === undefined
+        ? OPERATOR_PUBKEY
+        : hex.decode(profile.emulator_pubkey as string);
 
 const seconds = (value: number) => ({ type: "seconds" as const, value: BigInt(value) });
 
@@ -611,10 +609,9 @@ export const arkadeAssetAnswer = (
         price?: number;
         /** Override the payout, to price the double off its own card. */
         toAmount?: bigint;
-        /** Quotes and derives `asset-swap-directed` under this key; default, the one the transport attests. */
+        /** Quotes and derives the directed covenant under this key; default, the one the transport attests. */
         taker?: Uint8Array;
-        supportsNonce?: boolean;
-        /** Replaces the versions it serves: the directed one and v2, plus the nonce one on `supportsNonce`. */
+        /** Replaces the versions it serves: nonce-v2 and v2. */
         serves?: readonly string[];
     } = {},
 ): RfqQuote => {
@@ -633,20 +630,12 @@ export const arkadeAssetAnswer = (
     });
     const to = over.toAmount ?? plan.receive.atomic;
     // As the solver negotiates: first advertised contract version it serves, echoed only when asked.
-    const serves = over.serves ?? [
-        ASSET_SWAP_DIRECTED,
-        ASSET_SWAP_V2,
-        ...(over.supportsNonce ? [ASSET_SWAP_DIRECTED_NONCE] : []),
-    ];
+    const serves = over.serves ?? [ASSET_SWAP_DIRECTED_NONCE_V2, ASSET_SWAP_V2];
     const version = (payload.contract_versions as string[] | undefined)?.find((v) =>
         serves.includes(v),
     );
-    const nonced =
-        version === ASSET_SWAP_DIRECTED_NONCE || version === ASSET_SWAP_DIRECTED_NONCE_V2;
-    const taker =
-        version === ASSET_SWAP_DIRECTED || nonced
-            ? (over.taker ?? hex.decode(SOLVER_DISCOVERY_KEY))
-            : undefined;
+    const nonced = version === ASSET_SWAP_DIRECTED_NONCE_V2;
+    const taker = nonced ? (over.taker ?? hex.decode(SOLVER_DISCOVERY_KEY)) : undefined;
     const script = offerContract(
         {
             // The covenant binds what the fill must DELIVER, so the wanted
@@ -663,11 +652,7 @@ export const arkadeAssetAnswer = (
             ...(nonced && { nonce: assetRfqNonce(payload.rfq_id as string) }),
         },
         OPERATOR_PUBKEY,
-        version === ASSET_SWAP_DIRECTED ||
-            version === ASSET_SWAP_DIRECTED_NONCE ||
-            version === ASSET_SWAP_DIRECTED_NONCE_V2
-            ? version
-            : ASSET_SWAP_V2,
+        nonced ? ASSET_SWAP_DIRECTED_NONCE_V2 : ASSET_SWAP_V2,
     );
     return {
         v: 1,

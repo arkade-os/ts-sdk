@@ -1,29 +1,20 @@
 # Swap contracts
 
-`asset-swap-directed.ark` and `sats-swap-directed.ark` are the directed asset swaps: only
-`taker`, the key of the solver that quoted the swap, can complete a funded deposit through
+`asset-swap-directed-nonce.ark` and `sats-swap-directed-nonce.ark` are the directed asset swaps:
+only `taker`, the key of the solver that quoted the swap, can complete a funded deposit through
 `fulfill`. Each declares a `fulfill` tapscript that replaces the leaf the compiler would otherwise
-synthesize for `fulfill`.
+synthesize for `fulfill`, and binds a 32-byte RFQ commitment into it. With optimized `arkadec`
+0.1.1, its self-comparison compiles to a nonce push and drop. Distinct RFQs get distinct addresses
+even when they pay the same amount to the same receiver.
 
-`asset-swap-directed-nonce.ark` and `sats-swap-directed-nonce.ark` bind a 32-byte
-RFQ commitment into `fulfill`. With optimized `arkadec` 0.1.1, its
-self-comparison compiles to a nonce push and drop. Distinct RFQs get distinct
-addresses even when they pay the same amount to the same receiver. Both
-variants follow the spend paths below.
-
-The nonce pair names the operator once per leaf: `fulfill` is `taker` and the operator key
-tweaked by `fulfill`, `cancel` is `user` and the operator key. `programFromArtifact` reads that,
-by default, as the server key beside the `fulfill`-tweaked emulator key, the leaves drawn below,
-so existing deposits keep their addresses.
-
-Contract version `asset-swap-directed-nonce-v2` reads the same artifacts with
+Contract version `asset-swap-directed-nonce-v2` reads both artifacts with
 `{ singleOperatorKey: true }`. Its `fulfill` takes `takerSig` and a single co-signature from arkd
-on the operator key tweaked by `fulfill`, with no emulator key, so its address does not depend on
-the emulator key. `cancel` and `exit` are the leaves below. Its address differs from the
-`asset-swap-directed-nonce` one, and deposits funded under that version keep the three-key
-`fulfill`.
+on the operator key tweaked by `fulfill`; `cancel` takes `userSig` and the operator key. No
+emulator key enters either leaf, so the address does not depend on one. The removed
+`asset-swap-directed-nonce` read the same artifacts with an emulator key in `fulfill`, so its
+deposits sit at different addresses.
 
-Regenerate the nonce artifacts from this directory with `arkadec` 0.1.1, built from compiler
+Regenerate the artifacts from this directory with `arkadec` 0.1.1, built from compiler
 commit `bec2d5a79157d6af4e0041a35b89880a1d683240`.
 
 ```sh
@@ -59,14 +50,14 @@ A direct send creates a second coin beside the deposit. Only a spend of the depo
 flowchart TB
   subgraph accepted["accepted: the taker fills"]
     direction LR
-    d1["input 0: deposit"] --> f1["fulfill<br/>takerSig, serverSig, emulatorSig"]
+    d1["input 0: deposit"] --> f1["fulfill<br/>takerSig, operatorSig"]
     t1["inputs 1..n: taker's coins"] --> f1
     f1 --> r1["output 0: receiver<br/>AssetSwap: asset ≥ amount<br/>SatsSwap: value ≥ amount"]
     f1 --> c1["taker's change<br/>unconstrained"]
   end
   subgraph rejected["rejected: a stranger fills"]
     direction LR
-    d2["input 0: deposit"] --> f2["fulfill: REJECTED<br/>checkMultisig([taker, server, emulator], …)<br/>no takerSig"]
+    d2["input 0: deposit"] --> f2["fulfill: REJECTED<br/>checkMultisig([taker, tweak(operator, fulfill)], …)<br/>no takerSig"]
     s2["inputs 1..n: stranger's coins"] --> f2
     f2 --> r2["output 0: receiver<br/>the same payment"]
     f2 --> c2["stranger's change<br/>unconstrained"]
@@ -82,12 +73,12 @@ only on the leaf's missing `takerSig`.
 ```mermaid
 flowchart LR
   subgraph signs["who signs"]
-    fk["fulfill<br/>taker + server + emulator:fulfill"]
-    ck["cancel<br/>user + server"]
+    fk["fulfill<br/>taker + operator:fulfill"]
+    ck["cancel<br/>user + operator"]
   end
   subgraph builds["who can build"]
-    fb["fulfill<br/>only the taker starts it;<br/>server + emulator co-sign"]
-    cb["cancel<br/>only the user starts it;<br/>server co-signs (2-of-2)"]
+    fb["fulfill<br/>only the taker starts it;<br/>arkd co-signs"]
+    cb["cancel<br/>only the user starts it;<br/>arkd co-signs (2-of-2)"]
   end
   signs ~~~ builds
 ```
@@ -95,8 +86,8 @@ flowchart LR
 A `require` is not authorization: it checks the transaction, not who may move the coins.
 
 **Enforced:** output *i*, at the deposit's input index, pays the v1 program `receiver` at least
-`amount` (units of `assetTxid`/`assetGroupIndex`, or sats); `fulfill` needs `taker`, the operator
-and the `fulfill`-tweaked emulator; `cancel` needs `user` and the operator.
+`amount` (units of `assetTxid`/`assetGroupIndex`, or sats); `fulfill` needs `taker` and the
+operator key tweaked by `fulfill`; `cancel` needs `user` and the operator.
 
 **Not claimed:** the quote's price, the solver's liveness (`cancel`, and the `exit` leaf that
 `withExitClosure` appends, return the deposit without it), any output other than *i*, and partial
