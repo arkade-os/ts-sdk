@@ -22,6 +22,7 @@ import type { Outcome } from "./outcome";
 import type { Artifact, Instrument, Route } from "./route";
 import type { MarketRef, QuoteId, QuoteLeg } from "./quote";
 import { executorClaimOf } from "./offlineClaim";
+import { UNIFIED_HTLC_V1 } from "../rfq-contract";
 
 /** Which family a record belongs to — what the drive's outcome table branches on without a read. */
 export type SwapFamily = "offer" | "rfq";
@@ -260,6 +261,16 @@ export interface Swap {
     readonly updatedAt: number;
 }
 
+/** {@link Swap.blockedReason} of a live swap whose lockup this release can no longer rebuild. */
+export const LEGACY_SWAP_CONTRACT =
+    "this swap's lockup uses a removed HTLC contract version, so this wallet will not drive it";
+
+/** Whether this release drives the record's contract version. */
+export const isCurrentContractVersion = (record: {
+    readonly family?: SwapFamily;
+    readonly contractVersion?: string;
+}): boolean => record.family === "offer" || record.contractVersion === UNIFIED_HTLC_V1;
+
 // ── §D's codec, at the record boundary and nowhere else ──
 
 /** An endpoint into its stored form. */
@@ -391,7 +402,11 @@ export const swapOf = (record: SwapRecord, outcome: Outcome): Swap => ({
         ? { offlineClaim: "executor" as const }
         : {}),
     ...(record.failure === undefined ? {} : { failure: record.failure }),
-    ...(record.blockedReason === undefined ? {} : { blockedReason: record.blockedReason }),
+    ...(outcome === "needs_recovery" && !isCurrentContractVersion(record)
+        ? { blockedReason: LEGACY_SWAP_CONTRACT }
+        : record.blockedReason === undefined
+          ? {}
+          : { blockedReason: record.blockedReason }),
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
 });

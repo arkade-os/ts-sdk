@@ -232,6 +232,7 @@ const CURATED_ROOT: readonly string[] = [
     "assetSwapIdOf",
     "quoteIdOfSwapId",
     "familyOfSwapId",
+    "LEGACY_SWAP_CONTRACT",
     "Outcome",
     "CorridorKind",
     "RawState",

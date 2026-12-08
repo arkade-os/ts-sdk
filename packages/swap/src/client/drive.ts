@@ -25,7 +25,7 @@ import {
     type Network,
     type SettlementEvent,
 } from "@arkade-os/sdk";
-import { fundingWasNotSubmitted } from "./record";
+import { fundingWasNotSubmitted, isCurrentContractVersion } from "./record";
 import { assetPaymentOf } from "./assetPayment";
 import { retireNeverSent, retireUnsubmittedFunding } from "./fundingNotSubmitted";
 import { hex } from "@scure/base";
@@ -122,7 +122,9 @@ export type DriveRefusal =
      * (includes the `needs_counterparty` sources of `needs_recovery`). */
     | "nothing-swept"
     /** This wallet exposes no VTXO manager, so no recovery round can be run. */
-    | "no-recovery-support";
+    | "no-recovery-support"
+    /** The swap's lockup uses a removed HTLC contract version (`LEGACY_SWAP_CONTRACT`). */
+    | "legacy-contract";
 
 /**
  * The drive declined, with the reason as a value a caller can branch on. Not a §7 taxonomy
@@ -382,6 +384,9 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
         if (fundingWasNotSubmitted(record)) return "cancelled";
         // Offers have no live object (the watcher works over the store): the record IS the state.
         if (record.family === "offer") return recordOutcome(record);
+        if (!isRfqSwapTerminal(record.state) && !isCurrentContractVersion(record)) {
+            return "needs_recovery";
+        }
         if (current === undefined) {
             // Not `recordOutcome` for a terminal record: it ignores state and would report a
             // settled swap as `funding`.
@@ -633,8 +638,10 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
         }
     };
 
-    const drivable = async (record: Pick<CorridorSwapRecord, "kind">): Promise<boolean> =>
-        !readsChain(record.kind) || (await resolveOnchain());
+    const drivable = async (
+        record: Pick<CorridorSwapRecord, "kind" | "contractVersion">,
+    ): Promise<boolean> =>
+        isCurrentContractVersion(record) && (!readsChain(record.kind) || (await resolveOnchain()));
 
     // ── the money-moving half ────────────────────────────────────────────────
 
@@ -1152,7 +1159,10 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
         const liveCorridor = corridor.filter((record) => !isRfqSwapTerminal(record.state));
         const recheckable = corridor.filter(isRecheckableRefundedSend);
         const store = corridorStore();
-        for (const record of [...liveCorridor, ...recheckable]) store.index(record);
+        for (const record of [...liveCorridor, ...recheckable]) {
+            store.index(record);
+            if (!isCurrentContractVersion(record)) undrivable.add(record.id);
+        }
         // LEGACY(v1)
         const liveLegacy = await legacyLiveRfqSwaps(repository);
 
@@ -1276,6 +1286,13 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
         records.set(record.id, record);
 
         if (record.family === "rfq") {
+            if (!isCurrentContractVersion(record)) {
+                throw new SwapDriveRefusedError(
+                    "legacy-contract",
+                    `swap ${id}'s lockup uses a removed HTLC contract version and cannot be recovered here`,
+                    id,
+                );
+            }
             // `recoverVtxos` has no CLTV awareness: an early attempt could fail the whole batch.
             if (now() < record.refundLocktime) {
                 throw new SwapDriveRefusedError(

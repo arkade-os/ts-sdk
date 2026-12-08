@@ -23,16 +23,18 @@ const migration = vi.hoisted(() =>
 vi.mock("../../src/migrateOfferRows", () => ({
     migrateV0OfferRows: (...args: unknown[]) => migration(...args),
 }));
-import { SingleKey, Transaction } from "@arkade-os/sdk";
+import { SingleKey, Transaction, type CreateContractParams } from "@arkade-os/sdk";
 import { bindingFromOffer, recordOfferBinding } from "../../src/offer";
 import { createSwapDrive, SwapDriveRefusedError, type SwapDrive } from "../../src/client/drive";
 import { corridorOutcome, type SwapUpdate } from "../../src/client/outcome";
 import {
+    LEGACY_SWAP_CONTRACT,
     quoteIdOfSwapId,
     type CorridorSwapRecord,
     type OfferSwapRecord,
     type SwapRecord,
 } from "../../src/client/record";
+import legacyFixture from "../fixtures/legacy-swap-records.json";
 import { RFQ_CONFIGURATION_REFUSAL, RFQ_CONFIGURATION_REFUSALS } from "../../src/swapManager";
 import { REFUND_MTP_LAG_SECONDS } from "@arkade-os/swap/protocol";
 import { RefundNotLocallyPossibleError } from "../../src/refundBlocked";
@@ -566,6 +568,107 @@ describe("v1 corridor adoption", () => {
         const h = await build({ legacy: [legacy], mode: "readonly" });
 
         expect(await h.repository.getSwapRecord(legacy.rfqId)).toMatchObject({ family: "rfq" });
+        await h.drive.dispose();
+    });
+});
+
+describe("records under a removed contract version", () => {
+    const corridor = (legacyFixture.records as unknown as SwapRecord[]).filter(
+        (record): record is CorridorSwapRecord => record.family === "rfq",
+    );
+    const v1Rows = legacyFixture.v1 as unknown as RfqSwapRecord[];
+    const recordOf = (id: string): CorridorSwapRecord => corridor.find((r) => r.id === id)!;
+    const withLegacyRows = (): FakeContracts => {
+        const contracts = fakeContracts([SEND_LOCKUP, RECEIVE_LOCKUP]);
+        contracts.rows.push(...(legacyFixture.contracts as unknown as CreateContractParams[]));
+        return contracts;
+    };
+
+    it("lists a terminal record as history without rebuilding it", async () => {
+        const settled = recordOf("lightning_send-settled");
+        const h = await build({ records: [settled], contracts: withLegacyRows() });
+
+        expect(h.drive.swap(settled.id)?.outcome).toBe(
+            corridorOutcome(settled.kind, settled.state),
+        );
+        expect(h.drive.swap(settled.id)?.blockedReason).toBeUndefined();
+        expect(h.vtxoCalls()).toBe(0);
+        await h.drive.dispose();
+    });
+
+    it.each(["lightning_send-pending", "lightning_receive-pending", "onchain_send-pending"])(
+        "holds a live %s record undriven, with the reason",
+        async (id) => {
+            const h = await build({
+                records: [recordOf(id)],
+                contracts: withLegacyRows(),
+                vtxos: unspent(),
+            });
+
+            expect(h.drive.swap(id)).toMatchObject({
+                outcome: "needs_recovery",
+                blockedReason: LEGACY_SWAP_CONTRACT,
+            });
+            expect(h.vtxoCalls()).toBe(0);
+            expect(h.resolved).not.toContain("onchain");
+            await h.drive.dispose();
+        },
+    );
+
+    it("holds an adopted v1 row the same way", async () => {
+        const live = v1Rows.find((row) => row.state === "pending")!;
+        const h = await build({ legacy: [live], contracts: withLegacyRows(), vtxos: unspent() });
+
+        expect(h.drive.swap(live.rfqId)).toMatchObject({
+            outcome: "needs_recovery",
+            blockedReason: LEGACY_SWAP_CONTRACT,
+        });
+        expect(h.vtxoCalls()).toBe(0);
+        await h.drive.dispose();
+    });
+
+    it("refuses to recover one before running a round", async () => {
+        const record = recordOf("lightning_send-pending");
+        const h = await build({ records: [record], contracts: withLegacyRows(), now: AFTER });
+
+        const error = await h.drive.recover(record.id).catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(SwapDriveRefusedError);
+        expect((error as SwapDriveRefusedError).reason).toBe("legacy-contract");
+        expect(h.recoveries).toEqual([]);
+        await h.drive.dispose();
+    });
+
+    it("skips the refunded send re-read for one", async () => {
+        const refunded = { ...recordOf("lightning_send-pending"), state: "refunded" as const };
+        const h = await build({
+            records: [refunded],
+            contracts: withLegacyRows(),
+            vtxos: unspent(),
+        });
+        await h.drive.idle();
+
+        expect(h.drive.swap(refunded.id)?.outcome).toBe("refunded");
+        expect(h.vtxoCalls()).toBe(0);
+        expect(await h.repository.getSwapRecord(refunded.id)).toEqual(refunded);
+        await h.drive.dispose();
+    });
+
+    it("leaves every legacy record and row as it found them", async () => {
+        const contracts = withLegacyRows();
+        const h = await build({
+            records: corridor,
+            legacy: v1Rows,
+            contracts,
+            now: AFTER + REFUND_MTP_LAG_SECONDS,
+            vtxos: unspent(),
+        });
+        await h.settle();
+
+        for (const record of corridor) {
+            expect(await h.repository.getSwapRecord(record.id)).toEqual(record);
+        }
+        for (const row of v1Rows) expect(await h.repository.getRfqSwap(row.rfqId)).toEqual(row);
+        expect(contracts.rows.slice(2)).toEqual(legacyFixture.contracts);
         await h.drive.dispose();
     });
 });

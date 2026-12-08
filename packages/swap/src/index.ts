@@ -197,6 +197,7 @@ export {
 // ── The durable record ──────────────────────────────────────────────────────
 // The builders and projections below this (`recordLeg`, `splitRecords`, ...) are on `./advanced`.
 export {
+    LEGACY_SWAP_CONTRACT,
     assetSwapIdOf,
     familyOfSwapId,
     quoteIdOfSwapId,
