@@ -163,29 +163,36 @@ describe("receive request builders", () => {
 });
 
 /** A quote whose covenant fields derive the lockup the maker will derive. */
+const SOLO_REFUND_DELAY = Math.ceil((REFUND_LOCKTIME - NOW) / 512) * 512;
+
 const receiveQuote = (
     payload: Record<string, unknown>,
     over: { from?: number; to?: number; profile?: Record<string, unknown> } = {},
 ): RfqQuote => {
     const profile = (payload as { profile: Record<string, unknown> }).profile;
-    const contract = lightningReceiveContract({
-        solverPubkey: SOLVER,
-        refundLocktime: REFUND_LOCKTIME,
-        operatorPubkey: OPERATOR_PUBKEY,
-        paymentHash: profile.payment_hash as string,
-        claimDelay: 4096,
-        emulatorPubkey: EMULATOR_PUBKEY,
-        solverRefundPkScript: SOLVER_REFUND_PK_SCRIPT,
-        payoutPubkey: hex.decode(profile.payout_pubkey as string),
-        payoutPkScript: ArkAddress.decode(PAYOUT_ADDRESS).pkScript,
-    });
+    const to = over.to ?? 4_950;
+    const contract = unifiedLightningReceive(
+        {
+            solverPubkey: SOLVER,
+            refundLocktime: REFUND_LOCKTIME,
+            operatorPubkey: OPERATOR_PUBKEY,
+            paymentHash: profile.payment_hash as string,
+            claimDelay: 4096,
+            solverRefundPkScript: SOLVER_REFUND_PK_SCRIPT,
+            payoutPubkey: hex.decode(profile.payout_pubkey as string),
+            payoutPkScript: ArkAddress.decode(PAYOUT_ADDRESS).pkScript,
+            refundWithoutReceiverDelay: SOLO_REFUND_DELAY,
+        },
+        to,
+    );
     return {
         v: 1,
         type: "rfq_quote",
         rfq_id: payload.rfq_id as string,
         pair: (payload as { pair?: string }).pair ?? LIGHTNING_RECEIVE_PAIR,
+        contract_version: UNIFIED_HTLC_V1,
         from_amount: over.from ?? 5_000,
-        to_amount: over.to ?? 4_950,
+        to_amount: to,
         solver_pubkey: hex.encode(SOLVER),
         valid_until: VALID_UNTIL,
         refund_locktime: REFUND_LOCKTIME,
@@ -194,6 +201,8 @@ const receiveQuote = (
             invoice: "lnbcrt49u1p...",
             lockup_address: contract.address("tark", OPERATOR_PUBKEY).encode(),
             solver_refund_pk_script: hex.encode(SOLVER_REFUND_PK_SCRIPT),
+            amount: String(to),
+            refund_without_receiver_delay: SOLO_REFUND_DELAY,
             ...over.profile,
         },
     };
@@ -212,16 +221,20 @@ describe("deriveLightningReceive", () => {
 
     it("verifies the solver's lockup against the local derivation", () => {
         const quote = receiveQuote(request());
-        const derived = deriveLightningReceive({
-            quote,
-            paymentHash: PAYMENT_HASH,
-            payoutPubkey: TRADER_PAYOUT_PUBKEY,
-            payoutAddress: PAYOUT_ADDRESS,
-            operatorPubkey: OPERATOR_PUBKEY,
-            emulatorPubkey: EMULATOR_PUBKEY,
-            claimDelay: 4096,
-            hrp: "tark",
-        });
+        const derived = deriveLightningReceive(
+            {
+                quote,
+                paymentHash: PAYMENT_HASH,
+                payoutPubkey: TRADER_PAYOUT_PUBKEY,
+                payoutAddress: PAYOUT_ADDRESS,
+                operatorPubkey: OPERATOR_PUBKEY,
+                emulatorPubkey: EMULATOR_PUBKEY,
+                claimDelay: 4096,
+                hrp: "tark",
+                now: NOW,
+            },
+            UNIFIED_HTLC_V1,
+        );
         expect(derived.address).toBe(quote.profile.lockup_address);
         expect(derived.invoice).toBe("lnbcrt49u1p...");
         expect(derived.refundLocktime).toBe(REFUND_LOCKTIME);
@@ -230,32 +243,40 @@ describe("deriveLightningReceive", () => {
     it("refuses to fund a mismatched lockup address", () => {
         const quote = receiveQuote(request(), { profile: { lockup_address: "tark1qwrong" } });
         expect(() =>
-            deriveLightningReceive({
-                quote,
-                paymentHash: PAYMENT_HASH,
-                payoutPubkey: TRADER_PAYOUT_PUBKEY,
-                payoutAddress: PAYOUT_ADDRESS,
-                operatorPubkey: OPERATOR_PUBKEY,
-                emulatorPubkey: EMULATOR_PUBKEY,
-                claimDelay: 4096,
-                hrp: "tark",
-            }),
+            deriveLightningReceive(
+                {
+                    quote,
+                    paymentHash: PAYMENT_HASH,
+                    payoutPubkey: TRADER_PAYOUT_PUBKEY,
+                    payoutAddress: PAYOUT_ADDRESS,
+                    operatorPubkey: OPERATOR_PUBKEY,
+                    emulatorPubkey: EMULATOR_PUBKEY,
+                    claimDelay: 4096,
+                    hrp: "tark",
+                    now: NOW,
+                },
+                UNIFIED_HTLC_V1,
+            ),
         ).toThrow(AddressMismatch);
     });
 
     it("refuses a quote missing a binding field", () => {
         const quote = receiveQuote(request(), { profile: { solver_refund_pk_script: undefined } });
         expect(() =>
-            deriveLightningReceive({
-                quote,
-                paymentHash: PAYMENT_HASH,
-                payoutPubkey: TRADER_PAYOUT_PUBKEY,
-                payoutAddress: PAYOUT_ADDRESS,
-                operatorPubkey: OPERATOR_PUBKEY,
-                emulatorPubkey: EMULATOR_PUBKEY,
-                claimDelay: 4096,
-                hrp: "tark",
-            }),
+            deriveLightningReceive(
+                {
+                    quote,
+                    paymentHash: PAYMENT_HASH,
+                    payoutPubkey: TRADER_PAYOUT_PUBKEY,
+                    payoutAddress: PAYOUT_ADDRESS,
+                    operatorPubkey: OPERATOR_PUBKEY,
+                    emulatorPubkey: EMULATOR_PUBKEY,
+                    claimDelay: 4096,
+                    hrp: "tark",
+                    now: NOW,
+                },
+                UNIFIED_HTLC_V1,
+            ),
         ).toThrow(/missing a binding field/);
     });
 });

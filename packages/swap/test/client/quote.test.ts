@@ -391,6 +391,17 @@ describe("verification, one failure per check", () => {
         expect(error.check).toBe("invoice");
     });
 
+    it("refuses a send quote that gives less than the invoice", async () => {
+        const { client } = await setup({
+            answer: (payload) =>
+                lightningSendAnswer(payload, CLOCK, { quote: { from_amount: 4_999 } }),
+        });
+        const error = await client.quote(sendInput()).catch((e) => e);
+        expect(error).toBeInstanceOf(QuoteVerificationFailed);
+        expect(error.check).toBe("invoice");
+        expect(error.actual).toMatch(/negative spread/);
+    });
+
     it("refuses a hold invoice on another payment hash", async () => {
         const { client } = await setup({
             answer: (payload) =>

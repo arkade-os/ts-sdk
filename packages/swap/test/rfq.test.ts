@@ -38,6 +38,7 @@ import {
     type RfqQuote,
 } from "../src/rfq";
 import { CHF_ID, USD_ID } from "./fixtures";
+import { unifiedLightningSend } from "./e2e/unifiedLightningLockup";
 import {
     ASSET_SWAP_CONTRACTS,
     ASSET_SWAP_CONTRACT_VERSIONS,
@@ -356,17 +357,19 @@ describe("unilateralClaimDelay", () => {
         // leaf's sequence encoded — this threw from inside the tapscript
         // encoder before the cap accounted for the stacked tiers
         expect(() =>
-            lightningSendContract({
-                solverPubkey: key(1),
-                operatorPubkey: key(3),
-                paymentHash: "da".repeat(32),
-                refundLocktime: 1_800_000_000,
-                claimDelay: claim,
-                emulatorPubkey: key(9),
-                senderPubkey: key(13),
-                receiverPkScript: p2tr(key(1)),
-                refundPkScript: p2tr(key(5)),
-            }),
+            unifiedLightningSend(
+                {
+                    solverPubkey: key(1),
+                    operatorPubkey: key(3),
+                    paymentHash: "da".repeat(32),
+                    refundLocktime: 1_800_000_000,
+                    claimDelay: claim,
+                    senderPubkey: key(13),
+                    receiverPkScript: p2tr(key(1)),
+                    refundPkScript: p2tr(key(5)),
+                },
+                2_100,
+            ),
         ).not.toThrow();
     });
 

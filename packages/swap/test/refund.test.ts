@@ -24,9 +24,11 @@ import {
     setArkPsbtField,
     scriptFromTapLeafScript,
     type OperatorProvider,
+    type TapLeafScript,
 } from "@arkade-os/sdk";
 
-import { lightningSendContract, type RfqStatus, type RfqTransport } from "../src/rfq";
+import { type RfqStatus, type RfqTransport } from "../src/rfq";
+import { unifiedLightningSend } from "./e2e/unifiedLightningLockup";
 import {
     LockupNeedsRecoveryError,
     MAX_LOCKUP_SPEND_INPUTS,
@@ -58,17 +60,24 @@ const SWAP_PAYMENT_HASH = hex.encode(sha256(new Uint8Array(32).fill(7)));
 
 /** The same golden participant set rfq.test.ts pins the script bytes against. */
 const swapScript = () =>
-    lightningSendContract({
-        solverPubkey: key(1),
-        operatorPubkey: key(3),
-        paymentHash: SWAP_PAYMENT_HASH,
-        refundLocktime: REFUND_LOCKTIME,
-        claimDelay: 4096,
-        emulatorPubkey: key(9),
-        refundPkScript: REFUND_PK_SCRIPT,
-        senderPubkey: key(13),
-        receiverPkScript: p2tr(key(1)),
-    });
+    unifiedLightningSend(
+        {
+            solverPubkey: key(1),
+            operatorPubkey: key(3),
+            paymentHash: SWAP_PAYMENT_HASH,
+            refundLocktime: REFUND_LOCKTIME,
+            claimDelay: 4096,
+            refundPkScript: REFUND_PK_SCRIPT,
+            senderPubkey: key(13),
+            receiverPkScript: p2tr(key(1)),
+        },
+        100_000,
+    );
+
+const leafOf = (script: ReturnType<typeof swapScript>, name: string): TapLeafScript =>
+    script.functionByName(name)!.tapLeafScript;
+const leafHex = (script: ReturnType<typeof swapScript>, name: string): string =>
+    hex.encode(script.functionByName(name)!.leafScript);
 
 const checkpointTapscriptOf = (
     timelock: { type: "blocks" | "seconds"; value: bigint },
@@ -159,7 +168,7 @@ const fakeContracts = (
                 {
                     contract: {
                         script: filter?.script,
-                        type: "vhtlc-v2",
+                        type: "arkade",
                         params: {},
                         address: "ark1lockup",
                         state: "active",
@@ -264,7 +273,9 @@ describe("pushRefundWithoutReceiver", () => {
         expect(operator.submitted).toHaveLength(1);
         // Not `refund` (needs the solver) and not a unilateral leaf (needs an
         // exit): the CLTV leaf is the only one a stranded trader can drive.
-        expect(spentLeafOf(operator.submitted[0].tx)).toBe(contract.refundWithoutReceiverScript);
+        expect(spentLeafOf(operator.submitted[0].tx)).toBe(
+            leafHex(contract, "refundWithoutReceiver"),
+        );
 
         // SingleKey.sign() swallows "No inputs signed", so an unsigned tx would
         // otherwise sail through to submitTx and be rejected only server-side.
@@ -422,7 +433,7 @@ describe("pushRefundWithoutReceiver", () => {
             // every recoverable output into one settlement with no CLTV
             // awareness, so recovering before this can fail the whole batch.
             // Parsing it back out of the message is not an interface.
-            expect(needsRecovery.recoverableAfter).toBe(swapScript().options.refundLocktime);
+            expect(needsRecovery.recoverableAfter).toBe(BigInt(REFUND_LOCKTIME));
         });
 
         it("refuses the WHOLE push when one output among live ones is swept", async () => {
@@ -660,17 +671,19 @@ describe("awaitRfqResolution", () => {
 describe("readLockupFate", () => {
     const PREIMAGE = new Uint8Array(32).fill(9);
     const PAYMENT_HASH = hex.encode(sha256(PREIMAGE));
-    const LOCKUP = lightningSendContract({
-        solverPubkey: key(1),
-        operatorPubkey: key(3),
-        paymentHash: PAYMENT_HASH,
-        refundLocktime: REFUND_LOCKTIME,
-        claimDelay: 4096,
-        emulatorPubkey: key(9),
-        refundPkScript: REFUND_PK_SCRIPT,
-        senderPubkey: key(13),
-        receiverPkScript: p2tr(key(1)),
-    });
+    const LOCKUP = unifiedLightningSend(
+        {
+            solverPubkey: key(1),
+            operatorPubkey: key(3),
+            paymentHash: PAYMENT_HASH,
+            refundLocktime: REFUND_LOCKTIME,
+            claimDelay: 4096,
+            refundPkScript: REFUND_PK_SCRIPT,
+            senderPubkey: key(13),
+            receiverPkScript: p2tr(key(1)),
+        },
+        100_000,
+    );
     const SWAP_PK_SCRIPT = LOCKUP.pkScript;
     const OUT_A = { txid: "b2".repeat(32), vout: 0 };
     const OUT_B = { txid: "b3".repeat(32), vout: 1 };
@@ -679,9 +692,7 @@ describe("readLockupFate", () => {
     const spendOf = (
         out: { txid: string; vout: number },
         witness?: Uint8Array[],
-        leaf: ReturnType<typeof LOCKUP.claim> | null = witness
-            ? LOCKUP.claim()
-            : LOCKUP.refundWithoutReceiver(),
+        leaf: TapLeafScript | null = leafOf(LOCKUP, witness ? "claim" : "refundWithoutReceiver"),
     ): { txid: string; psbt: string } => {
         const tx = new Transaction({ allowUnknownOutputs: true, allowUnknownInputs: true });
         tx.addInput({
@@ -723,7 +734,7 @@ describe("readLockupFate", () => {
         readLockupFate(indexer, { swapPkScript: SWAP_PK_SCRIPT, paymentHash: PAYMENT_HASH });
 
     it("waits for a claim preimage and accepts the finalized checkpoint with the same txid", async () => {
-        const pending = spendOf(OUT_A, undefined, LOCKUP.claim());
+        const pending = spendOf(OUT_A, undefined, leafOf(LOCKUP, "claim"));
         const indexer = fateIndexer([{ ...OUT_A, spentBy: pending.txid }], [pending]);
         expect(await read(indexer)).toEqual({ fate: "unknown" });
 
@@ -737,7 +748,7 @@ describe("readLockupFate", () => {
     });
 
     it("reads the preimage off the ark tx of a claim whose checkpoint is still bare", async () => {
-        const checkpoint = spendOf(OUT_A, undefined, LOCKUP.claim());
+        const checkpoint = spendOf(OUT_A, undefined, leafOf(LOCKUP, "claim"));
         const tx = new Transaction({ allowUnknownOutputs: true, allowUnknownInputs: true });
         tx.addInput({ txid: checkpoint.txid, index: 0 });
         tx.addOutput({ script: REFUND_PK_SCRIPT, amount: 1_000n });
@@ -752,8 +763,8 @@ describe("readLockupFate", () => {
     });
 
     it.each(["missing", "unrecognized"])("keeps a %s spend leaf unresolved", async (name) => {
-        const leaf: ReturnType<typeof LOCKUP.claim> | null =
-            name === "missing" ? null : [LOCKUP.claim()[0], new Uint8Array([0x51, 0xc0])];
+        const leaf: TapLeafScript | null =
+            name === "missing" ? null : [leafOf(LOCKUP, "claim")[0], new Uint8Array([0x51, 0xc0])];
         const spend = spendOf(OUT_A, undefined, leaf);
         expect(await read(fateIndexer([{ ...OUT_A, spentBy: spend.txid }], [spend]))).toEqual({
             fate: "unknown",
@@ -767,7 +778,7 @@ describe("readLockupFate", () => {
         "unilateralRefundWithoutReceiver",
         "nonInteractiveRefund",
     ] as const)("recognizes the %s leaf", async (name) => {
-        const leaf = name === "nonInteractiveRefund" ? LOCKUP[name]()[0] : LOCKUP[name]();
+        const leaf = leafOf(LOCKUP, name);
         const spend = spendOf(OUT_A, undefined, leaf);
         expect(await read(fateIndexer([{ ...OUT_A, spentBy: spend.txid }], [spend]))).toMatchObject(
             {
@@ -778,7 +789,7 @@ describe("readLockupFate", () => {
     });
 
     it("recognizes a refund leaf in a finalized raw witness", async () => {
-        const leaf = LOCKUP.refundWithoutReceiver();
+        const leaf = leafOf(LOCKUP, "refundWithoutReceiver");
         const control = TaprootControlBlock.encode(leaf[0]);
         const spend = spendOf(
             OUT_A,
@@ -794,7 +805,7 @@ describe("readLockupFate", () => {
 
     it("keeps a mixed refund and incomplete claim unresolved", async () => {
         const refund = spendOf(OUT_A);
-        const claim = spendOf(OUT_B, undefined, LOCKUP.claim());
+        const claim = spendOf(OUT_B, undefined, leafOf(LOCKUP, "claim"));
         const vtxos = [
             { ...OUT_A, spentBy: refund.txid },
             { ...OUT_B, spentBy: claim.txid },
@@ -838,7 +849,7 @@ describe("readLockupFate", () => {
                 { checkpointTxid: first.txid, txid: "c1".repeat(32) },
                 { checkpointTxid: second.txid, txid: "c2".repeat(32) },
             ],
-            leafScripts: [LOCKUP.refundWithoutReceiverScript],
+            leafScripts: [leafHex(LOCKUP, "refundWithoutReceiver")],
         });
     });
 
@@ -862,7 +873,7 @@ describe("readLockupFate", () => {
                 { checkpointTxid: first.txid, txid: undefined },
                 { checkpointTxid: second.txid, txid: "c4".repeat(32) },
             ],
-            leafScripts: [LOCKUP.refundWithoutReceiverScript],
+            leafScripts: [leafHex(LOCKUP, "refundWithoutReceiver")],
         });
     });
 
@@ -872,7 +883,7 @@ describe("readLockupFate", () => {
         expect(fate).toEqual({
             fate: "returned",
             spends: [{ checkpointTxid: spend.txid, txid: undefined }],
-            leafScripts: [LOCKUP.refundWithoutReceiverScript],
+            leafScripts: [leafHex(LOCKUP, "refundWithoutReceiver")],
         });
     });
 
@@ -942,7 +953,7 @@ describe("readLockupFate", () => {
         });
 
         it("reads P off the ark tx of a bare checkpoint next to a live output", async () => {
-            const checkpoint = spendOf(OUT_A, undefined, LOCKUP.claim());
+            const checkpoint = spendOf(OUT_A, undefined, leafOf(LOCKUP, "claim"));
             const tx = new Transaction({ allowUnknownOutputs: true, allowUnknownInputs: true });
             tx.addInput({ txid: checkpoint.txid, index: 0 });
             tx.addOutput({ script: REFUND_PK_SCRIPT, amount: 1_000n });
@@ -1015,7 +1026,7 @@ describe("readLockupFate", () => {
     });
 
     it("reports an unrolled output as exited rather than open", async () => {
-        // Unspent, but sitting onchain under the VHTLC script: neither the
+        // Unspent, but sitting onchain under the lockup script: neither the
         // claim nor any refund leaf can be spent offchain against it. Reading
         // it as a swap that is merely still running would leave a caller
         // waiting on a resolution nobody is able to produce.

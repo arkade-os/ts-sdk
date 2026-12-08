@@ -32,6 +32,8 @@ import {
     type ChainSource,
     type ChainUtxo,
 } from "../src/onchainHtlc";
+import { covenantOnchainHtlc } from "../src/unifiedOnchainHtlc";
+import { l1Spend } from "./helpers/l1Spend";
 
 const priv = (fill: number): Uint8Array => new Uint8Array(32).fill(fill);
 const key = (fill: number): Uint8Array => schnorr.getPublicKey(priv(fill));
@@ -40,7 +42,7 @@ const PREIMAGE = new Uint8Array(32).fill(7);
 const PAYMENT_HASH = paymentHashOf(PREIMAGE);
 const LOCKTIME = 1_800_000_000;
 
-const htlc = () =>
+const legacyHtlc = () =>
     onchainHtlcScript(
         {
             paymentHash: PAYMENT_HASH,
@@ -53,6 +55,31 @@ const htlc = () =>
 
 const UTXO = { txid: "11".repeat(32), vout: 0, amount: 100_000n };
 const PAYOUT = Uint8Array.from([0x51, 0x20, ...key(5)]);
+
+const htlc = () =>
+    covenantOnchainHtlc(
+        {
+            paymentHash: PAYMENT_HASH,
+            claimKey: key(1),
+            refundKey: key(3),
+            refundLocktime: LOCKTIME,
+        },
+        {
+            serverKey: hex.encode(key(9)),
+            payoutPkScript: hex.encode(PAYOUT),
+            refundPkScript: hex.encode(Uint8Array.from([0x51, 0x20, ...key(3)])),
+            refundDelay: 8192,
+            claimDelay: 8704,
+            maxNetworkFee: "1000",
+            boardingExitDelay: 4096,
+        },
+        UTXO.amount,
+        "bitcoin",
+    );
+
+const SPEND_FEE = 400n;
+const spendOf = (witness: Uint8Array[]) => l1Spend(UTXO, witness, PAYOUT, SPEND_FEE);
+
 const signWith =
     (fill: number) =>
     async (sighash: Uint8Array): Promise<Uint8Array> =>
@@ -60,7 +87,7 @@ const signWith =
 
 describe("onchainHtlcScript — golden", () => {
     it("derives the pinned address and scriptPubKey", () => {
-        const h = htlc();
+        const h = legacyHtlc();
         expect(h.address).toBe("bc1pha7jrk3203ypttdk866vhdjlznzpd92esp0vdlfgw2plmjsxpwwq7wecyt");
         expect(hex.encode(h.pkScript)).toBe(
             "5120bf7d21da2a7c4815adb63eb4cbb65f14c4169559805ec6fd287283fdca060b9c",
@@ -68,7 +95,7 @@ describe("onchainHtlcScript — golden", () => {
     });
 
     it("compiles the two leaves and control blocks, byte for byte", () => {
-        const h = htlc();
+        const h = legacyHtlc();
         // SIZE 32 EQUALVERIFY HASH160 <ripemd160(sha256(P))> EQUALVERIFY
         // <claimKey> CHECKSIG — the length gate pins the witness preimage to
         // exactly 32 bytes before it's hashed; the hash itself is the SAME
@@ -155,7 +182,7 @@ describe("onchainHtlcScript — golden", () => {
 
 describe("buildHtlcClaim", () => {
     it("builds a valid script-path spend whose witness reveals P", async () => {
-        const h = htlc();
+        const h = legacyHtlc();
         const spend = await buildHtlcClaim({
             htlc: h,
             utxo: UTXO,
@@ -199,7 +226,7 @@ describe("buildHtlcClaim", () => {
         // standard output script, and the one the constant is sized against, so
         // a rail's estimate never under-charges the recipient's payout.
         const spend = await buildHtlcClaim({
-            htlc: htlc(),
+            htlc: legacyHtlc(),
             utxo: UTXO,
             preimage: PREIMAGE,
             payoutPkScript: PAYOUT,
@@ -212,7 +239,7 @@ describe("buildHtlcClaim", () => {
     it("refuses a preimage that does not match the HTLC", async () => {
         await expect(
             buildHtlcClaim({
-                htlc: htlc(),
+                htlc: legacyHtlc(),
                 utxo: UTXO,
                 preimage: newPreimage(),
                 payoutPkScript: PAYOUT,
@@ -225,7 +252,7 @@ describe("buildHtlcClaim", () => {
     it("refuses to build below the dust limit", async () => {
         await expect(
             buildHtlcClaim({
-                htlc: htlc(),
+                htlc: legacyHtlc(),
                 utxo: { ...UTXO, amount: 600n },
                 preimage: PREIMAGE,
                 payoutPkScript: PAYOUT,
@@ -238,7 +265,7 @@ describe("buildHtlcClaim", () => {
     it("rejects a signer that returns the wrong signature size", async () => {
         await expect(
             buildHtlcClaim({
-                htlc: htlc(),
+                htlc: legacyHtlc(),
                 utxo: UTXO,
                 preimage: PREIMAGE,
                 payoutPkScript: PAYOUT,
@@ -251,7 +278,7 @@ describe("buildHtlcClaim", () => {
 
 describe("buildHtlcRefund", () => {
     it("sets nLockTime, enables it via sequence, and signs the refund leaf", async () => {
-        const h = htlc();
+        const h = legacyHtlc();
         const spend = await buildHtlcRefund({
             htlc: h,
             utxo: UTXO,
@@ -320,13 +347,13 @@ describe("awaitOnchainFill", () => {
                 { ...UTXO, vout: 1, confirmations: 2 },
             ];
         }, 5);
-        const utxo = await awaitOnchainFill(chain, htlc(), 2, { pollMs: 1 });
+        const utxo = await awaitOnchainFill(chain, legacyHtlc(), 2, { pollMs: 1 });
         expect(utxo.amount).toBe(UTXO.amount);
     });
 
     it("times out with the fill_timeout reason", async () => {
         await expect(
-            awaitOnchainFill(fakeChain({}), htlc(), 1, { pollMs: 1, deadline: 1 }),
+            awaitOnchainFill(fakeChain({}), legacyHtlc(), 1, { pollMs: 1, deadline: 1 }),
         ).rejects.toMatchObject({ reason: "fill_timeout" });
     });
 });
@@ -335,7 +362,7 @@ describe("claimOnchainFill", () => {
     it("claims when the window is safe", async () => {
         const chain = fakeChain({});
         const result = await claimOnchainFill(chain, {
-            htlc: htlc(),
+            htlc: legacyHtlc(),
             utxo: UTXO,
             preimage: PREIMAGE,
             payoutPkScript: PAYOUT,
@@ -350,7 +377,7 @@ describe("claimOnchainFill", () => {
     it("refuses to publish P into the counterparty's refund window", async () => {
         await expect(
             claimOnchainFill(fakeChain({}), {
-                htlc: htlc(),
+                htlc: legacyHtlc(),
                 utxo: UTXO,
                 preimage: PREIMAGE,
                 payoutPkScript: PAYOUT,
@@ -364,7 +391,7 @@ describe("claimOnchainFill", () => {
     it("re-publishes inside that window once P is already public", async () => {
         const chain = fakeChain({});
         await claimOnchainFill(chain, {
-            htlc: htlc(),
+            htlc: legacyHtlc(),
             utxo: UTXO,
             preimage: PREIMAGE,
             payoutPkScript: PAYOUT,
@@ -445,14 +472,7 @@ describe("classifyOnchainHtlc", () => {
 
     it("classifies a spent HTLC as claimed (with P) or swept, from the stored outpoint", async () => {
         const h = htlc();
-        const claim = await buildHtlcClaim({
-            htlc: h,
-            utxo: UTXO,
-            preimage: PREIMAGE,
-            payoutPkScript: PAYOUT,
-            feeRateSatVb: 2,
-            sign: signWith(1),
-        });
+        const claim = spendOf([PREIMAGE]);
         const claimed = await classifyOnchainHtlc(fakeChain({ spend: { txHex: claim.txHex } }), {
             htlc: h,
             minConfirmations: 2,
@@ -464,13 +484,7 @@ describe("classifyOnchainHtlc", () => {
             expect(claimed.txid).toBe(claim.txid);
         }
 
-        const refund = await buildHtlcRefund({
-            htlc: h,
-            utxo: UTXO,
-            payoutPkScript: PAYOUT,
-            feeRateSatVb: 2,
-            sign: signWith(3),
-        });
+        const refund = spendOf([new Uint8Array(64)]);
         const swept = await classifyOnchainHtlc(fakeChain({ spend: { txHex: refund.txHex } }), {
             htlc: h,
             minConfirmations: 2,
@@ -501,14 +515,7 @@ describe("classifyOnchainHtlc", () => {
 
     it("reads the recorded outpoint's spend past another output at its script", async () => {
         const h = htlc();
-        const claim = await buildHtlcClaim({
-            htlc: h,
-            utxo: UTXO,
-            preimage: PREIMAGE,
-            payoutPkScript: PAYOUT,
-            feeRateSatVb: 2,
-            sign: signWith(1),
-        });
+        const claim = spendOf([PREIMAGE]);
         const other = { txid: "22".repeat(32), vout: 0, amount: 1_000n, confirmations: 6 };
         const phase = await classifyOnchainHtlc(
             fakeChain({ utxos: [other], spend: { txHex: claim.txHex } }),
@@ -527,15 +534,7 @@ describe("findClaimedFunding", () => {
     const found = (fill: string) => ({ ...output(fill), amount: Number(UTXO.amount) });
     const claimed = (fill: string) => expect.objectContaining({ funding: found(fill) });
 
-    const claimSpend = () =>
-        buildHtlcClaim({
-            htlc: htlc(),
-            utxo: UTXO,
-            preimage: PREIMAGE,
-            payoutPkScript: PAYOUT,
-            feeRateSatVb: 2,
-            sign: signWith(1),
-        });
+    const claimSpend = () => spendOf([PREIMAGE]);
 
     const history = (
         outputs: ReturnType<typeof output>[],
@@ -553,23 +552,23 @@ describe("findClaimedFunding", () => {
     const search = (chain: ChainSource) => findClaimedFunding(chain, htlc(), Number(UTXO.amount));
 
     it("finds nothing through a source that cannot read the history", async () => {
-        const chain = fakeChain({ spend: { txHex: (await claimSpend()).txHex } });
+        const chain = fakeChain({ spend: { txHex: claimSpend().txHex } });
         expect(await search(chain)).toBeUndefined();
     });
 
     it("names the fill whose spend reveals P, and the claim's rate", async () => {
-        const claim = await claimSpend();
+        const claim = claimSpend();
         const { chain } = history([output("22")], claim);
         expect(await search(chain)).toEqual({
             funding: found("22"),
             txid: claim.txid,
-            feeRateSatVb: 2,
+            feeRateSatVb: Number(SPEND_FEE) / claim.vsize,
         });
     });
 
     it("skips an output below the agreed amount without a lookup", async () => {
         const dust = output("33", ONCHAIN_DUST_SATS);
-        const spend = await claimSpend();
+        const spend = claimSpend();
 
         const alone = history([dust], spend);
         expect(await search(alone.chain)).toBeUndefined();
@@ -581,13 +580,7 @@ describe("findClaimedFunding", () => {
     });
 
     it("does not adopt a fill the solver refunded", async () => {
-        const refund = await buildHtlcRefund({
-            htlc: htlc(),
-            utxo: UTXO,
-            payoutPkScript: PAYOUT,
-            feeRateSatVb: 2,
-            sign: signWith(3),
-        });
+        const refund = spendOf([new Uint8Array(64)]);
         const { chain } = history([output("22")], refund);
         expect(await search(chain)).toBeUndefined();
     });

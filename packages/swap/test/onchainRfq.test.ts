@@ -137,6 +137,15 @@ describe("assertFundable — onchain gates", () => {
 
 describe("onchainSendProfile", () => {
     it("maps the L1 inputs onto the profile, renames and all", () => {
+        const onchainHtlc = {
+            serverKey: hex.encode(key(9)),
+            payoutPkScript: hex.encode(PAYOUT),
+            refundPkScript: hex.encode(p2tr(key(11))),
+            refundDelay: 8192,
+            claimDelay: 8704,
+            maxNetworkFee: "1000",
+            boardingExitDelay: 4096,
+        };
         expect(
             onchainSendProfile({
                 htlc: { address: "bcrt1p-htlc" },
@@ -150,6 +159,7 @@ describe("onchainSendProfile", () => {
                 minConfirmations: 2,
                 expectedAmount: 99_000,
                 payoutPkScript: PAYOUT,
+                onchainHtlc,
             }),
         ).toEqual({
             claimKey: hex.encode(key(5)),
@@ -157,6 +167,7 @@ describe("onchainSendProfile", () => {
             htlcLocktime: HTLC_LOCKTIME,
             network: "regtest",
             htlcAddress: "bcrt1p-htlc",
+            onchainHtlc,
             minConfirmations: 2,
             expectedAmount: 99_000,
             payoutPkScript: hex.encode(PAYOUT),
