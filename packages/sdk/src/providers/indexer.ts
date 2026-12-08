@@ -1,6 +1,6 @@
 import { hex } from "@scure/base";
 import { AssetDetails, AssetMetadata, Outpoint, VirtualCoin } from "../wallet";
-import { convertVtxo } from "../wallet/vtxo";
+import { convertVtxo, indexerPages } from "../wallet/vtxo";
 import { isFetchTimeoutError } from "./ark";
 import { eventSourceIterator, isEventSourceError } from "./utils";
 import {
@@ -10,8 +10,9 @@ import {
     type EventSourceFactory,
 } from "./eventSource";
 import { MetadataList } from "../extension/asset";
-import { DEFAULT_ARKADE_SERVER_URL } from "../networks";
+import { DEFAULT_OPERATOR_URL } from "../networks";
 import { baseFetch } from "../utils/fetch";
+import { sdkVersionHeaders } from "../utils/sdkVersionHeaders";
 import { ProviderUnavailableError, throwIfHttpUnavailable, toProviderUnavailable } from "./errors";
 import { rateGate } from "./rateGate";
 
@@ -49,6 +50,12 @@ async function indexerFetch(input: RequestInfo | URL, init?: RequestInit): Promi
     // cooldown and still report a 429 — only the replay is withheld.
     const method = (init?.method ?? "GET").toUpperCase();
     const maxAttempts = method === "GET" || method === "HEAD" ? INDEXER_MAX_ATTEMPTS : 1;
+    const versionHeaders = Object.entries(sdkVersionHeaders());
+    if (versionHeaders.length > 0) {
+        const headers = new Headers(init?.headers);
+        for (const [name, value] of versionHeaders) headers.set(name, value);
+        init = { ...init, headers };
+    }
 
     for (let attempt = 1; ; attempt++) {
         const lastAttempt = attempt >= maxAttempts;
@@ -284,10 +291,10 @@ export interface IndexerUtxo extends Outpoint {
     spendConfirmation?: { height: number; time: number };
 }
 
-/** The Arkade server predates `GetUtxos` (arkd v0.9.22). */
+/** The operator runs an arkd older than v0.9.22, which added `GetUtxos`. */
 export class IndexerUtxosUnsupportedError extends Error {
     constructor() {
-        super("Arkade server does not support GetUtxos");
+        super("The operator does not support GetUtxos");
         this.name = "IndexerUtxosUnsupportedError";
     }
 }
@@ -389,7 +396,7 @@ export interface IndexerProvider {
     /**
      * Fetch raw virtual transactions by txid.
      *
-     * @param txids - Virtual transaction ids to fetch
+     * @param txids - Virtual transaction ids to fetch; an empty list returns no txs
      * @param opts - Optional pagination settings
      * @returns Raw virtual transactions and optional pagination state
      */
@@ -469,6 +476,9 @@ export class RestIndexerProvider implements IndexerProvider {
     /** Set by a 404 for this provider's lifetime: a server upgraded meanwhile needs a new one. */
     private utxosUnsupported = false;
 
+    /** Set by a 404 on `/v1/indexer/virtualTxs` (arkd before v0.9.27) for this provider's lifetime. */
+    private virtualTxsLegacyRoute = false;
+
     /** @see fetchVtxosJson */
     private readonly inFlightVtxoReads = new Map<
         string,
@@ -476,7 +486,7 @@ export class RestIndexerProvider implements IndexerProvider {
     >();
 
     constructor(
-        public serverUrl: string = DEFAULT_ARKADE_SERVER_URL,
+        public serverUrl: string = DEFAULT_OPERATOR_URL,
         options: EventSourceCapable = {},
     ) {
         this.eventSource = options.eventSource;
@@ -640,7 +650,7 @@ export class RestIndexerProvider implements IndexerProvider {
                 while (!abortSignal?.aborted) {
                     try {
                         const currentIterator = eventSourceIterator(
-                            resolveEventSource(override)(url),
+                            resolveEventSource(override)(url, sdkVersionHeaders()),
                         );
                         iterator = currentIterator;
 
@@ -705,8 +715,22 @@ export class RestIndexerProvider implements IndexerProvider {
         txids: string[],
         opts?: PaginationOptions,
     ): Promise<{ txs: string[]; page?: PageResponse }> {
-        const url = withPage(`${this.serverUrl}/v1/indexer/virtualTx/${txids.join(",")}`, opts);
-        const res = await indexerFetch(url);
+        // arkd rejects a request without txids.
+        if (txids.length === 0) return { txs: [] };
+        const params = new URLSearchParams();
+        txids.forEach((txid) => params.append("txids", txid));
+        let res = this.virtualTxsLegacyRoute
+            ? undefined
+            : await indexerFetch(
+                  withPage(`${this.serverUrl}/v1/indexer/virtualTxs?${params}`, opts),
+              );
+        // A valid query answers 200 even when nothing matches; 404 is arkd before v0.9.27.
+        if (res === undefined || res.status === 404) {
+            this.virtualTxsLegacyRoute = true;
+            res = await indexerFetch(
+                withPage(`${this.serverUrl}/v1/indexer/virtualTx/${txids.join(",")}`, opts),
+            );
+        }
         if (!res.ok) {
             throw new Error(`Failed to fetch virtual txs: ${res.statusText}`);
         }
@@ -777,25 +801,14 @@ export class RestIndexerProvider implements IndexerProvider {
         // ask for.
         if (opts?.pageIndex === undefined && opts?.pageSize === undefined) {
             const all: VirtualCoin[] = [];
-            // Follow the server's cursor rather than a local counter: the
-            // server clamps page.index=0 to page 1 and echoes the 1-based
-            // page in `current`, so only `next` says where to go and
-            // `current >= total` says when to stop (both reference clients
-            // drive the loop exactly this way).
-            let pageIndex = 0;
-            for (;;) {
-                const { vtxos, page } = await this.fetchVtxosPage({
+            for await (const { vtxos } of indexerPages((pageIndex) =>
+                this.fetchVtxosPage({
                     ...(opts as GetVtxosOptions),
                     pageIndex,
                     pageSize: DEFAULT_VTXO_PAGE_SIZE,
-                });
+                }),
+            )) {
                 all.push(...vtxos);
-                // A provider that omits `page` entirely never paged in the
-                // first place; a short page can only be the last one.
-                if (!page || page.current >= page.total || vtxos.length < DEFAULT_VTXO_PAGE_SIZE) {
-                    break;
-                }
-                pageIndex = page.next;
             }
             return { vtxos: all };
         }
@@ -994,7 +1007,7 @@ function withPage(url: string, opts?: PaginationOptions): string {
     if (opts?.pageIndex !== undefined) params.append("page.index", opts.pageIndex.toString());
     if (opts?.pageSize !== undefined) params.append("page.size", opts.pageSize.toString());
     const query = params.toString();
-    return query ? `${url}?${query}` : url;
+    return query ? `${url}${url.includes("?") ? "&" : "?"}${query}` : url;
 }
 
 /** The wire keys `children` by output index as strings; callers index it by number. */

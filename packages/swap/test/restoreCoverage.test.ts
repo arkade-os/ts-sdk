@@ -12,13 +12,21 @@ import {
     type IWallet,
 } from "@arkade-os/sdk";
 import {
+    bindingFromOffer,
     encodeOffer,
     offerContract,
+    recordOfferBinding,
     restoreOfferCoverage,
     OFFER_CONTRACT_KIND,
     OFFER_CONTRACT_LABEL,
     type Offer,
 } from "../src/offer";
+import {
+    ASSET_SWAP_DIRECTED,
+    ASSET_SWAP_DIRECTED_NONCE,
+    ASSET_SWAP_DIRECTED_NONCE_V2,
+    assetRfqNonce,
+} from "../src/protocol";
 import { retireSettledOfferContracts } from "../src/coverage";
 import type { AssetSwap, AssetSwapStatus } from "../src/store";
 import v0Wallet from "./fixtures/program-v0-offer.json";
@@ -101,7 +109,7 @@ const wallet = {
         state.managerCalls++;
         return contractManager;
     },
-    getArkadeInfo: async () => new RestOperatorProvider("http://ark").getInfo(),
+    getOperatorInfo: async () => new RestOperatorProvider("http://ark").getInfo(),
 } as unknown as IWallet;
 
 const testAsset = asset.AssetId.fromString("aa".repeat(32) + "0000");
@@ -157,6 +165,30 @@ describe("restoreOfferCoverage", () => {
         expect(row.script).toBe(record.swapPkScript);
         expect(row.label).toBe(OFFER_CONTRACT_LABEL);
         expect(row.metadata).toEqual({ genericallySpendable: false, kind: OFFER_CONTRACT_KIND });
+    });
+
+    it.each([
+        ASSET_SWAP_DIRECTED,
+        ASSET_SWAP_DIRECTED_NONCE,
+        ASSET_SWAP_DIRECTED_NONCE_V2,
+    ] as const)("registers %s from the record's binding alone", async (version) => {
+        const { swapPkScript: _, ...terms } = makeOffer();
+        const directed = {
+            ...terms,
+            taker: EMULATOR_KEY,
+            ...(version !== ASSET_SWAP_DIRECTED && {
+                nonce: assetRfqNonce("ab".repeat(32)),
+            }),
+        };
+        const swapPkScript = offerContract(directed, SERVER_KEY, version).pkScript;
+        const offer = { ...directed, swapPkScript };
+        const binding = recordOfferBinding(bindingFromOffer(offer, SERVER_KEY));
+        expect(binding.version).toBe(version);
+        const record = restored(offer, { offerHex: undefined, binding });
+
+        await restoreOfferCoverage(wallet, [record]);
+
+        expect(state.created.map((row) => row.script)).toEqual([record.swapPkScript]);
     });
 
     it("puts the restored script back in the watched set", async () => {

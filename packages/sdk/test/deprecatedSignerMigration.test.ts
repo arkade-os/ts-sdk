@@ -162,11 +162,13 @@ function createMigrationMockWallet(opts: MigrationMockOptions) {
     // The VTXO leg migrates through the Ark send path; the boarding leg keeps
     // settle. Distinct return so tests can tell the two legs' txids apart.
     const sendSelectedVtxosToSelf = vi.fn().mockResolvedValue("vtxo-send-txid");
-    let arkServerPublicKey = hex.decode(opts.walletSigner ?? ACTIVE);
+    let operatorPubkey = hex.decode(opts.walletSigner ?? ACTIVE);
     const rotateServerSigner = vi.fn(async (next: Uint8Array) => {
-        arkServerPublicKey = next;
+        operatorPubkey = next;
     });
-    const getContractsWithVtxos = vi.fn().mockResolvedValue(opts.contractsWithVtxos);
+    const getContractsWithVtxos = vi.fn(async (filter?: { type?: string[] }) =>
+        opts.contractsWithVtxos.filter((c) => filter?.type?.includes(c.contract.type) ?? true),
+    );
     // Filter the supplied boarding groups by the requested signer set, mirroring
     // the real wallet's allowed-signer discovery.
     const getBoardingUtxosForSigners = vi.fn(async (allowed: Set<string>) =>
@@ -177,12 +179,12 @@ function createMigrationMockWallet(opts: MigrationMockOptions) {
     // fresh info snapshot (the real Wallet inherits this from ReadonlyWallet).
     const refreshDeprecatedSigners = vi.fn();
     const settleServerInfoChanges = vi.fn(async () => {
-        if (opts.rotateOnSettle) arkServerPublicKey = hex.decode(opts.rotateOnSettle);
+        if (opts.rotateOnSettle) operatorPubkey = hex.decode(opts.rotateOnSettle);
     });
 
     const wallet = {
-        get arkServerPublicKey() {
-            return arkServerPublicKey;
+        get operatorPubkey() {
+            return operatorPubkey;
         },
         arkProvider: { getInfo },
         refreshDeprecatedSigners,
@@ -251,6 +253,19 @@ describe("VtxoManager - deprecated-signer migration", () => {
         expect(sentInputs[0].value).toBe(5000);
     });
 
+    it("migrates a coin the Executor renews like the wallet's own", async () => {
+        const vtxo = makeVtxo("executor-" + DEP_DUE, 5000);
+        const { wallet, sendSelectedVtxosToSelf } = createMigrationMockWallet({
+            info: makeInfo(ACTIVE, [{ pubkey: DEP_DUE }]),
+            contractsWithVtxos: [{ contract: makeContract(DEP_DUE, "executor"), vtxos: [vtxo] }],
+        });
+
+        const report = await newManager(wallet).migrateDeprecatedSignerVtxos();
+
+        expect(report.vtxos?.migrated).toHaveLength(1);
+        expect(sendSelectedVtxosToSelf.mock.calls[0][0]).toEqual([vtxo]);
+    });
+
     it("orders migration inputs by value, highest first", async () => {
         const { wallet, sendSelectedVtxosToSelf } = createMigrationMockWallet({
             info: makeInfo(ACTIVE, [
@@ -312,6 +327,23 @@ describe("VtxoManager - deprecated-signer migration", () => {
 
         expect(report.vtxos?.migrated).toHaveLength(1);
         expect(sendSelectedVtxosToSelf.mock.calls[0][0]).toHaveLength(1);
+    });
+
+    it("leaves VTXOs held by reserveVtxos out of the migration send", async () => {
+        const script = "default-" + DEP_DUE;
+        const held = makeVtxo(script, 9000);
+        const free = makeVtxo(script, 5000);
+        const { wallet, sendSelectedVtxosToSelf } = createMigrationMockWallet({
+            info: makeInfo(ACTIVE, [{ pubkey: DEP_DUE }]),
+            contractsWithVtxos: [cwv(DEP_DUE, [held, free])],
+        });
+        Object.assign(wallet, { getHeldVtxos: vi.fn().mockResolvedValue([held]) });
+
+        const report = await newManager(wallet).migrateDeprecatedSignerVtxos();
+
+        expect(report.vtxos?.migrated).toHaveLength(1);
+        const inputs = sendSelectedVtxosToSelf.mock.calls[0][0] as ExtendedContractVtxo[];
+        expect(inputs.map((v) => v.txid)).toEqual([free.txid]);
     });
 
     it("excludes deprecated-signer VTXOs without a batchExpiry and still migrates the rest", async () => {
@@ -381,7 +413,7 @@ describe("VtxoManager - deprecated-signer migration", () => {
         // A `getInfo` can surface a rotated operator config, which the wallet
         // applies off that emit rather than inline. The pass must drain that
         // handler before classifying — otherwise it reads a wallet whose new
-        // signer's contract rows are persisted but whose `arkServerPublicKey`
+        // signer's contract rows are persisted but whose `operatorPubkey`
         // still holds the old key — and must still report `rotated`, even
         // though by then it has nothing left to rotate itself.
         const {
@@ -924,7 +956,7 @@ function createPollableWallet() {
         makeInfo(ACTIVE, [{ pubkey: DEP_DUE }]),
     );
     const wallet = {
-        arkServerPublicKey: hex.decode(ACTIVE),
+        operatorPubkey: hex.decode(ACTIVE),
         arkProvider: { getInfo },
         refreshDeprecatedSigners: vi.fn(),
         rotateServerSigner: vi.fn().mockResolvedValue(undefined),
@@ -1035,20 +1067,20 @@ interface RecoveryMockOptions {
 // a rotation to the active signer visibly changes the settle destination.
 function createRecoveryMockWallet(opts: RecoveryMockOptions) {
     const settle = vi.fn().mockResolvedValue("recover-txid");
-    let arkServerPublicKey = hex.decode(opts.walletSigner);
+    let operatorPubkey = hex.decode(opts.walletSigner);
     const rotateServerSigner = vi.fn(async (next: Uint8Array) => {
-        arkServerPublicKey = next;
+        operatorPubkey = next;
     });
     const allVtxos = opts.contractsWithVtxos.flatMap((c) => c.vtxos);
     const getVtxos = vi.fn().mockResolvedValue(allVtxos);
     const getContractsWithVtxos = vi.fn().mockResolvedValue(opts.contractsWithVtxos);
     const getAddress = vi.fn(async () =>
-        hex.encode(arkServerPublicKey) === ACTIVE ? ACTIVE_ADDRESS : DEPRECATED_ADDRESS,
+        hex.encode(operatorPubkey) === ACTIVE ? ACTIVE_ADDRESS : DEPRECATED_ADDRESS,
     );
 
     const wallet = {
-        get arkServerPublicKey() {
-            return arkServerPublicKey;
+        get operatorPubkey() {
+            return operatorPubkey;
         },
         arkProvider: { getInfo: vi.fn().mockResolvedValue(opts.info) },
         refreshDeprecatedSigners: vi.fn(),

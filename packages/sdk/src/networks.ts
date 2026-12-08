@@ -1,4 +1,7 @@
+import { hex } from "@scure/base";
 import { NETWORK, TEST_NETWORK } from "@scure/btc-signer/utils.js";
+import { toXOnly } from "./utils/keys";
+import { toXOnlySignerHex } from "./wallet/signerRotation";
 
 export type NetworkName = "bitcoin" | "testnet" | "signet" | "mutinynet" | "regtest";
 
@@ -63,7 +66,7 @@ function withArkPrefix(
     };
 }
 
-export const DEFAULT_ARKADE_SERVER_URL = "https://arkade.computer" as const;
+export const DEFAULT_OPERATOR_URL = "https://arkade.computer" as const;
 /**
  * The operator's cosigner that emulates Arkade Script on mainnet, resolved by the
  * `{ network: "bitcoin" }` service. No trailing slash: `RestEmulatorProvider` appends its paths
@@ -107,6 +110,41 @@ const EMULATOR_PUBKEYS: Partial<Record<NetworkName, string>> = {
     mutinynet: MUTINYNET_EMULATOR_PUBKEY,
     regtest: REGTEST_EMULATOR_PUBKEY,
 };
+
+/**
+ * Pins a network has rotated away from, so a key stored under one is known to be stale. Each pin
+ * rotation moves the old constant here.
+ *
+ * @internal
+ */
+export const RETIRED_EMULATOR_PUBKEYS: Partial<Record<NetworkName, readonly string[]>> = {};
+
+/**
+ * The emulator key a NEW registration may carry over from a stored one: `undefined` (name no
+ * emulator) when `stored` is the pin or a retired one, `stored` otherwise, as it was then the
+ * app's own override (private emulator, unpinned network, a rotation the app ran ahead of the SDK).
+ * A same-contract revive keeps its key and never goes through this.
+ *
+ * @internal
+ */
+export function trustedEmulatorOverride(
+    network: Network,
+    stored: string,
+    retired: Partial<Record<NetworkName, readonly string[]>> = RETIRED_EMULATOR_PUBKEYS,
+): string | undefined {
+    const name = network.name;
+    if (!name || !EMULATOR_PUBKEYS[name]) return stored;
+    const key = stored.toLowerCase();
+    if (key === EMULATOR_PUBKEYS[name] || retired[name]?.includes(key)) return undefined;
+    return stored;
+}
+
+/** @internal */
+export function pinnedEmulatorPubkeys(network: Network): string[] {
+    const name = network.name;
+    const pinned = name ? EMULATOR_PUBKEYS[name] : undefined;
+    return [...(pinned ? [pinned] : []), ...((name && RETIRED_EMULATOR_PUBKEYS[name]) || [])];
+}
 
 /**
  * The pinned co-signer key for `network`, as 33-byte compressed lowercase hex.
@@ -160,4 +198,55 @@ export function resolveEmulatorPubkey(network: Network, override?: string): stri
         );
     }
     return override;
+}
+
+/**
+ * Arkade's delegators, replaced by executors, with the operator signers each cosigned under.
+ * Discovery still derives their `delegate` contracts so coins delegated before the switch are
+ * found on restore; never used to mint. No regtest entry: each local stack has its own keys.
+ */
+const RETIRED_DELEGATES: Partial<
+    Record<NetworkName, { operatorSigners: readonly string[]; delegatePubkeys: readonly string[] }>
+> = {
+    bitcoin: {
+        operatorSigners: [
+            "038202bebddeb1f7442803897a85eaf3ce9254d07df0172fc3725ab5f0d097779c",
+            "022b74c2011af089c849383ee527c72325de52df6a788428b68d49e9174053aaba",
+        ],
+        delegatePubkeys: ["026d7d45360014bce9a8ad30a10c28dd1571a22a2e90c9682268404d37b5b114a6"],
+    },
+    mutinynet: {
+        operatorSigners: [
+            "03301078808e4f7bc0dadfe29e34b1df8eaf0108ef06b1722274075ebc107a127a",
+            "03fa73c6e4876ffb2dfc961d763cca9abc73d4b88efcb8f5e7ff92dc55e9aa553d",
+        ],
+        delegatePubkeys: ["032903b15efe236d9609da10e536fb32cdf1d144778797bbf32a9b94e86601be6a"],
+    },
+};
+
+/**
+ * x-only keys of the retired delegators of the wallet's operator, or `[]` when it is not Arkade's.
+ *
+ * @param operatorSigners - hex, compressed or x-only: current ∪ deprecated. Malformed entries are
+ *   skipped, so the lookup never fails boot or restore.
+ */
+export function retiredDelegatePubKeys(
+    network: Network,
+    operatorSigners: Iterable<string>,
+): Uint8Array[] {
+    const pinned = network.name ? RETIRED_DELEGATES[network.name] : undefined;
+    if (!pinned) return [];
+    const pinnedSigners = new Set(pinned.operatorSigners.map(toXOnlySignerHex));
+    for (const signer of operatorSigners) {
+        let xOnly: string;
+        try {
+            xOnly = toXOnlySignerHex(signer);
+        } catch {
+            continue;
+        }
+        if (pinnedSigners.has(xOnly)) {
+            return pinned.delegatePubkeys.map((k) => toXOnly(hex.decode(k), "delegate key"));
+        }
+    }
+    return [];
 }

@@ -1,13 +1,12 @@
-import { version } from "../../package.json";
+import { sdkVersion } from "./sdkVersionHeaders";
+
+export { sdkVersion };
 
 export const buildVersion = "0.9.9";
 
-/** The SDK's own version string, sourced from package.json */
-export const sdkVersion = `ts-sdk/${version}`;
-
 /**
  * The version headers arkd's compatibility guard reads, as data ({@link fetch} sets exactly
- * these). Arkade server only: other origins reject them in the CORS preflight.
+ * these). For the operator only: other origins reject them in the CORS preflight.
  */
 export const ARKADE_VERSION_HEADERS: Readonly<Record<string, string>> = {
     "X-Build-Version": buildVersion,
@@ -43,6 +42,35 @@ export const READ_TIMEOUT_MS = 30_000;
 let warnedNoTimeoutSupport = false;
 
 /**
+ * A signal that aborts after `ms`, or `undefined` (warned once) where the runtime has neither
+ * `AbortSignal.timeout` nor `AbortController`.
+ */
+export function timeoutSignal(ms: number): AbortSignal | undefined {
+    if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+        return AbortSignal.timeout(ms);
+    }
+
+    // Some React Native runtimes lack `AbortSignal.timeout` but have `AbortController`.
+    if (typeof AbortController === "function") {
+        const controller = new AbortController();
+        // Never cleared, so the bound covers the body read too (as natively); aborting a
+        // settled request is a no-op, and `unref` keeps it from holding Node open.
+        const timer: unknown = setTimeout(() => controller.abort(), ms);
+        (timer as { unref?: () => void })?.unref?.();
+        return controller.signal;
+    }
+
+    if (!warnedNoTimeoutSupport) {
+        warnedNoTimeoutSupport = true;
+        console.warn(
+            "Neither AbortSignal.timeout nor AbortController is available in this runtime: " +
+                "request deadlines (READ_TIMEOUT_MS on provider reads) are NOT applied, so those requests are UNBOUNDED.",
+        );
+    }
+    return undefined;
+}
+
+/**
  * The signal bounding this request, or `undefined` to leave it unbounded. Only GET/HEAD: an
  * aborted write's outcome is unknown, not failed. A `Request` input is left alone — it always
  * carries a `signal`, so whether its author supplied one can't be read back off it.
@@ -52,33 +80,12 @@ function readDeadline(input: RequestInfo | URL, init?: RequestInit): AbortSignal
     const { method } = describeRequest(input, init);
     const verb = method.toUpperCase();
     if (verb !== "GET" && verb !== "HEAD") return undefined;
-    if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
-        return AbortSignal.timeout(READ_TIMEOUT_MS);
-    }
-
-    // Some React Native runtimes lack `AbortSignal.timeout` but have `AbortController`.
-    if (typeof AbortController === "function") {
-        const controller = new AbortController();
-        // Never cleared, so the bound covers the body read too (as natively); aborting a
-        // settled request is a no-op, and `unref` keeps it from holding Node open.
-        const timer: unknown = setTimeout(() => controller.abort(), READ_TIMEOUT_MS);
-        (timer as { unref?: () => void })?.unref?.();
-        return controller.signal;
-    }
-
-    if (!warnedNoTimeoutSupport) {
-        warnedNoTimeoutSupport = true;
-        console.warn(
-            "Neither AbortSignal.timeout nor AbortController is available in this runtime: " +
-                "provider reads are UNBOUNDED and READ_TIMEOUT_MS is not being applied.",
-        );
-    }
-    return undefined;
+    return timeoutSignal(READ_TIMEOUT_MS);
 }
 
 /**
  * Guarded passthrough to the platform `fetch` with no Arkade-specific headers. Use for any
- * service that is NOT the Ark server (delegate, Esplora, …): those origins reject unknown request
+ * service that is NOT the operator (delegate, Esplora, …): those origins reject unknown request
  * headers such as `X-Build-Version` in the CORS preflight. Transport-level rejections are
  * re-thrown as a {@link FetchError}; reads without a caller signal are bounded by
  * {@link READ_TIMEOUT_MS}.
@@ -99,7 +106,7 @@ export function baseFetch(input: RequestInfo | URL, init?: RequestInit): Promise
 }
 
 /**
- * `fetch` for the Ark server only: adds {@link ARKADE_VERSION_HEADERS}. Do NOT use it for other
+ * `fetch` for the operator only: adds {@link ARKADE_VERSION_HEADERS}. Do NOT use it for other
  * origins — they reject these custom headers in CORS preflight.
  */
 export function fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {

@@ -13,11 +13,15 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import {
     ArkAddress,
+    CSVMultisigTapscript,
+    ConditionWitness,
     Extension,
     Transaction,
     UnknownPacket,
     VHTLCV2ContractHandler,
     asset,
+    buildOffchainTx,
+    setArkPsbtField,
     type ContractEvent,
     type CreateContractParams,
     type IWallet,
@@ -95,7 +99,7 @@ const MARKET: CardMarketRef = {
 
 /** A v2 corridor record, as `accept()` writes one. */
 export const corridorRecord = (over: Partial<CorridorSwapRecord> = {}): CorridorSwapRecord => {
-    const receive = over.kind === "lightning_receive" || over.kind === "onchain_receive";
+    const receive = over.kind === "lightning_receive";
     const script = receive ? RECEIVE_LOCKUP : SEND_LOCKUP;
     return {
         id: "q1",
@@ -185,6 +189,33 @@ export const offerFunding = (): { psbt: string; txid: string } => {
     ]).txOut();
     tx.addOutput({ script: ext.script, amount: ext.amount });
     return { psbt: base64.encode(tx.toPSBT()), txid: tx.id };
+};
+
+export const LOCKUP_OUTPOINT = { txid: "99".repeat(32), vout: 0 };
+
+/** The solver's claim of the send lockup, with the preimage attached the way a
+ * condition closure is finalized — Ark's `ConditionWitness` PSBT field.
+ * `buildOffchainTx` emits one checkpoint per input, and that checkpoint is the
+ * transaction the indexer names in `spentBy`, so it is the one handed back. */
+export const claimSpend = (preimage = PREIMAGE): { txid: string; psbt: string } => {
+    const { checkpoints } = buildOffchainTx(
+        [
+            {
+                ...LOCKUP_OUTPOINT,
+                value: 100_000,
+                tapLeafScript: SEND_LOCKUP.claim(),
+                tapTree: SEND_LOCKUP.encode(),
+            },
+        ],
+        [{ script: PAYOUT, amount: BigInt(100_000) }],
+        CSVMultisigTapscript.encode({
+            timelock: { type: "blocks", value: BigInt(144) },
+            pubkeys: [OPERATOR],
+        }),
+    );
+    const checkpoint = checkpoints[0];
+    setArkPsbtField(checkpoint, 0, ConditionWitness, [preimage]);
+    return { txid: checkpoint.id, psbt: base64.encode(checkpoint.toPSBT()) };
 };
 
 /** The commitment txid `fakeWallet`'s `recoverVtxos()` reports by default. */
@@ -393,7 +424,7 @@ export const fakeWallet = (
         ...(over.identity === undefined ? {} : { identity: over.identity }),
         getAddress: async () => WALLET_ADDRESS,
         getContractManager: async () => contracts,
-        getArkadeReader: async () => ({ getVtxos: async () => ({ vtxos: [] }) }),
+        getOutputIndexer: async () => ({ getVtxos: async () => ({ vtxos: [] }) }),
         getTransactionHistory: async () =>
             (over.history ?? []).map((tx) => ({
                 type: tx.type,
@@ -436,12 +467,16 @@ export const fakeCorridors = (
         claim?: unknown;
         refund?: unknown;
         claimFeeRateSatVb?: number;
+        /** The lightning corridor's Executor. */
+        executor?: unknown;
+        onchainExecutor?: unknown;
     } = {},
 ): (() => Promise<CorridorSet>) & { readonly resolved: string[] } => {
     const resolved: string[] = [];
     const set = {
         get: (corridor: string) => {
             resolved.push(corridor);
+            if (corridor === "lightning") return { deps: { executor: over.executor } };
             if (corridor !== "onchain") return { deps: {} };
             if (over.chain === null) throw new Error("the onchain corridor has no chain source");
             return {
@@ -452,6 +487,7 @@ export const fakeCorridors = (
                     ...(over.claimFeeRateSatVb === undefined
                         ? {}
                         : { claimFeeRateSatVb: over.claimFeeRateSatVb }),
+                    ...(over.onchainExecutor ? { executor: over.onchainExecutor } : {}),
                 },
             };
         },

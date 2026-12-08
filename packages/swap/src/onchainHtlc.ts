@@ -2,12 +2,8 @@
  * The Bitcoin-L1 side of the onchain corridor: a taproot HTLC as pure local
  * derivation, spend builders, and the injected chain-access seam.
  *
- * One HTLC shape serves both directions — only the key roles swap:
- *
- * | direction                             | claimKey            | refundKey          |
- * |---------------------------------------|---------------------|--------------------|
- * | arkade->onchain (solver funds L1)     | user's payout key   | solver's htlc key  |
- * | onchain->arkade (user funds L1)       | solver's htlc key   | user's refund key  |
+ * The solver funds the HTLC (`arkade->onchain`): `claimKey` is the user's payout key, `refundKey`
+ * the solver's htlc key.
  *
  * The hash-lock is `ripemd160(sha256(P))`, as in the lightning-send program, so ONE preimage
  * unlocks both the Arkade leaf and the L1 leaf. Solver-supplied addresses are compare-only; the
@@ -61,7 +57,7 @@ export const ONCHAIN_CLAIM_VSIZE = 152;
 
 // ── Preimage utilities ───────────────────────────────────────────────────────
 
-/** 32 random bytes. The user generates P for BOTH onchain directions. */
+/** 32 random bytes. The user generates P. */
 export const newPreimage = (): Uint8Array => crypto.getRandomValues(new Uint8Array(32));
 
 /** `sha256(P)`, hex — the wire `payment_hash`, same convention as BOLT11. */
@@ -123,6 +119,13 @@ export const L1_NETWORKS: Record<OnchainNetwork, typeof btc.NETWORK> = {
     regtest: { ...btc.TEST_NETWORK, bech32: "bcrt" },
 };
 
+export const taprootProgram = (script: Uint8Array, field: string): Uint8Array => {
+    if (script.length !== 34 || script[0] !== 0x51 || script[1] !== 0x20) {
+        throw new Error(`${field} must be a v1 P2TR script`);
+    }
+    return script.slice(2);
+};
+
 /**
  * The `payoutPkScript` {@link buildHtlcClaim} pays the fill to. Resolve it EARLY: nothing else
  * names the spender's destination, and one that cannot be encoded must be refused before the swap
@@ -141,6 +144,11 @@ export interface OnchainHtlcParams {
     /** Absolute unix seconds (consensus matures it against median-time-past). */
     refundLocktime: number;
 }
+
+export type WatchedOnchainHtlc = Pick<
+    OnchainHtlc,
+    "address" | "pkScript" | "paymentHash" | "refundLocktime"
+>;
 
 export interface OnchainHtlc {
     address: string;
@@ -167,9 +175,13 @@ export function onchainHtlcScript(params: OnchainHtlcParams, network: OnchainNet
     if (params.claimKey.length !== 32 || params.refundKey.length !== 32) {
         throw new Error("claimKey and refundKey must be 32-byte x-only keys");
     }
-    if (!Number.isInteger(params.refundLocktime) || params.refundLocktime <= 0) {
+    if (
+        !Number.isInteger(params.refundLocktime) ||
+        params.refundLocktime <= 0 ||
+        params.refundLocktime > 0xffffffff
+    ) {
         throw new Error(
-            `refundLocktime must be a positive unix timestamp, got ${params.refundLocktime}`,
+            `refundLocktime must be a positive uint32 unix timestamp, got ${params.refundLocktime}`,
         );
     }
     // A height-shaped value (a dropped `/ 1000`, a solver quoting a height) would build a refund
@@ -391,6 +403,13 @@ export interface ChainSource {
         pkScript: Uint8Array,
     ): Promise<{ txHex: string } | null>;
     broadcast(txHex: string): Promise<string>;
+    /** Raw funding transaction for an operator-co-signed L1 covenant. */
+    getRawTransaction?(txid: string): Promise<Uint8Array>;
+    /** Every output that ever paid `pkScript`, spent or not, read off its address history.
+     * Optional: without it, a claim this client never saw funded cannot be found. */
+    getScriptFundings?(
+        pkScript: Uint8Array,
+    ): Promise<{ txid: string; vout: number; amount: bigint }[]>;
     /** Current median-time-past, unix seconds — gates refund broadcasting. */
     getMtp(): Promise<number>;
     /** Where `txid` stands; throws when the chain cannot answer.
@@ -504,26 +523,87 @@ export async function claimOnchainFill(
 
 /** Where an onchain HTLC stands, for crash recovery. Persisting the record BEFORE funding is what
  * makes this classification (and the claim) possible after a restart. Each phase names which leaf
- * moved, never whose turn it is: the key roles swap between the legs (module header). */
+ * moved, never whose turn it is. */
 export type OnchainHtlcPhase =
     | { phase: "unfunded" }
     | { phase: "awaiting_confirmations"; utxo: ChainUtxo }
     | { phase: "claimable"; utxo: ChainUtxo }
     /**
-     * The refund leaf has matured. On `arkade->onchain` it is the SOLVER's leaf: the CLAIM WINDOW
-     * IS CLOSED and `claimOnchainFill` throws, so do not claim; take the Arkade-side covenant
-     * refund instead (on a swap you expected to claim, the claim was missed). On
-     * `onchain->arkade` it is the TRADER's own leaf: the act-now signal to refund, and it stays
-     * spendable.
+     * The SOLVER's refund leaf has matured: the CLAIM WINDOW IS CLOSED and `claimOnchainFill`
+     * throws, so do not claim; take the Arkade-side covenant refund instead (on a swap you expected
+     * to claim, the claim was missed).
      */
     | { phase: "refundable"; utxo: ChainUtxo }
     | { phase: "claimed"; txid: string; preimage: Uint8Array }
     | { phase: "swept"; txid: string };
 
+export async function readOnchainHtlcSpend(
+    chain: ChainSource,
+    htlc: WatchedOnchainHtlc,
+    funding: { txid: string; vout: number; amount?: number },
+): Promise<
+    | (Extract<OnchainHtlcPhase, { phase: "claimed" }> & { feeRateSatVb?: number })
+    | Extract<OnchainHtlcPhase, { phase: "swept" }>
+    | null
+> {
+    const spend = await chain.getSpendingTx(funding.txid, funding.vout, htlc.pkScript);
+    if (!spend) return null;
+    const preimage = extractPreimage(spend.txHex, htlc.paymentHash);
+    const tx = btc.Transaction.fromRaw(hex.decode(spend.txHex), {
+        allowUnknownInputs: true,
+        allowUnknownOutputs: true,
+    });
+    if (!preimage) return { phase: "swept", txid: tx.id };
+    // The stock claim has one input and one output. Its rate is recoverable from the spent value.
+    if (funding.amount !== undefined && tx.inputsLength === 1 && tx.outputsLength === 1) {
+        const fee = funding.amount - Number(tx.getOutput(0).amount);
+        if (fee > 0)
+            return { phase: "claimed", txid: tx.id, preimage, feeRateSatVb: fee / tx.vsize };
+    }
+    return { phase: "claimed", txid: tx.id, preimage };
+}
+
+/** Bounds the spend lookups one search costs, however often the address was paid. */
+const MAX_FUNDING_LOOKUPS = 3;
+
+/** The fill whose spend reveals `P`, from the address history, with that claim and its rate
+ * where it can be read. Only a fill of at least `expectedAmount` counts. */
+export async function findClaimedFunding(
+    chain: ChainSource,
+    htlc: WatchedOnchainHtlc,
+    expectedAmount: number,
+): Promise<
+    | {
+          funding: { txid: string; vout: number; amount: number };
+          txid: string;
+          feeRateSatVb?: number;
+      }
+    | undefined
+> {
+    if (!chain.getScriptFundings) return undefined;
+    if (!Number.isSafeInteger(expectedAmount) || expectedAmount <= 0) return undefined;
+    const candidates = (await chain.getScriptFundings(htlc.pkScript))
+        .filter((output) => output.amount >= BigInt(expectedAmount))
+        .sort((a, b) => (b.amount > a.amount ? 1 : -1))
+        .slice(0, MAX_FUNDING_LOOKUPS);
+    for (const { txid, vout, amount } of candidates) {
+        const funding = { txid, vout, amount: Number(amount) };
+        // Only a claim: a stored fill's spend is read before the utxos, so adopting a
+        // refunded one would hide a live fill.
+        const spend = await readOnchainHtlcSpend(chain, htlc, funding);
+        if (spend?.phase === "claimed")
+            return { funding, txid: spend.txid, feeRateSatVb: spend.feeRateSatVb };
+    }
+    return undefined;
+}
+
 /**
  * Classify an HTLC from chain state alone. `funding` (the known outpoint from
  * the stored record) is what distinguishes "never funded" from "funded and
- * already spent": without it a spent HTLC looks unfunded.
+ * already spent": without it a spent HTLC looks unfunded. Its spend is read
+ * before anything else at the script, so an output paid there later cannot hide it.
+ * After claim submission, prefer the recorded output. Otherwise, rank outputs
+ * that meet the confirmation threshold first, then by amount.
  *
  * `claimed` carries the preimage read from the spend's witness — the receipt;
  * `swept` is a spend that reveals no matching preimage.
@@ -531,28 +611,34 @@ export type OnchainHtlcPhase =
 export async function classifyOnchainHtlc(
     chain: ChainSource,
     input: {
-        htlc: OnchainHtlc;
+        htlc: WatchedOnchainHtlc;
         minConfirmations: number;
         funding?: { txid: string; vout: number };
+        claimSubmitted?: boolean;
+        expectedAmount?: number;
     },
 ): Promise<OnchainHtlcPhase> {
     const utxos = await chain.getScriptUtxos(input.htlc.pkScript);
-    const best = utxos.sort((a, b) => (b.amount > a.amount ? 1 : -1))[0];
-    if (!best) {
-        if (!input.funding) return { phase: "unfunded" };
-        const spend = await chain.getSpendingTx(
-            input.funding.txid,
-            input.funding.vout,
-            input.htlc.pkScript,
-        );
-        if (!spend) return { phase: "unfunded" };
-        const preimage = extractPreimage(spend.txHex, input.htlc.paymentHash);
-        const txid = btc.Transaction.fromRaw(hex.decode(spend.txHex), {
-            allowUnknownInputs: true,
-            allowUnknownOutputs: true,
-        }).id;
-        return preimage ? { phase: "claimed", txid, preimage } : { phase: "swept", txid };
+    const deep = (u: ChainUtxo) => u.confirmations >= input.minConfirmations;
+    const { funding } = input;
+    const recorded =
+        funding && utxos.find((u) => u.txid === funding.txid && u.vout === funding.vout);
+    if (funding && !recorded) {
+        const spend = await readOnchainHtlcSpend(chain, input.htlc, {
+            txid: funding.txid,
+            vout: funding.vout,
+        });
+        if (spend) return spend;
     }
+    const best =
+        (input.claimSubmitted &&
+            recorded &&
+            (input.expectedAmount === undefined || recorded.amount >= input.expectedAmount) &&
+            recorded) ||
+        utxos.sort((a, b) =>
+            deep(a) !== deep(b) ? (deep(a) ? -1 : 1) : b.amount > a.amount ? 1 : -1,
+        )[0];
+    if (!best) return { phase: "unfunded" };
     if (best.confirmations < input.minConfirmations)
         return { phase: "awaiting_confirmations", utxo: best };
     const mtp = await chain.getMtp();

@@ -16,6 +16,7 @@ import { InMemoryAssetSwapRepository, type AssetSwapRepository } from "../../src
 import type { FeeCeiling } from "../../src/client/verbs";
 import type { SwapPolicy } from "../../src/client/policy";
 import {
+    BITCOIN_PAYOUT_ADDRESS,
     EMULATOR_PUBKEY_HEX,
     NETWORK,
     OPERATOR_PUBKEY,
@@ -32,6 +33,7 @@ import {
     solverTransport,
     spotCard,
     type AcceptWallet,
+    stubFeeEstimate,
 } from "./fixtures";
 
 const NOW = 1_700_000_000;
@@ -45,6 +47,7 @@ const ARKADE_BTC = "arkade:regtest/slip44:1" as const;
 const USD = `arkade:regtest/asset:${USD_ASSET_ID}` as const;
 
 beforeEach(() => {
+    stubFeeEstimate();
     vi.useFakeTimers();
     vi.setSystemTime(NOW * 1000);
 });
@@ -93,7 +96,7 @@ describe("pay", () => {
 
     it("compiles a bitcoin address to the onchain send, pinning what the recipient gets", async () => {
         const { client } = await harness();
-        const result = await client.pay(BCRT1, { amount: 99_000n });
+        const result = await client.pay(BITCOIN_PAYOUT_ADDRESS, { amount: 99_000n });
 
         expect(result.kind).toBe("swap");
         if (result.kind !== "swap") return;
@@ -162,15 +165,11 @@ describe("receive", () => {
         expect(wallet.sent).toEqual([]);
     });
 
-    it("receives over onchain into an L1 deposit, funded from outside the wallet", async () => {
-        const { client, wallet } = await harness();
-        const request = await client.receive({ amount: 99_000n, via: "onchain" });
-
-        expect(request.artifact).toMatchObject({ kind: "deposit", corridor: "onchain" });
-        expect(request.artifact.address).toMatch(/^bcrt1p/);
-        expect(request.route.give.corridor).toBe("onchain");
-        expect(request.take.amount).toBe(99_000n);
-        expect(wallet.sent).toEqual([]);
+    it("refuses a receive over onchain", async () => {
+        const { client } = await harness();
+        await expect(client.receive({ amount: 99_000n, via: "onchain" })).rejects.toThrow(
+            /onchain->arkade is not an implemented route/,
+        );
     });
 
     it("refuses a corridor no receive can arrive over", async () => {
@@ -272,7 +271,7 @@ describe("the fee ceiling", () => {
         ).resolves.toMatchObject({ kind: "swap" });
     });
 
-    it("guards receive and exchange the same way", async () => {
+    it("guards receive the same way, and refuses any ceiling on a cross-asset exchange", async () => {
         const { client } = await harness();
         await expect(
             client.receive({ amount: 4_950n, via: "lightning", maxFee: ceiling(1n) }),
@@ -285,7 +284,7 @@ describe("the fee ceiling", () => {
                 amountOn: "give",
                 maxFee: ceiling(1n, USD),
             }),
-        ).rejects.toBeInstanceOf(MaxFeeExceeded);
+        ).rejects.toThrow(/cannot gate a cross-asset swap/);
     });
 });
 

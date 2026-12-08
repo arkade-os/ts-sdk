@@ -55,8 +55,15 @@ import { ArkAddress } from "../script/address";
 import type { OnchainProvider } from "../providers/onchain";
 import type { Network } from "../networks";
 import type { DefaultVtxo } from "../script/default";
-import { getDustAmount, getSelectableBoardingUtxoGroups, markSdkPicked } from "./utils";
-import { logExcludedVtxos, outpointReasons } from "../contracts/spendability";
+import {
+    getDustAmount,
+    getOwnBoardingAddress,
+    getSelectableBoardingUtxoGroups,
+    markSdkPicked,
+} from "./utils";
+import { providerFeeRate } from "./onchain";
+import { logExcludedVtxos, outpointExclusion, outpointReasons } from "../contracts/spendability";
+import { delegatedContracts } from "./executor";
 
 /**
  * Outpoints (`txid:vout`) of VTXOs whose contract signer is past its cutoff (`EXPIRED`) and that
@@ -154,6 +161,9 @@ class BoardingSignerChangedError extends Error {
  */
 const IMPORTED_RECOVERY_LOCK_NAME = "arkade-imported-recovery";
 
+/** Web Locks name for the executor watch refresh: one context per origin asks the executor. */
+const EXECUTOR_REFRESH_LOCK_NAME = "arkade-executor-refresh";
+
 /**
  * Run `fn` under an exclusive Web Lock when `navigator.locks` exists, else (Node, React Native)
  * uncoordinated. `ifAvailable`: if another context holds the lock, skip this cycle rather than
@@ -209,6 +219,12 @@ function heldVtxosOf(wallet: IWallet): Promise<NormalizedExtendedVirtualCoin[]> 
     const held = (wallet as { getHeldVtxos?: () => Promise<NormalizedExtendedVirtualCoin[]> })
         .getHeldVtxos;
     return typeof held === "function" ? held.call(wallet) : Promise.resolve([]);
+}
+
+const HELD_REASON = "is held by reserveVtxos";
+
+async function heldOutpointsOf(wallet: IWallet): Promise<Set<string>> {
+    return new Set((await heldVtxosOf(wallet)).map((vtxo) => `${vtxo.txid}:${vtxo.vout}`));
 }
 
 /**
@@ -346,6 +362,47 @@ function deductOffchainOutputFee(
     arkAddress: string,
 ): bigint {
     return subtotal - offchainOutputFee(subtotal, estimator, arkAddress);
+}
+
+/**
+ * Pick wallet coins to lift a recovery batch that can't settle alone (a subdust voucher) over
+ * dust in the same intent: the smallest single coin that suffices, else largest-first. Keeps a
+ * slot free by dropping the batch's smallest input; that one waits for the next pass. `null`
+ * when the candidates can't reach dust. `net` must price every recovery input and candidate.
+ */
+export function selectTopUpForRecovery<
+    R extends { txid: string; vout: number; value: number },
+    C extends { txid: string; vout: number; value: number },
+>(
+    recovery: R[],
+    candidates: C[],
+    net: ReadonlyMap<string, bigint>,
+    settles: (subtotal: bigint) => boolean,
+    vtxoMaxAmount: bigint,
+): { recovery: R[]; topUp: C[] } | null {
+    const kept = recovery.slice(0, MAX_VTXOS_PER_SETTLEMENT - 1);
+    const base = subtotalOf(kept, net);
+    const keptGross = kept.reduce((sum, vtxo) => sum + BigInt(vtxo.value), 0n);
+    const fits = (gross: bigint) => vtxoMaxAmount < 0n || keptGross + gross <= vtxoMaxAmount;
+
+    for (const coin of [...candidates].sort((a, b) => a.value - b.value)) {
+        if (fits(BigInt(coin.value)) && settles(base + subtotalOf([coin], net))) {
+            return { recovery: kept, topUp: [coin] };
+        }
+    }
+
+    const topUp: C[] = [];
+    let added = 0n;
+    let addedGross = 0n;
+    for (const coin of byValueDescending(candidates)) {
+        if (kept.length + topUp.length >= MAX_VTXOS_PER_SETTLEMENT) break;
+        if (!fits(addedGross + BigInt(coin.value))) continue;
+        topUp.push(coin);
+        added += subtotalOf([coin], net);
+        addedGross += BigInt(coin.value);
+        if (settles(base + added)) return { recovery: kept, topUp };
+    }
+    return null;
 }
 
 function offchainOutputFee(amount: bigint, estimator: Estimator, arkAddress: string): bigint {
@@ -834,7 +891,7 @@ export interface DeprecatedSignerMigrationReport {
  */
 interface MigrationCapableWallet {
     arkProvider: OperatorProvider;
-    arkServerPublicKey: Uint8Array;
+    operatorPubkey: Uint8Array;
     onchainProvider: OnchainProvider;
     rotateServerSigner(newServerPubKey: Uint8Array, checkpointTapscript: string): Promise<void>;
     /** Refresh the wallet's cached deprecated-signer set from a fresh {@link OperatorInfo} snapshot. */
@@ -864,7 +921,7 @@ interface MigrationCapableWallet {
 function isMigrationCapable(wallet: IWallet): wallet is IWallet & MigrationCapableWallet {
     return (
         "arkProvider" in wallet &&
-        "arkServerPublicKey" in wallet &&
+        "operatorPubkey" in wallet &&
         "onchainProvider" in wallet &&
         typeof (wallet as Partial<MigrationCapableWallet>).rotateServerSigner === "function" &&
         typeof (wallet as Partial<MigrationCapableWallet>).refreshDeprecatedSigners ===
@@ -894,6 +951,76 @@ function isRecoveryContractCapable(
         typeof (wallet as Partial<RecoveryContractCapableWallet>).removeRecoveryContract ===
         "function"
     );
+}
+
+/**
+ * A wallet that registers its executor watches again when the service lets them lapse. Duck-typed
+ * like {@link MigrationCapableWallet}: proxy wallets, and wallets without an executor, have none.
+ */
+interface ExecutorRefreshCapableWallet {
+    /** Throttled and best-effort: safe to call on every poll. */
+    refreshExecutorWatches(): Promise<void>;
+}
+
+function isExecutorRefreshCapable(
+    wallet: IWallet,
+): wallet is IWallet & ExecutorRefreshCapableWallet {
+    return (
+        typeof (wallet as Partial<ExecutorRefreshCapableWallet>).refreshExecutorWatches ===
+        "function"
+    );
+}
+
+/** A wallet whose own renewals may pay into its executor renewal contract; duck-typed likewise. */
+interface RenewalAddressWallet {
+    renewalAddress(amount: bigint, inputScripts?: readonly string[]): Promise<string>;
+}
+
+function isRenewalAddressCapable(wallet: IWallet): wallet is IWallet & RenewalAddressWallet {
+    return typeof (wallet as Partial<RenewalAddressWallet>).renewalAddress === "function";
+}
+
+/** Where a renewal of `amount` pays: the wallet's choice, else its address. */
+function renewalAddressOf(
+    wallet: IWallet,
+    amount: bigint,
+    inputs: readonly (ExtendedCoin | ExtendedVirtualCoin)[],
+): Promise<string> {
+    // settle() puts assets only on an output at getAddress(), so these renewals skip the wallet's own
+    // rules: they pay the twin even for maxFee + dust or less, and when the coin sits at a live
+    // renewal contract the executor missed
+    if (inputs.some((input) => "assets" in input && (input.assets?.length ?? 0) > 0)) {
+        return wallet.getAddress();
+    }
+    if (!isRenewalAddressCapable(wallet)) {
+        return wallet.getAddress();
+    }
+    const scripts = inputs.flatMap((input) => ("script" in input ? [input.script] : []));
+    return wallet.renewalAddress(amount, scripts);
+}
+
+/**
+ * Where a renewal pays and what it pays there. The address is judged on the smallest output
+ * `plan` produces, not on `gross`: the output fee and a split can bring a piece under what the
+ * Executor renews. `plan` takes the address because the output fee depends on its script.
+ */
+async function planRenewal(
+    wallet: IWallet,
+    gross: bigint,
+    inputs: readonly (ExtendedCoin | ExtendedVirtualCoin)[],
+    plan: (address: string) => bigint[],
+): Promise<{ arkAddress: string; amounts: bigint[] }> {
+    let arkAddress = await renewalAddressOf(wallet, gross, inputs);
+    let amounts = plan(arkAddress);
+    const smallest = amounts.reduce((a, b) => (b < a ? b : a));
+    const checked = await renewalAddressOf(wallet, smallest, inputs);
+    // The second answer can only be the wallet's own address, which has no Executor
+    // threshold: it is final.
+    if (checked !== arkAddress) {
+        arkAddress = checked;
+        amounts = plan(arkAddress);
+    }
+    return { arkAddress, amounts };
 }
 
 /**
@@ -978,7 +1105,7 @@ function mergeSignerReports(...reportLists: DeprecatedSignerReport[][]): Depreca
  * Manages virtual output lifecycle: recovery of swept/expired outputs, renewal before expiry
  * (including subdust when economically viable), and expiry monitoring.
  *
- * Virtual outputs become recoverable when the Arkade server sweeps them (`isSwept`) while still
+ * Virtual outputs become recoverable when the operator sweeps them (`isSwept`) while still
  * spendable, or when they are preconfirmed subdust (consolidated without locking the liquidity of
  * settled outputs).
  *
@@ -1138,15 +1265,21 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
      * fails its batch at submit. The key is a thunk so ordinary recovery never touches the
      * identity; full coins carry the confirmation a relative timelock counts from.
      */
+    /** Recovery inputs to skip: refused by their contract right now, or held by `reserveVtxos`. */
     private async unspendableNow(
         vtxos: readonly NormalizedExtendedVirtualCoin[],
     ): Promise<Map<string, string>> {
         const contractManager = await this.wallet.getContractManager();
-        return (
+        const refused =
             (await contractManager.unspendableNowReasons?.(vtxos, async () =>
                 hex.encode(await this.wallet.identity.xOnlyPublicKey()),
-            )) ?? new Map()
-        );
+            )) ?? new Map<string, string>();
+        const held = await heldOutpointsOf(this.wallet);
+        for (const vtxo of vtxos) {
+            const key = `${vtxo.txid}:${vtxo.vout}`;
+            if (held.has(key) && !refused.has(key)) refused.set(key, HELD_REASON);
+        }
+        return refused;
     }
 
     /**
@@ -1154,8 +1287,8 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
      *
      * Includes preconfirmed subdust when the total reaches the dust threshold; settled outputs
      * with a long expiry are NOT recovered, to avoid locking liquidity. Inputs whose contract
-     * refuses a spend right now (an immature VHTLC refund path) are skipped rather than failing
-     * the batch, matching {@link getRecoverableBalance}.
+     * refuses a spend right now (an immature VHTLC refund path), or that `reserveVtxos` holds, are
+     * skipped rather than failing the batch, matching {@link getRecoverableBalance}.
      *
      * @param eventCallback - Optional callback to receive settlement events
      * @returns Settlement transaction ID
@@ -1194,7 +1327,7 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
         const refused = await this.unspendableNow(vtxosToRecover);
         if (refused.size > 0) {
             logExcludedVtxos("recoverVtxos", vtxosToRecover, [outpointReasons(refused)]);
-            const held = vtxosToRecover.length;
+            const found = vtxosToRecover.length;
             vtxosToRecover = vtxosToRecover.filter(
                 (vtxo) => !refused.has(`${vtxo.txid}:${vtxo.vout}`),
             );
@@ -1210,8 +1343,8 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
                               .map(([outpoint, reason]) => `${outpoint}: ${reason}`)
                               .join("; ");
                 throw new Error(
-                    `All ${held} recoverable VTXO(s) are held by a contract that refuses a ` +
-                        `spend right now: ${why}`,
+                    `All ${found} recoverable VTXO(s) are held by reserveVtxos or by a ` +
+                        `contract that refuses a spend right now: ${why}`,
                 );
             }
             ({ vtxosToRecover } = getRecoverableWithSubdust(vtxosToRecover, dustAmount, now));
@@ -1489,9 +1622,11 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
     }
 
     /**
-     * Settle one imported recovery contract's swept VTXOs back to the wallet,
-     * then purge the contract and its key once nothing spendable remains.
-     * Called only with a recovery-capable wallet (see
+     * Settle one imported recovery contract's swept and subdust VTXOs back to
+     * the wallet, then purge the contract and its key once nothing spendable
+     * remains. A batch that can't clear dust alone takes a top-up from the
+     * wallet's own coins in the same intent, or waits until the wallet has
+     * them. Called only with a recovery-capable wallet (see
      * {@link recoverImportedContracts}).
      */
     private async recoverOneImportedContract(
@@ -1501,9 +1636,15 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
         info: OperatorInfo | undefined,
         dustAmount: bigint,
     ): Promise<void> {
-        // Only swept-but-unspent VTXOs can be recovered; a re-run after a
-        // partial/complete recovery sees the rest already spent.
-        const recoverable = vtxos.filter((vtxo) => vtxo.isSwept && !isVtxoSpent(vtxo));
+        // Only swept or subdust VTXOs can be recovered; a re-run after a
+        // partial/complete recovery sees the rest already spent. Asset-bearing
+        // ones stay put: claimCash reports them unclaimed, not recovering.
+        const recoverable = vtxos.filter(
+            (vtxo) =>
+                (vtxo.isSwept || isSubdust(vtxo, dustAmount)) &&
+                !isVtxoSpent(vtxo) &&
+                !vtxo.assets?.length,
+        );
 
         // Price against the intent-fee policy BEFORE capping, so an input that
         // can't pay its own fee neither takes a viable one's slot nor joins the
@@ -1512,16 +1653,44 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
         // overflow recovers next cycle. `info` is undefined only with no ark
         // provider wired, which prices as zero.
         const estimator = new Estimator(info?.fees.intentFee ?? {});
-        const { payable, net } = priceSettlementInputs(recoverable, estimator);
+        const priced = priceSettlementInputs(recoverable, estimator);
+        const { payable } = priced;
+        const net = new Map(priced.net);
         const vtxoMaxAmount = info?.vtxoMaxAmount ?? -1n;
-        const batch =
+        let batch =
             payable.length > 0 ? capSettlementBatch(byValueDescending(payable), vtxoMaxAmount) : [];
 
         if (batch.length > 0) {
-            // The output fee only lowers this, so a sub-dust net subtotal can't
-            // settle: skip before rotating, and retry on a later cycle.
-            const subtotal = subtotalOf(batch, net);
-            if (subtotal < dustAmount) return;
+            let topUp: NormalizedExtendedVirtualCoin[] = [];
+            // Pre-rotation on purpose: selection must not rotate a wallet it
+            // then skips. If rotation changes the output fee, the dust check
+            // after it catches the difference.
+            const preAddress = await wallet.getAddress();
+            const settles = (subtotal: bigint) =>
+                deductOffchainOutputFee(subtotal, estimator, preAddress) >= dustAmount;
+            if (!settles(subtotalOf(batch, net))) {
+                const pool = priceSettlementInputs(
+                    (
+                        await wallet.getSpendableVtxos({
+                            withRecoverable: false,
+                            genericallySpendableOnly: true,
+                        })
+                    ).filter((vtxo) => !vtxo.assets?.length),
+                    estimator,
+                );
+                for (const [key, value] of pool.net) net.set(key, value);
+                const selection = selectTopUpForRecovery(
+                    batch,
+                    pool.payable,
+                    net,
+                    settles,
+                    vtxoMaxAmount,
+                );
+                // Skip before rotating; retry once the wallet holds enough.
+                if (!selection) return;
+                ({ recovery: batch, topUp } = selection);
+            }
+            const subtotal = subtotalOf([...batch, ...topUp], net);
 
             // Rotation guard: if a swept input is under a now-deprecated signer
             // and the wallet's own snapshot is that old signer, pin the wallet
@@ -1541,17 +1710,23 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
             const totalAmount = deductOffchainOutputFee(subtotal, estimator, arkAddress);
             if (totalAmount < dustAmount) return;
 
-            const settledTxid = await wallet.settle({
-                inputs: batch,
-                outputs: [{ address: arkAddress, amount: totalAmount }],
-            });
+            // Marked so settle refuses a top-up coin reserved since selection.
+            const settledTxid = await wallet.settle(
+                markSdkPicked({
+                    inputs: [...batch, ...topUp],
+                    outputs: [{ address: arkAddress, amount: totalAmount }],
+                }),
+            );
             // Bookkeeping only: the settle already succeeded, so a failed
-            // write must not skip the purge below.
+            // write must not skip the purge below. Records what the wallet
+            // gained, net of every fee: the output less the top-up it put in.
+            const topUpValue = topUp.reduce((sum, coin) => sum + BigInt(coin.value), 0n);
+            const gained = totalAmount - topUpValue;
             try {
                 await wallet.correlateArkadeCashRecovery?.(
                     contract.script,
                     settledTxid,
-                    Number(totalAmount),
+                    Number(gained > 0n ? gained : 0n),
                 );
             } catch (error) {
                 console.error(
@@ -1659,6 +1834,45 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
         return getExpiringAndRecoverableVtxos(vtxos, threshold, getDustAmount(this.wallet), tip);
     }
 
+    /**
+     * Keep executor-renewable delegated coins out of wallet renewal, with a safety fallback:
+     * fail-open, so an unreadable watch renews as before rather than leaving coins to a dead
+     * executor.
+     */
+    private async deferToExecutor(
+        vtxos: NormalizedExtendedVirtualCoin[],
+        now: TimeHeight,
+    ): Promise<NormalizedExtendedVirtualCoin[]> {
+        // The periodic pass calls this every poll; with nothing expiring there is nothing to defer.
+        if (vtxos.length === 0) return vtxos;
+        try {
+            const watches = await delegatedContracts(
+                this.wallet.identity,
+                // repository-backed: `getContracts` reads rows without the manager's indexer sync
+                async (filter) => (await this.wallet.getContractManager()).getContracts(filter),
+                "renewal",
+            );
+            // Without a live watch there is nothing to defer, and no operator lookup to make.
+            if (!watches.some((w) => w.live)) return vtxos;
+            const signer = toXOnlySignerHex((await this.wallet.getOperatorInfo()).signerPubkey);
+            const dust = getDustAmount(this.wallet);
+            const live = watches.filter((w) => w.live && w.signer === signer);
+            return vtxos.filter((vtxo) => {
+                const watch = live.find((w) => w.contract.script === vtxo.script);
+                if (!watch || canRecoverOnchain(vtxo, now) || isSubdust(vtxo, dust)) return true;
+                if (BigInt(vtxo.value) <= BigInt(watch.contract.params.maxFee) + dust) return true;
+                const expiresAt = vtxo.expiresAt?.getTime();
+                if (expiresAt === undefined) return true;
+                const remaining = expiresAt - now.timestamp.getTime();
+                // Half the window, in ms. delegatedContracts parsed the params: never NaN.
+                return remaining <= Number(watch.contract.params.renewalWindow) * 500;
+            });
+        } catch (e) {
+            console.warn("Unable to inspect executor renewal watches", e);
+            return vtxos;
+        }
+    }
+
     /** Outpoints {@link warnHeldExpiring} last reported, so each is reported once while held. */
     private heldExpiringWarned = new Set<string>();
 
@@ -1692,7 +1906,8 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
 
     /**
      * Renew expiring virtual outputs (including recoverable ones) by settling them back to the
-     * wallet's address, refreshing their expiration time.
+     * wallet's address, refreshing their expiration time. Coins covered by a live executor renewal
+     * watch are skipped, including for a manual call; use {@link IWallet.settle} to force them.
      *
      * @param eventCallback - Optional callback for settlement events
      * @param options - Optional per-call overrides; see {@link RenewVtxosOptions}
@@ -1760,6 +1975,7 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
             // One chain tip for the whole pass — see `selectExpiringVtxos`.
             const now = await fetchTimeHeight(this.wallet);
             let vtxos = await this.selectExpiringVtxos(threshold, now);
+            vtxos = await this.deferToExecutor(vtxos, now);
 
             if (vtxos.length === 0) {
                 throw new Error("No VTXOs available to renew");
@@ -1826,24 +2042,29 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
                 await this.rotateForRecoverableInputs(vtxos, info);
             }
 
+            const subtotal = subtotalOf(vtxos, net);
             // Read AFTER any rotation above, so the output fee is priced against
             // the script the renewed VTXO actually lands on.
-            const arkAddress = await this.wallet.getAddress();
-
-            const subtotal = subtotalOf(vtxos, net);
-
-            const amounts = options?.split
-                ? planSplitOutputs(options.split, {
-                      subtotal,
-                      outputFeeOn: (amount) => offchainOutputFee(amount, estimator, arkAddress),
-                      maxAmount: vtxoMaxAmount,
-                      dust: dustAmount,
-                      address: arkAddress,
-                      // Read off the FINAL selection, so a cap that dropped the only
-                      // asset-bearing input frees the plan to split again.
-                      hasAssets: vtxos.some((vtxo) => (vtxo.assets?.length ?? 0) > 0),
-                  })
-                : [deductOffchainOutputFee(subtotal, estimator, arkAddress)];
+            // A settle has one destination, so every piece follows the smallest one.
+            const { arkAddress, amounts } = await planRenewal(
+                this.wallet,
+                subtotal,
+                vtxos,
+                (address) =>
+                    options?.split
+                        ? planSplitOutputs(options.split, {
+                              subtotal,
+                              outputFeeOn: (amount) =>
+                                  offchainOutputFee(amount, estimator, address),
+                              maxAmount: vtxoMaxAmount,
+                              dust: dustAmount,
+                              address,
+                              // Read off the FINAL selection, so a cap that dropped the only
+                              // asset-bearing input frees the plan to split again.
+                              hasAssets: vtxos.some((vtxo) => (vtxo.assets?.length ?? 0) > 0),
+                          })
+                        : [deductOffchainOutputFee(subtotal, estimator, address)],
+            );
 
             // Dust is judged on the NET output: a batch clearing dust gross can land under it.
             for (const amount of amounts) {
@@ -1905,7 +2126,7 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
         if (!isSweepCapable(this.wallet) || !this.wallet.sendOnchain) return undefined;
         const inputs = await this.wallet.getOnchainSweepInputs?.();
         if (!inputs?.length) return undefined;
-        const boarding = await this.wallet.getBoardingAddress();
+        const boarding = await getOwnBoardingAddress(this.wallet);
         try {
             const txid = await this.wallet.sendOnchain({ outputs: [], inputs, sweepTo: boarding });
             // Its one output renews boarding coins; like the CSV sweep's, the poll must not settle it.
@@ -1922,7 +2143,7 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
 
     /**
      * Sweep expired boarding inputs back to a fresh boarding address via the unilateral exit path:
-     * one pure onchain tx (no Arkade server) spending every expired input via the CSV exit script
+     * one pure onchain tx (no operator) spending every expired input via the CSV exit script
      * into a single boarding-address output, which restarts the timelock. Skipped if the output
      * after fees would be below dust. Covers boarding inputs under a deprecated signer too: the
      * exit leaf is the user's key plus a CSV, so it never needs the operator.
@@ -1969,9 +2190,9 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
             throw new Error("No expired boarding UTXOs to sweep");
         }
 
-        const boardingAddress = await this.wallet.getBoardingAddress();
+        const boardingAddress = await getOwnBoardingAddress(this.wallet);
 
-        const feeRate = (await this.getOnchainProvider().getFeeRate()) ?? 1;
+        const feeRate = await providerFeeRate(this.getOnchainProvider());
 
         // Each coin spends through the exit leaf of the boarding address it sits on: rotation and
         // signer changes leave coins at addresses whose leaf differs from the current one.
@@ -2085,20 +2306,20 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
         const wallet = this.requireMigrationCapableWallet();
         // Read BEFORE the refresh: the reported rotation may be one the wallet's server-info
         // handler performs off the refresh, not `ensureReceiveOnActiveSigner` below.
-        const signerBeforeRefresh = hex.encode(wallet.arkServerPublicKey);
+        const signerBeforeRefresh = hex.encode(wallet.operatorPubkey);
         const info = await wallet.arkProvider.getInfo();
         // Drain that handler before reading anything signer-derived: mid-rotation the active
-        // signer's rows are persisted while `arkServerPublicKey` is still the deprecated one, and
+        // signer's rows are persisted while `operatorPubkey` is still the deprecated one, and
         // both chains would race to rotate.
         await wallet.settleServerInfoChanges?.();
-        const rotatedOnRefresh = signerBeforeRefresh !== hex.encode(wallet.arkServerPublicKey);
+        const rotatedOnRefresh = signerBeforeRefresh !== hex.encode(wallet.operatorPubkey);
         // Before any early exit, so settle()'s EXPIRED-input filter is consistent for this pass
         // and a pass that finds nothing deprecated still clears a stale cache.
         wallet.refreshDeprecatedSigners(info);
         const signerSet = signerSetFromInfo(info);
         const nowSeconds = Math.floor(Date.now() / 1000);
 
-        const walletSignerHex = hex.encode(wallet.arkServerPublicKey);
+        const walletSignerHex = hex.encode(wallet.operatorPubkey);
         const walletClass = classifyAgainstSignerSet(walletSignerHex, signerSet, nowSeconds);
 
         if (signerSet.deprecated.size === 0 && walletClass.status === "CURRENT") {
@@ -2164,12 +2385,19 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
         // Two independent legs (see MigrationLegReport), run sequentially: each acquires the
         // wallet tx lock itself.
 
-        // VTXO leg: no settlement events.
-        if (vtxoMigratable.length > 0) {
+        // VTXO leg: no settlement events. A held coin is not ours to move; it waits for release.
+        const held = await heldOutpointsOf(this.wallet);
+        const vtxoLeg = vtxoMigratable.filter((c) => !held.has(`${c.vtxo.txid}:${c.vtxo.vout}`));
+        logExcludedVtxos(
+            "migrateDeprecatedSignerVtxos",
+            vtxoMigratable.map((c) => c.vtxo),
+            [outpointExclusion(held, HELD_REASON)],
+        );
+        if (vtxoLeg.length > 0) {
             // One chain tip shared with the send path — see {@link canMigrateBySend}.
             const now = await fetchTimeHeight(this.wallet);
             report.vtxos = await this.runMigrationLeg(
-                vtxoMigratable,
+                vtxoLeg,
                 (c) => c.vtxo.value,
                 classifiedToRef,
                 vtxoMaxAmount,
@@ -2314,9 +2542,9 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
     }
 
     /**
-     * Classify the wallet's `default`/`delegate` contracts against the fresh signer set, splitting
-     * spendable VTXOs into cooperatively-migratable and cutoff-expired sets and building the
-     * per-signer report. Current-signer contracts are skipped.
+     * Classify the wallet's `default`/`delegate`/`executor` contracts against the fresh signer
+     * set, splitting spendable VTXOs into cooperatively-migratable and cutoff-expired sets and
+     * building the per-signer report. Current-signer contracts are skipped.
      */
     private async classifyDeprecatedSignerContracts(info: OperatorInfo): Promise<{
         reports: DeprecatedSignerReport[];
@@ -2328,7 +2556,7 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
         const nowSeconds = Math.floor(Date.now() / 1000);
 
         const contractsWithVtxos = await cm.getContractsWithVtxos({
-            type: ["default", "delegate"],
+            type: ["default", "delegate", "executor"],
         });
 
         const reportsBySigner = new Map<string, DeprecatedSignerReport>();
@@ -2540,7 +2768,7 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
         if (!isMigrationCapable(this.wallet)) {
             throw new Error(
                 "Deprecated-signer migration requires a Wallet instance with arkProvider, " +
-                    "arkServerPublicKey, and rotateServerSigner",
+                    "operatorPubkey, and rotateServerSigner",
             );
         }
         return this.wallet;
@@ -2557,7 +2785,7 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
         const signerSet = signerSetFromInfo(info);
         const nowSeconds = Math.floor(Date.now() / 1000);
         const walletClass = classifyAgainstSignerSet(
-            hex.encode(wallet.arkServerPublicKey),
+            hex.encode(wallet.operatorPubkey),
             signerSet,
             nowSeconds,
         );
@@ -2591,7 +2819,7 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
         const signerSet = signerSetFromInfo(info);
         const nowSeconds = Math.floor(Date.now() / 1000);
         const walletClass = classifyAgainstSignerSet(
-            hex.encode(this.wallet.arkServerPublicKey),
+            hex.encode(this.wallet.operatorPubkey),
             signerSet,
             nowSeconds,
         );
@@ -2624,7 +2852,7 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
         const wanted = new Set(inputs.map((i) => `${i.txid}:${i.vout}`));
         const cm = await this.wallet.getContractManager();
         const contractsWithVtxos = await cm.getContractsWithVtxos({
-            type: ["default", "delegate"],
+            type: ["default", "delegate", "executor"],
         });
         for (const { contract, vtxos } of contractsWithVtxos) {
             const serverPubKey = contract.params.serverPubKey;
@@ -2892,7 +3120,9 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
                 // The server rejects an input under a deprecated signer, so only the sweep takes
                 // those: a unilateral exit works for any signer.
                 const settleable = signerStable
-                    ? groups.filter((g) => g.serverPubKey === currentSigner).flatMap((g) => g.coins)
+                    ? groups
+                          .filter((g) => g.serverPubKey === currentSigner && !g.delegated)
+                          .flatMap((g) => g.coins)
                     : [];
                 const boardingUtxos = groups.flatMap((g) => g.coins);
 
@@ -2952,6 +3182,18 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
                 // affects the wallet's own settle above.
                 await this.recoverImportedContracts();
             });
+
+            // Self-contained and throttled by the wallet, so a lapsed executor watch is registered
+            // again without stacking the poll backoff. Under its own lock: it takes no boarding
+            // input, so other tabs' polls need not wait for its network calls.
+            const wallet = this.wallet;
+            if (isExecutorRefreshCapable(wallet)) {
+                await runWithCrossInstanceLock(EXECUTOR_REFRESH_LOCK_NAME, () =>
+                    wallet.refreshExecutorWatches().catch((e) => {
+                        console.error("Error refreshing the executor watches:", e);
+                    }),
+                );
+            }
         } catch (e) {
             hadError = true;
             console.error("Error fetching boarding UTXOs:", e);
@@ -2997,6 +3239,7 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
             try {
                 now = await fetchTimeHeight(this.wallet);
                 expiringVtxos = await this.selectExpiringVtxos(undefined, now);
+                expiringVtxos = await this.deferToExecutor(expiringVtxos, now);
                 expiringVtxos = await this.revalidateBeforeSettle(expiringVtxos, undefined, now);
             } catch (e) {
                 // Non-fatal: fall back to boarding-only settle.
@@ -3069,13 +3312,22 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
             await this.rotateForRecoverableInputs([...filteredBoarding, ...filteredVtxos], info);
         }
 
-        const arkAddress = await this.wallet.getAddress();
-
-        const outputFee = estimator.evalOffchainOutput({
-            amount: totalAmount,
-            script: hex.encode(ArkAddress.decode(arkAddress).pkScript),
-        });
-        totalAmount -= BigInt(outputFee.satoshis);
+        const grossAmount = totalAmount;
+        const { arkAddress, amounts } = await planRenewal(
+            this.wallet,
+            grossAmount,
+            [...filteredBoarding, ...filteredVtxos],
+            (address) => [
+                grossAmount -
+                    BigInt(
+                        estimator.evalOffchainOutput({
+                            amount: grossAmount,
+                            script: hex.encode(ArkAddress.decode(address).pkScript),
+                        }).satoshis,
+                    ),
+            ],
+        );
+        totalAmount = amounts[0];
 
         if (totalAmount < dustAmount) return;
 

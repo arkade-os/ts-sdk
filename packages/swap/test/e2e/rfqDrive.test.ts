@@ -1,3 +1,5 @@
+import { UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
+import { unifiedLightningSend } from "./unifiedLightningLockup";
 import { collectSwapRecords } from "../../src/repository";
 /**
  * The v2 client's drive against the real regtest stack.
@@ -25,7 +27,6 @@ import {
     EsploraProvider,
     InMemoryContractRepository,
     InMemoryWalletRepository,
-    REGTEST_EMULATOR_PUBKEY,
     RestOperatorProvider,
     RestIndexerProvider,
     SingleKey,
@@ -33,12 +34,7 @@ import {
 } from "@arkade-os/sdk";
 import type { DiscoveredMarket } from "@arkade-os/solver-discovery";
 import { sha256 } from "@noble/hashes/sha2.js";
-import {
-    LIGHTNING_SEND_PAIR,
-    lightningSendContract,
-    unilateralClaimDelay,
-    type RfqQuote,
-} from "../../src/protocol";
+import { LIGHTNING_SEND_PAIR, unilateralClaimDelay, type RfqQuote } from "../../src/protocol";
 import {
     createSwapClient,
     type CorridorSwapRecord,
@@ -50,9 +46,9 @@ import {
 import type { AttestingRfqTransport } from "../../src/client/transport";
 import { encodeInvoice } from "../helpers/bolt11";
 
-const OPERATOR_URL = "http://localhost:7070";
-const ESPLORA_API_URL = "http://localhost:3000/api";
-const arkdExec = "docker exec -t arkd";
+const OPERATOR_URL = process.env.OPERATOR_URL ?? "http://localhost:7070";
+const ESPLORA_API_URL = process.env.ESPLORA_URL ?? "http://localhost:3000/api";
+const arkdExec = `docker exec -t ${process.env.REGTEST_CONTAINER_PREFIX ?? ""}arkd`;
 
 const FAUCET_SATS = 30_000;
 const LOCKUP_SATS = 1_000;
@@ -84,7 +80,6 @@ const waitFor = async (
 
 const indexer = new RestIndexerProvider(OPERATOR_URL);
 let wallet: Wallet;
-let emulatorPubkey: Uint8Array;
 let operatorPubkey: Uint8Array;
 let claimDelay: number;
 let hrp: string;
@@ -144,21 +139,24 @@ const stubTransport = (): AttestingRfqTransport => ({
         // invoice's own expiry.
         const refundLocktime = NOW() + 200 * 3600;
         const refundWithoutReceiverDelay = Math.ceil((refundLocktime - NOW()) / 512) * 512;
-        const contract = lightningSendContract({
-            solverPubkey: SOLVER,
-            refundLocktime,
-            refundWithoutReceiverDelay,
-            operatorPubkey,
-            paymentHash: PAYMENT_HASH,
-            claimDelay,
-            emulatorPubkey,
-            senderPubkey: hex.decode(profile.client_refund_pubkey as string),
-            receiverPkScript: RECEIVER_PK_SCRIPT,
-            refundPkScript: ArkAddress.decode(profile.refund_address as string).pkScript,
-        });
+        const contract = unifiedLightningSend(
+            {
+                solverPubkey: SOLVER,
+                refundLocktime,
+                refundWithoutReceiverDelay,
+                operatorPubkey,
+                paymentHash: PAYMENT_HASH,
+                claimDelay,
+                senderPubkey: hex.decode(profile.client_refund_pubkey as string),
+                receiverPkScript: RECEIVER_PK_SCRIPT,
+                refundPkScript: ArkAddress.decode(profile.refund_address as string).pkScript,
+            },
+            LOCKUP_SATS,
+        );
         return {
             v: 1,
             type: "rfq_quote",
+            contract_version: UNIFIED_HTLC_V1,
             rfq_id: payload.rfq_id as string,
             pair: LIGHTNING_SEND_PAIR,
             from_amount: LOCKUP_SATS,
@@ -167,6 +165,7 @@ const stubTransport = (): AttestingRfqTransport => ({
             valid_until: NOW() + 3600,
             refund_locktime: refundLocktime,
             profile: {
+                amount: String(LOCKUP_SATS),
                 receiver_pk_script: hex.encode(RECEIVER_PK_SCRIPT),
                 lockup_address: contract.address(hrp, operatorPubkey).encode(),
                 refund_without_receiver_delay: refundWithoutReceiverDelay,
@@ -213,11 +212,10 @@ beforeAll(async () => {
 
     // The stub has to derive the same script the maker will, so it reads the
     // server through the same seam the quote path uses.
-    const info = await wallet.getArkadeInfo();
+    const info = await wallet.getOperatorInfo();
     operatorPubkey = xOnly(hex.decode(info.signerPubkey));
     claimDelay = unilateralClaimDelay(Number(info.unilateralExitDelay));
     hrp = ArkAddress.decode(address).hrp;
-    emulatorPubkey = xOnly(hex.decode(REGTEST_EMULATOR_PUBKEY));
 }, 180_000);
 
 describe("the v2 drive (regtest)", () => {

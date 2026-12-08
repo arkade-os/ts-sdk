@@ -30,7 +30,9 @@ import {
     watchStateOf,
 } from "./types";
 import { ContractWatcher, ContractWatcherConfig } from "./contractWatcher";
-import { contractHandlers } from "./handlers";
+import { ArkadeContractHandler, contractHandlers, ExecutorContractHandler } from "./handlers";
+import { equalBytes } from "@scure/btc-signer/utils.js";
+import { proofTapLeafScriptOf, scriptFromTapLeafScript, type TapLeafScript } from "../script/base";
 import { speculativeReceiveMetadata } from "./handlers/helpers";
 import { Coin, ExtendedVirtualCoin, Outpoint, VirtualCoin } from "../wallet";
 import {
@@ -100,6 +102,31 @@ type TapscriptMemo = Map<
     { key: string; handler: ContractHandler<unknown>; tapscripts: ContractTapscripts }
 >;
 const TAPSCRIPT_MEMO_MAX_ENTRIES = 1024;
+
+/**
+ * Only Arkade programs name tweaked operator keys, and the Executor's contracts no emulator
+ * co-signs; deriving any other contract is wasted work.
+ */
+const carriesOperatorKeyTweaks = (contract: Contract): boolean =>
+    contract.type === ArkadeContractHandler.type ||
+    (contract.type === ExecutorContractHandler.type &&
+        contract.params.emulatorPubKey === undefined);
+
+const sameLeaf = (a: TapLeafScript, b: TapLeafScript): boolean => equalBytes(a[1], b[1]);
+
+/** The hashes `derived` holds for the leaves `coin` carries, if it holds any. */
+function operatorKeyTweaksFor(coin: ExtendedVirtualCoin, derived: ContractTapscripts) {
+    const forfeit = coin.forfeitTapLeafScript;
+    const proof = proofTapLeafScriptOf(coin);
+    if (
+        sameLeaf(forfeit, derived.forfeitTapLeafScript) &&
+        sameLeaf(proof, derived.proofTapLeafScript)
+    ) {
+        return derived.operatorKeyTweaks;
+    }
+    if (!sameLeaf(forfeit, proof)) return undefined;
+    return derived.operatorKeyTweaksByLeaf?.get(hex.encode(scriptFromTapLeafScript(forfeit)));
+}
 
 /** Deriving a contract's script is pure in this key, so memoized verdicts are keyed by it. */
 function contractKey(contract: Contract): string {
@@ -359,6 +386,9 @@ export interface IContractManager extends Disposable {
      */
     whenBooted?(): Promise<void>;
 
+    /** Retries pending batch recovery, retaining the wallet's active-settlement guard. */
+    reconcilePendingBatchRegistrations?(): Promise<void>;
+
     /**
      * Stamp raw virtual outputs with their contract's tapscripts (forfeit, intent, tap tree).
      * Throws when a vtxo's script has no registered contract, so the wallet never silently stamps
@@ -379,6 +409,18 @@ export interface IContractManager extends Disposable {
     assertAnnotatable(
         vtxos: readonly { txid: string; vout: number; script: string }[],
     ): Promise<void>;
+
+    /**
+     * `vtxos` with the `operatorKeyTweaks` their contract derives for the leaf they carry.
+     *
+     * The field is never persisted, so a coin read other than through this manager (the service
+     * worker's repository read, a caller's own store) arrives without it, and the operator refuses
+     * the spend. Coins that already carry tweaks, or leaves the contract derives none for, are
+     * returned unchanged. The result keeps the order and length of `vtxos`.
+     *
+     * Optional so embedders' own `IContractManager`s keep compiling.
+     */
+    withOperatorKeyTweaks?<T extends ExtendedVirtualCoin>(vtxos: readonly T[]): Promise<T[]>;
 
     /**
      * Throw when one of `vtxos` belongs to a contract that provably cannot be spent right now,
@@ -659,6 +701,8 @@ export interface ContractManagerConfig {
     /** Enables onchain coin discovery and watching; needs `network` too. */
     onchainProvider?: OnchainProvider;
     network?: Network;
+    /** Fired after a new onchain-scoped contract is saved: the onchain address set changed. */
+    onOnchainContractCreated?: () => void;
 }
 
 /**
@@ -1097,6 +1141,17 @@ export class ContractManager implements IContractManager {
         }
     }
 
+    async reconcilePendingBatchRegistrations(): Promise<void> {
+        if (this.disposed) return;
+        const reconciliation = this.reconcileStaleIntents();
+        this.inFlightEvents.add(reconciliation);
+        try {
+            await reconciliation;
+        } finally {
+            this.inFlightEvents.delete(reconciliation);
+        }
+    }
+
     /** @see IContractManager.refillLookAhead */
     refillLookAhead(): Promise<void> {
         return this.scheduleLookAheadDrain();
@@ -1311,6 +1366,7 @@ export class ContractManager implements IContractManager {
             // Best-effort hydration so wallet construction survives an offline operator; the
             // contract is still watched and hydrates on the next reconcile.
             await this.trySync(() => this.fetchContractVxosFromIndexer([contract]));
+            await this.syncNewOnchain([contract]);
             await this.watcher.addContract(contract);
         }
         return contract;
@@ -1343,6 +1399,7 @@ export class ContractManager implements IContractManager {
             const fresh = upserted.filter((u) => u.persisted).map((u) => u.contract);
             if (fresh.length > 0) {
                 await this.trySync(() => this.fetchContractVxosFromIndexer(fresh));
+                await this.syncNewOnchain(fresh);
                 for (const contract of fresh) await this.watcher.addContract(contract);
             }
             return upserted.map((u) => u.contract);
@@ -1432,6 +1489,14 @@ export class ContractManager implements IContractManager {
         };
 
         await this.config.contractRepository.saveContract(contract);
+        if (isOnchainScoped(contract)) {
+            // The row is saved: a throwing callback must not skip its hydration and watching.
+            try {
+                this.config.onOnchainContractCreated?.();
+            } catch (e) {
+                console.warn("onOnchainContractCreated failed", e);
+            }
+        }
         return { contract, persisted: true };
     }
 
@@ -1788,6 +1853,30 @@ export class ContractManager implements IContractManager {
     }
 
     /** @inheritdoc */
+    async withOperatorKeyTweaks<T extends ExtendedVirtualCoin>(vtxos: readonly T[]): Promise<T[]> {
+        const bare = vtxos.filter((vtxo) => !vtxo.operatorKeyTweaks);
+        if (bare.length === 0) return [...vtxos];
+        const contracts = await collectContracts(this.config.contractRepository, {
+            script: Array.from(new Set(bare.map((vtxo) => vtxo.script))),
+        });
+        const { cache } = annotatableIn(
+            new Map(
+                contracts
+                    .filter(carriesOperatorKeyTweaks)
+                    .map((contract) => [contract.script, contract]),
+            ),
+            bare,
+            this.tapscriptMemo,
+        );
+        return vtxos.map((vtxo) => {
+            const derived = cache.get(vtxo.script);
+            if (vtxo.operatorKeyTweaks || !derived) return vtxo;
+            const tweaks = operatorKeyTweaksFor(vtxo, derived);
+            return tweaks ? { ...vtxo, operatorKeyTweaks: tweaks.map((h) => h.slice()) } : vtxo;
+        });
+    }
+
+    /** @inheritdoc */
     async assertSpendableNow(
         vtxos: readonly AssertSpendableInput[],
         walletDescriptor?: () => Promise<string | undefined>,
@@ -2134,6 +2223,21 @@ export class ContractManager implements IContractManager {
     /** @see IContractManager.getWatchedScripts */
     async getWatchedScripts(): Promise<WatchedScript[]> {
         return this.watcher.getWatchedScripts();
+    }
+
+    /**
+     * The onchain side of hydrating new executor contracts: stores their coins, and the sync's
+     * retarget adds their addresses to the onchain watch. Best-effort: the next sync retries.
+     */
+    private async syncNewOnchain(contracts: Contract[]): Promise<void> {
+        // Executor only: a plain boarding row is created inside the settle lock.
+        const scripts = contracts
+            .filter((c) => c.type === ExecutorContractHandler.type && isOnchainScoped(c))
+            .map((c) => c.script);
+        if (scripts.length === 0) return;
+        await this.syncOnchain(scripts).catch((e) =>
+            console.warn("[contracts] onchain sync of new contracts failed", e),
+        );
     }
 
     /** @see IContractManager.syncOnchain */
@@ -2502,17 +2606,34 @@ export class ContractManager implements IContractManager {
         contracts: Contract[],
         options?: { unspentOnly?: boolean },
     ): Promise<ExtendedContractVtxo[]> {
+        // Re-derived rather than read back: no repository backend persists `operatorKeyTweaks`.
+        // Spends re-derive them too (`withOperatorKeyTweaks`), for coins read elsewhere.
+        const tweaked = contracts.filter(carriesOperatorKeyTweaks);
+        const { cache } = annotatableIn(
+            new Map(tweaked.map((contract) => [contract.script, contract])),
+            tweaked,
+            this.tapscriptMemo,
+        );
         const res = await Promise.all(
-            contracts.map((contract) =>
-                getVtxosForContract(this.config.walletRepository, contract, options).then((vtxos) =>
-                    vtxos.map(
-                        (vtxo): ExtendedContractVtxo => ({
-                            ...vtxo,
-                            contractScript: contract.script,
-                        }),
-                    ),
-                ),
-            ),
+            contracts.map((contract) => {
+                const operatorKeyTweaks = cache.get(contract.script)?.operatorKeyTweaks;
+                return getVtxosForContract(this.config.walletRepository, contract, options).then(
+                    (vtxos) =>
+                        vtxos.map(
+                            (vtxo): ExtendedContractVtxo => ({
+                                ...vtxo,
+                                contractScript: contract.script,
+                                ...(operatorKeyTweaks
+                                    ? {
+                                          operatorKeyTweaks: operatorKeyTweaks.map((hash) =>
+                                              hash.slice(),
+                                          ),
+                                      }
+                                    : {}),
+                            }),
+                        ),
+                );
+            }),
         );
         return res.flat();
     }

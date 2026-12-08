@@ -17,12 +17,9 @@ import {
     type OnchainHtlcParams,
     type OnchainNetwork,
 } from "./onchainHtlc";
-import type {
-    LightningReceiveSwap,
-    OnchainReceiveSwap,
-    OnchainSendSwap,
-    RfqSwap,
-} from "./swapManager";
+import { covenantOnchainHtlc, type OnchainHtlcTerms } from "./unifiedOnchainHtlc";
+import { UNIFIED_HTLC_V1 } from "./rfq-contract";
+import type { LightningReceiveSwap, OnchainSendSwap, RfqSwap } from "./swapManager";
 
 /**
  * `arkade:BTC->lightning:BTC`. The solver claims the lockup; the trader's only move is the refund.
@@ -118,6 +115,7 @@ export interface OnchainSendProfile extends Record<string, unknown> {
      * to catch that.
      */
     htlcAddress: string;
+    onchainHtlc?: OnchainHtlcTerms;
     /** `profile.min_confirmations`; gates when the fill is claimable. */
     minConfirmations: number;
     expectedAmount: number;
@@ -129,8 +127,10 @@ export interface OnchainSendProfile extends Record<string, unknown> {
     funding?: { txid: string; vout: number; amount?: number };
     /** Our own L1 claim, so a restart does not re-broadcast it. */
     claimTxid?: string;
+    claimAttempts?: OnchainSendSwap["claimAttempts"];
     claimFeeRateSatVb?: number;
     claimBroadcastAt?: number;
+    claimSubmittedAt?: number;
 }
 
 /**
@@ -148,6 +148,7 @@ export function onchainSendProfile(result: {
     minConfirmations: number;
     expectedAmount: number;
     payoutPkScript: Uint8Array;
+    onchainHtlc?: OnchainHtlcTerms;
 }): Omit<OnchainSendProfile, "signer" | "hashlock"> {
     return {
         claimKey: hex.encode(result.htlcParams.claimKey),
@@ -155,6 +156,7 @@ export function onchainSendProfile(result: {
         htlcLocktime: result.htlcParams.refundLocktime,
         network: result.l1Network,
         htlcAddress: result.htlc.address,
+        ...(result.onchainHtlc ? { onchainHtlc: result.onchainHtlc } : {}),
         minConfirmations: result.minConfirmations,
         expectedAmount: result.expectedAmount,
         payoutPkScript: hex.encode(result.payoutPkScript),
@@ -175,16 +177,21 @@ const OnchainSendCorridor: RfqCorridorHandler<OnchainSendProfile> = {
             expectedAmount: send.expectedAmount,
             ...(send.funding ? { funding: send.funding } : {}),
             ...(send.claimTxid ? { claimTxid: send.claimTxid } : {}),
-            ...(send.claimFeeRateSatVb === undefined
-                ? {}
-                : { claimFeeRateSatVb: send.claimFeeRateSatVb }),
+            claimAttempts: send.claimAttempts,
+            claimFeeRateSatVb: send.claimFeeRateSatVb,
             ...(send.claimBroadcastAt === undefined
                 ? {}
                 : { claimBroadcastAt: send.claimBroadcastAt }),
+            // Always written: the profile merges, and a rolled-back marker must clear the stored one.
+            claimSubmittedAt: send.claimSubmittedAt,
         };
     },
 
-    hydrate(profile) {
+    hydrate(profile, { contractVersion }) {
+        const hasCovenant = profile.onchainHtlc !== undefined;
+        if (hasCovenant !== (contractVersion === UNIFIED_HTLC_V1)) {
+            throw new Error("onchain_send record's L1 terms do not match its contract version");
+        }
         const { paymentHash } = hydrateHashlock(profile);
         if (!profile.claimKey || !profile.refundKey) {
             throw new Error(
@@ -209,17 +216,24 @@ const OnchainSendCorridor: RfqCorridorHandler<OnchainSendProfile> = {
                     `refusing to restore a swap that would claim an underfunded fill`,
             );
         }
-        const htlc = onchainHtlcScript(
-            {
-                // From the profile, not the covenant: the lockup commits to `hash160(P)`, the
-                // HTLC needs `sha256(P)`.
-                paymentHash,
-                claimKey: hex.decode(profile.claimKey),
-                refundKey: hex.decode(profile.refundKey),
-                refundLocktime: profile.htlcLocktime,
-            },
-            profile.network,
-        );
+        const params = {
+            paymentHash,
+            claimKey: hex.decode(profile.claimKey),
+            refundKey: hex.decode(profile.refundKey),
+            refundLocktime: profile.htlcLocktime,
+        };
+        const htlc =
+            profile.onchainHtlc === undefined
+                ? onchainHtlcScript(params, profile.network)
+                : covenantOnchainHtlc(
+                      params,
+                      profile.onchainHtlc,
+                      BigInt(profile.expectedAmount),
+                      profile.network,
+                  );
+        if (profile.onchainHtlc && profile.payoutPkScript !== profile.onchainHtlc.payoutPkScript) {
+            throw new Error("onchain_send record has inconsistent L1 payout scripts");
+        }
         // `rebuildRfqSwap`'s check for the arkade lockup, done here for L1: catch wrong
         // parameters at restore, not by watching an unfunded address until the refund window shuts.
         if (htlc.address !== profile.htlcAddress) {
@@ -239,12 +253,18 @@ const OnchainSendCorridor: RfqCorridorHandler<OnchainSendProfile> = {
                 ? { payoutPkScript: hex.decode(profile.payoutPkScript) }
                 : {}),
             ...(profile.funding ? { funding: profile.funding } : {}),
+            ...(Array.isArray(profile.claimAttempts)
+                ? { claimAttempts: profile.claimAttempts }
+                : {}),
             ...(profile.claimTxid ? { claimTxid: profile.claimTxid } : {}),
             ...(typeof profile.claimFeeRateSatVb === "number"
                 ? { claimFeeRateSatVb: profile.claimFeeRateSatVb }
                 : {}),
             ...(typeof profile.claimBroadcastAt === "number"
                 ? { claimBroadcastAt: profile.claimBroadcastAt }
+                : {}),
+            ...(typeof profile.claimSubmittedAt === "number"
+                ? { claimSubmittedAt: profile.claimSubmittedAt }
                 : {}),
         };
     },
@@ -257,131 +277,6 @@ const OnchainSendCorridor: RfqCorridorHandler<OnchainSendProfile> = {
     activityTxids: (profile) => (profile.claimTxid ? [profile.claimTxid] : []),
 };
 
-/** `onchain:BTC->arkade:BTC`: a receive Arkade half and a send L1 half, L1 key roles swapped. */
-export interface OnchainReceiveProfile extends Record<string, unknown> {
-    signer: RfqSignerProjection;
-    hashlock: RfqHashlockProjection;
-    /** The quote's `to_amount`, captured at REQUEST time. */
-    expectedAmount: number;
-    payoutAddress: string;
-    claimTxid?: string;
-    /** The SOLVER's L1 key; `refundKey` is the TRADER's own. */
-    claimKey: string;
-    refundKey: string;
-    /** The wallet descriptor {@link refundKey} came from, when the wallet provisioned it; the
-     * client's default refund signs through it. */
-    refundDescriptor?: string;
-    /** The trader's L1 deadline, not the lockup's. */
-    htlcLocktime: number;
-    network: OnchainNetwork;
-    htlcAddress: string;
-    minConfirmations: number;
-    /** Where the L1 REFUND pays, hex — nothing else gives it back. */
-    refundPkScript: string;
-    funding?: { txid: string; vout: number };
-}
-
-/** The L1 half of what `requestOnchainReceive` returned. Exists for
- * {@link onchainSendProfile}'s reason: `refundLocktime` becomes `htlcLocktime`,
- * the record's own being the lockup's. */
-export function onchainReceiveProfile(result: {
-    htlc: Pick<OnchainHtlc, "address">;
-    htlcParams: OnchainHtlcParams;
-    l1Network: OnchainNetwork;
-    minConfirmations: number;
-    refundPkScript: Uint8Array;
-    refundDescriptor?: string;
-}): Omit<
-    OnchainReceiveProfile,
-    "signer" | "hashlock" | "expectedAmount" | "payoutAddress" | "claimTxid"
-> {
-    return {
-        claimKey: hex.encode(result.htlcParams.claimKey),
-        refundKey: hex.encode(result.htlcParams.refundKey),
-        htlcLocktime: result.htlcParams.refundLocktime,
-        network: result.l1Network,
-        htlcAddress: result.htlc.address,
-        minConfirmations: result.minConfirmations,
-        refundPkScript: hex.encode(result.refundPkScript),
-        ...(result.refundDescriptor === undefined
-            ? {}
-            : { refundDescriptor: result.refundDescriptor }),
-    };
-}
-
-export const OnchainReceiveCorridor: RfqCorridorHandler<OnchainReceiveProfile> = {
-    kind: "onchain_receive",
-
-    project: (swap: RfqSwap) => {
-        const receive = swap as OnchainReceiveSwap;
-        return {
-            expectedAmount: receive.expectedAmount,
-            ...(receive.claimTxid ? { claimTxid: receive.claimTxid } : {}),
-            ...(receive.funding ? { funding: receive.funding } : {}),
-        };
-    },
-
-    hydrate(profile) {
-        const { paymentHash } = hydrateHashlock(profile);
-        if (
-            typeof profile.expectedAmount !== "number" ||
-            !Number.isFinite(profile.expectedAmount)
-        ) {
-            throw new Error("onchain_receive record carries no expectedAmount; it cannot claim");
-        }
-        if (!profile.claimKey || !profile.refundKey) {
-            throw new Error(
-                "onchain_receive record carries no L1 keys; its HTLC cannot be rebuilt and the " +
-                    "trader's own funding could never be taken back",
-            );
-        }
-        if (!Number.isInteger(profile.minConfirmations) || profile.minConfirmations < 1) {
-            throw new Error(
-                `onchain_receive record carries no usable minConfirmations ` +
-                    `(${String(profile.minConfirmations)}); the confirmation gate cannot be checked`,
-            );
-        }
-        // Required where the send leg's `payoutPkScript` is optional: no
-        // record predates this one, and without it no refund can be built.
-        if (!profile.refundPkScript) {
-            throw new Error(
-                "onchain_receive record carries no refundPkScript; its L1 refund could not be " +
-                    "built, so the trader's funding would be stranded",
-            );
-        }
-        const htlc = onchainHtlcScript(
-            {
-                paymentHash,
-                claimKey: hex.decode(profile.claimKey),
-                refundKey: hex.decode(profile.refundKey),
-                refundLocktime: profile.htlcLocktime,
-            },
-            profile.network,
-        );
-        if (htlc.address !== profile.htlcAddress) {
-            throw new Error(
-                `onchain_receive record's L1 inputs derive ${htlc.address}, but the funding went ` +
-                    `to ${String(profile.htlcAddress)} — these are not this swap's`,
-            );
-        }
-        return {
-            paymentHash,
-            htlc,
-            expectedAmount: profile.expectedAmount,
-            minConfirmations: profile.minConfirmations,
-            refundPkScript: hex.decode(profile.refundPkScript),
-            ...(profile.claimTxid ? { claimTxid: profile.claimTxid } : {}),
-            ...(profile.funding ? { funding: profile.funding } : {}),
-        };
-    },
-
-    claimSecret: (profile) => ({ ...profile.signer, ...profile.hashlock }),
-
-    // The L1 refund is the record's own `refundTxid`, read by the activity resolver directly.
-    activityTxids: (profile) => (profile.claimTxid ? [profile.claimTxid] : []),
-};
-
 rfqCorridorHandlers.register(LightningSendCorridor as RfqCorridorHandler);
 rfqCorridorHandlers.register(LightningReceiveCorridor as RfqCorridorHandler);
 rfqCorridorHandlers.register(OnchainSendCorridor as RfqCorridorHandler);
-rfqCorridorHandlers.register(OnchainReceiveCorridor as RfqCorridorHandler);

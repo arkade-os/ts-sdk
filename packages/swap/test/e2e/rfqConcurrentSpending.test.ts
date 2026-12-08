@@ -3,7 +3,9 @@
  * swap, a second exit, an Arkade send and a Lightning swap funding all fail coin selection or
  * queue behind it. With `concurrentSpending` they each take one free VTXO and go through.
  */
-import { describe, expect, it } from "vitest";
+import { UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
+import { unifiedLightningSend } from "./unifiedLightningLockup";
+import { describe, expect, it, vi } from "vitest";
 import { execSync } from "child_process";
 import { hex } from "@scure/base";
 import { schnorr } from "@noble/curves/secp256k1.js";
@@ -14,18 +16,12 @@ import {
     InMemoryContractRepository,
     InMemoryWalletRepository,
     Ramps,
-    REGTEST_EMULATOR_PUBKEY,
     RestOperatorProvider,
     SingleKey,
     Wallet,
 } from "@arkade-os/sdk";
 import type { DiscoveredMarket } from "@arkade-os/solver-discovery";
-import {
-    LIGHTNING_SEND_PAIR,
-    lightningSendContract,
-    unilateralClaimDelay,
-    type RfqQuote,
-} from "../../src/protocol";
+import { LIGHTNING_SEND_PAIR, unilateralClaimDelay, type RfqQuote } from "../../src/protocol";
 import { createSwapClient, InMemoryAssetSwapRepository } from "../../src";
 import type { AttestingRfqTransport } from "../../src/client/transport";
 import { encodeInvoice } from "../helpers/bolt11";
@@ -95,32 +91,34 @@ const invoice = (): string =>
 
 /** A solver that quotes back the maker's own derivation (see rfqDrive.test.ts). */
 const stubTransport = async (wallet: Wallet): Promise<AttestingRfqTransport> => {
-    const info = await wallet.getArkadeInfo();
+    const info = await wallet.getOperatorInfo();
     const operatorPubkey = xOnly(hex.decode(info.signerPubkey));
     const claimDelay = unilateralClaimDelay(Number(info.unilateralExitDelay));
     const hrp = ArkAddress.decode(await wallet.getAddress()).hrp;
-    const emulatorPubkey = xOnly(hex.decode(REGTEST_EMULATOR_PUBKEY));
     return {
         attestedResponder: DISCOVERY_KEY,
         async requestQuote(payload) {
             const profile = (payload as { profile: Record<string, unknown> }).profile;
             const refundLocktime = NOW() + 200 * 3600;
             const refundWithoutReceiverDelay = Math.ceil((refundLocktime - NOW()) / 512) * 512;
-            const contract = lightningSendContract({
-                solverPubkey: SOLVER,
-                refundLocktime,
-                refundWithoutReceiverDelay,
-                operatorPubkey,
-                paymentHash: PAYMENT_HASH,
-                claimDelay,
-                emulatorPubkey,
-                senderPubkey: hex.decode(profile.client_refund_pubkey as string),
-                receiverPkScript: RECEIVER_PK_SCRIPT,
-                refundPkScript: ArkAddress.decode(profile.refund_address as string).pkScript,
-            });
+            const contract = unifiedLightningSend(
+                {
+                    solverPubkey: SOLVER,
+                    refundLocktime,
+                    refundWithoutReceiverDelay,
+                    operatorPubkey,
+                    paymentHash: PAYMENT_HASH,
+                    claimDelay,
+                    senderPubkey: hex.decode(profile.client_refund_pubkey as string),
+                    receiverPkScript: RECEIVER_PK_SCRIPT,
+                    refundPkScript: ArkAddress.decode(profile.refund_address as string).pkScript,
+                },
+                LOCKUP_SATS,
+            );
             return {
                 v: 1,
                 type: "rfq_quote",
+                contract_version: UNIFIED_HTLC_V1,
                 rfq_id: payload.rfq_id as string,
                 pair: LIGHTNING_SEND_PAIR,
                 from_amount: LOCKUP_SATS,
@@ -129,6 +127,7 @@ const stubTransport = async (wallet: Wallet): Promise<AttestingRfqTransport> => 
                 valid_until: NOW() + 3600,
                 refund_locktime: refundLocktime,
                 profile: {
+                    amount: String(LOCKUP_SATS),
                     receiver_pk_script: hex.encode(RECEIVER_PK_SCRIPT),
                     lockup_address: contract.address(hrp, operatorPubkey).encode(),
                     refund_without_receiver_delay: refundWithoutReceiverDelay,
@@ -144,9 +143,23 @@ const stubTransport = async (wallet: Wallet): Promise<AttestingRfqTransport> => 
 
 /** Four 30,000-sat VTXOs from four separate Arkade transactions. */
 const fourCoinWallet = async (concurrentSpending: boolean) => {
+    let resumeFirstExit!: () => void;
+    const holdRegistration = new Promise<void>((resolve) => {
+        resumeFirstExit = resolve;
+    });
+    const operator = new RestOperatorProvider(OPERATOR_URL);
+    const registerIntent = operator.registerIntent.bind(operator);
+    // At registration the first exit already holds its inputs. Keep it there until the
+    // other operations have run, independently of when arkd starts the next batch.
+    const registration = vi
+        .spyOn(operator, "registerIntent")
+        .mockImplementationOnce(async (intent) => {
+            await holdRegistration;
+            return registerIntent(intent);
+        });
     const wallet = await Wallet.create({
         identity: SingleKey.fromRandomBytes(),
-        arkProvider: new RestOperatorProvider(OPERATOR_URL),
+        arkProvider: operator,
         onchainProvider: new EsploraProvider(ESPLORA_API_URL, {
             forcePolling: true,
             pollingInterval: 2000,
@@ -172,56 +185,84 @@ const fourCoinWallet = async (concurrentSpending: boolean) => {
         discovery: { snapshot: [CARD] },
         transportFor: () => transport,
     });
-    const { fees } = await wallet.getArkadeInfo();
-    const exit = (amount: bigint) =>
-        new Ramps(wallet).offboardExact({ destinationAddress: BTC_ADDR, feeInfo: fees, amount });
-    return { wallet, client, exit, address };
+    const { fees } = await wallet.getOperatorInfo();
+    const exits: Promise<string>[] = [];
+    const exit = (amount: bigint, finished?: () => void) => {
+        const txid = new Ramps(wallet)
+            .offboardExact({ destinationAddress: BTC_ADDR, feeInfo: fees, amount })
+            .finally(finished);
+        exits.push(txid);
+        // The assertions await these after exercising concurrent calls. Keep an early
+        // rejection from escaping before those assertions or during test cleanup.
+        void txid.catch(() => {});
+        return txid;
+    };
+    const waitForReservedInputs = (count: number) =>
+        waitFor(
+            async () =>
+                registration.mock.calls.length > 0 && (await wallet.getVtxos()).length === count,
+        );
+    const dispose = async () => {
+        resumeFirstExit();
+        await Promise.allSettled(exits);
+        await client[Symbol.asyncDispose]();
+        await wallet.dispose();
+    };
+    return { wallet, client, exit, address, waitForReservedInputs, resumeFirstExit, dispose };
 };
 
 describe("an exit waiting for its batch swap (regtest)", () => {
     it("with concurrentSpending, a second exit, a send and a Lightning swap funding all succeed", async () => {
-        const { wallet, client, exit, address } = await fourCoinWallet(true);
+        const { wallet, client, exit, address, waitForReservedInputs, resumeFirstExit, dispose } =
+            await fourCoinWallet(true);
 
         let firstExitDone = false;
-        const firstExit = exit(20_000n).finally(() => (firstExitDone = true));
-        await waitFor(async () => (await wallet.getVtxos()).length === 3);
+        const firstExit = exit(20_000n, () => (firstExitDone = true));
+        try {
+            await waitForReservedInputs(3);
 
-        const quote = await client.quote({ to: invoice() });
-        const secondExit = exit(10_000n);
-        const [sent, swap] = await Promise.all([
-            wallet.send({ address, amount: 1_000 }),
-            client.accept(quote),
-        ]);
+            const quote = await client.quote({ to: invoice() });
+            const secondExit = exit(10_000n);
+            const [sent, swap] = await Promise.all([
+                wallet.send({ address, amount: 1_000 }),
+                client.accept(quote),
+            ]);
 
-        expect(firstExitDone).toBe(false);
-        expect(sent).toEqual(expect.any(String));
-        expect(swap.fundingTxid).toEqual(expect.any(String));
-        await expect(Promise.all([firstExit, secondExit])).resolves.toEqual([
-            expect.any(String),
-            expect.any(String),
-        ]);
-        await client[Symbol.asyncDispose]();
-        await wallet.dispose();
+            expect(firstExitDone).toBe(false);
+            expect(sent).toEqual(expect.any(String));
+            expect(swap.fundingTxid).toEqual(expect.any(String));
+            resumeFirstExit();
+            await expect(Promise.all([firstExit, secondExit])).resolves.toEqual([
+                expect.any(String),
+                expect.any(String),
+            ]);
+        } finally {
+            await dispose();
+        }
     }, 240_000);
 
     it("without it, the same sequence fails the way the faucet saw", async () => {
-        const { wallet, client, exit, address } = await fourCoinWallet(false);
+        const { wallet, client, exit, address, waitForReservedInputs, resumeFirstExit, dispose } =
+            await fourCoinWallet(false);
 
         let firstExitDone = false;
-        const firstExit = exit(20_000n).finally(() => (firstExitDone = true));
-        await waitFor(async () => (await wallet.getVtxos()).length === 0);
+        const firstExit = exit(20_000n, () => (firstExitDone = true));
+        try {
+            await waitForReservedInputs(0);
 
-        const quote = await client.quote({ to: invoice() });
-        await expect(exit(10_000n)).rejects.toThrow("No vtxos available after deducting fees");
-        await expect(client.accept(quote)).rejects.toMatchObject({ name: "InsufficientFunds" });
-        // Whether it then finds the exit's change depends on indexer timing; only the wait is pinned.
-        const settledAfterExit = wallet.send({ address, amount: 1_000 }).then(
-            () => firstExitDone,
-            () => firstExitDone,
-        );
-        await expect(settledAfterExit).resolves.toBe(true);
-        await firstExit;
-        await client[Symbol.asyncDispose]();
-        await wallet.dispose();
+            const quote = await client.quote({ to: invoice() });
+            await expect(exit(10_000n)).rejects.toThrow("No vtxos available after deducting fees");
+            await expect(client.accept(quote)).rejects.toMatchObject({ name: "InsufficientFunds" });
+            // Whether it then finds the exit's change depends on indexer timing; only the wait is pinned.
+            const settledAfterExit = wallet.send({ address, amount: 1_000 }).then(
+                () => firstExitDone,
+                () => firstExitDone,
+            );
+            resumeFirstExit();
+            await expect(settledAfterExit).resolves.toBe(true);
+            await firstExit;
+        } finally {
+            await dispose();
+        }
     }, 240_000);
 });

@@ -10,13 +10,17 @@ import { describe, expect, it, vi } from "vitest";
 import { base64, hex } from "@scure/base";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
+import { ripemd160 } from "@noble/hashes/legacy.js";
 import { TaprootControlBlock } from "@scure/btc-signer";
 import {
+    UnifiedHTLC,
+    OperatorKeyTweak,
     CSVMultisigTapscript,
     ConditionWitness,
     SingleKey,
     Transaction,
     getNetwork,
+    getArkPsbtFields,
     setArkPsbtField,
     scriptFromTapLeafScript,
     type OperatorProvider,
@@ -214,6 +218,40 @@ const spentLeafOf = (psbt: string): string => {
 };
 
 describe("pushRefundWithoutReceiver", () => {
+    it("uses the unified HTLC timed refund leaf and reveals the co-signer tweaks", async () => {
+        const contract = UnifiedHTLC.script({
+            rail: "arkade",
+            sender: key(13),
+            receiver: key(1),
+            operatorKey: key(3),
+            preimageHash: ripemd160(hex.decode(SWAP_PAYMENT_HASH)),
+            refundLocktime: BigInt(REFUND_LOCKTIME),
+            claimDelay: { type: "seconds", value: 4096n },
+            jointRefundDelay: { type: "seconds", value: 4096n },
+            soloRefundDelay: { type: "seconds", value: 8192n },
+            receiverScript: key(1),
+            senderScript: REFUND_PK_SCRIPT.slice(2),
+            minClaimSat: 100_000n,
+            claimFeeCapSat: 0n,
+        });
+        const operator = fakeOperator();
+        const result = await pushRefundWithoutReceiver(operator, {
+            contract,
+            sender: SENDER,
+            vtxos: VTXOS,
+        });
+
+        expect(result.amount).toBe(100_000);
+        const fn = contract.functionByName("refundWithoutReceiver")!;
+        const tx = Transaction.fromPSBT(base64.decode(operator.submitted[0]!.tx));
+        expect(tx.lockTime).toBe(REFUND_LOCKTIME);
+        expect(tx.getOutput(0).script).toEqual(REFUND_PK_SCRIPT);
+        expect(scriptFromTapLeafScript(tx.getInput(0).tapLeafScript![0]!)).toEqual(fn.leafScript);
+        const tweaks = contract.operatorKeyTweaks(fn);
+        expect(tweaks).toHaveLength(2);
+        expect(getArkPsbtFields(tx, 0, OperatorKeyTweak)).toEqual([tweaks]);
+    });
+
     it("spends the refundWithoutReceiver leaf, signed by the trader's own sender key", async () => {
         const contract = swapScript();
         const operator = fakeOperator();

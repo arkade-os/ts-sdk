@@ -10,8 +10,9 @@ import {
     type IndexerProvider,
     type OnchainProvider,
 } from "../src";
-import type { ArkadeInfo } from "../src/providers/ark";
+import type { OperatorInfo } from "../src/providers/ark";
 import type { BatchRegistrationRepository } from "../src/repositories/intentRepository";
+import type { VtxoReservationRepository } from "../src/repositories/vtxoReservationRepository";
 import { SingleKey } from "../src/identity/singleKey";
 
 const SERVER_KEY = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
@@ -19,7 +20,7 @@ const HOUR = 3_600_000;
 
 export const BTC_ADDR = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
 
-const arkInfo = (): ArkadeInfo => ({
+const arkInfo = (): OperatorInfo => ({
     boardingExitDelay: 144n,
     checkpointTapscript:
         "039d0440b2752079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ac",
@@ -56,7 +57,11 @@ const outpoint = (coin: { txid: string; vout: number }) => `${coin.txid}:${coin.
 
 /** Three 10,000-sat VTXOs on the wallet's own script, expiring 10h, 20h and 30h out. */
 export async function fundedWallet(
-    opts: { concurrentSpending?: boolean; intentRepository?: BatchRegistrationRepository } = {},
+    opts: {
+        concurrentSpending?: boolean;
+        intentRepository?: BatchRegistrationRepository;
+        vtxoReservationRepository?: VtxoReservationRepository;
+    } = {},
 ) {
     const walletRepository = new InMemoryWalletRepository();
     const arkProvider = {
@@ -81,6 +86,7 @@ export async function fundedWallet(
             walletRepository,
             contractRepository: new InMemoryContractRepository(),
             ...(opts.intentRepository ? { intentRepository: opts.intentRepository } : {}),
+            vtxoReservationRepository: opts.vtxoReservationRepository,
         },
         settlementConfig: false,
         ...(opts.concurrentSpending === undefined

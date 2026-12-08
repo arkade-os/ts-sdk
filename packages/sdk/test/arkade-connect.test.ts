@@ -3,7 +3,6 @@ import { hex } from "@scure/base";
 import {
     arkade,
     Arkade,
-    BITCOIN_EMULATOR_PUBKEY,
     ContractManager,
     CSVMultisigTapscript,
     DEFAULT_ARKADE_EMULATOR_URL,
@@ -34,7 +33,7 @@ const privKeyHex = "ce66c68f8875c0c98a502c666303dc183a21600130013c06f9d1edf60207
 
 const checkpointTapscript = hex.encode(
     CSVMultisigTapscript.encode({
-        timelock: { type: "blocks", value: 10n },
+        timelock: { type: "seconds", value: 86_016n },
         pubkeys: [TEST_SERVER_PUB_KEY],
     }).script,
 );
@@ -107,12 +106,28 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
-describe("resolveArkadeService", () => {
+it("Arkade.connect checks the checkpoint key against an advertised forfeit key", async () => {
+    const connect = (forfeitPubkey: string) =>
+        arkade.Arkade.connect({
+            arkade: { getInfo: async () => ({ ...info("regtest"), forfeitPubkey }) },
+            identity,
+        });
+    await expect(connect("02" + TEST_SERVER_PUB_KEY_HEX)).resolves.toBeDefined();
+    await expect(connect("02" + TEST_PUB_KEY_HEX)).rejects.toThrow(
+        /does not match the advertised forfeitPubkey/,
+    );
+});
+
+describe("resolveOperator", () => {
+    it("keeps resolveArkadeService as a deprecated alias", () => {
+        expect(arkade.resolveArkadeService).toBe(arkade.resolveOperator);
+    });
+
     it("network arm: default server, mainnet esplora and the default emulator", async () => {
         const getInfo = vi
             .spyOn(RestOperatorProvider.prototype, "getInfo")
             .mockResolvedValue(info());
-        const r = await arkade.resolveArkadeService({ network: "bitcoin" });
+        const r = await arkade.resolveOperator({ network: "bitcoin" });
 
         expect(getInfo).toHaveBeenCalledTimes(1);
         expect((r.arkProvider as RestOperatorProvider).serverUrl).toBe("https://arkade.computer");
@@ -127,20 +142,27 @@ describe("resolveArkadeService", () => {
 
     it("network arm throws when the server reports another network", async () => {
         vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info("mutinynet"));
-        await expect(arkade.resolveArkadeService({ network: "bitcoin" })).rejects.toThrow(
+        await expect(arkade.resolveOperator({ network: "bitcoin" })).rejects.toThrow(
             /network mismatch.*'bitcoin'.*'mutinynet'/,
         );
     });
 
+    it("throws when the operator's network has no default Esplora URL", async () => {
+        vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info("testnet4"));
+        await expect(
+            arkade.resolveOperator({ operatorUrl: "http://localhost:7070" }),
+        ).rejects.toThrow("No default Esplora URL for the operator's network 'testnet4'");
+    });
+
     it("server arm yields an emulator only with emulatorUrl", async () => {
         vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info("regtest"));
-        const bare = await arkade.resolveArkadeService({ operatorUrl: "http://localhost:7070" });
+        const bare = await arkade.resolveOperator({ operatorUrl: "http://localhost:7070" });
         expect(bare.emulator).toBeUndefined();
         expect((bare.indexerProvider as RestIndexerProvider).serverUrl).toBe(
             "http://localhost:7070",
         );
 
-        const withEmu = await arkade.resolveArkadeService({
+        const withEmu = await arkade.resolveOperator({
             operatorUrl: "http://localhost:7070",
             emulatorUrl: "http://localhost:7073",
         });
@@ -150,7 +172,7 @@ describe("resolveArkadeService", () => {
     it("reuses a passed arkProvider and info (no second getInfo)", async () => {
         const getInfo = vi.fn(async () => info());
         const arkProvider = { getInfo } as any;
-        const r = await arkade.resolveArkadeService(
+        const r = await arkade.resolveOperator(
             { network: "bitcoin" },
             { arkProvider, info: info() },
         );
@@ -164,12 +186,39 @@ describe("Arkade.connect with service", () => {
         expect(Arkade).toBe(arkade.Arkade);
     });
 
-    it("network arm resolves the emulator and the pinned mainnet key", async () => {
+    it("network arm resolves the emulator, and new contracts use the operator's key", async () => {
         vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info());
         const ark = await arkade.Arkade.connect({ service: { network: "bitcoin" } });
         expect((ark.emulator as RestEmulatorProvider).serverUrl).toBe(DEFAULT_ARKADE_EMULATOR_URL);
-        expect(hex.encode(ark.emulatorKey!)).toBe(BITCOIN_EMULATOR_PUBKEY);
+        expect(hex.encode(ark.emulatorKey)).toBe(info().signerPubkey);
         expect(ark.contractManager).toBeUndefined();
+    });
+
+    it("lets the operator cosign contracts on any key it advertises, not an override's", async () => {
+        const deprecated = "02" + "22".repeat(32);
+        vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue({
+            ...info(),
+            deprecatedSigners: [{ pubkey: deprecated, cutoffDate: 0n }],
+        });
+        const ark = await arkade.Arkade.connect({ service: { network: "bitcoin" } });
+        expect(ark.operatorCosigns(ark.emulatorKey)).toBe(true);
+        expect(ark.operatorCosigns(hex.decode(deprecated))).toBe(true);
+
+        const own = await arkade.Arkade.connect({
+            service: { network: "bitcoin" },
+            emulatorPubkey: "02" + TEST_PUB_KEY_HEX,
+        });
+        expect(own.operatorCosigns(own.emulatorKey)).toBe(false);
+    });
+
+    it("keeps an explicit emulatorPubkey without an emulator provider", async () => {
+        const override = "02" + TEST_PUB_KEY_HEX;
+        const ark = await arkade.Arkade.connect({
+            arkade: { getInfo: async () => info("regtest") },
+            emulatorPubkey: override,
+        });
+        expect(ark.emulator).toBeUndefined();
+        expect(hex.encode(ark.emulatorKey!)).toBe(override);
     });
 
     it("storage builds and owns a manager, which dispose() stops", async () => {

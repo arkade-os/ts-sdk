@@ -7,6 +7,7 @@ import type { RelativeTimelock } from "../script/tapscript";
 import type { IndexerProvider } from "../providers/indexer";
 import type { OnchainProvider } from "../providers/onchain";
 import type { Network } from "../networks";
+import type { ExecutorWatchTemplate } from "../script/executor/executorTemplate";
 
 /**
  * Contract lifecycle state. Governs receive-address selection only: `inactive` does **not**
@@ -148,6 +149,9 @@ export interface PathSelection {
     /** Additional witness elements, for example a preimage for HTLC-like paths. */
     extraWitness?: Bytes[];
 
+    /** Arkade Script hashes this spend reveals in its `arkadetweak` PSBT input field. */
+    operatorKeyTweaks?: Bytes[];
+
     /**
      * nSequence for the spending input, BIP-68 encoded when the leaf
      * uses CSV. Decode with `sequenceToTimelock`; do NOT use as an
@@ -283,6 +287,7 @@ export interface DiscoveredContract {
     address: string;
     metadata?: Record<string, unknown>;
     label?: string;
+    scope?: ContractScope;
 }
 
 /**
@@ -318,8 +323,12 @@ export interface DiscoveryDeps {
      * no-ops.
      */
     boardingTimelock?: RelativeTimelock;
-    /** Present only for delegate wallets. */
+    /** The configured delegator's key (x-only), the one new `delegate` contracts are minted with. */
     delegatePubKey?: Uint8Array;
+    /** Retired delegators' keys (x-only). Discovery only, never minted. */
+    retiredDelegatePubKeys?: Uint8Array[];
+    /** The wallet's executor delegations, probed at every index; none when absent. */
+    executorWatches?: readonly ExecutorWatchTemplate[];
 }
 
 /**
@@ -328,7 +337,10 @@ export interface DiscoveryDeps {
  * {@link Discoverable.candidatesAt} serves the scan and the look-ahead band.
  */
 export type CandidateDeps = Pick<DiscoveryDeps, "network" | "serverPubKey" | "csvTimelocks"> &
-    Pick<Partial<DiscoveryDeps>, "deprecatedSignerPubKeys" | "delegatePubKey">;
+    Pick<
+        Partial<DiscoveryDeps>,
+        "deprecatedSignerPubKeys" | "delegatePubKey" | "retiredDelegatePubKeys"
+    >;
 
 /**
  * Optional {@link ContractHandler} capability for `wallet.restore()`'s gap-limit scan. The scanner
@@ -389,6 +401,13 @@ export interface DerivedContractTapscripts {
     /** @deprecated Use {@link proofTapLeafScript}. */
     intentTapLeafScript?: TapLeafScript;
     tapTree: Bytes;
+    /** Arkade Script hashes that a spend through the chosen function reveals; absent when none. */
+    operatorKeyTweaks?: Bytes[];
+    /**
+     * The same for each leaf a wallet may spend through, keyed by leaf script hex, for a coin
+     * carrying another leaf than the chosen one. Never stamped onto a coin.
+     */
+    operatorKeyTweaksByLeaf?: ReadonlyMap<string, Bytes[]>;
 }
 
 /**

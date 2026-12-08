@@ -8,7 +8,7 @@
  * script-path spends end to end: recomputed sighash, valid schnorr signature,
  * preimage recoverable from the witness.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { hex } from "@scure/base";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import * as btc from "@scure/btc-signer";
@@ -24,6 +24,7 @@ import {
     claimOnchainFill,
     classifyOnchainHtlc,
     extractPreimage,
+    findClaimedFunding,
     newPreimage,
     nextClaimFeeRate,
     onchainHtlcScript,
@@ -115,7 +116,7 @@ describe("onchainHtlcScript — golden", () => {
         ).toThrow(/positive/);
     });
 
-    it("rejects a height-shaped refundLocktime, and accepts the boundary itself", () => {
+    it("rejects a refundLocktime outside BIP65's timestamp range, and accepts both bounds", () => {
         // Below BIP65's threshold consensus reads the value as a block height,
         // so the refund leaf would mature at block ~500 million. 500_000_000 is
         // 1985-07-05 — a timestamp, and the last value that is one.
@@ -131,6 +132,8 @@ describe("onchainHtlcScript — golden", () => {
         expect(onchainHtlcScript(params(LOCKTIME_THRESHOLD), "bitcoin").refundLocktime).toBe(
             LOCKTIME_THRESHOLD,
         );
+        expect(() => onchainHtlcScript(params(2 ** 32), "bitcoin")).toThrow(/uint32/);
+        expect(onchainHtlcScript(params(0xffffffff), "bitcoin").refundLocktime).toBe(0xffffffff);
     });
 
     it("rejects a network it cannot build for, rather than defaulting to mainnet", () => {
@@ -485,5 +488,117 @@ describe("classifyOnchainHtlc", () => {
                 })
             ).phase,
         ).toBe("unfunded");
+    });
+
+    it("classifies a confirmed output ahead of a larger one that has not confirmed", async () => {
+        const decoy = { ...UTXO, txid: "22".repeat(32), amount: 1_000_000n, confirmations: 0 };
+        const phase = await classifyOnchainHtlc(
+            fakeChain({ utxos: [decoy, funded(6)], mtp: LOCKTIME - 1 }),
+            { htlc: htlc(), minConfirmations: 2, funding: { txid: UTXO.txid, vout: UTXO.vout } },
+        );
+        expect(phase).toEqual({ phase: "claimable", utxo: funded(6) });
+    });
+
+    it("reads the recorded outpoint's spend past another output at its script", async () => {
+        const h = htlc();
+        const claim = await buildHtlcClaim({
+            htlc: h,
+            utxo: UTXO,
+            preimage: PREIMAGE,
+            payoutPkScript: PAYOUT,
+            feeRateSatVb: 2,
+            sign: signWith(1),
+        });
+        const other = { txid: "22".repeat(32), vout: 0, amount: 1_000n, confirmations: 6 };
+        const phase = await classifyOnchainHtlc(
+            fakeChain({ utxos: [other], spend: { txHex: claim.txHex } }),
+            { htlc: h, minConfirmations: 2, funding: { txid: UTXO.txid, vout: UTXO.vout } },
+        );
+        expect(phase.phase).toBe("claimed");
+    });
+});
+
+describe("findClaimedFunding", () => {
+    const output = (fill: string, amount: bigint = UTXO.amount) => ({
+        txid: fill.repeat(32),
+        vout: 0,
+        amount,
+    });
+    const found = (fill: string) => ({ ...output(fill), amount: Number(UTXO.amount) });
+    const claimed = (fill: string) => expect.objectContaining({ funding: found(fill) });
+
+    const claimSpend = () =>
+        buildHtlcClaim({
+            htlc: htlc(),
+            utxo: UTXO,
+            preimage: PREIMAGE,
+            payoutPkScript: PAYOUT,
+            feeRateSatVb: 2,
+            sign: signWith(1),
+        });
+
+    const history = (
+        outputs: ReturnType<typeof output>[],
+        spend: { txHex: string } | null = null,
+    ) => {
+        const getSpendingTx = vi.fn(async (_txid: string, _vout: number) => spend);
+        const chain: ChainSource = {
+            ...fakeChain({}),
+            getScriptFundings: async () => outputs,
+            getSpendingTx,
+        };
+        return { chain, getSpendingTx };
+    };
+
+    const search = (chain: ChainSource) => findClaimedFunding(chain, htlc(), Number(UTXO.amount));
+
+    it("finds nothing through a source that cannot read the history", async () => {
+        const chain = fakeChain({ spend: { txHex: (await claimSpend()).txHex } });
+        expect(await search(chain)).toBeUndefined();
+    });
+
+    it("names the fill whose spend reveals P, and the claim's rate", async () => {
+        const claim = await claimSpend();
+        const { chain } = history([output("22")], claim);
+        expect(await search(chain)).toEqual({
+            funding: found("22"),
+            txid: claim.txid,
+            feeRateSatVb: 2,
+        });
+    });
+
+    it("skips an output below the agreed amount without a lookup", async () => {
+        const dust = output("33", ONCHAIN_DUST_SATS);
+        const spend = await claimSpend();
+
+        const alone = history([dust], spend);
+        expect(await search(alone.chain)).toBeUndefined();
+        expect(alone.getSpendingTx).not.toHaveBeenCalled();
+
+        const beside = history([dust, output("22")], spend);
+        expect(await search(beside.chain)).toEqual(claimed("22"));
+        expect(beside.getSpendingTx.mock.calls.map(([txid]) => txid)).toEqual([found("22").txid]);
+    });
+
+    it("does not adopt a fill the solver refunded", async () => {
+        const refund = await buildHtlcRefund({
+            htlc: htlc(),
+            utxo: UTXO,
+            payoutPkScript: PAYOUT,
+            feeRateSatVb: 2,
+            sign: signWith(3),
+        });
+        const { chain } = history([output("22")], refund);
+        expect(await search(chain)).toBeUndefined();
+    });
+
+    it("looks up the spends of only the three largest fills", async () => {
+        const { chain, getSpendingTx } = history(
+            [1n, 4n, 2n, 3n].map((extra) => output(`4${extra}`, UTXO.amount + extra)),
+        );
+        expect(await search(chain)).toBeUndefined();
+        expect(getSpendingTx.mock.calls.map(([txid]) => txid)).toEqual(
+            ["44", "43", "42"].map((fill) => fill.repeat(32)),
+        );
     });
 });

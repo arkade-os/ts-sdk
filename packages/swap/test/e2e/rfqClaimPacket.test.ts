@@ -17,15 +17,18 @@ import {
     SingleKey,
     Transaction,
     Wallet,
+    REGTEST_EMULATOR_PUBKEY,
 } from "@arkade-os/sdk";
 import { CLAIM_PACKET_TYPE, claimPacketShape, type InvoiceFacts } from "../../src";
 import { covclaimdClient } from "../../src/advanced";
 import { httpTransport, requestLightningReceive } from "../../src/protocol";
+import { restartRegtestSolver } from "./regtestSolver";
 
-const OPERATOR_URL = "http://localhost:7070";
-const ESPLORA_API_URL = "http://localhost:3000/api";
-const SOLVER_URL = "http://localhost:8787";
-const COVCLAIMD_URL = "http://localhost:7271";
+const OPERATOR_URL = process.env.OPERATOR_URL ?? "http://localhost:7070";
+const ESPLORA_API_URL = process.env.ESPLORA_URL ?? "http://localhost:3000/api";
+const SOLVER_URL = process.env.SOLVER_URL ?? "http://localhost:8787";
+const COVCLAIMD_URL = process.env.COVCLAIMD_URL ?? "http://localhost:7271";
+const prefix = process.env.REGTEST_CONTAINER_PREFIX ?? "";
 
 /** Interior to the solver's regtest limits (1_000..1_000_000) and to lnd-peer's outbound. */
 const RECEIVE_SATS = 25_000;
@@ -39,7 +42,7 @@ const execCommand = (command: string): string =>
         .trim();
 
 const lncli = (node: string, args: string): string =>
-    execCommand(`docker exec -t ${node} lncli --network=regtest ${args}`);
+    execCommand(`docker exec -t ${prefix}${node} lncli --network=regtest ${args}`);
 
 // vi.waitFor over expect.poll: the timeout error gets to name what never
 // happened. vi.waitFor retries ANY throw until the deadline, so a real error
@@ -86,6 +89,8 @@ let wallet: Wallet;
 let covclaimdPubkey: Uint8Array;
 
 beforeAll(async () => {
+    await restartRegtestSolver(SOLVER_URL);
+
     wallet = await Wallet.create({
         identity: SingleKey.fromRandomBytes(),
         arkProvider: new RestOperatorProvider(OPERATOR_URL),
@@ -114,6 +119,7 @@ describe("claim packet, end to end (regtest)", () => {
             amountSide: "to",
             covclaimdPubkey,
             decodeInvoice,
+            emulatorPubkey: REGTEST_EMULATOR_PUBKEY,
         });
         expect(receive.expectedAmount).toBe(RECEIVE_SATS);
 
@@ -123,7 +129,7 @@ describe("claim packet, end to end (regtest)", () => {
             "docker",
             [
                 "exec",
-                "lnd-peer",
+                `${prefix}lnd-peer`,
                 "lncli",
                 "--network=regtest",
                 "payinvoice",

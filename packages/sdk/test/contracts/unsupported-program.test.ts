@@ -46,7 +46,7 @@ function v1Params(exitBlocks?: bigint): Record<string, string> {
     return ArkadeContractHandler.serializeParams({
         program: multisigProgram(exitBlocks),
         args: { server: TEST_SERVER_PUB_KEY, user: TEST_PUB_KEY },
-        serverKey: TEST_SERVER_PUB_KEY,
+        operatorKey: TEST_SERVER_PUB_KEY,
         userKey: TEST_PUB_KEY,
     });
 }
@@ -126,9 +126,9 @@ describe("Program v0 rows", () => {
 
     it("throws the typed error for a v0 artifact", () => {
         const artifact = { ...JSON.parse(v1Params().program), version: 0 };
-        expect(() => arkade.parseArtifact(artifact)).toThrow(UnsupportedProgramVersionError);
+        expect(() => arkade.parseProgram(artifact)).toThrow(UnsupportedProgramVersionError);
         try {
-            arkade.parseArtifact(artifact);
+            arkade.parseProgram(artifact);
         } catch (err) {
             expect((err as UnsupportedProgramVersionError).version).toBe(0);
         }

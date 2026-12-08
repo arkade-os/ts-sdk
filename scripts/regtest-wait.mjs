@@ -5,15 +5,15 @@ import { execSync } from "child_process";
 export const sleep = promisify(setTimeout);
 
 /**
- * Poll the ark server until `signerPubkey` is set, then return the parsed
+ * Poll the operator until `signerPubkey` is set, then return the parsed
  * `/v1/info` response. Throws after `maxRetries` failed attempts.
  */
-export async function waitForArkServer({
+export async function waitForOperator({
     url = "http://localhost:7070/v1/info",
     maxRetries = 30,
     retryDelay = 2000,
 } = {}) {
-    console.log("Waiting for ark server to be ready...");
+    console.log("Waiting for the operator to be ready...");
     for (let i = 0; i < maxRetries; i++) {
         try {
             const response = execSync(`curl -sf ${url}`, {
@@ -22,7 +22,7 @@ export async function waitForArkServer({
             });
             const info = JSON.parse(response);
             if (info.signerPubkey) {
-                console.log("  ✔ Server ready");
+                console.log("  ✔ Operator ready");
                 return info;
             }
         } catch {
@@ -34,7 +34,7 @@ export async function waitForArkServer({
             await sleep(retryDelay);
         }
     }
-    throw new Error("ark server failed to be ready after maximum retries");
+    throw new Error("the operator was not ready after the maximum retries");
 }
 
 /**

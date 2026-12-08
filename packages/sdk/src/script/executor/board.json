@@ -1,0 +1,50 @@
+{
+    "format": "template/v1",
+    "type": "proof",
+    "variables": {
+        "owner": "pubkey",
+        "boarding_exit_delay": "int",
+        "exit_delay": "int",
+        "renewal_window": "int",
+        "max_fee": "int"
+    },
+    "inputs": [
+        {
+            "name": "deposit",
+            "type": "onchain",
+            "contract": {
+                "definition": {
+                    "artifact": "05625281cbcda523124a69245c7b484be207b8fb889c0d5ceda6eac007f15261"
+                },
+                "arguments": {
+                    "owner": "<owner>",
+                    "boardingExitDelay": "<boarding_exit_delay>",
+                    "renewalProgram": { "program": "funds" },
+                    "maxFee": "<max_fee>"
+                }
+            },
+            "spend": { "function": "board", "leaf": "board" }
+        }
+    ],
+    "outputs": [
+        {
+            "name": "funds",
+            "value": { "from": "deposit" },
+            "locking": {
+                "contract": {
+                    "definition": {
+                        "artifact": "5b5dbca392888e75dd9de2b026afc0eaaac4af5bbc1c7261b700626f2a828f1a"
+                    },
+                    "arguments": {
+                        "owner": "<owner>",
+                        "exitDelay": "<exit_delay>",
+                        "renewalWindow": "<renewal_window>",
+                        "maxFee": "<max_fee>"
+                    }
+                }
+            }
+        }
+    ],
+    "fees": { "from": "deposit", "max": "<max_fee>" },
+    "delegation": { "schedule": { "deposit": { "min_confirmations": 1 } } }
+}

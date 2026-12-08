@@ -1,0 +1,407 @@
+import { hex } from "@scure/base";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createSwapClient } from "../../src/client/client";
+import type { QuoteInput } from "../../src/client/quote";
+import { onchainHtlcScript } from "../../src/onchainHtlc";
+import { UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
+import { SwapRefusal, expectQuote, unilateralRefundWithoutReceiverDelay } from "../../src/rfq";
+import {
+    ARK_INFO,
+    BITCOIN_CLAIM_DELAY,
+    BITCOIN_PAYOUT_ADDRESS,
+    BITCOIN_REFUND_DELAY,
+    BOARDING_ADDRESS,
+    CLAIM_DELAY,
+    EMULATOR_PUBKEY_HEX,
+    HTLC_REFUND_PUBKEY,
+    PAYMENT_HASH,
+    RECEIVER_PK_SCRIPT,
+    clockAt,
+    feedServing,
+    hdWallet,
+    invoiceFor,
+    lightningCard,
+    lightningReceiveAnswer,
+    onchainCard,
+    solverFor,
+    solverTransport,
+    type SolverAnswer,
+    stubFeeEstimate,
+} from "./fixtures";
+
+const NOW = 1_700_000_000;
+const CLOCK = clockAt(NOW);
+const SEND: QuoteInput = { to: invoiceFor(PAYMENT_HASH, CLOCK) };
+const RECEIVE: QuoteInput = { via: "lightning", amount: 5_000n, amountOn: "give" };
+const ONCHAIN: QuoteInput = { to: BITCOIN_PAYOUT_ADDRESS, amount: 90_000n, amountOn: "take" };
+const lightningInputs = [
+    ["arkade -> lightning", SEND],
+    ["lightning -> arkade", RECEIVE],
+] as const;
+
+const unifiedHtlcAnswer = solverFor(CLOCK);
+
+const clientWith = async (
+    answer: SolverAnswer,
+    options: { feeCap?: bigint; feeRate?: number | null; claimVsize?: number } = {},
+) => {
+    const transport = solverTransport(answer);
+    const client = createSwapClient({
+        wallet: await hdWallet(),
+        discovery: { snapshot: [lightningCard, onchainCard] },
+        emulatorPubkey: EMULATOR_PUBKEY_HEX,
+        transportFor: () => transport,
+        fetchImpl: feedServing().fetch,
+        ...(options.feeCap === undefined
+            ? {}
+            : { policy: { rfq: { onchainHtlcMaxNetworkFeeSat: options.feeCap } } }),
+        corridors: {
+            onchain: { claimFeeRateSatVb: options.feeRate, claimVsize: options.claimVsize },
+        },
+    });
+    return { client, transport };
+};
+
+beforeEach(() => {
+    stubFeeEstimate();
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW * 1000);
+});
+
+afterEach(() => {
+    vi.useRealTimers();
+});
+
+describe("unified HTLC Lightning RFQ negotiation", () => {
+    it.each(lightningInputs)(
+        "derives the exact unified HTLC for %s by default",
+        async (_, input) => {
+            const { client, transport } = await clientWith(unifiedHtlcAnswer);
+            const quote = await client.quote(input);
+            expect(transport.sent).toHaveLength(1);
+            expect(transport.sent[0]?.contract_versions).toEqual([UNIFIED_HTLC_V1]);
+            expect(transport.sent[0]?.profile).not.toHaveProperty("emulator_pubkey");
+            expect(transport.sent[0]?.profile).not.toHaveProperty("amount");
+            expect(transport.sent[0]?.profile).not.toHaveProperty("claim_packet");
+            expect(client.preparationOf(quote.id)).toMatchObject({
+                contractVersion: UNIFIED_HTLC_V1,
+                lockup: { script: { program: { name: "UnifiedHTLC" } } },
+            });
+            await client[Symbol.asyncDispose]();
+        },
+    );
+
+    it.each([undefined, "contract_version_unsupported", "unsupported_emulator_pubkey"] as const)(
+        "surfaces unsupported payload %s without a legacy retry",
+        async (errorCode) => {
+            const refusal = new SwapRefusal("unsupported_payload", undefined, { errorCode });
+            const { client, transport } = await clientWith(() => {
+                throw refusal;
+            });
+            await expect(client.quote(SEND)).rejects.toBe(refusal);
+            expect(transport.sent).toHaveLength(1);
+            await client[Symbol.asyncDispose]();
+        },
+    );
+
+    it("does not fall back after an unknown coded refusal", async () => {
+        const { client, transport } = await clientWith((payload) =>
+            expectQuote(
+                {
+                    type: "rfq_refusal",
+                    reason: "unsupported_payload",
+                    error_code: "new_solver_error",
+                },
+                String(payload.rfq_id),
+            ),
+        );
+        await expect(client.quote(SEND)).rejects.toBeInstanceOf(SwapRefusal);
+        expect(transport.sent).toHaveLength(1);
+        await client[Symbol.asyncDispose]();
+    });
+
+    it.each(lightningInputs)(
+        "refuses when profile.amount for %s binds the wrong side",
+        async (_, input) => {
+            const { client } = await clientWith(async (payload) => {
+                const quote = await unifiedHtlcAnswer(payload);
+                return {
+                    ...quote,
+                    profile: {
+                        ...quote.profile,
+                        amount: String(input === RECEIVE ? quote.from_amount : quote.to_amount),
+                    },
+                };
+            });
+            await expect(client.quote(input)).rejects.toMatchObject({
+                actual: expect.stringMatching(/profile.amount/),
+            });
+            await client[Symbol.asyncDispose]();
+        },
+    );
+
+    it("refuses a solver that silently ignores a requested contract version", async () => {
+        const { client, transport } = await clientWith(async (payload) => {
+            const { contract_version: _, ...quote } = await unifiedHtlcAnswer(payload);
+            return quote as Awaited<ReturnType<SolverAnswer>>;
+        });
+        await expect(client.quote(SEND)).rejects.toThrow(/expected unified-htlc-v1/);
+        expect(transport.sent).toHaveLength(1);
+        await client[Symbol.asyncDispose]();
+    });
+
+    it("refuses a lightning send whose solo refund opens before refund_locktime", async () => {
+        const { client } = await clientWith(async (payload) => {
+            const quote = await unifiedHtlcAnswer(payload);
+            return {
+                ...quote,
+                profile: { ...quote.profile, refund_without_receiver_delay: CLAIM_DELAY },
+            };
+        });
+        await expect(client.quote(SEND)).rejects.toMatchObject({
+            actual: expect.stringMatching(/before refund_locktime/),
+        });
+        await client[Symbol.asyncDispose]();
+    });
+
+    it.each([
+        [undefined, /missing profile\.refund_without_receiver_delay/],
+        [CLAIM_DELAY + 1, /invalid refund_without_receiver_delay/],
+        [unilateralRefundWithoutReceiverDelay(CLAIM_DELAY), /before refund_locktime/],
+    ] as const)(
+        "refuses a lightning receive with an unsafe solo refund delay of %s",
+        async (delay, message) => {
+            const { client } = await clientWith((payload) =>
+                lightningReceiveAnswer(payload, CLOCK, {
+                    refundWithoutReceiverDelay: unilateralRefundWithoutReceiverDelay(CLAIM_DELAY),
+                    profile: { refund_without_receiver_delay: delay },
+                }),
+            );
+
+            await expect(client.quote(RECEIVE)).rejects.toMatchObject({
+                actual: expect.stringMatching(message),
+            });
+            await client[Symbol.asyncDispose]();
+        },
+    );
+
+    it("refuses a quote with a non-taproot covenant destination", async () => {
+        const { client } = await clientWith(async (payload) => {
+            const quote = await unifiedHtlcAnswer(payload);
+            return {
+                ...quote,
+                profile: { ...quote.profile, receiver_pk_script: "0014" + "01".repeat(20) },
+            };
+        });
+        await expect(client.quote(SEND)).rejects.toMatchObject({
+            actual: expect.stringMatching(/v1 P2TR/),
+        });
+        await client[Symbol.asyncDispose]();
+    });
+});
+
+describe("unified HTLC Bitcoin RFQ negotiation", () => {
+    it.each([
+        ["default", {}, 369n],
+        ["configured rate and larger claim size", { feeRate: 2.5, claimVsize: 380 }, 950n],
+        ["explicit cap", { feeCap: 1_000n }, 1_000n],
+        ["explicit cap with automatic fee disabled", { feeRate: null, feeCap: 1_000n }, 1_000n],
+    ] as const)(
+        "binds both legs and prices the exact net payout with the %s",
+        async (_, options, cap) => {
+            const { client, transport } = await clientWith(unifiedHtlcAnswer, options);
+            const quote = await client.quote(ONCHAIN);
+
+            expect(quote.take.amount).toBe(90_000n);
+            expect(quote.fee?.amount).toBe(10_000n);
+            expect(transport.sent[0]).toMatchObject({
+                amount: (90_000n + cap).toString(),
+                contract_versions: [UNIFIED_HTLC_V1],
+                profile: {
+                    payout_pk_script: hex.encode(RECEIVER_PK_SCRIPT),
+                    max_network_fee: cap.toString(),
+                },
+            });
+            expect(transport.sent[0]?.profile).not.toHaveProperty("emulator_pubkey");
+            expect(client.preparationOf(quote.id)).toMatchObject({
+                contractVersion: UNIFIED_HTLC_V1,
+                expectedAmount: 90_000n + cap,
+                lockup: { script: { program: { name: "UnifiedHTLC" } } },
+                onchainHtlc: {
+                    maxNetworkFee: cap.toString(),
+                    boardingExitDelay: Number(ARK_INFO.boardingExitDelay),
+                    refundDelay: BITCOIN_REFUND_DELAY,
+                    claimDelay: BITCOIN_CLAIM_DELAY,
+                },
+                htlc: { covenant: { rail: "bitcoin", claimFeeCapSat: cap, minClaimSat: 90_000n } },
+            });
+            await client[Symbol.asyncDispose]();
+        },
+    );
+
+    it.each([
+        ["a live estimate above the configured rate, with headroom", 1, async () => 2.5, 1_384n],
+        [
+            "headroom that lifts a lower estimate over the configured rate",
+            3,
+            async () => 2.5,
+            1_384n,
+        ],
+        ["a configured rate above the estimate and its headroom", 3, async () => 1.5, 1_107n],
+        ["a failed fee read", 1, async () => Promise.reject(new Error("offline")), 369n],
+        ["an unusable estimate", 1, async () => Number.NaN, 369n],
+    ])("budgets the claim from %s", async (_, feeRate, estimate, cap) => {
+        stubFeeEstimate().mockImplementation(estimate);
+        const { client, transport } = await clientWith(unifiedHtlcAnswer, { feeRate });
+        const quote = await client.quote(ONCHAIN);
+
+        expect(quote.take.amount).toBe(90_000n);
+        expect(transport.sent[0]).toMatchObject({
+            amount: (90_000n + cap).toString(),
+            profile: { max_network_fee: cap.toString() },
+        });
+        expect(client.preparationOf(quote.id)).toMatchObject({
+            expectedAmount: 90_000n + cap,
+            htlc: { covenant: { claimFeeCapSat: cap } },
+        });
+        await client[Symbol.asyncDispose]();
+    });
+
+    it("does not re-price an explicit cap at the live rate", async () => {
+        stubFeeEstimate().mockResolvedValue(2);
+        const { client, transport } = await clientWith(unifiedHtlcAnswer, { feeCap: 1_000n });
+        await client.quote(ONCHAIN);
+
+        expect(transport.sent[0]).toMatchObject({ profile: { max_network_fee: "1000" } });
+        await client[Symbol.asyncDispose]();
+    });
+
+    it("refuses an explicit cap the live rate has outgrown", async () => {
+        stubFeeEstimate().mockResolvedValue(50);
+        const { client, transport } = await clientWith(unifiedHtlcAnswer, { feeCap: 1_000n });
+
+        await expect(client.quote(ONCHAIN)).rejects.toThrow(/below the minimum claim budget/);
+        expect(transport.sent[0]).toMatchObject({ profile: { max_network_fee: "1000" } });
+        await client[Symbol.asyncDispose]();
+    });
+
+    it("does not read the live rate in manual mode", async () => {
+        const fee = stubFeeEstimate().mockResolvedValue(50);
+        const options = { feeRate: null, feeCap: 1_000n };
+        const { client, transport } = await clientWith(unifiedHtlcAnswer, options);
+        await client.quote(ONCHAIN);
+
+        expect(fee).not.toHaveBeenCalled();
+        expect(transport.sent[0]).toMatchObject({ profile: { max_network_fee: "1000" } });
+        await client[Symbol.asyncDispose]();
+    });
+
+    it("stops before requesting a Bitcoin quote when no claim fee budget is configured", async () => {
+        const { client, transport } = await clientWith(unifiedHtlcAnswer, { feeRate: null });
+        await expect(client.quote(ONCHAIN)).rejects.toThrow(/fee|budget/i);
+        expect(transport.sent).toHaveLength(0);
+        await client[Symbol.asyncDispose]();
+    });
+
+    it("surfaces unsupported unified Bitcoin quotes without dropping the fee cap or retrying", async () => {
+        const refusal = new SwapRefusal("unsupported_payload", undefined, {
+            errorCode: "contract_version_unsupported",
+        });
+        const { client, transport } = await clientWith(
+            () => {
+                throw refusal;
+            },
+            { feeCap: 1_000n },
+        );
+        await expect(client.quote(ONCHAIN)).rejects.toBe(refusal);
+        expect(transport.sent).toHaveLength(1);
+        expect(transport.sent[0]).toMatchObject({
+            amount: "91000",
+            contract_versions: [UNIFIED_HTLC_V1],
+            profile: { max_network_fee: "1000" },
+        });
+        await client[Symbol.asyncDispose]();
+    });
+
+    it("refuses a unified quote that still uses the two-leaf Bitcoin HTLC", async () => {
+        const { client, transport } = await clientWith(async (request) => {
+            const quote = await unifiedHtlcAnswer(request);
+            const { payment_hash, payout_pubkey } = request.profile as Record<string, string>;
+            const legacy = onchainHtlcScript(
+                {
+                    paymentHash: payment_hash!,
+                    claimKey: hex.decode(payout_pubkey!),
+                    refundKey: HTLC_REFUND_PUBKEY,
+                    refundLocktime: CLOCK.htlcLocktime,
+                },
+                "regtest",
+            );
+            return { ...quote, profile: { ...quote.profile, htlc_address: legacy.address } };
+        });
+        await expect(client.quote(ONCHAIN)).rejects.toMatchObject({
+            actual: expect.stringMatching(/bcrt1p/),
+        });
+        expect(transport.sent).toHaveLength(1);
+        await client[Symbol.asyncDispose]();
+    });
+
+    it("refuses a different contract version on a new quote", async () => {
+        const { client, transport } = await clientWith(async (request) => ({
+            ...(await unifiedHtlcAnswer(request)),
+            contract_version: "unknown-htlc",
+        }));
+        await expect(client.quote(ONCHAIN)).rejects.toThrow(/expected unified-htlc-v1/);
+        expect(transport.sent).toHaveLength(1);
+        await client[Symbol.asyncDispose]();
+    });
+
+    it.each([undefined, CLAIM_DELAY])(
+        "refuses a combined HTLC quote with Arkade solo-refund delay %s",
+        async (delay) => {
+            const { client } = await clientWith(async (request) => {
+                const quote = await unifiedHtlcAnswer(request);
+                return {
+                    ...quote,
+                    profile: { ...quote.profile, refund_without_receiver_delay: delay },
+                };
+            });
+            await expect(client.quote(ONCHAIN)).rejects.toMatchObject({
+                actual: expect.stringMatching(
+                    /refund_without_receiver_delay|before refund_locktime/,
+                ),
+            });
+            await client[Symbol.asyncDispose]();
+        },
+    );
+
+    it("refuses a fee cap that can relay the baseline claim but cannot relay the covenant claim", async () => {
+        const { client } = await clientWith(unifiedHtlcAnswer, { feeCap: 200n });
+        await expect(client.quote(ONCHAIN)).rejects.toThrow(/below the minimum claim budget/);
+        await client[Symbol.asyncDispose]();
+    });
+
+    it("refuses an L1 address that does not match the negotiated script", async () => {
+        const { client } = await clientWith(async (request) => {
+            const quote = await unifiedHtlcAnswer(request);
+            return {
+                ...quote,
+                profile: { ...quote.profile, htlc_address: BITCOIN_PAYOUT_ADDRESS },
+            };
+        });
+
+        await expect(client.quote(ONCHAIN)).rejects.toMatchObject({
+            actual: BITCOIN_PAYOUT_ADDRESS,
+        });
+        await client[Symbol.asyncDispose]();
+    });
+
+    it("refuses a non-taproot destination before requesting a quote", async () => {
+        const { client, transport } = await clientWith(unifiedHtlcAnswer);
+
+        await expect(client.quote({ ...ONCHAIN, to: BOARDING_ADDRESS })).rejects.toThrow(
+            /payout_not_taproot/,
+        );
+        expect(transport.sent).toHaveLength(0);
+        await client[Symbol.asyncDispose]();
+    });
+});

@@ -19,12 +19,24 @@ import {
     RestOperatorProvider,
 } from "../../src/providers/ark";
 import { Ramps } from "../../src/wallet/ramps";
+import {
+    OnchainCosignNotSubmittedError,
+    SendDeadlineExceededError,
+} from "../../src/wallet/sendDeadline";
 import { convertVtxo } from "../../src/wallet/vtxo";
 import { timelockToSequence } from "../../src/utils/timelock";
 import { saveVtxosForContract } from "../../src/contracts/vtxoOwnership";
 import { extendVirtualCoinForContract } from "../../src/wallet/utils";
+import { watchExecutorContracts } from "../../src/wallet/executor";
+import { ExecutorContractHandler } from "../../src/contracts/handlers/executor";
+import { computeArkadeScriptPublicKey } from "../../src/arkade/tweak";
+import { Extension } from "../../src/extension";
+import { EmulatorPacket } from "../../src/extension/emulator";
+import { VtxoScript } from "../../src/script/base";
+import { MultisigTapscript } from "../../src/script/tapscript";
+import vectors from "../fixtures/executor/vectors.json";
 
-const SERVER_PUBKEY_HEX = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+const OPERATOR_PUBKEY_HEX = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
 const CHECKPOINT_TAPSCRIPT =
     "039d0440b2752079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ac";
 const COSIGNED = "ff".repeat(32);
@@ -42,8 +54,8 @@ async function makeWallet(
     boardingExitDelay = 604672n,
 ) {
     const info = {
-        signerPubkey: SERVER_PUBKEY_HEX,
-        forfeitPubkey: SERVER_PUBKEY_HEX,
+        signerPubkey: OPERATOR_PUBKEY_HEX,
+        forfeitPubkey: OPERATOR_PUBKEY_HEX,
         network: "mutinynet",
         vtxoTreeExpiry: 144n,
         unilateralExitDelay: 144n,
@@ -288,19 +300,20 @@ describe("wallet.sendOnchain", () => {
 describe("cosign outcomes through Ramps.offboardExact", () => {
     afterEach(() => vi.unstubAllGlobals());
 
-    const arkdReplies = (arkProvider: any, status: number, name: string) => {
+    const arkdReplies = (arkProvider: any, status: number, name?: string) => {
         const details = [
             { "@type": "type.googleapis.com/ark.v1.ErrorDetails", code: 0, name, message: "m" },
         ];
-        const body = JSON.stringify({ code: 13, message: "m", details });
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async () => new Response(body, { status })),
-        );
+        const body = name
+            ? JSON.stringify({ code: 13, message: "m", details })
+            : "404 page not found";
+        const fetch = vi.fn(async () => new Response(body, { status }));
+        vi.stubGlobal("fetch", fetch);
         const rest = new RestOperatorProvider("http://ark");
         arkProvider.cosignOnchainTx.mockImplementation((psbt: string) =>
             rest.cosignOnchainTx(psbt),
         );
+        return fetch;
     };
 
     const offboard = (wallet: Wallet) => {
@@ -337,14 +350,45 @@ describe("cosign outcomes through Ramps.offboardExact", () => {
         expect(row.spentBy).toBe(sentPsbt(arkProvider).id);
     });
 
-    it("an arkd INVALID_ARK_PSBT falls back to settle", async () => {
+    it("an arkd INVALID_ARK_PSBT rethrows and skips settle, leaving the coins free", async () => {
         const { wallet, arkProvider, walletRepository, boardingScriptHex } = await makeWallet();
         arkdReplies(arkProvider, 400, "INVALID_ARK_PSBT");
         const { settle, result } = offboard(wallet);
-        expect(await result).toBe("txSETTLE");
-        expect(settle).toHaveBeenCalledTimes(1);
+        expect(await result).toBeInstanceOf(OnchainCosignRejectedError);
+        expect(settle).not.toHaveBeenCalled();
         const [row] = await collectScriptVtxos(walletRepository, boardingScriptHex);
         expect(row.spentBy).toBeFalsy();
+    });
+
+    it("an arkd without the endpoint fails the first offboard; later ones settle unsent", async () => {
+        const { wallet, arkProvider, walletRepository, boardingScriptHex } = await makeWallet();
+        const fetch = arkdReplies(arkProvider, 404);
+        const first = offboard(wallet);
+        expect(await first.result).toBeInstanceOf(OnchainCosignAmbiguousError);
+        expect(first.settle).not.toHaveBeenCalled();
+        const [row] = await collectScriptVtxos(walletRepository, boardingScriptHex);
+        expect(row.spentBy).toBe(sentPsbt(arkProvider).id);
+
+        const second = offboard(wallet);
+        expect(await second.result).toBe("txSETTLE");
+        expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it("an arkd older than v0.9.22 is never sent the signed tx, so offboardExact settles", async () => {
+        const { wallet, arkProvider } = await makeWallet();
+        const fetch = vi.fn(async (url: string) =>
+            Response.json(url.endsWith("/v1/info") ? { version: "v0.9.21" } : { txid: COSIGNED }),
+        );
+        vi.stubGlobal("fetch", fetch);
+        const rest = new RestOperatorProvider("http://ark");
+        await rest.getInfo();
+        arkProvider.cosignOnchainTx.mockImplementation((psbt: string) =>
+            rest.cosignOnchainTx(psbt),
+        );
+        const { settle, result } = offboard(wallet);
+        expect(await result).toBe("txSETTLE");
+        expect(settle).toHaveBeenCalledTimes(1);
+        expect(fetch.mock.calls.filter(([u]) => u.endsWith("/onchain/cosign"))).toHaveLength(0);
     });
 
     it("a fee-rate failure before submission falls back to settle", async () => {
@@ -448,6 +492,87 @@ describe("sendOnchain with explicit inputs", () => {
     });
 });
 
+describe("deposits at a delegated boarding address", () => {
+    const keys = {
+        batchCosignerPubkey: vectors.batchCosignerPubkey,
+        operatorPubkey: OPERATOR_PUBKEY_HEX,
+        emulatorPubkey: vectors.emulatorPubkey,
+    };
+    const delegation = { renewalWindow: 1000, maxFee: 100, exitDelay: 144, boardingExitDelay: 144 };
+    const deposit = {
+        txid: "dd".repeat(32),
+        vout: 0,
+        value: 30_000,
+        status: { confirmed: true, block_height: 100, block_time: 1700000000 },
+    };
+    const live = { template: "boarding", status: "active", expiresAt: 0 } as const;
+
+    async function watch(ctx: Awaited<ReturnType<typeof makeWallet>>) {
+        const [, boarding] = await watchExecutorContracts(ctx.wallet, keys, delegation, live);
+        const address = ExecutorContractHandler.createScript(boarding.params).onchainAddress(
+            ctx.wallet.network,
+        );
+        return { boarding, address };
+    }
+
+    async function withDeposit() {
+        const ctx = await makeWallet();
+        const { boarding, address } = await watch(ctx);
+        const own = ctx.onchainProvider.getCoins.getMockImplementation();
+        ctx.onchainProvider.getCoins.mockImplementation(async (a: string) =>
+            a === address ? [deposit] : own(a),
+        );
+        await (await ctx.wallet.getContractManager()).syncOnchain();
+        return { ...ctx, boarding };
+    }
+    const inputTxids = (psbt: Transaction) =>
+        Array.from({ length: psbt.inputsLength }, (_, i) => hex.encode(psbt.getInput(i).txid!));
+
+    it("keeps them among the stored boarding coins", async () => {
+        const { wallet } = await withDeposit();
+        const stored = await wallet.getStoredBoardingUtxos();
+        expect(stored.map((u) => u.txid)).toContain(deposit.txid);
+    });
+
+    it("leaves them out of a spend while the watch is live, cosigning them once it ends", async () => {
+        const { wallet, arkProvider, boarding, boardingCoin } = await withDeposit();
+        await wallet.sendOnchain({ outputs: [], sweepTo: externalAddress });
+        expect(inputTxids(sentPsbt(arkProvider))).toEqual([boardingCoin.txid]);
+
+        const manager = await wallet.getContractManager();
+        await manager.updateContract(boarding.script, {
+            metadata: { ...boarding.metadata, delegationStatus: "cancelled" },
+        });
+        await wallet.sendOnchain({ outputs: [], sweepTo: externalAddress });
+        const [, psbt] = arkProvider.cosignOnchainTx.mock.calls;
+        expect(inputTxids(Transaction.fromPSBT(base64.decode(psbt[0])))).toEqual([deposit.txid]);
+    });
+
+    it("renews one the Executor left unboarded through the cosign sweep, near its cut-off", async () => {
+        const { wallet, onchainProvider } = await withDeposit();
+        // 144-block CSV from height 100: a 36-block window above the 6-block margin
+        onchainProvider.getChainTip.mockResolvedValue(tipAt(201));
+        await expect(wallet.getOnchainSweepInputs()).resolves.toEqual([]);
+        onchainProvider.getChainTip.mockResolvedValue(tipAt(230));
+        await expect(wallet.getOnchainSweepInputs()).resolves.toEqual([
+            { txid: deposit.txid, vout: deposit.vout },
+        ]);
+    });
+
+    it("watches for them when the watch is registered after subscribing", async () => {
+        const ctx = await makeWallet();
+        const stop = await ctx.wallet.notifyIncomingFunds(() => {});
+        const { address } = await watch(ctx);
+        await vi.waitFor(() =>
+            expect(ctx.onchainProvider.watchAddresses).toHaveBeenCalledWith(
+                expect.arrayContaining([address]),
+                expect.any(Function),
+            ),
+        );
+        stop();
+    });
+});
+
 describe("onchainCosignMarginBlocks", () => {
     it("is respected by the sendOnchain preflight", async () => {
         const { wallet, arkProvider } = await makeWallet({}, { onchainCosignMarginBlocks: 1000 });
@@ -506,6 +631,66 @@ describe("wallet.getBoardingUtxos", () => {
 });
 
 describe("wallet.cosignOnchainTx", () => {
+    it("refuses a first submission whose deadline passes during wallet preflight", async () => {
+        const { wallet, arkProvider, onchainProvider, externalScript } = await makeWallet();
+        const tx = arkadeScriptSpend(externalScript);
+        const validUntil = 1_700_000_001;
+        let now = (validUntil - 1) * 1000;
+        vi.spyOn(Date, "now").mockImplementation(() => now);
+        onchainProvider.getChainTip.mockImplementationOnce(async () => {
+            now = validUntil * 1000;
+            return tipAt(110);
+        });
+
+        await expect(wallet.cosignOnchainTx(tx, { validUntil })).rejects.toBeInstanceOf(
+            SendDeadlineExceededError,
+        );
+        expect(arkProvider.cosignOnchainTx).not.toHaveBeenCalled();
+        expect(onchainProvider.broadcastTransaction).not.toHaveBeenCalled();
+    });
+
+    it("distinguishes a timed preflight failure from a failure after provider handoff", async () => {
+        const { wallet, arkProvider, onchainProvider, externalScript } = await makeWallet();
+        const validUntil = 1_700_000_001;
+        vi.spyOn(Date, "now").mockReturnValue((validUntil - 1) * 1000);
+
+        const tipError = new Error("could not read chain tip");
+        onchainProvider.getChainTip.mockRejectedValueOnce(tipError);
+        const preflight = await wallet
+            .cosignOnchainTx(arkadeScriptSpend(externalScript), { validUntil })
+            .catch((error) => error);
+        expect(preflight).toBeInstanceOf(OnchainCosignNotSubmittedError);
+        expect(preflight.cause).toBe(tipError);
+        expect(arkProvider.cosignOnchainTx).not.toHaveBeenCalled();
+
+        arkProvider.cosignOnchainTx.mockRejectedValueOnce(preflight);
+        await expect(
+            wallet.cosignOnchainTx(arkadeScriptSpend(externalScript), { validUntil }),
+        ).rejects.toBeInstanceOf(OnchainCosignAmbiguousError);
+        expect(arkProvider.cosignOnchainTx).toHaveBeenCalledOnce();
+    });
+
+    function arkadeScriptSpend(externalScript: Uint8Array, otherKeys: Uint8Array[] = []) {
+        const script = new Uint8Array([0x51]);
+        const tweakedKey = computeArkadeScriptPublicKey(
+            hex.decode(OPERATOR_PUBKEY_HEX.slice(2)),
+            script,
+        );
+        const leaf = MultisigTapscript.encode({ pubkeys: [tweakedKey, ...otherKeys] });
+        const tree = new VtxoScript([leaf.script]);
+        const tx = new Transaction({ version: 2 });
+        tx.addInput({
+            txid: hex.decode("bb".repeat(32)),
+            index: 0,
+            witnessUtxo: { script: tree.pkScript, amount: 50_000n },
+            tapLeafScript: [tree.leaves[0]],
+        });
+        tx.addOutput({ script: externalScript, amount: 40_000n });
+        const packet = EmulatorPacket.create([{ vin: 0, script, witness: new Uint8Array(0) }]);
+        tx.addOutput(Extension.create([packet]).txOut());
+        return tx;
+    }
+
     it("fills owned inputs of an external PSBT and leaves foreign inputs alone", async () => {
         const { wallet, arkProvider, boardingCoin, externalScript } = await makeWallet();
         const tx = new Transaction({ version: 2 });
@@ -552,6 +737,35 @@ describe("wallet.cosignOnchainTx", () => {
             "65 inputs exceed arkd's limit of 64",
         );
         expect(arkProvider.cosignOnchainTx).not.toHaveBeenCalled();
+    });
+
+    it("refuses more inputs than the operator cosigns when it cosigns only a packet input", async () => {
+        const { wallet, arkProvider, externalScript } = await makeWallet();
+        const tx = arkadeScriptSpend(externalScript);
+        for (let i = 0; i < 64; i++) {
+            tx.addInput({
+                txid: hex.decode(i.toString(16).padStart(64, "0")),
+                index: 0,
+                witnessUtxo: { script: externalScript, amount: 1_000n },
+            });
+        }
+        await expect(wallet.cosignOnchainTx(tx)).rejects.toThrow(
+            "65 inputs exceed arkd's limit of 64",
+        );
+        expect(arkProvider.cosignOnchainTx).not.toHaveBeenCalled();
+    });
+
+    it("requires the other cosigner's signature before asking the operator", async () => {
+        const { wallet, arkProvider, externalScript } = await makeWallet();
+        const otherSigner = SingleKey.fromHex("22".repeat(32));
+        const tx = arkadeScriptSpend(externalScript, [await otherSigner.xOnlyPublicKey()]);
+
+        await expect(wallet.cosignOnchainTx(tx.clone())).rejects.toThrow(
+            "input 0 requires a signature from cosigner",
+        );
+        expect(arkProvider.cosignOnchainTx).not.toHaveBeenCalled();
+
+        await expect(wallet.cosignOnchainTx(await otherSigner.sign(tx))).resolves.toBe(COSIGNED);
     });
 
     it("rejects outputs exceeding inputs", async () => {

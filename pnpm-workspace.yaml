@@ -13,7 +13,10 @@ overrides:
   vite: ^7.3.7
   brace-expansion: ">=5.0.11"
   shell-quote: ">=1.11.0"
-  "ws@8": ">=8.20.1"
+  "ws@7": ">=7.5.14 <8.0.0"
+  "ws@8": ">=8.23.0 <9.0.0"
+  # The ws@7 override would otherwise claim this wildcard peer.
+  "isomorphic-ws>ws": ">=8.23.0 <9.0.0"
   "js-yaml@<4": ">=3.15.2 <4.0.0"
   "js-yaml@>=4": ">=4.3.2 <5.0.0"
   linkify-it: ">=5.0.1 <6.0.0"
@@ -27,6 +30,7 @@ overrides:
   "@expo/cli>zod": ">=4.6.6"
   nanoid: ">=3.3.18 <4.0.0"
   source-map-js: ">=1.2.2"
+  "cross-spawn@>=7": ">=7.1.0 <8.0.0"
 
 onlyBuiltDependencies:
   - canvas

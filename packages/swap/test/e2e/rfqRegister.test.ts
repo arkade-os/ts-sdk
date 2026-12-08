@@ -25,7 +25,6 @@ import {
     EsploraProvider,
     InMemoryContractRepository,
     InMemoryWalletRepository,
-    REGTEST_EMULATOR_PUBKEY,
     RestOperatorProvider,
     RestIndexerProvider,
     SingleKey,
@@ -44,9 +43,9 @@ import {
     type RfqTransport,
 } from "../../src/protocol";
 
-const OPERATOR_URL = "http://localhost:7070";
-const ESPLORA_API_URL = "http://localhost:3000/api";
-const arkdExec = "docker exec -t arkd";
+const OPERATOR_URL = process.env.OPERATOR_URL ?? "http://localhost:7070";
+const ESPLORA_API_URL = process.env.ESPLORA_URL ?? "http://localhost:3000/api";
+const arkdExec = `docker exec -t ${process.env.REGTEST_CONTAINER_PREFIX ?? ""}arkd`;
 
 const FAUCET_SATS = 30_000;
 const LOCKUP_SATS = 1_000;
@@ -181,14 +180,11 @@ beforeAll(async () => {
     // The stub solver has to derive the same script the maker will, so it reads
     // the server through the same seam `requestLightningSend` now uses — a
     // second provider built from a URL would only agree by coincidence.
-    const info = await wallet.getArkadeInfo();
+    const info = await wallet.getOperatorInfo();
     operatorPubkey = xOnly(hex.decode(info.signerPubkey));
     claimDelay = unilateralClaimDelay(Number(info.unilateralExitDelay));
     hrp = ArkAddress.decode(address).hrp;
-
-    // the pinned regtest key: the stub solver derives with the same default
-    // `requestLightningSend` resolves internally
-    emulatorPubkey = xOnly(hex.decode(REGTEST_EMULATOR_PUBKEY));
+    emulatorPubkey = operatorPubkey;
 }, 120_000);
 
 describe("RFQ lockup registration (regtest)", () => {

@@ -1,0 +1,127 @@
+{
+  "formatVersion": 1,
+  "contractName": "AssetSwapDirectedNonce",
+  "constructorInputs": [
+    {
+      "name": "receiver",
+      "type": "pubkey"
+    },
+    {
+      "name": "amount",
+      "type": "int"
+    },
+    {
+      "name": "assetTxid",
+      "type": "bytes32"
+    },
+    {
+      "name": "assetGroupIndex",
+      "type": "int"
+    },
+    {
+      "name": "user",
+      "type": "pubkey"
+    },
+    {
+      "name": "taker",
+      "type": "pubkey"
+    },
+    {
+      "name": "nonce",
+      "type": "bytes32"
+    }
+  ],
+  "functions": [
+    {
+      "name": "fulfill",
+      "arkade": {
+        "inputs": [],
+        "asm": [
+          "<nonce>",
+          "OP_DROP",
+          "OP_PUSHCURRENTINPUTINDEX",
+          "OP_DUP",
+          "<assetTxid>",
+          "<assetGroupIndex>",
+          "OP_INSPECTOUTASSETLOOKUP",
+          "OP_VERIFY",
+          "<amount>",
+          "OP_GREATERTHANOREQUAL",
+          "OP_VERIFY",
+          "OP_INSPECTOUTPUTSCRIPTPUBKEY",
+          "1",
+          "OP_NUMEQUALVERIFY",
+          "<receiver>",
+          "OP_EQUAL"
+        ]
+      },
+      "leaves": [
+        {
+          "name": "fulfill",
+          "witness": [
+            {
+              "name": "takerSig",
+              "type": "signature",
+              "encoding": "schnorr-64"
+            },
+            {
+              "name": "operatorSig",
+              "type": "signature",
+              "encoding": "schnorr-64",
+              "injected": true
+            }
+          ],
+          "asm": [
+            "<taker>",
+            "OP_CHECKSIGVERIFY",
+            "<OPERATOR_KEY:fulfill>",
+            "OP_CHECKSIG"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "cancel",
+      "leaves": [
+        {
+          "name": "cancel",
+          "witness": [
+            {
+              "name": "userSig",
+              "type": "signature",
+              "encoding": "schnorr-64"
+            },
+            {
+              "name": "operatorSig",
+              "type": "signature",
+              "encoding": "schnorr-64",
+              "injected": true
+            }
+          ],
+          "asm": [
+            "<user>",
+            "OP_CHECKSIGVERIFY",
+            "<OPERATOR_KEY>",
+            "OP_CHECKSIG"
+          ]
+        }
+      ]
+    }
+  ],
+  "codeHash": "sha256:99b312934c9b1326c671f64994a8817b77441692c8255ad267f903b51570aec4",
+  "source": {
+    "entry": "asset-swap-directed-nonce.ark",
+    "files": {
+      "asset-swap-directed-nonce.ark": "pragma arkade ^0.1.0;\n\ncontract AssetSwapDirectedNonce(\n    pubkey receiver,\n    int amount,\n    bytes32 assetTxid,\n    int assetGroupIndex,\n    pubkey user,\n    pubkey taker,\n    bytes32 nonce\n) {\n    function fulfill() {\n        @allow(self-comparison, \"commits the nonce without imposing a spend condition\")\n        require(nonce == nonce);\n        int i = this.activeInputIndex;\n        require(tx.outputs[i].assets.lookup(AssetId { txid: assetTxid, gidx: assetGroupIndex }) >= amount);\n        let paid = tx.outputs[i].script;\n        require(paid.version == 1);\n        require(paid.program == receiver);\n    }\n\n    function fulfill(signature takerSig, signature operatorSig) tapscript {\n        require(checkMultisig([taker, tweak(operator, fulfill)], [takerSig, operatorSig]));\n    }\n\n    function cancel(signature userSig, signature operatorSig) tapscript {\n        require(checkMultisig([user, operator], [userSig, operatorSig]));\n    }\n}\n"
+    }
+  },
+  "compiler": {
+    "name": "arkadec",
+    "version": "0.1.1",
+    "options": {
+      "optimize": true
+    }
+  },
+  "updatedAt": "2026-11-26T16:15:28.442362200+00:00",
+  "fingerprint": "sha256:65b8feeb390143abf9b17a66f0a499cd19e2540148cea6c1bc8954880eea01ab"
+}

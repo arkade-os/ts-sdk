@@ -18,12 +18,12 @@ import {
     waitFor,
 } from "./utils";
 
-const ARK_SERVER_URL = "http://localhost:7070";
+const OPERATOR_URL = "http://localhost:7070";
 const EMULATOR_URL = "http://localhost:7073";
 
 describe("renewProgramContractOutputs", () => {
-    const arkProvider = new RestOperatorProvider(ARK_SERVER_URL);
-    const indexer = new RestIndexerProvider(ARK_SERVER_URL);
+    const arkProvider = new RestOperatorProvider(OPERATOR_URL);
+    const indexer = new RestIndexerProvider(OPERATOR_URL);
     const emulator = new RestEmulatorProvider(EMULATOR_URL);
     const renewable = arkade.programFromArtifact(
         JSON.parse(
@@ -201,6 +201,6 @@ describe("renewProgramContractOutputs", () => {
 
         await expect(
             arkade.renewProgramContractOutputs(keeper, [{ contract, coin, fn: "unilateral" }]),
-        ).rejects.toThrow(/unilateral is not a covenant function/);
+        ).rejects.toThrow(/unilateral has no Arkade Script/);
     });
 });

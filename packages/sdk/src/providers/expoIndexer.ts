@@ -6,7 +6,8 @@ import {
 } from "./indexer";
 import { isFetchTimeoutError } from "./ark";
 import { getExpoFetch, sseStreamIterator } from "./expoUtils";
-import { DEFAULT_ARKADE_SERVER_URL } from "../networks";
+import { DEFAULT_OPERATOR_URL } from "../networks";
+import { sdkVersionHeaders } from "../utils/sdkVersionHeaders";
 
 /**
  * Expo-compatible Indexer provider implementation using expo/fetch for streaming support.
@@ -22,7 +23,7 @@ import { DEFAULT_ARKADE_SERVER_URL } from "../networks";
  * ```
  */
 export class ExpoIndexerProvider extends RestIndexerProvider {
-    constructor(serverUrl: string = DEFAULT_ARKADE_SERVER_URL) {
+    constructor(serverUrl: string = DEFAULT_OPERATOR_URL) {
         super(serverUrl);
     }
 
@@ -52,7 +53,7 @@ export class ExpoIndexerProvider extends RestIndexerProvider {
                     url,
                     abortSignal,
                     expoFetch,
-                    { "Content-Type": "application/json" },
+                    { "Content-Type": "application/json", ...sdkVersionHeaders() },
                     toSubscriptionMessage,
                 );
             } catch (error) {

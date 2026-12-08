@@ -19,7 +19,7 @@ import {
 } from "./errors";
 import type { IntentFeeConfig } from "../arkfee";
 import { Proof } from "../proof";
-import { DEFAULT_ARKADE_SERVER_URL } from "../networks";
+import { DEFAULT_OPERATOR_URL } from "../networks";
 import { ARKADE_VERSION_HEADERS, fetch } from "../utils/fetch";
 import { rateGate } from "./rateGate";
 
@@ -38,8 +38,8 @@ export class DigestMismatchError extends Error {
     }
 }
 
-export const ONCHAIN_COSIGN_UNSUPPORTED_PREFIX = "Arkade server does not support onchain cosigning";
-export const ONCHAIN_COSIGN_REJECTED_PREFIX = "Arkade server refused to cosign onchain tx: ";
+export const ONCHAIN_COSIGN_UNSUPPORTED_PREFIX = "The operator does not support onchain cosigning";
+export const ONCHAIN_COSIGN_REJECTED_PREFIX = "The operator refused to cosign onchain tx: ";
 
 export class OnchainCosignUnsupportedError extends Error {
     constructor() {
@@ -403,6 +403,23 @@ function advertisedLimit(fromServer: unknown): bigint | undefined {
 }
 
 /**
+ * Whether arkd `version` predates v0.`minor`.`patch`, as its pre-releases do; undefined when the
+ * version is unreadable.
+ *
+ * @internal
+ */
+export function arkdPredates(version: string, minor: number, patch: number): boolean | undefined {
+    const match = /^v?(\d+)\.(\d+)\.(\d+)(-)?/.exec(version);
+    if (!match) return undefined;
+    const [major, m, p] = match.slice(1, 4).map(Number);
+    if (major !== 0) return false;
+    return m < minor || (m === minor && (p < patch || (p === patch && match[4] !== undefined)));
+}
+
+/** `POST /v1/tx/onchain/cosign` arrived in arkd v0.9.22; an unreadable version is not judged. */
+const predatesOnchainCosign = (version: string): boolean => arkdPredates(version, 9, 22) === true;
+
+/**
  * REST-based operator provider implementation.
  *
  * @see https://buf.build/arkade-os/arkd/docs/main:ark.v1#ark.v1.ArkService
@@ -417,7 +434,7 @@ export class RestOperatorProvider implements OperatorProvider {
     protected readonly eventSource?: EventSourceFactory;
 
     constructor(
-        public serverUrl: string = DEFAULT_ARKADE_SERVER_URL,
+        public serverUrl: string = DEFAULT_OPERATOR_URL,
         options: EventSourceCapable = {},
     ) {
         this.eventSource = options.eventSource;
@@ -448,7 +465,7 @@ export class RestOperatorProvider implements OperatorProvider {
     }
 
     private emitServerInfoChanged(info: OperatorInfo): void {
-        this._onchainCosignUnsupported = false;
+        this._onchainCosignUnsupported = predatesOnchainCosign(info.version);
         for (const listener of this._serverInfoListeners) {
             try {
                 listener(info);
@@ -537,8 +554,8 @@ export class RestOperatorProvider implements OperatorProvider {
         }
         this.emitServerInfoChanged(info);
         throw new DigestMismatchError(
-            "Arkade server reported a configuration digest mismatch; server info was " +
-                "refreshed. Rebuild and retry the request under the new server info.",
+            "The operator reported a configuration digest mismatch; its info was " +
+                "refreshed. Rebuild and retry the request under the new operator info.",
         );
     }
 
@@ -650,6 +667,7 @@ export class RestOperatorProvider implements OperatorProvider {
         ) {
             this.emitServerInfoChanged(info);
         }
+        if (predatesOnchainCosign(info.version)) this._onchainCosignUnsupported = true;
         return info;
     }
 
@@ -709,7 +727,7 @@ export class RestOperatorProvider implements OperatorProvider {
         const arkError = maybeArkError(new Error(text));
         if (!arkError && (response.status === 404 || response.status === 501)) {
             this._onchainCosignUnsupported = true;
-            throw new OnchainCosignUnsupportedError();
+            throw new OnchainCosignAmbiguousError(`${response.status} with no cosign endpoint`);
         }
         // arkd answers INTERNAL_ERROR even after a successful broadcast (failed db write).
         if (!arkError || arkError.name === ArkErrorName.INTERNAL_ERROR) {
@@ -1328,7 +1346,9 @@ export function isFetchTimeoutError(err: any): boolean {
         );
     };
 
-    return checkError(err) || checkError((err as any).cause);
+    // Optional: callers classify inside a catch, and a `Promise.reject()` carries no
+    // value — reading `.cause` off it would replace their failure with a TypeError.
+    return checkError(err) || checkError(err?.cause);
 }
 
 function mapTxNotification(data: ProtoTypes.TxNotificationData): TxNotification {

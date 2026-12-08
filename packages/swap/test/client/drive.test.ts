@@ -23,13 +23,8 @@ const migration = vi.hoisted(() =>
 vi.mock("../../src/migrateOfferRows", () => ({
     migrateV0OfferRows: (...args: unknown[]) => migration(...args),
 }));
-import {
-    CSVMultisigTapscript,
-    ConditionWitness,
-    SingleKey,
-    buildOffchainTx,
-    setArkPsbtField,
-} from "@arkade-os/sdk";
+import { SingleKey, Transaction } from "@arkade-os/sdk";
+import { bindingFromOffer, recordOfferBinding } from "../../src/offer";
 import { createSwapDrive, SwapDriveRefusedError, type SwapDrive } from "../../src/client/drive";
 import { corridorOutcome, type SwapUpdate } from "../../src/client/outcome";
 import {
@@ -50,12 +45,13 @@ import type { AssetSwap } from "../../src/store";
 import {
     AFTER,
     BEFORE,
+    LOCKUP_OUTPOINT,
     RECOVERY_ROUND,
+    OFFER,
     OFFER_ADDRESS,
     OFFER_SCRIPT,
     OPERATOR,
     PAYMENT_HASH,
-    PAYOUT,
     PREIMAGE,
     RECEIVE_LOCKUP,
     REFUND_LOCKTIME,
@@ -75,6 +71,7 @@ import {
     type FakeContracts,
     type FakeFunded,
     type FakeVtxo,
+    claimSpend,
 } from "./driveFixtures";
 
 /** A wallet that can sign the send lockup's refund, and the descriptor naming
@@ -105,37 +102,11 @@ const settleable = (over: Partial<CorridorSwapRecord> = {}): CorridorSwapRecord 
         ...over,
     });
 
-const LOCKUP_OUTPOINT = { txid: "99".repeat(32), vout: 0 };
 /** An unspent output at the lockup — the shape `readLockupFate` reads as `open`. */
 const unspent = (): FakeVtxo[] => [{ ...LOCKUP_OUTPOINT, spentBy: "" }];
 const funded = (over: Partial<FakeFunded> = {}): FakeFunded[] => [
     { ...LOCKUP_OUTPOINT, value: 100_000, ...over },
 ];
-
-/** The solver's claim of the send lockup, with the preimage attached the way a
- * condition closure is finalized — Ark's `ConditionWitness` PSBT field.
- * `buildOffchainTx` emits one checkpoint per input, and that checkpoint is the
- * transaction the indexer names in `spentBy`, so it is the one handed back. */
-const claimSpend = (): { txid: string; psbt: string } => {
-    const { checkpoints } = buildOffchainTx(
-        [
-            {
-                ...LOCKUP_OUTPOINT,
-                value: 100_000,
-                tapLeafScript: SEND_LOCKUP.claim(),
-                tapTree: SEND_LOCKUP.encode(),
-            },
-        ],
-        [{ script: PAYOUT, amount: BigInt(100_000) }],
-        CSVMultisigTapscript.encode({
-            timelock: { type: "blocks", value: BigInt(144) },
-            pubkeys: [OPERATOR],
-        }),
-    );
-    const checkpoint = checkpoints[0];
-    setArkPsbtField(checkpoint, 0, ConditionWitness, [PREIMAGE]);
-    return { txid: checkpoint.id, psbt: base64.encode(checkpoint.toPSBT()) };
-};
 
 interface Harness {
     readonly drive: SwapDrive;
@@ -417,6 +388,19 @@ describe("the v1 read-through", () => {
         expect(await h.repository.getRfqSwap(legacy.rfqId)).toEqual(legacy);
         await h.drive.dispose();
     });
+
+    it("restores the other swaps past a live v1 onchain_receive row", async () => {
+        const removed = legacySend({ rfqId: "rfq-gone", kind: "onchain_receive" } as never);
+        const h = await build({
+            records: [signable({ fundingTxid: "aa".repeat(32) })],
+            legacy: [removed],
+            vtxos: unspent(),
+        });
+
+        expect(h.drive.swap("q1")?.outcome).toBe("funded");
+        expect(await h.repository.getSwapRecord("rfq-gone")).toBeUndefined();
+        await h.drive.dispose();
+    });
 });
 
 describe("v1 corridor adoption", () => {
@@ -653,6 +637,25 @@ describe("the lifecycle", () => {
         expect(drive.swap("junk")).toBeUndefined();
         expect(drive.swap("bad-terms")).toBeUndefined();
         await drive.dispose();
+    });
+
+    it.each([
+        ["live", "funded"],
+        ["terminal", "settled"],
+    ])("restores the other swaps past a stored %s onchain_receive record", async (_case, state) => {
+        const removed = {
+            ...signable({ id: "gone", rfqId: "rfq-gone", fundingTxid: "bb".repeat(32) }),
+            kind: "onchain_receive",
+            state,
+        } as unknown as SwapRecord;
+        const h = await build({
+            records: [removed, signable({ fundingTxid: "aa".repeat(32) })],
+            vtxos: unspent(),
+        });
+
+        expect(h.drive.swap("q1")?.outcome).toBe("funded");
+        expect(h.drive.swap("gone")).toBeUndefined();
+        await h.drive.dispose();
     });
 
     it("does not arm when the restore finds no live work", async () => {
@@ -909,12 +912,12 @@ describe("the stream", () => {
 
 describe("configuration, not recovery", () => {
     it("names exactly the sites that describe configuration rather than a swap", () => {
-        // Eight messages from four block sites: no claim callback, no L1 claim
-        // callback, no refund callback or auto-actions off, and the same pair
-        // for the L1 refund. Every other block site says something about the
-        // SWAP — an exited lockup, an underfunded one, a key this wallet does
-        // not hold — and stays `needs_recovery` in every mode.
-        expect(RFQ_CONFIGURATION_REFUSALS).toHaveLength(8);
+        // Five messages from three block sites: no claim callback, no L1 claim
+        // callback, and no refund callback or auto-actions off. Every other
+        // block site says something about the SWAP — an exited lockup, an
+        // underfunded one, a key this wallet does not hold — and stays
+        // `needs_recovery` in every mode.
+        expect(RFQ_CONFIGURATION_REFUSALS).toHaveLength(5);
         for (const reason of RFQ_CONFIGURATION_REFUSALS) {
             expect(reason).toMatch(/wired|disabled/);
         }
@@ -1077,6 +1080,34 @@ describe("the offer half", () => {
         // money at it, which is what `RETIRABLE` excludes `recoverable` for.
         expect(contracts.watchStates).toEqual([]);
         await drive.dispose();
+    });
+
+    it("reads the fate of a deposit funded without a packet off its record's binding", async () => {
+        const tx = new Transaction({ allowUnknownOutputs: true });
+        tx.addInput({ txid: new Uint8Array(32).fill(7), index: 0 });
+        tx.addOutput({ script: OFFER.swapPkScript, amount: 100_000n });
+        const funding = { psbt: base64.encode(tx.toPSBT()), txid: tx.id };
+        const fill = offerSpend({ txid: funding.txid, vout: 0 }, "fulfill");
+        const record = offerRecord({
+            offerHex: undefined,
+            binding: recordOfferBinding(bindingFromOffer(OFFER, OPERATOR)),
+            swapAddress: OFFER_ADDRESS,
+            fundingTxid: funding.txid,
+        });
+        const spent = { isSpent: true, spentBy: fill.txid, arkTxId: fill.txid };
+        const h = await build({
+            mode: "readonly",
+            records: [record],
+            history: [{ type: "SENT", arkTxid: funding.txid, createdAt: 1_700_000_000_000 }],
+            txs: [funding, fill],
+            vtxos: [offerDeposit(funding.txid, spent)],
+            contracts: fakeContracts([]),
+        });
+
+        expect(h.drive.swap(record.id)?.outcome).toBe("filled");
+        const stored = (await h.repository.getSwapRecord(record.id)) as OfferSwapRecord;
+        expect(stored.status).toBe("fulfilled");
+        await h.drive.dispose();
     });
 
     it("re-reads a live offer's deposit rather than answering it once", async () => {
@@ -1467,6 +1498,20 @@ describe("the offer half", () => {
         expect(await repository.getSwapRecord(funding.txid)).toBeUndefined();
         expect(await collectSwapRecords(repository)).toHaveLength(1);
         expect(drive.swap("o1")?.outcome).toBe("open");
+        await drive.dispose();
+    });
+
+    it("leaves an unsent record unstamped and rebuilds the deposit beside it", async () => {
+        const funding = offerFunding();
+        const { drive, repository } = await restoreOver(
+            [offerRecord({ swapPkScript: OFFER_SCRIPT, fundingSend: "unsent" })],
+            funding,
+            offerDeposit(funding.txid),
+        );
+
+        const stored = (await repository.getSwapRecord("o1")) as OfferSwapRecord;
+        expect(stored.fundingTxid).toBeUndefined();
+        expect(await repository.getSwapRecord(funding.txid)).toBeDefined();
         await drive.dispose();
     });
 

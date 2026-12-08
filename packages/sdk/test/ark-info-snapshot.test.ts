@@ -28,6 +28,7 @@ import {
     saveValidatedArkInfoSnapshot,
     serializeArkInfoSnapshot,
 } from "../src/wallet/arkInfoSnapshot";
+import { ownAddress } from "./helpers/ownAddress";
 
 // 33-byte compressed key (setupWalletConfig slices the parity byte off).
 const serverKeyHex = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
@@ -379,14 +380,14 @@ describe("wallet boot: cache fallback derives identical construction metadata", 
 
         const online = await createWallet(async () => info, repos);
         expect(online.serverInfoSource).toBe("live");
-        const onlineAddress = online.arkAddress.encode();
+        const onlineAddress = ownAddress(online);
 
         // Operator now unreachable → construct from the snapshot written above.
         const offline = await createWallet(async () => {
             throw new ProviderUnavailableError("operator down");
         }, repos);
         expect(offline.serverInfoSource).toBe("cache");
-        expect(offline.arkAddress.encode()).toBe(onlineAddress);
+        expect(ownAddress(offline)).toBe(onlineAddress);
         expect(offline.network).toEqual(online.network);
         expect(offline.dustAmount).toBe(online.dustAmount);
     });
@@ -454,7 +455,7 @@ describe("wallet boot: cache fallback derives identical construction metadata", 
         expect(await loadArkInfoSnapshot(repos.walletRepository)).toBeNull();
     });
 
-    it("getArkadeReader normalizes, and binds the wallet's own indexer", async () => {
+    it("getOutputIndexer normalizes, and binds the wallet's own indexer", async () => {
         // The seam exists so a plugin never builds a second provider. Two
         // claims: the call lands on THIS wallet's indexer, and what comes back
         // has been through `getNormalizedVtxos` — the guarantee
@@ -474,7 +475,7 @@ describe("wallet boot: cache fallback derives identical construction metadata", 
             getVirtualTxs,
         } as unknown as Partial<IndexerProvider>);
 
-        const reader = await wallet.getArkadeReader();
+        const reader = await wallet.getOutputIndexer();
         const { vtxos } = await reader.getVtxos({ scripts: ["5120aa"], spendableOnly: true });
 
         expect(getVtxos).toHaveBeenCalledWith({ scripts: ["5120aa"], spendableOnly: true });
@@ -614,6 +615,23 @@ describe("wallet boot: cache fallback derives identical construction metadata", 
                 storage: { walletRepository, contractRepository },
             }),
         ).rejects.toThrow(/checkpoint exit delay rejected/);
+        expect(await loadArkInfoSnapshot(walletRepository)).toBeNull();
+    });
+
+    it("full Wallet.create rejects a negative unilateralExitDelay and does not cache", async () => {
+        const walletRepository = new InMemoryWalletRepository();
+        const contractRepository = new InMemoryContractRepository();
+        await expect(
+            Wallet.create({
+                identity: SingleKey.fromHex(privKeyHex),
+                arkProvider: {
+                    getInfo: async () => makeArkInfo({ unilateralExitDelay: -200n }),
+                } as Partial<OperatorProvider> as OperatorProvider,
+                indexerProvider: indexerStub(),
+                onchainProvider: {} as OnchainProvider,
+                storage: { walletRepository, contractRepository },
+            }),
+        ).rejects.toThrow(/invalid blocks timelock -200/);
         expect(await loadArkInfoSnapshot(walletRepository)).toBeNull();
     });
 

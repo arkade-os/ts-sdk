@@ -16,6 +16,7 @@ import {
     WalletRepository,
     BatchRegistrationRepository,
     VirtualTxRepository,
+    VtxoReservationRepository,
 } from "../repositories";
 import { IContractManager } from "../contracts/contractManager";
 import type { Contract } from "../contracts/types";
@@ -35,7 +36,9 @@ export {
     type ActivityResolver,
 } from "./activity";
 import { DelegateProvider } from "../providers/delegate";
-import type { ArkadeService } from "../arkade/service";
+import type { ExecutorProvider } from "../providers/executor";
+import type { OperatorConfig } from "../arkade/service";
+import type { VtxoReservation } from "./wallet";
 
 /**
  * Wallet receive-address strategy.
@@ -103,7 +106,7 @@ export interface NewAddress {
  * @see StorageConfig
  */
 export interface BaseWalletConfig {
-    /** Optional operator public key used to construct and validate Arkade addresses. */
+    /** @deprecated Ignored: the signer key comes from the operator's info, which may rotate it. */
     arkServerPublicKey?: string;
     /** Relative timelock applied to boarding scripts. */
     boardingTimelock?: RelativeTimelock;
@@ -118,13 +121,13 @@ export interface BaseWalletConfig {
     /** Repository-backed storage configuration overrides. Defaults to IndexedDB if unset. */
     storage?: StorageConfig;
     /**
-     * The Arkade deployment, in place of `operatorProvider`/`indexerProvider`/`onchainProvider`
+     * Which operator to use, in place of `operatorProvider`/`indexerProvider`/`onchainProvider`
      * (combining them throws): `{ network: "bitcoin" }` or `{ operatorUrl }`. With
      * `{ network }`, an operator reporting another network throws.
      *
-     * @see ArkadeService
+     * @see OperatorConfig
      */
-    service?: ArkadeService;
+    service?: OperatorConfig;
     /** Optional operator provider instance. */
     operatorProvider?: OperatorProvider;
     /** @deprecated Use {@link operatorProvider}. */
@@ -133,8 +136,18 @@ export interface BaseWalletConfig {
     indexerProvider?: IndexerProvider;
     /** Optional onchain provider, or a factory given the operator's network once it is known. */
     onchainProvider?: OnchainProvider | ((network: NetworkName) => OnchainProvider);
-    /** Optional delegation service instance. */
+    /**
+     * Optional delegation service instance.
+     *
+     * @deprecated The delegator is retired; configure {@link executorProvider}.
+     */
     delegateProvider?: DelegateProvider;
+    /**
+     * Optional executor, a service that boards the wallet's deposits while it is offline. Only a
+     * `Wallet` registers watches, through `getExecutorManager()`; a readonly wallet reads them.
+     * Without one, the wallet behaves as it does without an executor.
+     */
+    executorProvider?: ExecutorProvider;
 }
 
 /**
@@ -287,6 +300,8 @@ export type StorageConfig = {
      * pending intent that instance is not settling itself.
      */
     intentRepository?: BatchRegistrationRepository;
+    /** Persistent external holds, restored before automatic wallet spending starts. */
+    vtxoReservationRepository?: VtxoReservationRepository;
     /**
      * Optional virtual-tx (exit-branch) repository. When set, the wallet captures each received
      * VTXO's exit branch into it and prunes it on spend (both best-effort, see
@@ -511,6 +526,12 @@ export interface SendParams {
     /** Maximum sats of unavoidable change this send may pay as an offchain fee. Defaults to any change below the operator's VTXO minimum; 0 disables it. */
     maxChangeFee?: number;
 }
+
+/** Options for {@link IWallet.cosignOnchainTx}. */
+export type CosignOnchainOptions = {
+    /** Exclusive UNIX-seconds deadline for the first provider submission. */
+    validUntil?: number;
+};
 
 /** Arguments of {@link IWallet.sendOnchain}. */
 export type SendOnchainParams = {
@@ -837,7 +858,10 @@ export type TapLeaves = {
  * @see Coin
  * @see TapLeaves
  */
-export type ExtendedCoin = TapLeaves & EncodedVtxoScript & Coin & { extraWitness?: Bytes[] };
+export type ExtendedCoin = TapLeaves &
+    EncodedVtxoScript &
+    Coin &
+    OperatorKeyTweaks & { extraWitness?: Bytes[] };
 
 /**
  * Virtual output data enriched with tapscript and witness data.
@@ -847,7 +871,14 @@ export type ExtendedCoin = TapLeaves & EncodedVtxoScript & Coin & { extraWitness
  */
 export type ExtendedVirtualCoin = TapLeaves &
     EncodedVtxoScript &
-    VirtualCoin & { extraWitness?: Bytes[] };
+    VirtualCoin &
+    OperatorKeyTweaks & { extraWitness?: Bytes[] };
+
+/**
+ * The Arkade Script hashes a spend of this coin must reveal, so the operator can recognize its key,
+ * tweaked by them, in the functions the spend does not use. Absent when no function needs one.
+ */
+export type OperatorKeyTweaks = { operatorKeyTweaks?: Bytes[] };
 
 import type { NormalizedExtendedVirtualCoin, NormalizedVtxoPage } from "./vtxo";
 
@@ -985,7 +1016,7 @@ export type GetArkadeInfoOptions = GetOperatorInfoOptions;
  */
 // `getVirtualTxs`: txids ride the URL path, one request per call, no chunking; following a
 // returned `page` is the caller's job (`swap`'s restore scan chunks at 50 txids for this).
-export type ArkadeReader = Pick<IndexerProvider, "getVirtualTxs"> & {
+export type OutputIndexer = Pick<IndexerProvider, "getVirtualTxs"> & {
     /**
      * `opts` is required, unlike on `IndexerProvider`: this seam reads *named* foreign scripts
      * or outpoints. One logical query, no chunking: `scripts` travel in the query string and a
@@ -996,11 +1027,17 @@ export type ArkadeReader = Pick<IndexerProvider, "getVirtualTxs"> & {
     getVtxos(opts: GetVtxosOptions): Promise<NormalizedVtxoPage>;
 };
 
+/** @deprecated Use {@link OutputIndexer}. */
+export type ArkadeReader = OutputIndexer;
+
 /**
- * Submit and finalize a signed Arkade transaction. Only on {@link IWallet}: broadcasting is the
+ * Submit and finalize a signed virtual transaction. Only on {@link IWallet}: broadcasting is the
  * one thing a readonly wallet must not do (hence `ReadonlyWallet.arkProvider` is protected).
  */
-export type ArkadeBroadcaster = Pick<OperatorProvider, "submitTx" | "finalizeTx">;
+export type SubmitProvider = Pick<OperatorProvider, "submitTx" | "finalizeTx">;
+
+/** @deprecated Use {@link SubmitProvider}. */
+export type ArkadeBroadcaster = SubmitProvider;
 
 /**
  * Signing wallet interface: {@link IReadonlyWallet} plus sending, settling and asset operations.
@@ -1009,12 +1046,15 @@ export type ArkadeBroadcaster = Pick<OperatorProvider, "submitTx" | "finalizeTx"
  */
 export interface IWallet extends IReadonlyWallet {
     /**
-     * Broadcast access to this wallet's operator, so a plugin needs no operator URL of its own.
+     * Submits to this wallet's operator, so a plugin needs no operator URL of its own.
      *
      * @returns A submit/finalize pair bound to this wallet's operator
-     * @see ArkadeBroadcaster
+     * @see SubmitProvider
      */
-    getArkadeBroadcaster(): Promise<ArkadeBroadcaster>;
+    getSubmitProvider(): Promise<SubmitProvider>;
+
+    /** @deprecated Use {@link getSubmitProvider}. */
+    getArkadeBroadcaster(): Promise<SubmitProvider>;
 
     /** @see WalletConfig.oneShotSubmit — read by plugins that sign checkpoints for this wallet. */
     readonly oneShotSubmit?: boolean;
@@ -1025,6 +1065,15 @@ export interface IWallet extends IReadonlyWallet {
      * a wallet with `WalletCannotSignError` before anything is funded.
      */
     identity: Identity;
+
+    /**
+     * Durable when the wallet has a reservation repository (always in the worker), else local to
+     * this instance. A durable hold needs a caller-persisted id until its release resolves.
+     */
+    reserveVtxos?(
+        outpoints: readonly Outpoint[],
+        reservationId: string,
+    ): VtxoReservation | Promise<VtxoReservation>;
 
     /**
      * Settle boarding inputs and/or preconfirmed virtual outputs into settled virtual outputs.
@@ -1066,9 +1115,12 @@ export interface IWallet extends IReadonlyWallet {
      * finalizes the transaction itself.
      *
      * @param psbt - Base64 PSBT or transaction
+     * @param options - An optional first-submission deadline
      * @returns Onchain transaction id
+     * @throws SendDeadlineExceededError if the deadline elapsed before submission
+     * @throws OnchainCosignNotSubmittedError for other pre-submit failures on timed calls
      */
-    cosignOnchainTx(psbt: string | Transaction): Promise<string>;
+    cosignOnchainTx(psbt: string | Transaction, options?: CosignOnchainOptions): Promise<string>;
 
     /**
      * Spend onchain contract coins (boarding, unrolled) immediately via
@@ -1083,7 +1135,11 @@ export interface IWallet extends IReadonlyWallet {
     /** Asset manager bound to this wallet instance. */
     assetManager: IAssetManager;
 
-    /** @returns Delegation manager, when configured. */
+    /**
+     * @returns Delegation manager, when configured.
+     *
+     * @deprecated The delegator is retired; use {@link getExecutorManager}.
+     */
     getDelegateManager(): Promise<IDelegateManager | undefined>;
 }
 
@@ -1096,7 +1152,12 @@ export interface IReadonlyWallet {
     /** Readonly identity associated with the wallet. */
     identity: ReadonlyIdentity;
 
-    /** @returns Arkade address used for offchain funds. */
+    /**
+     * @returns Arkade address to receive offchain funds at. It can change without a receipt,
+     * for instance once an executor watches the wallet's key: read it each time it is shown or
+     * handed out. Whatever holds it, such as an LNURL handle, must be bound again when it
+     * changes; no event reports a change, so read it again at startup and periodically.
+     */
     getAddress(): Promise<string>;
 
     /** @returns Onchain boarding address used to move funds into Arkade. */
@@ -1118,12 +1179,15 @@ export interface IReadonlyWallet {
     getArkadeInfo(opts?: GetOperatorInfoOptions): Promise<OperatorInfo>;
 
     /**
-     * Operator-side chain reads for scripts the wallet does not own (e.g. a plugin's covenant);
+     * Operator-side chain reads for scripts the wallet does not own (e.g. a plugin's contract);
      * {@link getVtxos} reads the wallet's own outputs from repositories.
      *
-     * @see ArkadeReader
+     * @see OutputIndexer
      */
-    getArkadeReader(): Promise<ArkadeReader>;
+    getOutputIndexer(): Promise<OutputIndexer>;
+
+    /** @deprecated Use {@link getOutputIndexer}. */
+    getArkadeReader(): Promise<OutputIndexer>;
 
     /** @returns The wallet's combined onchain and offchain balance. */
     getBalance(): Promise<WalletBalance>;
@@ -1178,6 +1242,8 @@ export interface IReadonlyWallet {
 
     /** Wipe all locally persisted wallet data (VTXOs, UTXOs, history, sync cursor, contracts). */
     clear(): Promise<void>;
+    /** Release wallet-owned background resources without wiping persisted data. */
+    dispose?(): Promise<void>;
 }
 
 export {

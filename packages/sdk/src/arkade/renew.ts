@@ -1,6 +1,5 @@
 import { base64, hex } from "@scure/base";
 import { RawWitness } from "@scure/btc-signer";
-import { equalBytes } from "@scure/btc-signer/utils.js";
 import { Estimator } from "../arkfee";
 import { Extension } from "../extension";
 import { EmulatorPacket } from "../extension/emulator";
@@ -16,7 +15,7 @@ import { Batch } from "../wallet/batch";
 import { isNoMatchingIntentsError } from "../wallet/intentReconciliation";
 import { createArkadeBatchHandler } from "./batch";
 import type { Arkade, ArkadeContract } from "./contract";
-import { staticWitness } from "./program";
+import { isOperatorKey, staticWitness } from "./program";
 
 const ABORTED = "renewProgramContractOutputs: aborted before the batch completed";
 /** What the renewal and its batch handler call on the server. */
@@ -58,9 +57,27 @@ export async function renewProgramContractOutputs(
     targets: ProgramContractRenewTarget[],
     opts: { session?: SignerSession; signal?: AbortSignal } = {},
 ): Promise<{ commitmentTxid: string; intentId: string }> {
-    const { emulator, indexer, network } = client;
+    const { indexer, network } = client;
     const arkProvider = client.arkProvider as OperatorProvider;
-    if (!emulator || !indexer) {
+    const renewals = targets.map(({ contract, coin, fn = "renew" }) => {
+        const compiled = contract.vtxoScript.functionByName(fn);
+        if (!compiled?.arkadeScript) {
+            throw new Error(`renewProgramContractOutputs: ${fn} has no Arkade Script`);
+        }
+        return { contract, coin, fn, compiled, arkadeScript: compiled.arkadeScript };
+    });
+    // The operator signs the proof and the forfeits itself when it holds every leg's co-signer key.
+    const operated = renewals.filter(
+        ({ contract, compiled }) => client.cosignRoute(contract, compiled) === "operator",
+    ).length;
+    const viaOperator = operated === targets.length;
+    if (operated > 0 && !viaOperator) {
+        throw new Error(
+            "renewProgramContractOutputs: outputs that need the emulator and outputs the operator cosigns itself cannot renew in one batch; renew them separately",
+        );
+    }
+    const emulator = viaOperator ? undefined : client.emulator;
+    if ((!viaOperator && !emulator) || !indexer) {
         throw new Error(
             "renewProgramContractOutputs: the Arkade client needs an emulator and an indexer",
         );
@@ -77,21 +94,22 @@ export async function renewProgramContractOutputs(
     const twice = outpoints.find((o, i) => outpoints.indexOf(o) !== i);
     if (twice) throw new Error(`renewProgramContractOutputs: coin ${twice} listed twice`);
 
-    const legs = targets.map(({ contract, coin, fn = "renew" }) => {
+    const legs = renewals.map(({ contract, coin, fn, compiled, arkadeScript }) => {
         // The proof spends it through the contract's tree, so a mismatch fails at arkd unclearly.
         if (coin.script.toLowerCase() !== hex.encode(contract.pkScript)) {
             throw new Error(
                 `renewProgramContractOutputs: coin ${coin.txid}:${coin.vout} is not locked by its contract`,
             );
         }
-        const compiled = contract.vtxoScript.functionByName(fn);
-        if (!compiled?.arkadeScript) {
-            throw new Error(`renewProgramContractOutputs: ${fn} is not a covenant function`);
-        }
-        // No owner signs a renewal: a leaf naming any key but the server's could never complete.
-        if (compiled.signerKeys.some((key) => !equalBytes(key, contract.keys.serverKey))) {
+        // No owner signs a renewal, so a function that needs a key besides the operator's
+        // could never complete.
+        if (
+            compiled.signerKeys.some(
+                (key) => !isOperatorKey(compiled, contract.keys.operatorKey, key),
+            )
+        ) {
             throw new Error(
-                `renewProgramContractOutputs: ${fn} needs a signature besides the server's`,
+                `renewProgramContractOutputs: ${fn} needs a signature besides the operator's`,
             );
         }
         // arkd accepts no CSV leaf as a forfeit path.
@@ -106,7 +124,15 @@ export async function renewProgramContractOutputs(
                 `renewProgramContractOutputs: ${fn} needs call arguments, which a renewal cannot supply`,
             );
         }
-        return { contract, coin, compiled, condition, witness: RawWitness.encode(stack) };
+        return {
+            contract,
+            coin,
+            compiled,
+            arkadeScript,
+            condition,
+            witness: RawWitness.encode(stack),
+            tweaks: contract.vtxoScript.operatorKeyTweaks(compiled),
+        };
     });
 
     // Outputs must equal inputs for the covenant to pass, so a renewal cannot pay a fee. Evaluated
@@ -128,13 +154,15 @@ export async function renewProgramContractOutputs(
     }
 
     const coins = await withPrevTxs(
-        legs.map(({ contract, coin, compiled, condition }) => ({
+        legs.map(({ contract, coin, compiled, condition, tweaks }) => ({
             ...coin,
             tapTree: contract.tapTree,
             forfeitTapLeafScript: compiled.tapLeafScript,
             proofTapLeafScript: compiled.tapLeafScript,
             // Written as ConditionWitness on the proof and the forfeits, where arkd evaluates it.
             ...(condition.length > 0 ? { extraWitness: condition } : {}),
+            // Proof input k+1 only; the operator reads no `arkadetweak` field on a forfeit.
+            ...(tweaks.length > 0 ? { operatorKeyTweaks: tweaks } : {}),
         })),
         indexer,
     );
@@ -152,9 +180,9 @@ export async function renewProgramContractOutputs(
     }
     packets.push(
         EmulatorPacket.create(
-            legs.map(({ compiled, witness }, k) => ({
+            legs.map(({ arkadeScript, witness }, k) => ({
                 vin: k + 1,
-                script: compiled.arkadeScript!,
+                script: arkadeScript,
                 witness,
             })),
         ) as ExtensionPacket,
@@ -180,12 +208,12 @@ export async function renewProgramContractOutputs(
     // The delete proof is signed up front, as Wallet.settle does, so a failure can always withdraw
     // the intent. It carries the same outputs, so the emulator runs the covenant on it and signs.
     const [signedProof, deleteProof] = await Promise.all(
-        [message, deleteMessage].map((m) =>
-            emulator.submitIntent({
-                proof: base64.encode(Proof.create(m, coins, outputs).toPSBT()),
-                message: m,
-            }),
-        ),
+        [message, deleteMessage].map((m) => {
+            const proof = Proof.create(m, coins, outputs);
+            const psbt = base64.encode(proof.toPSBT());
+            // With no emulator the proof goes unsigned, and the operator signs it on receipt.
+            return emulator ? emulator.submitIntent({ proof: psbt, message: m }) : psbt;
+        }),
     );
     // Checked last thing before registering, which an abort would otherwise have to undo.
     if (opts.signal?.aborted) throw new Error(ABORTED);
@@ -207,7 +235,7 @@ export async function renewProgramContractOutputs(
             intentId,
             coins.map((coin, k) => ({
                 ...coin,
-                arkadeScriptBytes: legs[k].compiled.arkadeScript!,
+                arkadeScriptBytes: legs[k].arkadeScript,
             })),
             undefined,
             signedProof,

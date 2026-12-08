@@ -23,6 +23,7 @@ import {
     EsploraProvider,
     InMemoryContractRepository,
     InMemoryWalletRepository,
+    REGTEST_EMULATOR_PUBKEY,
     RestOperatorProvider,
     RestIndexerProvider,
     SingleKey,
@@ -121,7 +122,7 @@ const setup = async (): Promise<void> => {
 };
 
 describe("filling an offer (regtest)", () => {
-    it.each(["asset-swap-v2", "asset-swap-v3"] as const)(
+    it.each(["asset-swap-v2"] as const)(
         "spends the deposit through the %s tree's fulfill leaf and pays the maker",
         async (contractVersion) => {
             await setup();
@@ -129,6 +130,7 @@ describe("filling an offer (regtest)", () => {
                 wantAmount: WANT_SATS,
                 offerAsset: asset.AssetId.fromString(assetId),
                 contractVersion,
+                emulatorPubkey: REGTEST_EMULATOR_PUBKEY,
             });
             // No `amount`: an asset deposit rides the SDK's dust-sat carrier.
             const fundingTxid = await maker.send({

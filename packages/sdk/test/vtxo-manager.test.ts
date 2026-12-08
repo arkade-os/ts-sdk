@@ -8,6 +8,7 @@ import {
     getExpiringAndRecoverableVtxos,
     MAX_VTXOS_PER_SETTLEMENT,
     capSettlementBatch,
+    selectTopUpForRecovery,
     SettlementConfig,
     RenewalSplit,
     RenewalSplitContext,
@@ -84,7 +85,8 @@ const createMockWallet = (
     const canonicalVtxos = vtxos.map(canonicalizeVtxoForTest);
     // Provide a default no-op refreshOutpoints stub when the caller-supplied
     // mock omits one — the pre-flight `revalidateBeforeSettle` invokes it
-    // before every settle attempt.
+    // before every settle attempt. `getContracts` backs the renewal pass's
+    // Executor watch read; an empty repository has no watches.
     const contractManager = options.contractManager ?? {
         onContractEvent: vi.fn().mockReturnValue(() => {}),
         refreshOutpoints: vi.fn().mockResolvedValue(undefined),
@@ -93,6 +95,9 @@ const createMockWallet = (
         (contractManager as Record<string, unknown>).refreshOutpoints = vi
             .fn()
             .mockResolvedValue(undefined);
+    }
+    if (contractManager && !(contractManager as Record<string, unknown>).getContracts) {
+        (contractManager as Record<string, unknown>).getContracts = vi.fn().mockResolvedValue([]);
     }
 
     return {
@@ -103,6 +108,17 @@ const createMockWallet = (
         getContractManager: vi.fn().mockResolvedValue(contractManager),
         settle: vi.fn().mockResolvedValue("mock-txid"),
         dustAmount: 1000n,
+        // The renewal pass reads the wallet's Executor renewal watches through the contract
+        // manager, so the mocks carry an identity and an empty watch list rather than
+        // failing the read.
+        identity: {
+            xOnlyPublicKey: vi.fn().mockResolvedValue(new Uint8Array(32).fill(1)),
+            compressedPublicKey: vi.fn().mockResolvedValue(new Uint8Array(33).fill(2)),
+        },
+        getOperatorInfo: vi.fn().mockResolvedValue({
+            network: "regtest",
+            signerPubkey: "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+        }),
         // Recovery/renewal read `vtxoMaxAmount` from here (without requiring full
         // sweep capability). Only `arkProvider` is set, so the wallet stays
         // non-sweep-capable and the boarding-poll paths are untouched.
@@ -120,8 +136,9 @@ const flushMicrotasks = async () => {
     // VtxoManager: getExpiringVtxos (which fetches the chain tip) →
     // revalidateBeforeSettle (which itself does getContractManager +
     // refreshOutpoints + getExpiringVtxos) → settle. Two awaits used to
-    // be sufficient before pre-flight was added.
-    for (let i = 0; i < 16; i++) {
+    // be sufficient before pre-flight was added; the Executor watch read
+    // (a paged repository walk and the operator info) added a few more.
+    for (let i = 0; i < 48; i++) {
         await Promise.resolve();
     }
 };
@@ -150,6 +167,91 @@ const createMockVtxo = (
         tapTree: new Uint8Array(),
     } as any;
 };
+
+describe("selectTopUpForRecovery", () => {
+    const coin = (id: string, value: number) => ({ txid: id, vout: 0, value });
+    const netOf = (...coins: ReturnType<typeof coin>[]) =>
+        new Map(coins.map((c) => [`${c.txid}:0`, BigInt(c.value)]));
+    const clearsDust = (subtotal: bigint) => subtotal >= 1000n;
+    const ids = (coins: { txid: string }[]) => coins.map((c) => c.txid);
+
+    it("takes the smallest single coin that clears dust", () => {
+        const recovery = [coin("r", 300)];
+        const pool = [coin("a", 5000), coin("b", 700), coin("c", 600)];
+        const picked = selectTopUpForRecovery(
+            recovery,
+            pool,
+            netOf(...recovery, ...pool),
+            clearsDust,
+            -1n,
+        );
+        expect(ids(picked!.topUp)).toEqual(["b"]);
+        expect(picked!.recovery).toEqual(recovery);
+    });
+
+    it("accumulates largest-first when no single coin suffices", () => {
+        const recovery = [coin("r", 300)];
+        const pool = [coin("a", 200), coin("b", 400), coin("c", 300)];
+        const picked = selectTopUpForRecovery(
+            recovery,
+            pool,
+            netOf(...recovery, ...pool),
+            clearsDust,
+            -1n,
+        );
+        expect(ids(picked!.topUp)).toEqual(["b", "c"]);
+    });
+
+    it("skips a coin that would breach vtxoMaxAmount", () => {
+        const recovery = [coin("r", 300)];
+        const pool = [coin("a", 5000), coin("b", 800)];
+        const picked = selectTopUpForRecovery(
+            recovery,
+            pool,
+            netOf(...recovery, ...pool),
+            clearsDust,
+            2000n,
+        );
+        expect(ids(picked!.topUp)).toEqual(["b"]);
+    });
+
+    it("combines smaller coins when every coin that suffices alone breaches vtxoMaxAmount", () => {
+        const recovery = [coin("r", 300)];
+        const pool = [coin("a", 5000), coin("b", 400), coin("c", 400)];
+        const picked = selectTopUpForRecovery(
+            recovery,
+            pool,
+            netOf(...recovery, ...pool),
+            clearsDust,
+            1200n,
+        );
+        expect(ids(picked!.topUp)).toEqual(["b", "c"]);
+    });
+
+    it("drops the smallest recovery input when the batch is full", () => {
+        const recovery = Array.from({ length: MAX_VTXOS_PER_SETTLEMENT }, (_, i) =>
+            coin(`r${i}`, 10),
+        );
+        const pool = [coin("a", 2000)];
+        const picked = selectTopUpForRecovery(
+            recovery,
+            pool,
+            netOf(...recovery, ...pool),
+            clearsDust,
+            -1n,
+        );
+        expect(picked!.recovery).toEqual(recovery.slice(0, -1));
+        expect(ids(picked!.topUp)).toEqual(["a"]);
+    });
+
+    it("returns null when the pool can't reach dust", () => {
+        const recovery = [coin("r", 300)];
+        const pool = [coin("a", 200)];
+        expect(
+            selectTopUpForRecovery(recovery, pool, netOf(...recovery, ...pool), clearsDust, -1n),
+        ).toBeNull();
+    });
+});
 
 describe("capSettlementBatch", () => {
     const make = (values: number[]) => values.map((value, i) => ({ value, id: i }));
@@ -749,6 +851,7 @@ describe("VtxoManager - Lifecycle", () => {
         const contractManager = {
             onContractEvent: vi.fn().mockReturnValue(() => {}),
             refreshOutpoints: vi.fn().mockResolvedValue(undefined),
+            getContracts: vi.fn().mockResolvedValue([]),
         };
         const wallet = createMockWallet(
             [],
@@ -1900,6 +2003,7 @@ describe("SettlementConfig", () => {
             const contractManagerDispose = vi.fn();
             const wallet = Object.create(Wallet.prototype) as Wallet;
             Object.assign(wallet, {
+                reservationWrites: new Set(),
                 _vtxoManager: { dispose: managerDispose },
                 _contractManager: { dispose: contractManagerDispose },
                 _restores: new RestoreQueue(),
@@ -1967,6 +2071,7 @@ describe("VtxoManager - Boarding UTXO Sweep", () => {
         const contractManager = {
             onContractEvent: vi.fn().mockReturnValue(() => {}),
             refreshOutpoints: vi.fn().mockResolvedValue(undefined),
+            getContracts: vi.fn().mockResolvedValue([]),
         };
 
         return {
@@ -2181,6 +2286,25 @@ describe("VtxoManager - Boarding UTXO Sweep", () => {
                 "Boarding UTXO sweep requires a Wallet instance",
             );
         });
+
+        it("signs a provider fee rate above 1000 sat/vB at 1000", async () => {
+            const sweptFee = async (feeRate: number) => {
+                const coin = createMockBoardingUtxo(
+                    1_000_000,
+                    Math.floor(Date.now() / 1000) - 700_000,
+                );
+                const wallet = createMockWalletWithBoarding([coin], {
+                    feeRate,
+                    boardingAddress: boardingScript().onchainAddress(regtest),
+                });
+                const manager = new VtxoManager(wallet, { boardingUtxoSweep: true });
+                await manager.sweepExpiredBoardingUtxos();
+                await manager.dispose();
+                const tx: Transaction = wallet.signOnchainBoardingTx.mock.calls[0][0];
+                return 1_000_000n - tx.getOutput(0).amount!;
+            };
+            expect(await sweptFee(1e6)).toBe(1000n * (await sweptFee(1)));
+        });
     });
 
     describe("getExpiredBoardingUtxos with block-based timelocks", () => {
@@ -2370,6 +2494,66 @@ describe("VtxoManager - Boarding UTXO Sweep", () => {
 
             expect(wallet.settle).toHaveBeenCalledTimes(1);
             expect(wallet.settle.mock.calls[0][0].inputs).toEqual([mine]);
+            await manager.dispose();
+        });
+
+        it("asks the wallet to refresh its Executor watches on each poll", async () => {
+            const wallet = createMockWalletWithBoarding([], { groups: [] });
+            wallet.refreshExecutorWatches = vi.fn().mockResolvedValue(undefined);
+            const manager = new VtxoManager(wallet, { boardingUtxoSweep: true });
+
+            await (manager as any).pollBoardingUtxos();
+            await (manager as any).pollBoardingUtxos();
+
+            // the wallet throttles it; the poll only asks
+            expect(wallet.refreshExecutorWatches).toHaveBeenCalledTimes(2);
+            await manager.dispose();
+        });
+
+        it("refreshes the Executor watches outside the boarding lock, under its own", async () => {
+            const held: string[] = [];
+            const request = vi.fn(
+                async (name: string, _opts: unknown, cb: (lock: unknown) => Promise<void>) => {
+                    held.push(name);
+                    try {
+                        return await cb({ name });
+                    } finally {
+                        held.splice(held.indexOf(name), 1);
+                    }
+                },
+            );
+            vi.stubGlobal("navigator", { locks: { request } });
+            try {
+                const wallet = createMockWalletWithBoarding([], { groups: [] });
+                let during: string[] = [];
+                wallet.refreshExecutorWatches = vi.fn(async () => {
+                    during = [...held];
+                });
+                const manager = new VtxoManager(wallet, { boardingUtxoSweep: true });
+
+                await (manager as any).pollBoardingUtxos();
+
+                expect(during).toEqual(["arkade-executor-refresh"]);
+                await manager.dispose();
+            } finally {
+                vi.unstubAllGlobals();
+            }
+        });
+
+        it("does not back off when the Executor refresh fails", async () => {
+            const wallet = createMockWalletWithBoarding([], { groups: [] });
+            wallet.refreshExecutorWatches = vi.fn().mockRejectedValue(new Error("offline"));
+            const error = vi.spyOn(console, "error").mockImplementation(() => {});
+            const manager = new VtxoManager(wallet, { boardingUtxoSweep: true });
+
+            await (manager as any).pollBoardingUtxos();
+
+            expect(error).toHaveBeenCalledWith(
+                "Error refreshing the executor watches:",
+                expect.any(Error),
+            );
+            error.mockRestore();
+            expect((manager as any).consecutivePollFailures).toBe(0);
             await manager.dispose();
         });
 
@@ -2718,6 +2902,7 @@ describe("VtxoManager - Periodic settle cooldown", () => {
         const contractManager = {
             onContractEvent: vi.fn().mockReturnValue(() => {}),
             refreshOutpoints: vi.fn().mockResolvedValue(undefined),
+            getContracts: vi.fn().mockResolvedValue([]),
         };
         return {
             getVtxos: vi.fn().mockResolvedValue([]),
@@ -2750,6 +2935,11 @@ describe("VtxoManager - Periodic settle cooldown", () => {
             arkProvider: {
                 getInfo: vi.fn().mockResolvedValue({ fees: { intentFee: {} } }),
             },
+            // the renewal pass reads the active operator signer for the watch check
+            getOperatorInfo: vi.fn().mockResolvedValue({
+                network: "regtest",
+                signerPubkey: "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            }),
             network: {
                 bech32: "bcrt",
                 pubKeyHash: 0x6f,
@@ -2848,6 +3038,41 @@ describe("VtxoManager - Periodic settle cooldown", () => {
         } finally {
             nowSpy.mockRestore();
         }
+    });
+
+    describe("destination of a periodic settle", () => {
+        const OWN =
+            "tark1qpt0syx7j0jspe69kldtljet0x9jz6ns4xw70m0w0xl30yfhn0mzmxz6yz8rduexx9sv73mqth7ecy8rtzcgm498kad3avmhyhmy097ew6h83g";
+        const TWIN =
+            "tark1qpumuen7l8wthtz45p3ftn58pvrs9xlumvkuu2xet8egzkcklqte34q663w07ee67632l8kxg3tlxr9xcd9ywfg6rswue7wz7wum7wygwf5ygk";
+
+        const settleOutputs = async (value: number, outputFee: string) => {
+            const utxo = makeUnexpiredUtxo(value);
+            const wallet = buildBoardingWallet([utxo]);
+            wallet.arkProvider.getInfo.mockResolvedValue({
+                fees: { intentFee: { offchainOutput: outputFee } },
+            });
+            // the Executor renews more than 500
+            wallet.renewalAddress = vi
+                .fn()
+                .mockImplementation(async (amount: bigint) => (amount > 500n ? TWIN : OWN));
+            const manager = new VtxoManager(wallet, { boardingUtxoSweep: false });
+            manager.dispose();
+            await (manager as any).runPeriodicSettle([utxo]);
+            return (wallet.settle as any).mock.calls[0][0].outputs;
+        };
+
+        it("pays the own address when the output fee takes it to what the Executor cannot renew", async () => {
+            expect(await settleOutputs(1000, "amount * 0.5")).toEqual([
+                { address: OWN, amount: 500n },
+            ]);
+        });
+
+        it("pays the renewal contract when the net amount is still renewable", async () => {
+            expect(await settleOutputs(10_000, "amount * 0.01")).toEqual([
+                { address: TWIN, amount: 9900n },
+            ]);
+        });
     });
 
     it("grows cooldown exponentially with consecutive failures (capped)", async () => {
@@ -3003,6 +3228,7 @@ describe("VtxoManager - Combined periodic settle (boarding + VTXOs)", () => {
         const contractManager = {
             onContractEvent: vi.fn().mockReturnValue(() => {}),
             refreshOutpoints: vi.fn().mockResolvedValue(undefined),
+            getContracts: vi.fn().mockResolvedValue([]),
         };
         return {
             getVtxos: vi.fn().mockResolvedValue(canonicalVtxos),
@@ -3035,6 +3261,11 @@ describe("VtxoManager - Combined periodic settle (boarding + VTXOs)", () => {
             arkProvider: {
                 getInfo: vi.fn().mockResolvedValue({ fees: { intentFee: {} } }),
             },
+            // the renewal pass reads the active operator signer for the watch check
+            getOperatorInfo: vi.fn().mockResolvedValue({
+                network: "regtest",
+                signerPubkey: "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            }),
             network: {
                 bech32: "bcrt",
                 pubKeyHash: 0x6f,
@@ -3431,6 +3662,7 @@ describe("VtxoManager - Cross-instance poll guard", () => {
         const contractManager = {
             onContractEvent: vi.fn().mockReturnValue(() => {}),
             refreshOutpoints: vi.fn().mockResolvedValue(undefined),
+            getContracts: vi.fn().mockResolvedValue([]),
         };
         return {
             getVtxos: vi.fn().mockResolvedValue([]),
@@ -3462,6 +3694,11 @@ describe("VtxoManager - Cross-instance poll guard", () => {
             arkProvider: {
                 getInfo: vi.fn().mockResolvedValue({ fees: { intentFee: {} } }),
             },
+            // the renewal pass reads the active operator signer for the watch check
+            getOperatorInfo: vi.fn().mockResolvedValue({
+                network: "regtest",
+                signerPubkey: "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            }),
             network: {
                 bech32: "bcrt",
                 pubKeyHash: 0x6f,
@@ -3571,6 +3808,7 @@ describe("VtxoManager - VTXO_ALREADY_SPENT reconciliation", () => {
             onContractEvent: vi.fn().mockReturnValue(() => {}),
             refreshVtxos: vi.fn().mockResolvedValue(undefined),
             refreshOutpoints: vi.fn().mockResolvedValue(undefined),
+            getContracts: vi.fn().mockResolvedValue([]),
         };
         return {
             wallet: {
@@ -3614,6 +3852,12 @@ describe("VtxoManager - VTXO_ALREADY_SPENT reconciliation", () => {
                     sign: vi.fn().mockImplementation((tx: any) => tx),
                     xOnlyPublicKey: vi.fn().mockResolvedValue(new Uint8Array(32)),
                 },
+                // the renewal pass reads the active operator signer for the watch check
+                getOperatorInfo: vi.fn().mockResolvedValue({
+                    network: "regtest",
+                    signerPubkey:
+                        "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                }),
                 signOnchainBoardingTx: vi.fn().mockImplementation((tx: any) => tx),
             } as any,
             contractManager,

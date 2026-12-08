@@ -1,3 +1,4 @@
+import { scopedWalletRequest, testWalletBinding } from "./helpers/walletRequest";
 import { collectScriptVtxos } from "../src/repositories/walletRepository";
 import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
 
@@ -8,6 +9,8 @@ import {
     deserializeMigrationReport,
 } from "../src/wallet/serviceWorker/wallet-message-handler";
 import { InMemoryWalletRepository, toXOnlySignerHex } from "../src";
+import { DigestMismatchError } from "../src/providers/ark";
+import { ProviderUnavailableError } from "../src/providers/errors";
 import { hex } from "@scure/base";
 import { InMemoryBatchRegistrationRepository } from "../src/repositories/inMemory/intentRepository";
 import {
@@ -22,29 +25,64 @@ const baseMessage = (id: string = "1") => ({
     tag: DEFAULT_MESSAGE_TAG,
 });
 
+const TEST_BINDING = testWalletBinding(
+    new Uint8Array(32).fill(0xab),
+    "http://localhost:7070",
+    "regtest",
+);
+
+const fixtureContext = (updater: WalletMessageHandler) => {
+    const state = updater as any;
+    if (state.readonlyWallet && state.indexerProvider && !state.readonlyWallet.indexerProvider) {
+        state.readonlyWallet.indexerProvider = state.indexerProvider;
+    }
+    return {
+        wallet: state.wallet,
+        readonlyWallet: state.readonlyWallet,
+        walletRepository: state.walletRepository,
+        arkProvider: state.arkProvider,
+        indexerProvider: state.readonlyWallet?.indexerProvider,
+        binding: state.walletRequestBinding,
+    };
+};
+
+const dispatch = (updater: WalletMessageHandler, message: any) => {
+    fixtureContext(updater);
+    return updater.handleMessage(
+        message.type === "GET_STATUS" ? message : scopedWalletRequest(message, TEST_BINDING),
+    );
+};
+
 describe("WalletMessageHandler handleMessage", () => {
     let updater: WalletMessageHandler;
 
     beforeEach(() => {
         updater = new WalletMessageHandler();
+        (updater as any).walletRequestBinding = TEST_BINDING;
     });
 
     it("initializes the wallet on INIT_WALLET", async () => {
         const initSpy = vi.fn().mockResolvedValue(undefined);
         (updater as any).handleInitWallet = initSpy;
+        (updater as any).readonlyWallet = {};
 
         const message = {
             ...baseMessage(),
             type: "INIT_WALLET",
             payload: {
                 key: { publicKey: "00" },
-                arkServerUrl: "http://example.com",
             },
         } as any;
 
-        const response = await updater.handleMessage(message);
+        const response = await dispatch(updater, message);
 
-        expect(initSpy).toHaveBeenCalledWith(message);
+        expect(initSpy).toHaveBeenCalledWith(
+            message,
+            expect.objectContaining({
+                readonlyWallet: (updater as any).readonlyWallet,
+                binding: TEST_BINDING,
+            }),
+        );
         expect(response).toEqual({
             tag: updater.messageTag,
             id: "1",
@@ -53,9 +91,9 @@ describe("WalletMessageHandler handleMessage", () => {
     });
 
     it("returns a tagged error when the wallet is missing", async () => {
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
-            type: "GET_ADDRESS",
+            type: "GET_STATUS",
         } as any);
 
         expect(response.tag).toBe(updater.messageTag);
@@ -71,7 +109,7 @@ describe("WalletMessageHandler handleMessage", () => {
             ["INDEXER_GET_VIRTUAL_TXS", { txids: ["ab".repeat(32)] }, "INDEXER_VIRTUAL_TXS"],
         ])("answers %s from the readonly wallet", async (type, payload, expected) => {
             (updater as any).readonlyWallet = {
-                getArkadeReader: async () => ({
+                getOutputIndexer: async () => ({
                     getVtxos: async () => ({ vtxos: [] }),
                     getVirtualTxs: async () => ({ txs: [] }),
                 }),
@@ -79,11 +117,11 @@ describe("WalletMessageHandler handleMessage", () => {
             (updater as any).wallet = undefined;
 
             await expect(
-                updater.handleMessage({ ...baseMessage(), type, payload } as any),
+                dispatch(updater, { ...baseMessage(), type, payload } as any),
             ).resolves.toMatchObject({ type: expected });
         });
 
-        // Broadcast is not. `getArkadeBroadcaster` lives on IWallet precisely so
+        // Broadcast is not. `getSubmitProvider` lives on IWallet precisely so
         // a readonly view cannot submit, and the worker has to enforce the same
         // line the types draw page-side — the bus does not carry the type.
         it.each([
@@ -93,7 +131,7 @@ describe("WalletMessageHandler handleMessage", () => {
             (updater as any).readonlyWallet = {};
             (updater as any).wallet = undefined;
 
-            const response = await updater.handleMessage({
+            const response = await dispatch(updater, {
                 ...baseMessage(),
                 type,
                 payload,
@@ -112,10 +150,10 @@ describe("WalletMessageHandler handleMessage", () => {
             // return the right shape.
             const finalizeTx = vi.fn(async () => {});
             (updater as any).readonlyWallet = {};
-            (updater as any).wallet = { getArkadeBroadcaster: async () => ({ finalizeTx }) };
+            (updater as any).wallet = { getSubmitProvider: async () => ({ finalizeTx }) };
 
             await expect(
-                updater.handleMessage({
+                dispatch(updater, {
                     ...baseMessage(),
                     type: "FINALIZE_TX",
                     payload: { arkTxid: "cd".repeat(32), finalCheckpointTxs: ["bb"] },
@@ -131,10 +169,10 @@ describe("WalletMessageHandler handleMessage", () => {
                 signedCheckpointTxs: [],
             }));
             (updater as any).readonlyWallet = {};
-            (updater as any).wallet = { getArkadeBroadcaster: async () => ({ submitTx }) };
+            (updater as any).wallet = { getSubmitProvider: async () => ({ submitTx }) };
 
             await expect(
-                updater.handleMessage({
+                dispatch(updater, {
                     ...baseMessage(),
                     type: "SUBMIT_TX",
                     payload: { signedArkTx: "70736274ff", checkpointTxs: ["aa"] },
@@ -161,7 +199,7 @@ describe("WalletMessageHandler handleMessage", () => {
             (updater as any).readonlyWallet = {};
             (updater as any).wallet = undefined;
 
-            const response = await updater.handleMessage({
+            const response = await dispatch(updater, {
                 ...baseMessage(),
                 type,
                 ...(payload ? { payload } : {}),
@@ -179,7 +217,7 @@ describe("WalletMessageHandler handleMessage", () => {
             (updater as any).wallet = {};
 
             await expect(
-                updater.handleMessage({
+                dispatch(updater, {
                     ...baseMessage(),
                     type: "ADVANCE_SIGNING_DESCRIPTOR_WATERMARK",
                     payload: { descriptor },
@@ -187,7 +225,7 @@ describe("WalletMessageHandler handleMessage", () => {
             ).resolves.toMatchObject({ type: "SIGNING_DESCRIPTOR_WATERMARK_ADVANCED" });
 
             await expect(
-                updater.handleMessage({
+                dispatch(updater, {
                     ...baseMessage(),
                     type: "GET_NEXT_SIGNING_DESCRIPTOR",
                 } as any),
@@ -206,7 +244,7 @@ describe("WalletMessageHandler handleMessage", () => {
             };
 
             await expect(
-                updater.handleMessage({
+                dispatch(updater, {
                     ...baseMessage(),
                     type: "ADVANCE_SIGNING_DESCRIPTOR_WATERMARK",
                     payload: { descriptor },
@@ -225,7 +263,7 @@ describe("WalletMessageHandler handleMessage", () => {
         });
         (updater as any).handleSettle = settleSpy;
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "SETTLE",
             payload: {},
@@ -244,7 +282,7 @@ describe("WalletMessageHandler handleMessage", () => {
         const sendSpy = vi.fn().mockResolvedValue("tx");
         (updater as any).wallet = { send: sendSpy };
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "SEND",
             payload: { recipients: [{ address: "addr", amount: 1 }] },
@@ -268,7 +306,7 @@ describe("WalletMessageHandler handleMessage", () => {
         });
         (updater as any).handleSignTransaction = signSpy;
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "SIGN_TRANSACTION",
             payload: { tx: { id: "unsigned-tx" } },
@@ -287,7 +325,7 @@ describe("WalletMessageHandler handleMessage", () => {
             getAddress: vi.fn().mockResolvedValue("bc1-test"),
         };
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_ADDRESS",
         } as any);
@@ -305,7 +343,7 @@ describe("WalletMessageHandler handleMessage", () => {
             getBoardingAddress: vi.fn().mockResolvedValue("bc1-boarding"),
         };
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_BOARDING_ADDRESS",
         } as any);
@@ -327,7 +365,7 @@ describe("WalletMessageHandler handleMessage", () => {
             getOperatorInfo: vi.fn().mockResolvedValue(info),
         };
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type,
         } as any);
@@ -349,7 +387,7 @@ describe("WalletMessageHandler handleMessage", () => {
         const getOperatorInfo = vi.fn().mockResolvedValue({ network: "regtest" });
         (updater as any).readonlyWallet = { getOperatorInfo };
 
-        await updater.handleMessage({
+        await dispatch(updater, {
             ...baseMessage(),
             type,
             payload: { requireLive: true },
@@ -357,7 +395,7 @@ describe("WalletMessageHandler handleMessage", () => {
         expect(getOperatorInfo).toHaveBeenLastCalledWith({ requireLive: true });
 
         // and the default read stays a default read
-        await updater.handleMessage({
+        await dispatch(updater, {
             ...baseMessage(),
             type,
         } as any);
@@ -376,7 +414,7 @@ describe("WalletMessageHandler handleMessage", () => {
         };
         (updater as any).handleGetBalance = vi.fn().mockResolvedValue(balance);
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_BALANCE",
         } as any);
@@ -393,7 +431,7 @@ describe("WalletMessageHandler handleMessage", () => {
         const vtxos = [{ id: "v1" }];
         (updater as any).handleGetVtxos = vi.fn().mockResolvedValue(vtxos);
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_VTXOS",
             payload: {},
@@ -452,7 +490,7 @@ describe("WalletMessageHandler handleMessage", () => {
         const getStoredBoardingUtxos = vi.fn().mockResolvedValue([]);
         (updater as any).readonlyWallet = { getBoardingUtxos, getStoredBoardingUtxos };
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_BOARDING_UTXOS",
         } as any);
@@ -471,7 +509,7 @@ describe("WalletMessageHandler handleMessage", () => {
         (updater as any).readonlyWallet = {};
         (updater as any).buildTransactionHistoryFromCache = vi.fn().mockResolvedValue(transactions);
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_TRANSACTION_HISTORY",
         } as any);
@@ -497,7 +535,7 @@ describe("WalletMessageHandler handleMessage", () => {
             getProviderConnectionState: vi.fn().mockReturnValue(providerConnectionState),
         };
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_STATUS",
         } as any);
@@ -518,7 +556,7 @@ describe("WalletMessageHandler handleMessage", () => {
         const getContractSyncState = vi.fn().mockReturnValue(syncState);
         (updater as any).readonlyWallet = { getContractSyncState };
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_CONTRACT_SYNC_STATE",
         } as any);
@@ -538,7 +576,7 @@ describe("WalletMessageHandler handleMessage", () => {
         const clearSpy = vi.fn().mockResolvedValue(undefined);
         (updater as any).clear = clearSpy;
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "CLEAR",
         } as any);
@@ -556,7 +594,7 @@ describe("WalletMessageHandler handleMessage", () => {
         const reloadSpy = vi.fn().mockResolvedValue(undefined);
         (updater as any).reloadWallet = reloadSpy;
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "RELOAD_WALLET",
         } as any);
@@ -589,7 +627,7 @@ describe("WalletMessageHandler handleMessage", () => {
             getContractManager: vi.fn().mockResolvedValue(manager),
         };
 
-        const createResponse = await updater.handleMessage({
+        const createResponse = await dispatch(updater, {
             ...baseMessage("c"),
             type: "CREATE_CONTRACT",
             payload: { type: "test", params: {}, script: "00", address: "a" },
@@ -600,7 +638,7 @@ describe("WalletMessageHandler handleMessage", () => {
             payload: { contract },
         });
 
-        const getResponse = await updater.handleMessage({
+        const getResponse = await dispatch(updater, {
             ...baseMessage("g"),
             type: "GET_CONTRACTS",
             payload: {},
@@ -611,7 +649,7 @@ describe("WalletMessageHandler handleMessage", () => {
             payload: { contracts },
         });
 
-        const unsupportedResponse = await updater.handleMessage({
+        const unsupportedResponse = await dispatch(updater, {
             ...baseMessage("us"),
             type: "GET_UNSUPPORTED_CONTRACTS",
         } as any);
@@ -621,7 +659,7 @@ describe("WalletMessageHandler handleMessage", () => {
             payload: { contracts },
         });
 
-        const getWithVtxosResponse = await updater.handleMessage({
+        const getWithVtxosResponse = await dispatch(updater, {
             ...baseMessage("gw"),
             type: "GET_CONTRACTS_WITH_VTXOS",
             payload: {},
@@ -632,7 +670,7 @@ describe("WalletMessageHandler handleMessage", () => {
             payload: { contracts: contractsWithVtxos },
         });
 
-        const updateResponse = await updater.handleMessage({
+        const updateResponse = await dispatch(updater, {
             ...baseMessage("u"),
             type: "UPDATE_CONTRACT",
             payload: { script: "00", updates: { label: "new" } },
@@ -643,7 +681,7 @@ describe("WalletMessageHandler handleMessage", () => {
             payload: { contract },
         });
 
-        const deleteResponse = await updater.handleMessage({
+        const deleteResponse = await dispatch(updater, {
             ...baseMessage("d"),
             type: "DELETE_CONTRACT",
             payload: { script: "00" },
@@ -654,7 +692,7 @@ describe("WalletMessageHandler handleMessage", () => {
             payload: { deleted: true },
         });
 
-        const spendablePathsResponse = await updater.handleMessage({
+        const spendablePathsResponse = await dispatch(updater, {
             ...baseMessage("p"),
             type: "GET_SPENDABLE_PATHS",
             payload: { options: { contractId: "c1" } },
@@ -665,7 +703,7 @@ describe("WalletMessageHandler handleMessage", () => {
             payload: { paths },
         });
 
-        const watchingResponse = await updater.handleMessage({
+        const watchingResponse = await dispatch(updater, {
             ...baseMessage("w"),
             type: "IS_CONTRACT_MANAGER_WATCHING",
         } as any);
@@ -675,7 +713,7 @@ describe("WalletMessageHandler handleMessage", () => {
             payload: { isWatching: true },
         });
 
-        const refreshResponse = await updater.handleMessage({
+        const refreshResponse = await dispatch(updater, {
             ...baseMessage("r"),
             type: "REFRESH_VTXOS",
         } as any);
@@ -697,7 +735,7 @@ describe("WalletMessageHandler handleMessage", () => {
             getContractManager: vi.fn().mockResolvedValue(manager),
         };
 
-        const watchResponse = await updater.handleMessage({
+        const watchResponse = await dispatch(updater, {
             ...baseMessage("ws"),
             type: "WATCH_SCRIPT",
             payload: { script: "aa", label: "lockup" },
@@ -709,7 +747,7 @@ describe("WalletMessageHandler handleMessage", () => {
             payload: { script: "aa" },
         });
 
-        const listResponse = await updater.handleMessage({
+        const listResponse = await dispatch(updater, {
             ...baseMessage("gws"),
             type: "GET_WATCHED_SCRIPTS",
             payload: {},
@@ -720,7 +758,7 @@ describe("WalletMessageHandler handleMessage", () => {
             payload: { scripts: watched },
         });
 
-        const unwatchResponse = await updater.handleMessage({
+        const unwatchResponse = await dispatch(updater, {
             ...baseMessage("uws"),
             type: "UNWATCH_SCRIPT",
             payload: { script: "aa" },
@@ -743,7 +781,7 @@ describe("WalletMessageHandler handleMessage", () => {
             ["UNWATCH_SCRIPT", { script: "aa" }],
             ["GET_WATCHED_SCRIPTS", {}],
         ] as const) {
-            const response = await updater.handleMessage({
+            const response = await dispatch(updater, {
                 ...baseMessage(`x-${type}`),
                 type,
                 payload,
@@ -775,6 +813,7 @@ describe("WalletMessageHandler handleMessage", () => {
         expect(broadcast).toHaveBeenCalledWith({
             tag: updater.messageTag,
             type: "CONTRACT_EVENT",
+            walletRequestBinding: TEST_BINDING,
             broadcast: true,
             payload: { event },
         });
@@ -805,6 +844,7 @@ describe("WalletMessageHandler handleMessage", () => {
             {
                 tag: updater.messageTag,
                 type: "CONTRACT_EVENT",
+                walletRequestBinding: TEST_BINDING,
                 broadcast: true,
                 payload: { event },
             },
@@ -814,7 +854,7 @@ describe("WalletMessageHandler handleMessage", () => {
     it("returns a tagged error for unknown message types", async () => {
         (updater as any).readonlyWallet = {};
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "UNKNOWN",
         } as any);
@@ -848,7 +888,7 @@ describe("WalletMessageHandler handleMessage", () => {
         };
         // wallet is NOT set — readonly only
 
-        const addrRes = await updater.handleMessage({
+        const addrRes = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_ADDRESS",
         } as any);
@@ -857,7 +897,7 @@ describe("WalletMessageHandler handleMessage", () => {
             payload: { address: TEST_DEFAULT_ARK_ADDRESS },
         });
 
-        const boardingRes = await updater.handleMessage({
+        const boardingRes = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_BOARDING_ADDRESS",
         } as any);
@@ -866,7 +906,7 @@ describe("WalletMessageHandler handleMessage", () => {
             payload: { address: "bc1-boarding" },
         });
 
-        const historyRes = await updater.handleMessage({
+        const historyRes = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_TRANSACTION_HISTORY",
         } as any);
@@ -875,7 +915,7 @@ describe("WalletMessageHandler handleMessage", () => {
             payload: { transactions: [] },
         });
 
-        const statusRes = await updater.handleMessage({
+        const statusRes = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_STATUS",
         } as any);
@@ -910,7 +950,7 @@ describe("WalletMessageHandler handleMessage", () => {
             }),
         };
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "DELEGATE",
             payload: {
@@ -958,7 +998,7 @@ describe("WalletMessageHandler handleMessage", () => {
             }),
         };
 
-        await updater.handleMessage({
+        await dispatch(updater, {
             ...baseMessage(),
             type: "DELEGATE",
             payload: {
@@ -988,7 +1028,7 @@ describe("WalletMessageHandler handleMessage", () => {
             getDelegateManager: vi.fn().mockResolvedValue({ delegate: delegateSpy }),
         };
 
-        await updater.handleMessage({
+        await dispatch(updater, {
             ...baseMessage(),
             type: "DELEGATE",
             payload: {
@@ -1009,7 +1049,7 @@ describe("WalletMessageHandler handleMessage", () => {
             getDelegateManager: vi.fn().mockResolvedValue(undefined),
         };
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "DELEGATE",
             payload: {
@@ -1026,7 +1066,7 @@ describe("WalletMessageHandler handleMessage", () => {
         (updater as any).readonlyWallet = {};
         // wallet is NOT set — readonly only
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "DELEGATE",
             payload: {
@@ -1053,7 +1093,7 @@ describe("WalletMessageHandler handleMessage", () => {
             }),
         };
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_DELEGATE_INFO",
         } as any);
@@ -1071,7 +1111,7 @@ describe("WalletMessageHandler handleMessage", () => {
             getDelegateManager: vi.fn().mockResolvedValue(undefined),
         };
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_DELEGATE_INFO",
         } as any);
@@ -1089,7 +1129,7 @@ describe("WalletMessageHandler handleMessage", () => {
             getVtxoManager: vi.fn().mockResolvedValue(vtxoManager),
         };
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "RECOVER_VTXOS",
         } as any);
@@ -1119,7 +1159,7 @@ describe("WalletMessageHandler handleMessage", () => {
         };
         (updater as any).channel = { broadcast };
 
-        await updater.handleMessage({
+        await dispatch(updater, {
             ...baseMessage("r1"),
             type: "RECOVER_VTXOS",
         } as any);
@@ -1128,6 +1168,7 @@ describe("WalletMessageHandler handleMessage", () => {
             tag: updater.messageTag,
             id: "r1",
             type: "RECOVER_VTXOS_EVENT",
+            walletRequestBinding: TEST_BINDING,
             payload: event,
         });
         expect(await updater.tick(Date.now())).toEqual([]);
@@ -1146,7 +1187,7 @@ describe("WalletMessageHandler handleMessage", () => {
             getVtxoManager: vi.fn().mockResolvedValue(vtxoManager),
         };
 
-        await updater.handleMessage({
+        await dispatch(updater, {
             ...baseMessage("r1"),
             type: "RECOVER_VTXOS",
         } as any);
@@ -1157,6 +1198,7 @@ describe("WalletMessageHandler handleMessage", () => {
                 tag: updater.messageTag,
                 id: "r1",
                 type: "RECOVER_VTXOS_EVENT",
+                walletRequestBinding: TEST_BINDING,
                 payload: event,
             },
         ]);
@@ -1177,7 +1219,7 @@ describe("WalletMessageHandler handleMessage", () => {
             getVtxoManager: vi.fn().mockResolvedValue(vtxoManager),
         };
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_RECOVERABLE_BALANCE",
         } as any);
@@ -1205,7 +1247,7 @@ describe("WalletMessageHandler handleMessage", () => {
             getVtxoManager: vi.fn().mockResolvedValue(vtxoManager),
         };
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_EXPIRING_VTXOS",
             payload: { thresholdMs: 86400000 },
@@ -1228,7 +1270,7 @@ describe("WalletMessageHandler handleMessage", () => {
             getVtxoManager: vi.fn().mockResolvedValue(vtxoManager),
         };
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_EXPIRING_VTXOS",
             payload: {},
@@ -1251,7 +1293,7 @@ describe("WalletMessageHandler handleMessage", () => {
             getVtxoManager: vi.fn().mockResolvedValue(vtxoManager),
         };
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "RENEW_VTXOS",
         } as any);
@@ -1274,7 +1316,7 @@ describe("WalletMessageHandler handleMessage", () => {
             getVtxoManager: vi.fn().mockResolvedValue(vtxoManager),
         };
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "RENEW_VTXOS",
             payload: { thresholdSeconds },
@@ -1303,7 +1345,7 @@ describe("WalletMessageHandler handleMessage", () => {
             getVtxoManager: vi.fn().mockResolvedValue(vtxoManager),
         };
 
-        await updater.handleMessage({
+        await dispatch(updater, {
             ...baseMessage("n1"),
             type: "RENEW_VTXOS",
         } as any);
@@ -1314,6 +1356,7 @@ describe("WalletMessageHandler handleMessage", () => {
                 tag: updater.messageTag,
                 id: "n1",
                 type: "RENEW_VTXOS_EVENT",
+                walletRequestBinding: TEST_BINDING,
                 payload: event,
             },
         ]);
@@ -1329,7 +1372,7 @@ describe("WalletMessageHandler handleMessage", () => {
             getVtxoManager: vi.fn().mockResolvedValue(vtxoManager),
         };
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_EXPIRED_BOARDING_UTXOS",
         } as any);
@@ -1351,7 +1394,7 @@ describe("WalletMessageHandler handleMessage", () => {
             getVtxoManager: vi.fn().mockResolvedValue(vtxoManager),
         };
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "SWEEP_EXPIRED_BOARDING_UTXOS",
         } as any);
@@ -1379,11 +1422,11 @@ describe("WalletMessageHandler handleMessage", () => {
         };
         const send = { ...baseMessage(), type: "SEND_ONCHAIN", payload: params };
 
-        expect(await updater.handleMessage(cosign as any)).toMatchObject({
+        expect(await dispatch(updater, cosign as any)).toMatchObject({
             type: "COSIGN_ONCHAIN_TX_SUCCESS",
             payload: { txid: "cosign-txid" },
         });
-        expect(await updater.handleMessage(send as any)).toMatchObject({
+        expect(await dispatch(updater, send as any)).toMatchObject({
             type: "SEND_ONCHAIN_SUCCESS",
             payload: { txid: "send-txid" },
         });
@@ -1398,7 +1441,7 @@ describe("WalletMessageHandler handleMessage", () => {
         (updater as any).wallet = {
             sendOnchain: vi.fn().mockRejectedValue(new Error("insufficient onchain funds")),
         };
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "SEND_ONCHAIN",
             payload: { outputs: [] },
@@ -1450,7 +1493,7 @@ describe("WalletMessageHandler handleMessage", () => {
             getVtxoManager: vi.fn().mockResolvedValue(vtxoManager),
         };
 
-        const response = (await updater.handleMessage({
+        const response = (await dispatch(updater, {
             ...baseMessage(),
             type: "MIGRATE_DEPRECATED_SIGNER_VTXOS",
         } as any)) as any;
@@ -1490,7 +1533,7 @@ describe("WalletMessageHandler handleMessage", () => {
             getVtxoManager: vi.fn().mockResolvedValue(vtxoManager),
         };
 
-        const response = (await updater.handleMessage({
+        const response = (await dispatch(updater, {
             ...baseMessage("m1"),
             type: "MIGRATE_DEPRECATED_SIGNER_VTXOS",
         } as any)) as any;
@@ -1503,6 +1546,7 @@ describe("WalletMessageHandler handleMessage", () => {
                 tag: updater.messageTag,
                 id: "m1",
                 type: "MIGRATE_DEPRECATED_SIGNER_VTXOS_EVENT",
+                walletRequestBinding: TEST_BINDING,
                 payload: event,
             },
         ]);
@@ -1526,7 +1570,7 @@ describe("WalletMessageHandler handleMessage", () => {
             getVtxoManager: vi.fn().mockResolvedValue(vtxoManager),
         };
 
-        const response = (await updater.handleMessage({
+        const response = (await dispatch(updater, {
             ...baseMessage(),
             type: "GET_DEPRECATED_SIGNER_STATUS",
         } as any)) as any;
@@ -1547,7 +1591,7 @@ describe("WalletMessageHandler handleMessage", () => {
         (updater as any).readonlyWallet = {};
         (updater as any).wallet = { restore: restoreSpy };
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "RESTORE_WALLET",
             payload: { gapLimit: 50 },
@@ -1566,7 +1610,7 @@ describe("WalletMessageHandler handleMessage", () => {
         (updater as any).readonlyWallet = {};
         (updater as any).wallet = { restore: restoreSpy };
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "RESTORE_WALLET",
             payload: {},
@@ -1589,7 +1633,7 @@ describe("WalletMessageHandler handleMessage", () => {
             restore: vi.fn().mockRejectedValue(aggregate),
         };
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "RESTORE_WALLET",
             payload: { gapLimit: 20 },
@@ -1612,7 +1656,7 @@ describe("WalletMessageHandler handleMessage", () => {
             restore: vi.fn().mockRejectedValue(err),
         };
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "RESTORE_WALLET",
             payload: {},
@@ -1626,7 +1670,7 @@ describe("WalletMessageHandler handleMessage", () => {
         (updater as any).readonlyWallet = {};
         // wallet is NOT set — readonly only
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "RESTORE_WALLET",
             payload: {},
@@ -1698,7 +1742,7 @@ describe("WalletMessageHandler handleMessage", () => {
             saveTransactions: vi.fn().mockResolvedValue(undefined),
         };
 
-        await (updater as any).onWalletInitialized();
+        await (updater as any).onWalletInitialized(fixtureContext(updater));
 
         expect(getVtxoManagerSpy).toHaveBeenCalled();
     });
@@ -1736,28 +1780,28 @@ describe("WalletMessageHandler handleMessage", () => {
         };
 
         // Should not throw — just skips VtxoManager startup
-        await (updater as any).onWalletInitialized();
+        await (updater as any).onWalletInitialized(fixtureContext(updater));
     });
 
     it("vtxo manager operations fail with readonly wallet only", async () => {
         (updater as any).readonlyWallet = {};
         // wallet is NOT set — readonly only
 
-        const recoverRes = await updater.handleMessage({
+        const recoverRes = await dispatch(updater, {
             ...baseMessage(),
             type: "RECOVER_VTXOS",
         } as any);
         expect(recoverRes.error).toBeInstanceOf(Error);
         expect(recoverRes.error?.message).toBe("Read-only wallet: operation requires signing");
 
-        const renewRes = await updater.handleMessage({
+        const renewRes = await dispatch(updater, {
             ...baseMessage(),
             type: "RENEW_VTXOS",
         } as any);
         expect(renewRes.error).toBeInstanceOf(Error);
         expect(renewRes.error?.message).toBe("Read-only wallet: operation requires signing");
 
-        const sweepRes = await updater.handleMessage({
+        const sweepRes = await dispatch(updater, {
             ...baseMessage(),
             type: "SWEEP_EXPIRED_BOARDING_UTXOS",
         } as any);
@@ -1769,7 +1813,7 @@ describe("WalletMessageHandler handleMessage", () => {
         (updater as any).readonlyWallet = {};
         // wallet is NOT set — readonly only
 
-        const settleRes = await updater.handleMessage({
+        const settleRes = await dispatch(updater, {
             ...baseMessage(),
             type: "SETTLE",
             payload: {},
@@ -1777,7 +1821,7 @@ describe("WalletMessageHandler handleMessage", () => {
         expect(settleRes.error).toBeInstanceOf(Error);
         expect(settleRes.error?.message).toBe("Read-only wallet: operation requires signing");
 
-        const sendRes = await updater.handleMessage({
+        const sendRes = await dispatch(updater, {
             ...baseMessage(),
             type: "SEND",
             payload: { recipients: [{ address: "addr", amount: 1 }] },
@@ -1785,7 +1829,7 @@ describe("WalletMessageHandler handleMessage", () => {
         expect(sendRes.error).toBeInstanceOf(Error);
         expect(sendRes.error?.message).toBe("Read-only wallet: operation requires signing");
 
-        const signRes = await updater.handleMessage({
+        const signRes = await dispatch(updater, {
             ...baseMessage(),
             type: "SIGN_TRANSACTION",
             payload: { tx: {} },
@@ -1879,6 +1923,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
 
     beforeEach(() => {
         updater = new WalletMessageHandler();
+        (updater as any).walletRequestBinding = TEST_BINDING;
     });
 
     it("GET_VTXOS reads from repository, not indexer", async () => {
@@ -1889,7 +1934,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
         });
         await walletRepo.saveVtxos(TEST_DEFAULT_ARK_ADDRESS, [vtxo]);
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_VTXOS",
             payload: { filter: { withRecoverable: true } },
@@ -1932,7 +1977,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
                 items: [{ address: TEST_DEFAULT_ARK_ADDRESS, vtxo: second }],
             });
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_VTXOS",
             payload: {},
@@ -1999,7 +2044,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
         const txids = (...vtxos: (typeof live)[]) => vtxos.map((v) => v.txid).sort();
         const get = async (filter?: Record<string, boolean>) =>
             (
-                (await updater.handleMessage({
+                (await dispatch(updater, {
                     ...baseMessage(),
                     type: "GET_VTXOS",
                     payload: filter === undefined ? {} : { filter },
@@ -2041,7 +2086,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
         await walletRepo.saveVtxos(TEST_DEFAULT_ARK_ADDRESS, [live, spent, exited]);
         const reads = vi.spyOn(walletRepo, "getVtxosForScriptPage");
         const send = (id: string, type: string, payload?: unknown) =>
-            updater.handleMessage({ ...baseMessage(id), type, payload } as any);
+            dispatch(updater, { ...baseMessage(id), type, payload } as any);
 
         await send("1", "GET_BALANCE");
         await send("2", "GET_VTXOS", { filter: { withRecoverable: true } });
@@ -2083,7 +2128,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
 
         const get = async (filter: Record<string, boolean>) =>
             (
-                (await updater.handleMessage({
+                (await dispatch(updater, {
                     ...baseMessage(),
                     type: "GET_VTXOS",
                     payload: { filter },
@@ -2114,7 +2159,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
         });
         await walletRepo.saveVtxos(TEST_DEFAULT_ARK_ADDRESS, [settled, preconfirmed]);
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_BALANCE",
         } as any);
@@ -2144,7 +2189,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
         });
         await walletRepo.saveVtxos(TEST_DEFAULT_ARK_ADDRESS, [settled, unrolled]);
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_BALANCE",
         } as any);
@@ -2181,12 +2226,12 @@ describe("WalletMessageHandler repo-backed reads", () => {
             onchainRow,
         ]);
 
-        const balance = await updater.handleMessage({
+        const balance = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_BALANCE",
         } as any);
         expect(balance).toMatchObject({ payload: { unrolled: 0, total: 0 } });
-        const history = (await updater.handleMessage({
+        const history = (await dispatch(updater, {
             ...baseMessage(),
             type: "GET_TRANSACTION_HISTORY",
         } as any)) as any;
@@ -2223,7 +2268,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
             [boardingRow, unrolled],
         );
 
-        const balance = await updater.handleMessage({
+        const balance = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_BALANCE",
         } as any);
@@ -2246,7 +2291,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
         });
         await walletRepo.saveVtxos(TEST_DEFAULT_ARK_ADDRESS, [settled, exitedSwept]);
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_BALANCE",
         } as any);
@@ -2280,7 +2325,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
         });
         await walletRepo.saveVtxos(TEST_DEFAULT_ARK_ADDRESS, [settled, exitedSpent]);
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_BALANCE",
         } as any);
@@ -2316,7 +2361,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
             .fn()
             .mockReturnValue(new Set([`${pendingExpired.txid}:${pendingExpired.vout}`]));
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_BALANCE",
         } as any);
@@ -2354,7 +2399,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
         ]);
 
         const manager = await (updater as any).readonlyWallet.getContractManager();
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_BALANCE",
         } as any);
@@ -2378,7 +2423,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
             }),
         ]);
 
-        await updater.handleMessage({ ...baseMessage(), type: "GET_BALANCE" } as any);
+        await dispatch(updater, { ...baseMessage(), type: "GET_BALANCE" } as any);
 
         // `pendingRecoveryOutpoints()` takes a fresh contractSnapshot(), which
         // syncs — the one thing this repo-backed read promises not to do.
@@ -2397,7 +2442,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
         });
         await walletRepo.saveVtxos(TEST_DEFAULT_ARK_ADDRESS, [vtxo]);
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_TRANSACTION_HISTORY",
         } as any);
@@ -2429,7 +2474,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
         await walletRepo.saveVtxos("contract-1", [vtxo1]);
         await walletRepo.saveVtxos("contract-2", [vtxo2]);
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_VTXOS",
             payload: { filter: { withRecoverable: true } },
@@ -2461,7 +2506,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
             }),
         ]);
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_BALANCE",
         } as any);
@@ -2500,7 +2545,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
             }),
         ]);
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_BALANCE",
         } as any);
@@ -2546,7 +2591,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
             proofInputs: [{ txid: "aa".repeat(32), vout: 0 }],
         });
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_BALANCE",
         } as any);
@@ -2568,7 +2613,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
         const vtxos = [createMockExtendedVtxo({ txid: "aa".repeat(32) })];
         (updater as any).readonlyWallet.getSpendableVtxos = vi.fn().mockResolvedValue(vtxos);
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_SPENDABLE_VTXOS",
             payload: {
@@ -2602,7 +2647,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
         // Save same VTXO under both keys (contract address = wallet address)
         await walletRepo.saveVtxos(TEST_DEFAULT_ARK_ADDRESS, [vtxo]);
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_VTXOS",
             payload: { filter: { withRecoverable: true } },
@@ -2643,7 +2688,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
             finalizePendingTxs: finalizeSpy,
         };
 
-        await (updater as any).onWalletInitialized();
+        await (updater as any).onWalletInitialized(fixtureContext(updater));
 
         expect(finalizeSpy).toHaveBeenCalledOnce();
         const vtxosArg = finalizeSpy.mock.calls[0][0];
@@ -2652,6 +2697,250 @@ describe("WalletMessageHandler repo-backed reads", () => {
             "aa".repeat(32),
             "dd".repeat(32),
         ]);
+    });
+
+    /** A cached-boot wallet whose recovery attempt the test drives. */
+    const cachedBootWallet = (attempt: () => Promise<void>) => ({
+        serverInfoSource: "cache",
+        hasDeferredPendingTxRecovery: true,
+        deferPendingTxRecovery: vi.fn().mockResolvedValue(undefined),
+        resumeDeferredPendingTxs: attempt,
+        finalizePendingTxs: vi.fn().mockResolvedValue({ pending: [], finalized: [] }),
+        getVtxoManager: vi.fn().mockResolvedValue({}),
+    });
+
+    const startCachedBoot = async (wallet: ReturnType<typeof cachedBootWallet>) => {
+        const { readonlyWallet, arkProvider } = fixtureContext(updater);
+        await updater.start(
+            { wallet, readonlyWallet, arkProvider, walletRequestBinding: TEST_BINDING } as any,
+            { walletRepository: walletRepo },
+            { broadcast: vi.fn() },
+        );
+        await (updater as any).onWalletInitialized(fixtureContext(updater));
+    };
+
+    it("initializes from cache before pending recovery and runs one attempt at a time", async () => {
+        setupHandler();
+        let release!: () => void;
+        const attempt = vi.fn(() => new Promise<void>((resolve) => (release = resolve)));
+        const wallet = cachedBootWallet(attempt);
+        await startCachedBoot(wallet);
+
+        expect(wallet.deferPendingTxRecovery).toHaveBeenCalledOnce();
+        expect(wallet.finalizePendingTxs).not.toHaveBeenCalled();
+        expect(attempt).not.toHaveBeenCalled();
+
+        await updater.tick(0);
+        await updater.tick(1);
+        expect(attempt).toHaveBeenCalledOnce();
+
+        release();
+        await vi.waitFor(() => expect((updater as any).inFlightOperations.size).toBe(0));
+        await updater.tick(2);
+        expect(attempt).toHaveBeenCalledOnce();
+        expect((updater as any).retryPendingTxs).toBeUndefined();
+    });
+
+    it("retries every failure that leaves the wallet still refusing sends", async () => {
+        setupHandler();
+        const attempt = vi.fn<() => Promise<void>>();
+        await startCachedBoot(cachedBootWallet(attempt));
+        const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+        const armed = () => (updater as any).retryPendingTxs !== undefined;
+        const stuck = () =>
+            new Error("Operator network changed while recovering pending transactions");
+
+        // Two transient failures and one that is not retryable at all; none reached
+        // the operator.
+        for (const error of [
+            new ProviderUnavailableError("operator offline"),
+            new DigestMismatchError("operator changed"),
+            stuck(),
+        ]) {
+            attempt.mockRejectedValueOnce(error);
+            await updater.tick(0);
+            await until(armed);
+            expect(armed()).toBe(true);
+        }
+        expect(attempt).toHaveBeenCalledTimes(3);
+
+        // Waits on the re-arm, not the call: the slot is set only after the catch logs.
+        attempt.mockRejectedValue(stuck());
+        await updater.tick(1);
+        await until(armed);
+        expect(attempt).toHaveBeenCalledTimes(4);
+        expect(logged).toHaveBeenCalledTimes(1);
+    });
+
+    it("re-arms when recovery rejects with no error value at all", async () => {
+        setupHandler();
+        const attempt = vi.fn<() => Promise<void>>();
+        await startCachedBoot(cachedBootWallet(attempt));
+        vi.spyOn(console, "error").mockImplementation(() => {});
+
+        // Classifying the rejection must not throw, or the catch dies and nothing re-arms.
+        attempt.mockRejectedValueOnce(undefined);
+        await updater.tick(0);
+        await until(() => (updater as any).retryPendingTxs !== undefined);
+
+        expect((updater as any).retryPendingTxs).toBeDefined();
+    });
+
+    it("stops retrying once the wallet has unfenced sends", async () => {
+        setupHandler();
+        const attempt = vi.fn<() => Promise<void>>();
+        const wallet = cachedBootWallet(attempt);
+        await startCachedBoot(wallet);
+        const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+        wallet.hasDeferredPendingTxRecovery = false;
+        attempt.mockRejectedValueOnce(new Error("pending lookup rejected"));
+        await updater.tick(0);
+        await until(() => logged.mock.calls.length > 0);
+        await updater.tick(1);
+        await updater.tick(2);
+
+        expect(attempt).toHaveBeenCalledOnce();
+        expect((updater as any).retryPendingTxs).toBeUndefined();
+        expect(logged).toHaveBeenCalledWith(
+            "Error recovering pending transactions:",
+            expect.any(Error),
+        );
+    });
+
+    describe("deferred recovery at INIT", () => {
+        const initWith = (wallet: any) => {
+            setupHandler();
+            (updater as any).wallet = wallet;
+            return fixtureContext(updater);
+        };
+        const makeWallet = (overrides: Record<string, unknown> = {}) => {
+            const wallet: any = {
+                serverInfoSource: "cache",
+                hasDeferredPendingTxRecovery: false,
+                deferPendingTxRecovery: vi.fn().mockImplementation(async () => {
+                    wallet.hasDeferredPendingTxRecovery = true;
+                    return true;
+                }),
+                resumeDeferredPendingTxs: vi.fn().mockResolvedValue(undefined),
+                finalizePendingTxs: vi.fn().mockResolvedValue({ pending: [], finalized: [] }),
+                getVtxoManager: vi.fn().mockResolvedValue({}),
+                ...overrides,
+            };
+            return wallet;
+        };
+
+        it("keeps the retry scheduled when INIT fails on the boarding fetch", async () => {
+            const wallet = makeWallet({ hasDeferredPendingTxRecovery: true });
+            const context = initWith(wallet);
+            (updater as any).lazyBoardingInit = false;
+            (context.readonlyWallet as any).getBoardingUtxosForSigners = vi
+                .fn()
+                .mockRejectedValue(new Error("address fetch failed"));
+
+            await expect((updater as any).onWalletInitialized(context)).rejects.toThrow(
+                "address fetch failed",
+            );
+            expect((updater as any).retryPendingTxs).toBeDefined();
+
+            await updater.tick(0);
+            await vi.waitFor(() => expect(wallet.resumeDeferredPendingTxs).toHaveBeenCalledOnce());
+        });
+
+        it("defers at INIT when the source flipped to cache after boot", async () => {
+            const wallet = makeWallet();
+            await (updater as any).onWalletInitialized(initWith(wallet));
+
+            expect(wallet.deferPendingTxRecovery).toHaveBeenCalledOnce();
+            expect(wallet.finalizePendingTxs).not.toHaveBeenCalled();
+            expect((updater as any).retryPendingTxs).toBeDefined();
+        });
+
+        it("defers when the live branch cannot reach the operator", async () => {
+            const wallet = makeWallet({
+                serverInfoSource: "live",
+                finalizePendingTxs: vi
+                    .fn()
+                    .mockRejectedValue(new ProviderUnavailableError("operator down")),
+            });
+            await (updater as any).onWalletInitialized(initWith(wallet));
+
+            expect(wallet.finalizePendingTxs).toHaveBeenCalledOnce();
+            expect(wallet.deferPendingTxRecovery).toHaveBeenCalledOnce();
+            expect((updater as any).retryPendingTxs).toBeDefined();
+        });
+
+        it("logs a non-availability failure of the live branch without deferring", async () => {
+            const error = vi.spyOn(console, "error").mockImplementation(() => {});
+            const wallet = makeWallet({
+                serverInfoSource: "live",
+                finalizePendingTxs: vi.fn().mockRejectedValue(new Error("boom")),
+            });
+            await (updater as any).onWalletInitialized(initWith(wallet));
+
+            expect(wallet.deferPendingTxRecovery).not.toHaveBeenCalled();
+            expect((updater as any).retryPendingTxs).toBeUndefined();
+            expect(error).toHaveBeenCalledWith(
+                "Error recovering pending transactions:",
+                expect.any(Error),
+            );
+        });
+
+        it("schedules nothing when a newer INIT lands during the fallback deferral", async () => {
+            let release!: () => void;
+            const gate = new Promise<void>((resolve) => (release = resolve));
+            const wallet = makeWallet({
+                serverInfoSource: "live",
+                finalizePendingTxs: vi
+                    .fn()
+                    .mockRejectedValue(new ProviderUnavailableError("operator down")),
+            });
+            wallet.deferPendingTxRecovery.mockImplementation(async () => {
+                await gate;
+                return true;
+            });
+            const context = initWith(wallet);
+
+            const first = (updater as any).onWalletInitialized(context);
+            await until(() => wallet.deferPendingTxRecovery.mock.calls.length > 0);
+            (updater as any).initEpoch++;
+            release();
+            await first;
+
+            expect((updater as any).retryPendingTxs).toBeUndefined();
+        });
+
+        it("leaves only the newest INIT's retry in place", async () => {
+            const wallet = makeWallet({ hasDeferredPendingTxRecovery: true });
+            const context = initWith(wallet);
+            let release!: () => void;
+            const gate = new Promise<void>((resolve) => (release = resolve));
+            (context.readonlyWallet as any).getBoardingUtxosForSigners = vi
+                .fn()
+                .mockImplementationOnce(async () => {
+                    await gate;
+                    return [];
+                })
+                .mockResolvedValue([]);
+            (updater as any).lazyBoardingInit = false;
+
+            const first = (updater as any).onWalletInitialized(context);
+            await until(() => (updater as any).retryPendingTxs !== undefined);
+            const firstRetry = (updater as any).retryPendingTxs;
+
+            const second = (updater as any).onWalletInitialized(context);
+            await until(() => (updater as any).retryPendingTxs !== firstRetry);
+            const secondRetry = (updater as any).retryPendingTxs;
+            expect(secondRetry).toBeDefined();
+            expect(secondRetry).not.toBe(firstRetry);
+
+            release();
+            await Promise.all([first, second]);
+            expect((updater as any).retryPendingTxs).toBe(secondRetry);
+
+            await firstRetry();
+            expect(wallet.resumeDeferredPendingTxs).not.toHaveBeenCalled();
+        });
     });
 
     it.each([false, true])(
@@ -2802,10 +3091,10 @@ describe("WalletMessageHandler repo-backed reads", () => {
             finalizePendingTxs: vi.fn().mockResolvedValue({ pending: [], finalized: [] }),
         };
 
-        await updater.handleMessage({
+        await dispatch(updater, {
             ...baseMessage(),
             type: "INIT_WALLET",
-            payload: { arkServerUrl: "http://localhost:7070", lazyBoarding: true },
+            payload: { lazyBoarding: true },
         } as any);
 
         expect(rw.getBoardingTxs).not.toHaveBeenCalled();
@@ -2827,7 +3116,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
             finalizePendingTxs: vi.fn().mockResolvedValue({ pending: [], finalized: [] }),
         };
 
-        await (updater as any).onWalletInitialized();
+        await (updater as any).onWalletInitialized(fixtureContext(updater));
 
         const [signers] = rw.getBoardingUtxosForSigners.mock.calls[0];
         expect([...signers]).toEqual([
@@ -2849,7 +3138,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
             finalizePendingTxs: vi.fn().mockResolvedValue({ pending: [], finalized: [] }),
         };
 
-        await updater.handleMessage({
+        await dispatch(updater, {
             ...baseMessage(),
             type: "RELOAD_WALLET",
         } as any);
@@ -2874,7 +3163,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
         };
 
         // First: full init (sets up subscriptions + VtxoManager)
-        await (updater as any).onWalletInitialized();
+        await (updater as any).onWalletInitialized(fixtureContext(updater));
         expect(notifyFundsSpy).toHaveBeenCalledOnce();
         expect(getVtxoManagerSpy).toHaveBeenCalledOnce();
 
@@ -2883,7 +3172,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
         getVtxoManagerSpy.mockClear();
 
         // Second: reload should NOT re-subscribe or restart VtxoManager
-        await updater.handleMessage({
+        await dispatch(updater, {
             ...baseMessage(),
             type: "RELOAD_WALLET",
         } as any);
@@ -2908,7 +3197,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
             finalizePendingTxs: finalizeSpy,
         };
 
-        await updater.handleMessage({
+        await dispatch(updater, {
             ...baseMessage(),
             type: "RELOAD_WALLET",
         } as any);
@@ -2924,7 +3213,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
             finalizePendingTxs: vi.fn().mockResolvedValue({ pending: [], finalized: [] }),
         };
 
-        await (updater as any).onWalletInitialized();
+        await (updater as any).onWalletInitialized(fixtureContext(updater));
 
         // indexerProvider.getVtxos should NOT have been called directly
         // (contract manager calls it during its own init, but the SW
@@ -2935,7 +3224,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
         // ensureContractEventBroadcasting short-circuits, but the
         // reload path should still not hit the indexer directly.
         (updater as any).contractEventsSubscription = {};
-        await (updater as any).onWalletInitialized();
+        await (updater as any).onWalletInitialized(fixtureContext(updater));
         expect(mockIndexer.getVtxos).not.toHaveBeenCalled();
     });
 
@@ -2954,7 +3243,7 @@ describe("WalletMessageHandler repo-backed reads", () => {
         });
         await walletRepo.saveVtxos(TEST_DEFAULT_ARK_ADDRESS, [newVtxo]);
 
-        const response = await updater.handleMessage({
+        const response = await dispatch(updater, {
             ...baseMessage(),
             type: "GET_BALANCE",
         } as any);
@@ -3063,6 +3352,8 @@ describe("WalletMessageHandler event-push generations", () => {
     let broadcast: Mock<(response: any) => void>;
 
     const attach = (wallet: any) => {
+        (updater as any).walletRequestBinding = TEST_BINDING;
+        wallet.indexerProvider ??= {};
         (updater as any).readonlyWallet = wallet;
         (updater as any).arkProvider = {};
         (updater as any).indexerProvider = {};
@@ -3075,6 +3366,7 @@ describe("WalletMessageHandler event-push generations", () => {
 
     beforeEach(() => {
         updater = new WalletMessageHandler();
+        (updater as any).walletRequestBinding = TEST_BINDING;
         repository = new InMemoryWalletRepository();
         broadcast = vi.fn();
         // Not under test, and the real one talks to the indexer.
@@ -3122,7 +3414,7 @@ describe("WalletMessageHandler event-push generations", () => {
             }),
         });
         attach(wallet);
-        await (updater as any).onWalletInitialized();
+        await (updater as any).onWalletInitialized(fixtureContext(updater));
 
         const inFlight = fundsCallback!(vtxoFunds());
         await flush();
@@ -3130,7 +3422,11 @@ describe("WalletMessageHandler event-push generations", () => {
         await updater.stop();
         const nextBroadcast = vi.fn();
         await updater.start(
-            { readonlyWallet: makeWallet(), arkProvider: {} } as any,
+            {
+                readonlyWallet: makeWallet({ indexerProvider: {} }),
+                arkProvider: {},
+                walletRequestBinding: TEST_BINDING,
+            } as any,
             { walletRepository: repository },
             { broadcast: nextBroadcast },
         );
@@ -3162,15 +3458,17 @@ describe("WalletMessageHandler event-push generations", () => {
             dispose: vi.fn().mockResolvedValue(undefined),
         };
 
-        const inFlight = updater.handleMessage({
+        const inFlight = dispatch(updater, {
             ...baseMessage("r1"),
             type: "RECOVER_VTXOS",
         } as any);
         await started.promise;
 
-        await updater.stop();
+        const stopping = updater.stop();
+        expect((updater as any).onNextTick).toEqual([]);
         gate.resolve();
         await inFlight;
+        await stopping;
 
         expect((updater as any).onNextTick).toEqual([]);
     });
@@ -3193,12 +3491,12 @@ describe("WalletMessageHandler event-push generations", () => {
             }),
         });
         attach(wallet);
-        await (updater as any).onWalletInitialized();
+        await (updater as any).onWalletInitialized(fixtureContext(updater));
 
         const inFlight = fundsCallback!(vtxoFunds());
         await flush();
 
-        await (updater as any).clear();
+        await (updater as any).clear((updater as any).readonlyWallet);
         expect(wallet.clear).toHaveBeenCalled();
         gate.resolve();
         await inFlight;
@@ -3225,8 +3523,8 @@ describe("WalletMessageHandler event-push generations", () => {
         });
         attach(wallet);
 
-        await (updater as any).onWalletInitialized();
-        await (updater as any).onWalletInitialized();
+        await (updater as any).onWalletInitialized(fixtureContext(updater));
+        await (updater as any).onWalletInitialized(fixtureContext(updater));
 
         eventCallback?.({ type: "test" });
         expect(emitted("CONTRACT_EVENT")).toBe(true);
@@ -3248,14 +3546,17 @@ describe("WalletMessageHandler event-push generations", () => {
         attach(wallet);
         (updater as any).wallet = signer;
 
-        const inFlight = (updater as any).handleSettle({
-            ...baseMessage("s1"),
-            type: "SETTLE",
-            payload: { params: {} },
-        });
+        const inFlight = (updater as any).handleSettle(
+            {
+                ...baseMessage("s1"),
+                type: "SETTLE",
+                payload: { params: {} },
+            },
+            signer,
+        );
         await flush();
 
-        await (updater as any).onWalletInitialized();
+        await (updater as any).onWalletInitialized(fixtureContext(updater));
         gate.resolve();
         await inFlight;
 
@@ -3282,12 +3583,12 @@ describe("WalletMessageHandler event-push generations", () => {
             }),
         });
         attach(wallet);
-        await (updater as any).onWalletInitialized();
+        await (updater as any).onWalletInitialized(fixtureContext(updater));
 
         const inFlight = callbacks[0](vtxoFunds());
         await flush();
 
-        await (updater as any).onWalletInitialized();
+        await (updater as any).onWalletInitialized(fixtureContext(updater));
         gate.resolve();
         await inFlight;
 
@@ -3330,7 +3631,7 @@ describe("WalletMessageHandler event-push generations", () => {
             }),
         });
         await updater.start(
-            { readonlyWallet: fresh, arkProvider: {} } as any,
+            { readonlyWallet: fresh, arkProvider: {}, walletRequestBinding: TEST_BINDING } as any,
             { walletRepository: repository },
             { broadcast },
         );
@@ -3354,7 +3655,7 @@ describe("WalletMessageHandler event-push generations", () => {
             }),
         );
 
-        const pending = (updater as any).onWalletInitialized();
+        const pending = (updater as any).onWalletInitialized(fixtureContext(updater));
         await flush();
         await updater.stop();
         gate.resolve();
@@ -3378,16 +3679,14 @@ describe("WalletMessageHandler event-push generations", () => {
             if (signing) (updater as any).wallet = wallet;
             (updater as any).getVtxosFromRepo = vi.fn().mockResolvedValue([]);
             let completed = false;
-            const pending = updater
-                .handleMessage({
-                    ...baseMessage(),
-                    type: "INIT_WALLET",
-                    payload: { arkServerUrl: "http://localhost:7070", lazyBoarding: true },
-                } as any)
-                .then((response) => {
-                    completed = true;
-                    return response;
-                });
+            const pending = dispatch(updater, {
+                ...baseMessage(),
+                type: "INIT_WALLET",
+                payload: { lazyBoarding: true },
+            } as any).then((response) => {
+                completed = true;
+                return response;
+            });
             await flush(30);
             try {
                 expect(wallet.notifyIncomingFunds).toHaveBeenCalledOnce();
@@ -3406,7 +3705,7 @@ describe("WalletMessageHandler event-push generations", () => {
         const gate = deferred<() => void>();
         attach(makeWallet({ notifyIncomingFunds: vi.fn(() => gate.promise) }));
         let completed = false;
-        const pending = (updater as any).onWalletInitialized().then(() => {
+        const pending = (updater as any).onWalletInitialized(fixtureContext(updater)).then(() => {
             completed = true;
         });
         await flush(30);
@@ -3427,7 +3726,7 @@ describe("WalletMessageHandler event-push generations", () => {
         attach(wallet);
         (updater as any).wallet = wallet;
         (updater as any).getVtxosFromRepo = vi.fn().mockResolvedValue([]);
-        const pending = (updater as any).onWalletInitialized();
+        const pending = (updater as any).onWalletInitialized(fixtureContext(updater));
         await flush(30);
         try {
             expect(wallet.notifyIncomingFunds).toHaveBeenCalledOnce();
@@ -3461,10 +3760,10 @@ describe("WalletMessageHandler event-push generations", () => {
                 }),
             });
             attach(old);
-            const first = (updater as any).onWalletInitialized();
+            const first = (updater as any).onWalletInitialized(fixtureContext(updater));
             await flush(30);
             if (action === "stop") await updater.stop();
-            else await (updater as any).clear();
+            else await (updater as any).clear((updater as any).readonlyWallet);
             const fresh = makeWallet({
                 onchainProvider,
                 notifyIncomingFunds: vi.fn(async () => {
@@ -3474,7 +3773,7 @@ describe("WalletMessageHandler event-push generations", () => {
                 }),
             });
             attach(fresh);
-            const second = (updater as any).onWalletInitialized();
+            const second = (updater as any).onWalletInitialized(fixtureContext(updater));
             await flush(30);
             try {
                 expect(fresh.notifyIncomingFunds).not.toHaveBeenCalled();
@@ -3514,7 +3813,7 @@ describe("WalletMessageHandler event-push generations", () => {
                 }),
             );
             (updater as any).lazyBoardingInit = true;
-            await (updater as any).onWalletInitialized();
+            await (updater as any).onWalletInitialized(fixtureContext(updater));
             await flush();
             await updater.stop();
             const fresh = makeWallet({
@@ -3528,9 +3827,11 @@ describe("WalletMessageHandler event-push generations", () => {
             attach(fresh);
             (updater as any).lazyBoardingInit = lazy;
             let completed = false;
-            const second = (updater as any).onWalletInitialized().then(() => {
-                completed = true;
-            });
+            const second = (updater as any)
+                .onWalletInitialized(fixtureContext(updater))
+                .then(() => {
+                    completed = true;
+                });
             await flush(30);
             try {
                 expect(fresh.notifyIncomingFunds).toHaveBeenCalledOnce();
@@ -3571,12 +3872,12 @@ describe("WalletMessageHandler event-push generations", () => {
             }),
         );
         (updater as any).lazyBoardingInit = true;
-        await (updater as any).onWalletInitialized();
+        await (updater as any).onWalletInitialized(fixtureContext(updater));
         await flush();
         await updater.stop();
         const middle = makeWallet({ onchainProvider: providerB });
         attach(middle);
-        await (updater as any).onWalletInitialized();
+        await (updater as any).onWalletInitialized(fixtureContext(updater));
         await flush(30);
         expect(middle.notifyIncomingFunds).toHaveBeenCalledOnce();
         await updater.stop();
@@ -3590,7 +3891,7 @@ describe("WalletMessageHandler event-push generations", () => {
         });
         attach(fresh);
         (updater as any).lazyBoardingInit = false;
-        const pending = (updater as any).onWalletInitialized();
+        const pending = (updater as any).onWalletInitialized(fixtureContext(updater));
         await flush(30);
         try {
             expect(fresh.notifyIncomingFunds).not.toHaveBeenCalled();
@@ -3614,13 +3915,13 @@ describe("WalletMessageHandler event-push generations", () => {
             const message = {
                 ...baseMessage(),
                 type: "INIT_WALLET",
-                payload: { arkServerUrl: "http://localhost:7070", lazyBoarding: true },
+                payload: { lazyBoarding: true },
             } as any;
-            expect(await updater.handleMessage(message)).toMatchObject({
+            expect(await dispatch(updater, message)).toMatchObject({
                 type: "WALLET_INITIALIZED",
             });
             await flush(30);
-            expect(await updater.handleMessage(message)).toMatchObject({
+            expect(await dispatch(updater, message)).toMatchObject({
                 type: "WALLET_INITIALIZED",
             });
             await flush(30);
@@ -3649,11 +3950,13 @@ describe("WalletMessageHandler event-push generations", () => {
         const message = {
             ...baseMessage(),
             type: "INIT_WALLET",
-            payload: { arkServerUrl: "http://localhost:7070" },
+            payload: {},
         } as any;
 
-        await updater.handleMessage(message);
-        await expect(updater.handleMessage(message)).rejects.toThrow("onchain provider offline");
+        await dispatch(updater, message);
+        await expect(dispatch(updater, message)).resolves.toMatchObject({
+            error: { message: "onchain provider offline" },
+        });
 
         expect((updater as any).incomingFundsSubscription).toBe(unsubscribe);
         expect(unsubscribe).not.toHaveBeenCalled();
@@ -3682,11 +3985,13 @@ describe("WalletMessageHandler event-push generations", () => {
             .mockResolvedValueOnce(undefined)
             .mockRejectedValueOnce(new Error("onchain provider offline"));
         (updater as any).lazyBoardingInit = true;
-        await (updater as any).onWalletInitialized();
+        await (updater as any).onWalletInitialized(fixtureContext(updater));
         await flush(30);
 
         (updater as any).lazyBoardingInit = false;
-        await expect((updater as any).onWalletInitialized()).rejects.toThrow();
+        await expect(
+            (updater as any).onWalletInitialized(fixtureContext(updater)),
+        ).rejects.toThrow();
         gate.resolve();
         await flush(30);
 
@@ -3713,9 +4018,9 @@ describe("WalletMessageHandler event-push generations", () => {
             }),
         );
 
-        const first = (updater as any).onWalletInitialized();
+        const first = (updater as any).onWalletInitialized(fixtureContext(updater));
         await flush();
-        const second = (updater as any).onWalletInitialized();
+        const second = (updater as any).onWalletInitialized(fixtureContext(updater));
         await flush();
         const callsBeforeRelease = calls;
         gate.resolve();

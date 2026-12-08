@@ -10,7 +10,7 @@ import {
 } from "../../src";
 import type { IndexerProvider } from "../../src/providers/indexer";
 import type { OnchainProvider } from "../../src/providers/onchain";
-import type { VirtualCoin } from "../../src";
+import type { ExecutorProvider, VirtualCoin } from "../../src";
 import { HDDescriptorProvider } from "../../src/wallet/hdDescriptorProvider";
 import { jsonResponse } from "./response";
 import {
@@ -60,9 +60,14 @@ export const mockArkInfo = {
  * `afterEach`.
  */
 export function installRestoreHarness(): void {
+    installRestoreHarnessWithInfo(mockArkInfo);
+}
+
+/** {@link installRestoreHarness} answering `/info` with `info`. */
+export function installRestoreHarnessWithInfo(info: object): void {
     const mockFetch = vi.fn().mockImplementation((url: string) => {
         const reply = (body: unknown) => Promise.resolve(jsonResponse(body));
-        if (url.includes("/info")) return reply(mockArkInfo);
+        if (url.includes("/info")) return reply(info);
         if (url.includes("subscribe") || url.includes("subscriptions"))
             return reply({ subscriptionId: "sub-1" });
         return reply([]);
@@ -216,7 +221,8 @@ export function makeMockIndexer(usedScripts: Set<string>): MockIndexer {
 /**
  * Mock onchain provider. `fundedOnchain` is the set of on-chain (P2TR)
  * addresses the provider reports as holding an unspent coin — the single
- * signal the boarding discovery probe (`OnchainProvider.getCoins`) reads.
+ * signal the boarding discovery probe (`OnchainProvider.getCoins`) reads; it also has a transaction
+ * in `getTransactions`, which the Executor's probe reads.
  * Empty by default (no boarding funds), so existing restore tests are
  * unaffected.
  */
@@ -236,8 +242,9 @@ export function makeMockOnchain(fundedOnchain: Set<string> = new Set()): Onchain
         async getTxOutspends() {
             return [];
         },
-        async getTransactions() {
-            return [];
+        async getTransactions(address: string) {
+            // a funded address has history, which the Executor boarding probe reads
+            return fundedOnchain.has(address) ? [{ txid: uniqueTxid(address) }] : [];
         },
         async getTxStatus() {
             return { confirmed: false };
@@ -254,6 +261,17 @@ export function makeMockOnchain(fundedOnchain: Set<string> = new Set()): Onchain
             };
         },
     } as unknown as OnchainProvider;
+}
+
+/** An Executor that is configured and never reached: every call fails. */
+export function makeUnreachableExecutor(): ExecutorProvider {
+    const unreachable = () => Promise.reject(new Error("Executor unreachable"));
+    return {
+        getInfo: vi.fn(unreachable),
+        listTemplates: vi.fn(unreachable),
+        registerDelegation: vi.fn(unreachable),
+        getDelegation: vi.fn(unreachable),
+    };
 }
 
 export interface RestoreWalletHandle {
@@ -274,6 +292,7 @@ export interface RestoreWalletHandle {
 export async function makeStaticWalletForTest(
     usedScripts: Set<string> = new Set(),
     fundedOnchain: Set<string> = new Set(),
+    opts?: { executorProvider?: ExecutorProvider },
 ): Promise<RestoreWalletHandle> {
     const indexer = makeMockIndexer(usedScripts);
     const walletRepository = new InMemoryWalletRepository();
@@ -285,6 +304,7 @@ export async function makeStaticWalletForTest(
         indexerProvider: indexer,
         onchainProvider: makeMockOnchain(fundedOnchain),
         storage: { walletRepository, contractRepository },
+        executorProvider: opts?.executorProvider,
     });
     return { wallet, indexer, fundedOnchain, walletRepository, contractRepository };
 }
@@ -321,6 +341,7 @@ export async function makeHdWalletForTest(
         wrapInKeyring?: boolean;
         /** Replaces the test mnemonic, e.g. with an aezeed identity carrying a birthday. */
         identity?: SeedIdentity;
+        executorProvider?: ExecutorProvider;
     },
 ): Promise<HdRestoreWalletHandle> {
     const indexer = makeMockIndexer(usedScripts);
@@ -343,6 +364,7 @@ export async function makeHdWalletForTest(
         indexerProvider: indexer,
         onchainProvider: makeMockOnchain(fundedOnchain),
         storage: { walletRepository, contractRepository },
+        executorProvider: opts?.executorProvider,
         ...(opts?.delegatePubKey && {
             delegateProvider: {
                 async getDelegateInfo() {
