@@ -254,7 +254,7 @@ export interface OfferBinding {
     /** The funder's x-only key: `cancel`'s and `exit`'s signer. */
     readonly userPublicKey: Uint8Array;
     /** The operator's x-only key that the contract was funded under. */
-    readonly serverPublicKey: Uint8Array;
+    readonly operatorPublicKey: Uint8Array;
     readonly emulatorPublicKey: Uint8Array;
     /** Omitted removes the exit leaf, which changes the address. */
     readonly exitDelay?: RelativeTimelock;
@@ -263,9 +263,28 @@ export interface OfferBinding {
     readonly nonce?: Uint8Array;
 }
 
-const isOfferBinding = (offer: Offer | OfferBinding): offer is OfferBinding => "version" in offer;
+/**
+ * An {@link OfferBinding} that names the operator key `serverPublicKey`, its deprecated name.
+ * @deprecated Use `OfferBinding`, which names the key `operatorPublicKey`.
+ */
+export type LegacyOfferBinding = Omit<OfferBinding, "operatorPublicKey"> & {
+    /** @deprecated Use `operatorPublicKey`. */
+    readonly serverPublicKey: Uint8Array;
+};
 
-const termsOf = (binding: OfferBinding): Omit<Offer, "swapPkScript"> => ({
+/**
+ * The operator key of a binding that may name it `serverPublicKey`, its deprecated name. Read by
+ * value, not by presence, so an `operatorPublicKey: undefined` spread in does not mask it.
+ */
+const operatorKeyOf = (binding: OfferBinding | LegacyOfferBinding): Uint8Array =>
+    (binding as Partial<OfferBinding>).operatorPublicKey ??
+    (binding as LegacyOfferBinding).serverPublicKey;
+
+const isOfferBinding = (
+    offer: Offer | OfferBinding | LegacyOfferBinding,
+): offer is OfferBinding | LegacyOfferBinding => "version" in offer;
+
+const termsOf = (binding: OfferBinding | LegacyOfferBinding): Omit<Offer, "swapPkScript"> => ({
     wantAmount: binding.amount,
     ...(binding.wantAsset && { wantAsset: binding.wantAsset }),
     ...(binding.offerAsset && { offerAsset: binding.offerAsset }),
@@ -278,15 +297,17 @@ const termsOf = (binding: OfferBinding): Omit<Offer, "swapPkScript"> => ({
 });
 
 /** Either form as an {@link Offer}, given the script a binding compiled to. */
-export const offerOf = (offer: Offer | OfferBinding, swapPkScript: Uint8Array): Offer =>
-    isOfferBinding(offer) ? { ...termsOf(offer), swapPkScript } : offer;
+export const offerOf = (
+    offer: Offer | OfferBinding | LegacyOfferBinding,
+    swapPkScript: Uint8Array,
+): Offer => (isOfferBinding(offer) ? { ...termsOf(offer), swapPkScript } : offer);
 
 /** The binding's program, args and keys, at the binding's own version. */
-export function bindingProgram(binding: OfferBinding): SwapProgramBinding {
+export function bindingProgram(binding: OfferBinding | LegacyOfferBinding): SwapProgramBinding {
     if (Boolean(binding.wantAsset) === Boolean(binding.offerAsset)) {
         throw new Error("an offer binding names exactly one of wantAsset or offerAsset");
     }
-    return swapProgramBinding(termsOf(binding), binding.serverPublicKey, binding.version);
+    return swapProgramBinding(termsOf(binding), operatorKeyOf(binding), binding.version);
 }
 
 /**
@@ -305,7 +326,7 @@ export function bindingFromOffer(offer: Offer, operatorPubkey: Uint8Array): Offe
         ...(offer.wantAsset && { wantAsset: offer.wantAsset }),
         ...(offer.offerAsset && { offerAsset: offer.offerAsset }),
         userPublicKey: offer.makerPublicKey,
-        serverPublicKey: operatorPubkey,
+        operatorPublicKey: operatorPubkey,
         emulatorPublicKey: offer.emulatorPubkey,
         ...(offer.exitDelay && { exitDelay: offer.exitDelay }),
         ...(offer.taker && { taker: offer.taker }),
@@ -314,7 +335,7 @@ export function bindingFromOffer(offer: Offer, operatorPubkey: Uint8Array): Offe
 }
 
 /** The offer a binding compiles to: what its packet encodes. */
-export function offerFromBinding(binding: OfferBinding): Offer {
+export function offerFromBinding(binding: OfferBinding | LegacyOfferBinding): Offer {
     return offerOf(binding, compileSwapBinding(bindingProgram(binding)).pkScript);
 }
 
@@ -326,6 +347,10 @@ export interface RecordedOfferBinding {
     readonly wantAsset?: string;
     readonly offerAsset?: string;
     readonly userPublicKey: string;
+    /**
+     * {@link OfferBinding.operatorPublicKey}, kept under this name so older releases still read
+     * records this one writes.
+     */
     readonly serverPublicKey: string;
     readonly emulatorPublicKey: string;
     readonly exitDelay?: { readonly type: RelativeTimelock["type"]; readonly value: string };
@@ -333,14 +358,16 @@ export interface RecordedOfferBinding {
     readonly nonce?: string;
 }
 
-export const recordOfferBinding = (binding: OfferBinding): RecordedOfferBinding => ({
+export const recordOfferBinding = (
+    binding: OfferBinding | LegacyOfferBinding,
+): RecordedOfferBinding => ({
     version: binding.version,
     receiverPkScript: hex.encode(binding.receiverPkScript),
     amount: binding.amount.toString(),
     ...(binding.wantAsset && { wantAsset: binding.wantAsset.toString() }),
     ...(binding.offerAsset && { offerAsset: binding.offerAsset.toString() }),
     userPublicKey: hex.encode(binding.userPublicKey),
-    serverPublicKey: hex.encode(binding.serverPublicKey),
+    serverPublicKey: hex.encode(operatorKeyOf(binding)),
     emulatorPublicKey: hex.encode(binding.emulatorPublicKey),
     ...(binding.exitDelay && {
         exitDelay: { type: binding.exitDelay.type, value: binding.exitDelay.value.toString() },
@@ -375,7 +402,7 @@ export const offerBindingOf = (recorded: RecordedOfferBinding): OfferBinding => 
         ...(wantAsset !== undefined && { wantAsset: asset.AssetId.fromString(wantAsset) }),
         ...(offerAsset !== undefined && { offerAsset: asset.AssetId.fromString(offerAsset) }),
         userPublicKey: hex.decode(recorded.userPublicKey),
-        serverPublicKey: hex.decode(recorded.serverPublicKey),
+        operatorPublicKey: hex.decode(recorded.serverPublicKey),
         emulatorPublicKey: hex.decode(recorded.emulatorPublicKey),
         ...(exitDelay && {
             exitDelay: { type: exitDelay.type, value: decimal(exitDelay.value, "exitDelay") },
@@ -1050,7 +1077,7 @@ export async function registerDerivedOffer(
  */
 export async function cancelOffer(
     wallet: IWallet,
-    offerHex: string | OfferBinding,
+    offerHex: string | OfferBinding | LegacyOfferBinding,
     opts: {
         repository: AssetSwapRepository;
         fundingTxid?: string;
@@ -1149,7 +1176,7 @@ export interface PreparedOfferCancel {
  */
 export async function prepareOfferCancel(
     wallet: IWallet,
-    offerHex: string | Offer | OfferBinding,
+    offerHex: string | Offer | OfferBinding | LegacyOfferBinding,
     opts: {
         fundingTxid?: string;
         fundingOutpoint?: FillOutpoint;
@@ -1194,7 +1221,7 @@ export async function prepareOfferCancel(
     try {
         binding = decoded
             ? swapProgramBinding(decoded, pinned?.serverPubKey ?? client.operatorKey)
-            : bindingProgram(offerHex as OfferBinding);
+            : bindingProgram(offerHex as OfferBinding | LegacyOfferBinding);
         rebuilt = compileSwapBinding(binding);
     } catch (cause) {
         // a pinned key that is not a curve point throws in the taproot encoder — same diagnosis
@@ -1203,7 +1230,8 @@ export async function prepareOfferCancel(
     if (funded && hex.encode(rebuilt.pkScript) !== hex.encode(funded)) {
         throw new OfferCovenantMismatchError(hex.encode(funded));
     }
-    const offer = decoded ?? offerOf(offerHex as OfferBinding, rebuilt.pkScript);
+    const offer =
+        decoded ?? offerOf(offerHex as OfferBinding | LegacyOfferBinding, rebuilt.pkScript);
     const contract = new arkade.ArkadeContract(client, binding.program, binding.args, binding.keys);
 
     const [vtxos, makerAddress] = await Promise.all([contract.getUtxos(), wallet.getAddress()]);
@@ -1289,7 +1317,7 @@ export interface SponsorFillInput {
 export async function fillOffer(
     wallet: IWallet,
     operatorUrl: string,
-    offerHex: string | OfferBinding,
+    offerHex: string | OfferBinding | LegacyOfferBinding,
     opts: {
         fund: FillFunding[];
 
@@ -1342,7 +1370,7 @@ export async function fillOffer(
 export async function connectFillContract(
     wallet: IWallet,
     operatorUrl: string,
-    offer: Offer | OfferBinding,
+    offer: Offer | OfferBinding | LegacyOfferBinding,
     opts: {
         swapAddress?: string;
         emulator?: EmulatorProvider | string;
