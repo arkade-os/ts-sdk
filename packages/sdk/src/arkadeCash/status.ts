@@ -1,7 +1,7 @@
 import { hex } from "@scure/base";
 import { arkadeCashId, type ArkadeCashTx } from "./tracker";
 import { ArkadeCash } from ".";
-import type { VirtualCoin } from "../wallet";
+import { isSubdust, type VirtualCoin } from "../wallet";
 import type { IndexerProvider } from "../providers/indexer";
 import type { OnchainProvider } from "../providers/onchain";
 import type { OperatorInfo } from "../providers/ark";
@@ -67,13 +67,14 @@ export function classifyArkadeCash(
     now: { timestamp: Date; height?: number },
     awaitingSweep = false,
 ): ArkadeCashStatusReport {
-    const eligible = coins.filter(
-        (coin) => coin.value >= Number(dust) && !(coin.assets && coin.assets.length > 0),
-    );
+    const eligible = coins.filter((coin) => !(coin.assets && coin.assets.length > 0));
     const hasSpent = eligible.some(isVtxoSpent);
     const hasLive = eligible.some((coin) => !isVtxoSpent(coin) && !coin.isUnrolled);
     const hasExit = eligible.some((coin) => !isVtxoSpent(coin) && coin.isUnrolled);
-    const recoverable = eligible.some((coin) => !isVtxoSpent(coin) && coin.isSwept);
+    // The indexer flags subdust swept; claimCash recovers it like a live coin.
+    const recoverable = eligible.some(
+        (coin) => !isVtxoSpent(coin) && coin.isSwept && !isSubdust(coin, dust),
+    );
     const elapsedBatch = eligible.some(
         (coin) => !isVtxoSpent(coin) && !coin.isSwept && isPastExpiry(coin, now),
     );
