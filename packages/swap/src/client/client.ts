@@ -615,7 +615,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                     receiveAddress,
                     new Uint8Array(),
                     base.network.hrp,
-                    toXOnly(hex.decode(info.signerPubkey), "ark signer key"),
+                    toXOnly(hex.decode(info.signerPubkey), "operator signer key"),
                 );
             }
             const canonicalInput = Object.freeze({

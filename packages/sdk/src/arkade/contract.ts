@@ -562,7 +562,7 @@ export class Arkade {
             info = await opts.arkade.getInfo();
         }
 
-        const operatorKey = toXOnly(hex.decode(info.signerPubkey), "ark signer key");
+        const operatorKey = toXOnly(hex.decode(info.signerPubkey), "operator signer key");
         // The network the operator reports, so a test network doesn't yield mainnet addresses.
         const network =
             opts.network ??
@@ -1396,13 +1396,14 @@ export class ArkadeTransactionBuilder {
 
         const userInputs = this.userInputIndexes(inputs);
 
-        // The operator refuses an input it alone signed; a covenant leaf adds the emulator's key.
-        const serverOnly = inputs.find(
+        // The operator refuses an input it alone signed; a function with Arkade Script adds the
+        // emulator's key.
+        const operatorOnly = inputs.find(
             ({ unlocker }, i) => !unlocker.fn.arkadeScript && !userInputs.includes(i),
         );
-        if (serverOnly) {
+        if (operatorOnly) {
             throw new Error(
-                `${serverOnly.unlocker.fn.name}: a leaf without a covenant needs the user's signature, and this one has only the server's`,
+                `${operatorOnly.unlocker.fn.name}: a function with no Arkade Script needs the user's signature, and this one has only the operator's`,
             );
         }
         // arkd refuses an input whose assets the spend does not route.
@@ -1579,11 +1580,11 @@ function witnessBytes(
 /** The operator's exit delay as the BIP68 sequence `<OPERATOR_EXIT_DELAY>` binds. */
 function exitDelaySequence(delay: bigint | undefined): bigint {
     if (delay === undefined || delay <= 0n)
-        throw new Error("compiler artifact: server must provide a positive unilateral exit delay");
+        throw new Error("compiler artifact: the operator must provide a positive exit delay");
     const typed = toTimelock(delay);
     if (typed.type === "seconds" && delay % 512n !== 0n) {
         throw new Error(
-            `compiler artifact: server exit delay ${delay}s must be a multiple of 512 seconds`,
+            `compiler artifact: the operator's exit delay ${delay}s must be a multiple of 512 seconds`,
         );
     }
     return BigInt(timelockToSequence(typed));

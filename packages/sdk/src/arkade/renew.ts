@@ -77,16 +77,17 @@ export async function renewProgramContractOutputs(
         );
     }
     const emulator = viaOperator ? undefined : client.emulator;
-    if ((!viaOperator && !emulator) || !indexer) {
-        throw new Error(
-            "renewProgramContractOutputs: the Arkade client needs an emulator and an indexer",
-        );
+    if (!viaOperator && !emulator) {
+        throw new Error("renewProgramContractOutputs: the Arkade client needs an emulator");
+    }
+    if (!indexer) {
+        throw new Error("renewProgramContractOutputs: the Arkade client needs an indexer");
     }
     // A provider missing any of these would fail after registering, with the intent left behind.
     const missing = SERVER_METHODS.filter((m) => typeof arkProvider[m] !== "function");
     if (missing.length > 0) {
         throw new Error(
-            `renewProgramContractOutputs: the server provider lacks ${missing.join(", ")}`,
+            `renewProgramContractOutputs: the operator provider lacks ${missing.join(", ")}`,
         );
     }
     if (targets.length === 0) throw new Error("renewProgramContractOutputs: nothing to renew");
@@ -149,7 +150,7 @@ export async function renewProgramContractOutputs(
     );
     if (fee.satoshis > 0) {
         throw new Error(
-            `renewProgramContractOutputs: the server charges ${fee.satoshis} sats, which a covenant renewal cannot pay`,
+            `renewProgramContractOutputs: the operator charges ${fee.satoshis} sats, which a covenant renewal cannot pay`,
         );
     }
 
