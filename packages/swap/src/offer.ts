@@ -252,7 +252,7 @@ export interface OfferBinding {
 
 /** An {@link OfferBinding} that names the operator key `serverPublicKey`, as earlier releases did. */
 export type LegacyOfferBinding = Omit<OfferBinding, "operatorPublicKey"> & {
-    /** @deprecated Use {@link OfferBinding.operatorPublicKey}. */
+    /** @deprecated Use `operatorPublicKey`. */
     readonly serverPublicKey: Uint8Array;
 };
 
