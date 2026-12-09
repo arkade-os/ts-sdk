@@ -58,7 +58,7 @@ style and have not been backfilled.
   version still counts as aezeed and opening it names the version. `MnemonicIdentity` remains
   the default.
   The AEZ cipher is a self-contained port with no `Buffer` dependency, checked against the
-  AEZ reference vectors and lnd's own output. `@noble/hashes` becomes a direct dependency.
+  AEZ reference vectors and lnd's own output.
   A service worker from an older SDK cannot hydrate the new `aezeed` envelope and throws,
   so ship page and worker together.
 - **Restore skips deprecated signers retired before an aezeed wallet existed.** For an
