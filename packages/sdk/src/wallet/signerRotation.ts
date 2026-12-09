@@ -119,13 +119,15 @@ export function isCooperativelyMigratable(status: SignerStatus): boolean {
     return status === "MIGRATABLE" || status === "DUE_NOW";
 }
 
-// Absorbs device clock skew at seed creation and a modestly backdated cutoff.
+// Absorbs up to 30 days of clock skew at minting, or of a backdated cutoff.
 const BIRTHDAY_MARGIN_SECONDS = 30 * 86_400;
 
 /**
  * True when a deprecated signer's cutoff (Unix seconds) passed over 30 days before the wallet's
  * birthday: rotated out before the wallet existed, so discovery can skip it. Fails open (false)
- * without an advertised cutoff, and for a birthday that is missing, invalid or in the future.
+ * without an advertised cutoff, and for a birthday that is missing, invalid or in the future. A
+ * clock over 30 days fast at minting fails open only until that date: after it, a signer the
+ * wallet used can be skipped.
  */
 export function signerRetiredBefore(cutoffDate: bigint, birthday: Date | undefined): boolean {
     const cutoff = Number(cutoffDate);

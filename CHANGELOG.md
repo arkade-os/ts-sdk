@@ -64,8 +64,9 @@ style and have not been backfilled.
   signer whose advertised cutoff passed more than 30 days before the wallet's birthday:
   restore, the boot-time receive baseline and the look-ahead band. Boarding rows still
   cover every signer. On mainnet today that halves the candidate scripts per index. A
-  signer with no advertised cutoff is always probed, and so is every signer when the
-  birthday lies in the future (a phrase minted under a wrong clock).
+  signer with no advertised cutoff is always probed, and so is every signer while the
+  birthday lies in the future (a phrase minted under a fast clock). Once that date passes, a
+  phrase minted on a clock more than 30 days fast can skip a signer the wallet used.
   arkd enforces cutoffs only on spends, so an issuer sharing the xpub with stale operator
   info could still mint under a retired signer. `restore({ ignoreBirthday: true })`
   probes every signer, also through service-worker wallets, and runs after a restore
