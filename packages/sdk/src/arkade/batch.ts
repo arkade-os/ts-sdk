@@ -148,7 +148,13 @@ export function createArkadeBatchHandler(
             const key = signer ? await signer.xOnlyPublicKey() : undefined;
             for (const input of inputs) {
                 if (isVtxoCoin(input) || input.arkadeScriptBytes.length === 0) continue;
-                if (!key || !leafNamesKey(input.forfeitTapLeafScript, key)) left.add(input);
+                if (key && leafNamesKey(input.forfeitTapLeafScript, key)) continue;
+                if (!sameLeaf(input.forfeitTapLeafScript, proofTapLeafScriptOf(input))) {
+                    throw new Error(
+                        "createArkadeBatchHandler: a boarding input left to the operator must spend the leaf its proof spends",
+                    );
+                }
+                left.add(input);
             }
             return left;
         })());
@@ -179,7 +185,8 @@ export function createArkadeBatchHandler(
 
             // arkd signs a boarding input itself only from 0.9.27; before that the round times out
             // unsigned and arkd convicts the deposit's script.
-            if (arkdPredates(info.version, 9, 27) === true && (await operatorSignedInputs()).size) {
+            const leftToOperator = await operatorSignedInputs();
+            if (arkdPredates(info.version, 9, 27) === true && leftToOperator.size) {
                 throw new Error(
                     `createArkadeBatchHandler: arkd ${info.version} does not sign a boarding input for the operator; arkd 0.9.27 or later does`,
                 );

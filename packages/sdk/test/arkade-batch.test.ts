@@ -636,4 +636,36 @@ describe("createArkadeBatchHandler boarding inputs", () => {
 
         expect(signer.sign.mock.calls[0][1]).toEqual([1]);
     });
+
+    it("refuses, before confirming, a boarding input left to the operator that spends another leaf than its proof", async () => {
+        const [board, other] = new VtxoScript([new Uint8Array([0x51]), new Uint8Array([0x52])])
+            .leaves;
+        const signer = {
+            xOnlyPublicKey: async () => new Uint8Array(32).fill(7),
+            sign: vi.fn(async (tx: Transaction) => tx),
+        };
+        const arkProvider = makeArkProvider();
+        const handler = createArkadeBatchHandler(
+            INTENT_ID,
+            [
+                {
+                    ...boarding,
+                    forfeitTapLeafScript: other,
+                    proofTapLeafScript: board,
+                } as ArkadeBatchInput,
+            ],
+            signer as unknown as Identity,
+            proofDeclaring(),
+            { onchain_output_indexes: [] } as unknown as Proof.RegisterMessage,
+            makeSession(),
+            arkProvider,
+            undefined,
+            networks.regtest,
+        );
+
+        await expect(handler.onBatchStarted(makeEvents().batchStarted)).rejects.toThrow(
+            /left to the operator must spend the leaf its proof spends/,
+        );
+        expect(arkProvider.confirmRegistration).not.toHaveBeenCalled();
+    });
 });
