@@ -192,6 +192,22 @@ describe("choosing between candidates", () => {
         expect(chooseMarket(candidates())?.card.solver).toBe("frenchman");
     });
 
+    it("prefers a listed live market over a cheaper relay market by default", () => {
+        const relay = {
+            ...rivalLightningCard,
+            sourceType: "transport" as const,
+            fee_bps: 0,
+        };
+        const both = eligibleMarkets(snapshotOf([relay, lightningCard]), {
+            give: ARKADE_BTC,
+            take: LIGHTNING_BTC,
+        });
+        expect(chooseMarket(both)?.card).toBe(lightningCard);
+        expect(
+            chooseMarket(both, { selectMarket: (all) => all.find((c) => c.card === relay) })?.card,
+        ).toBe(relay);
+    });
+
     it("lets policy pick another candidate", () => {
         const selectMarket = vi.fn((all: readonly MarketCandidate[]) =>
             all.find((c) => c.card.solver === "rival"),
