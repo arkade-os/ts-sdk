@@ -15,7 +15,7 @@ import { Batch } from "../wallet/batch";
 import { isNoMatchingIntentsError } from "../wallet/intentReconciliation";
 import { createArkadeBatchHandler } from "./batch";
 import type { Arkade, ArkadeContract } from "./contract";
-import { isOperatorKey, staticWitness } from "./program";
+import { isPlainOrTweakedOperatorKey, staticWitness } from "./program";
 
 const ABORTED = "renewProgramContractOutputs: aborted before the batch completed";
 /** What the renewal and its batch handler call on the server. */
@@ -77,16 +77,17 @@ export async function renewProgramContractOutputs(
         );
     }
     const emulator = viaOperator ? undefined : client.emulator;
-    if ((!viaOperator && !emulator) || !indexer) {
-        throw new Error(
-            "renewProgramContractOutputs: the Arkade client needs an emulator and an indexer",
-        );
+    if (!viaOperator && !emulator) {
+        throw new Error("renewProgramContractOutputs: the Arkade client needs an emulator");
+    }
+    if (!indexer) {
+        throw new Error("renewProgramContractOutputs: the Arkade client needs an indexer");
     }
     // A provider missing any of these would fail after registering, with the intent left behind.
     const missing = SERVER_METHODS.filter((m) => typeof arkProvider[m] !== "function");
     if (missing.length > 0) {
         throw new Error(
-            `renewProgramContractOutputs: the server provider lacks ${missing.join(", ")}`,
+            `renewProgramContractOutputs: the operator provider lacks ${missing.join(", ")}`,
         );
     }
     if (targets.length === 0) throw new Error("renewProgramContractOutputs: nothing to renew");
@@ -105,7 +106,7 @@ export async function renewProgramContractOutputs(
         // could never complete.
         if (
             compiled.signerKeys.some(
-                (key) => !isOperatorKey(compiled, contract.keys.operatorKey, key),
+                (key) => !isPlainOrTweakedOperatorKey(compiled, contract.keys.operatorKey, key),
             )
         ) {
             throw new Error(
@@ -149,7 +150,7 @@ export async function renewProgramContractOutputs(
     );
     if (fee.satoshis > 0) {
         throw new Error(
-            `renewProgramContractOutputs: the server charges ${fee.satoshis} sats, which a covenant renewal cannot pay`,
+            `renewProgramContractOutputs: the operator charges ${fee.satoshis} sats, which a covenant renewal cannot pay`,
         );
     }
 
