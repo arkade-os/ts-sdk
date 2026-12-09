@@ -39,6 +39,7 @@ import {
     validateBatchRecipientsWithoutTree,
 } from "./validation";
 import { Identity, ReadonlyIdentity, isBatchSignable } from "../identity";
+import { AezeedIdentity, ReadonlyDescriptorIdentity } from "../identity/seedIdentity";
 import {
     canRecoverOnchain,
     canSpendOffchain,
@@ -100,11 +101,17 @@ import {
 import { captureInputExpiryFloor, meetsInputExpiryFloor } from "./sendInputExpiry";
 import { toBIP371TapTree, VtxoScript } from "../script/base";
 import { CSVMultisigTapscript, RelativeTimelock } from "../script/tapscript";
-import { classifyAgainstSignerSet, signerSetFromInfo, toXOnlySignerHex } from "./signerRotation";
+import {
+    classifyAgainstSignerSet,
+    signerRetiredBefore,
+    signerSetFromInfo,
+    toXOnlySignerHex,
+} from "./signerRotation";
 import { assertValidBatchExpiry, resolveBatchExpiryPolicy } from "./batchExpiry";
 import type { BatchExpiryPolicy } from "./batchExpiry";
 import { toTimelock } from "./timelockPolicy";
 import { runWalletRestoreHooks } from "./restoreHooks";
+import { RestoreQueue } from "./restoreQueue";
 import { assertValidServerUnrollScript } from "./checkpointExitDelay";
 import { READ_TIMEOUT_MS } from "../utils/fetch";
 import {
@@ -1057,6 +1064,22 @@ export class ReadonlyWallet implements IReadonlyWallet {
             }
         }
         this._deprecatedSigners = next;
+    }
+
+    /** The aezeed birthday the identity carries, if any; discovery prunes signers against it. */
+    protected get identityBirthday(): Date | undefined {
+        const identity = this.identity;
+        return identity instanceof AezeedIdentity || identity instanceof ReadonlyDescriptorIdentity
+            ? identity.birthday
+            : undefined;
+    }
+
+    /** Deprecated signers (x-only) a receive script of this wallet could have been minted under. */
+    protected discoverableDeprecatedSigners(): Uint8Array[] {
+        const birthday = this.identityBirthday;
+        return [...this._deprecatedSigners]
+            .filter(([, cutoff]) => !signerRetiredBefore(cutoff, birthday))
+            .map(([signer]) => hex.decode(signer));
     }
 
     /**
@@ -2711,7 +2734,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
             });
             const baselineSigners = [
                 this.offchainTapscript.options.serverPubKey,
-                ...[...this._deprecatedSigners.keys()].map((h) => hex.decode(h)),
+                ...this.discoverableDeprecatedSigners(),
             ];
             const seenBaselineScripts = new Set<string>();
             const baseline: CreateContractParams[] = [];
@@ -2778,7 +2801,11 @@ export class ReadonlyWallet implements IReadonlyWallet {
             // default one (degenerate equal delays) keeps that type and the manager widens its scope.
             const boardingCsvTimelock =
                 this.boardingTapscript.options.csvTimelock ?? DefaultVtxo.Script.DEFAULT_TIMELOCK;
-            for (const serverPubKey of baselineSigners) {
+            const boardingSigners = [
+                this.offchainTapscript.options.serverPubKey,
+                ...[...this._deprecatedSigners.keys()].map((h) => hex.decode(h)),
+            ];
+            for (const serverPubKey of boardingSigners) {
                 const baselineBoarding = new DefaultVtxo.Script({
                     pubKey: baselinePubkey,
                     serverPubKey,
@@ -3035,7 +3062,7 @@ export class Wallet
         return {
             network: { hrp: this.network.hrp },
             serverPubKey: this.offchainTapscript.options.serverPubKey,
-            deprecatedSignerPubKeys: [...this._deprecatedSigners.keys()].map((h) => hex.decode(h)),
+            deprecatedSignerPubKeys: this.discoverableDeprecatedSigners(),
             csvTimelocks: this.walletContractTimelocks,
             delegatePubKey:
                 this.offchainTapscript instanceof DelegateVtxo.Script
@@ -3897,7 +3924,7 @@ export class Wallet
     private readonly _settlingOutpoints = new Set<string>();
 
     /** Coalesces concurrent {@link restore} calls into one scan; cleared on settle. */
-    private _restoreInFlight?: Promise<void>;
+    private readonly _restores = new RestoreQueue();
 
     private _addPendingSpends(inputs: readonly ExtendedCoin[]): void {
         for (const input of inputs) {
@@ -4123,25 +4150,29 @@ export class Wallet
      *
      * @param opts.gapLimit - Consecutive-unused-index window. Default 20. A non-positive /
      * non-integer value throws synchronously.
+     * @param opts.ignoreBirthday - Probe every deprecated signer, including those an aezeed
+     * identity's birthday rules out (see `signerRetiredBefore`). For funds that look missing.
      *
-     * @note Concurrent calls coalesce onto the running scan; their `gapLimit` is ignored.
+     * @note Concurrent calls coalesce onto the running scan and their `gapLimit` is ignored,
+     * except that `ignoreBirthday` never joins a pruned scan: it runs once that one settles.
      */
-    async restore(opts?: { gapLimit?: number }): Promise<void> {
-        // Coalesce FIRST so an ignored `gapLimit` never surfaces a misleading validation error.
-        if (this._restoreInFlight) return this._restoreInFlight;
+    async restore(opts?: { gapLimit?: number; ignoreBirthday?: boolean }): Promise<void> {
+        const ignoreBirthday = opts?.ignoreBirthday === true;
         const gapLimit = opts?.gapLimit ?? 20;
-        if (!Number.isInteger(gapLimit) || gapLimit <= 0) {
-            throw new Error(
-                `restore: gapLimit must be a positive integer (got ${String(opts?.gapLimit)})`,
-            );
-        }
-        this._restoreInFlight = (async () => {
-            await this._runRestore(gapLimit);
-            await runWalletRestoreHooks(this);
-        })().finally(() => {
-            this._restoreInFlight = undefined;
-        });
-        return this._restoreInFlight;
+        return this._restores.run(
+            ignoreBirthday,
+            async () => {
+                await this._runRestore(gapLimit, ignoreBirthday);
+                await runWalletRestoreHooks(this);
+            },
+            () => {
+                if (!Number.isInteger(gapLimit) || gapLimit <= 0) {
+                    throw new Error(
+                        `restore: gapLimit must be a positive integer (got ${String(opts?.gapLimit)})`,
+                    );
+                }
+            },
+        );
     }
 
     /**
@@ -4196,7 +4227,7 @@ export class Wallet
         return [...templates, ...emulated.filter((t) => !stored.has(key(t)))];
     }
 
-    private async _runRestore(gapLimit: number): Promise<void> {
+    private async _runRestore(gapLimit: number, ignoreBirthday: boolean): Promise<void> {
         // Keyring foreign keys sit outside the derivation tree the gap scan walks, so only the
         // unwrapped HD provider counts. `instanceof` (inside the getter), not duck-typing: a
         // non-HD provider exposing a same-named method would TypeError mid-scan.
@@ -4224,9 +4255,10 @@ export class Wallet
             hex.decode(arkInfo.signerPubkey),
             "operator signer key",
         );
-        const deprecatedSignerPubKeys = arkInfo.deprecatedSigners.map((s) =>
-            toXOnly(hex.decode(s.pubkey), "deprecated signer key"),
-        );
+        const birthday = ignoreBirthday ? undefined : this.identityBirthday;
+        const deprecatedSignerPubKeys = arkInfo.deprecatedSigners
+            .filter((s) => !signerRetiredBefore(s.cutoffDate, birthday))
+            .map((s) => toXOnly(hex.decode(s.pubkey), "deprecated signer key"));
 
         const deps: DiscoveryDeps = {
             indexerProvider: this.indexerProvider,
@@ -4479,7 +4511,7 @@ export class Wallet
         await Promise.allSettled([...this.reservationWrites]);
         // Drain an in-flight restore so it can't hit torn-down managers (deadlock-free:
         // _runRestore never calls dispose()).
-        await this._restoreInFlight?.catch(() => undefined);
+        await this._restores.pending?.catch(() => undefined);
 
         this._serverInfoUnsub?.();
         this._serverInfoUnsub = undefined;
