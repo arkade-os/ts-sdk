@@ -674,6 +674,13 @@ function dryRun(args) {
 
 function release(args) {
     const plan = computeTargetVersions(args);
+    const selectedKeys = selectedInDependencyOrder(plan);
+    if (selectedKeys.includes("swap")) {
+        const manifest = JSON.parse(fs.readFileSync(PACKAGE_BY_KEY.swap.pkgJson, "utf8"));
+        if (manifest.dependencies["@arkade-os/solver-discovery"].startsWith("file:")) {
+            die("Pin a published @arkade-os/solver-discovery version before releasing swap.");
+        }
+    }
     assertReleaseBranch(plan, args.allowAnyBranch);
     summarizePlan({ ...args, plan });
 
@@ -684,7 +691,6 @@ function release(args) {
     console.log("Running unit tests...");
     run("pnpm", ["run", "test:unit"]);
 
-    const selectedKeys = selectedInDependencyOrder(plan);
     const state = {
         selected: selectedKeys,
         originalVersions: Object.fromEntries(selectedKeys.map((k) => [k, plan.get(k).current])),
