@@ -53,7 +53,7 @@ const PEER = "@arkade-os/compiler";
 /**
  * Compile `input.entry` and its imports from `input.files` into a {@link Program}, linked to the
  * contracts it instantiates. `contracts` takes their artifacts when the compiler does not return
- * them.
+ * them. See {@link ProgramFromArtifactOptions.singleOperatorKey} for signing and address derivation.
  */
 export async function compile(
     input: CompileInput,

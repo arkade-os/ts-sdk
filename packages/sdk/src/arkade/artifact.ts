@@ -95,6 +95,8 @@ export interface ProgramFromArtifactOptions {
      * Read `<OPERATOR_KEY:f>` as the operator key tweaked by `f` alone, arkd's single co-signer. A leaf
      * that also names the plain `<OPERATOR_KEY>` keeps both where they stand, unlike
      * `Arkade.contract()`'s rewrite of the default read, which merges them into one signer.
+     * Omission uses `false`. Operator-signed spends need arkd 0.9.27 or later. Switching modes
+     * can change the derived Taproot address, so keep the original mode for issued addresses.
      */
     singleOperatorKey?: boolean;
 }
