@@ -773,7 +773,7 @@ function parseLeaf(
  * `OPERATOR_EXIT_DELAY` param. Programs built by SDK 0.5.15 and earlier name them `server` and
  * `SERVER_EXIT_DELAY`, and args may pass either name. `<OPERATOR_KEY:f>` reads as the operator
  * key followed by the emulator key tweaked by `f`'s Arkade Script, or the tweaked emulator key
- * alone in a function with a CSV, unless `singleOperatorKey` is set.
+ * alone in a function with a CSV, when `singleOperatorKey` is `false`.
  */
 export function programFromArtifact(
     artifact: CompilerArtifact,

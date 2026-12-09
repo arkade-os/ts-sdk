@@ -40,16 +40,19 @@ A pinned key stays trusted for the contract's life: DIA revoking it, or a leak, 
 
 Libraries are compiled into your contract. Spellbook versions follow semver for a library's functions and their meaning, never for the script they compile to. Compile your contracts once, commit the artifacts (with the child artifacts `compile()` returns in `contracts` for each `new`), and load them at runtime with `programFromArtifact`. Don't call `compile()` at runtime for contracts that hold funds.
 
-In CI, recompile and compare each `codeHash` with the committed one, so a spellbook or compiler update that would move your addresses fails the build instead of stranding coins. Compare the `codeHash`, not the file: the artifact carries an `updatedAt` timestamp.
+In CI, compare the recompiled `codeHash` with the committed one to catch artifact drift. The artifact file also carries an `updatedAt` timestamp. To verify address stability, pin the signing mode and compare the derived `pkScript` against a known fixture using the same constructor inputs and keys.
 
 ```ts
 import { compile } from "@arkade-os/sdk/compiler";
 import { DIA } from "@arkade-os/spellbook";
 
-const { artifact } = await compile({ entry, files: { [entry]: source, ...DIA.files } });
-if (artifact.codeHash !== committed.codeHash) throw new Error(`${entry}: its address would change`);
+const { artifact } = await compile(
+    { entry, files: { [entry]: source, ...DIA.files } },
+    { singleOperatorKey: true },
+);
+if (artifact.codeHash !== committed.codeHash) throw new Error(`${entry}: its artifact changed`);
 ```
 
 ## Regenerate artifacts
 
-Contract artifacts are committed, as a contract's address depends on its `codeHash` and must not drift with a compiler bump. After changing a `.ark` file, run `pnpm -C packages/spellbook compile`; a unit test fails when an artifact no longer matches its source.
+Commit the compiled artifacts to preserve their spend scripts across compiler updates. After changing a `.ark` file, run `pnpm -C packages/spellbook compile`. A unit test checks that each committed artifact matches its source.
