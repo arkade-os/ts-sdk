@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+import { RestoreQueue } from "../src/wallet/restoreQueue";
 import {
     VtxoManager,
     isVtxoExpiringSoon,
@@ -2005,6 +2006,7 @@ describe("SettlementConfig", () => {
                 reservationWrites: new Set(),
                 _vtxoManager: { dispose: managerDispose },
                 _contractManager: { dispose: contractManagerDispose },
+                _restores: new RestoreQueue(),
             });
 
             await wallet.dispose();

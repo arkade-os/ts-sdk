@@ -50,6 +50,32 @@ style and have not been backfilled.
 
 ### Features
 
+- **Opt-in aezeed recovery phrases.** `AezeedIdentity.generate()` mints, and
+  `AezeedIdentity.fromMnemonic()` opens, lnd-format 24-word aezeed phrases. Unlike BIP39,
+  the words carry the day the wallet was created and a version. The identity exposes them
+  as `birthday` and `aezeedVersion`, and keeps them through `toReadonly()` and
+  service-worker serialization. `ReadonlyDescriptorIdentity.fromDescriptor()` refuses a
+  `birthday` without an `aezeedVersion`. A wrong passphrase is rejected instead of opening
+  an empty wallet. A phrase whose internal version is newer than the SDK is refused, so a later
+  release can retire address variants by bumping the version. As in lnd, the 16-byte
+  entropy is the BIP32 root, followed by the usual BIP86 template.
+  `isAezeedMnemonic()` tells the two formats apart without the passphrase, since both use
+  the BIP39 English wordlist. `MnemonicIdentity` remains the default.
+  The AEZ cipher is a self-contained port with no `Buffer` dependency, checked against the
+  AEZ reference vectors and lnd's own output. `@noble/hashes` becomes a direct dependency.
+  A service worker from an older SDK cannot hydrate the new `aezeed` envelope and throws,
+  so ship page and worker together.
+- **Restore skips deprecated signers retired before an aezeed wallet existed.** For an
+  `AezeedIdentity` or its watch-only copy, three places no longer probe a deprecated
+  signer whose advertised cutoff passed more than 30 days before the wallet's birthday:
+  restore, the boot-time receive baseline and the look-ahead band. Boarding rows still
+  cover every signer. On mainnet today that halves the candidate scripts per index. A
+  signer with no advertised cutoff is always probed, and so is every signer when the
+  birthday lies in the future (a phrase minted under a wrong clock).
+  arkd enforces cutoffs only on spends, so an issuer sharing the xpub with stale operator
+  info could still mint under a retired signer. `restore({ ignoreBirthday: true })`
+  probes every signer, also through service-worker wallets, and runs after a restore
+  already in flight instead of joining it.
 - **ArkadeCash below dust can be minted and claimed.** `createCash` accepted only amounts at or above dust, because a smaller voucher sits at an OP_RETURN output that no sweep can spend, and `claimCash` could only report one. `createCash` now takes any positive whole number of sats. `claimCash` imports a subdust voucher for recovery, like one the operator swept, and lists it in `recovering` with `kind: "subdust"` (each entry there now carries `kind: "swept" | "subdust"`). The recovery pass settles it with some of the claiming wallet's own coins in the same intent, picking the smallest coin that clears dust; the top-up comes back in the same output. Transaction history shows the claim as a batch receive of what the wallet gained after fees, and the voucher's recovery record stores the same amount. While the wallet cannot clear dust, the voucher's contract and key are kept and the pass retries. An asset-bearing subdust voucher is still reported, now as `has-assets`. `readArkadeCash` counts subdust vouchers, which it reported as `unissued`, and reads an unspent one as `available`.
 
 - **New package `@arkade-os/spellbook`.** Reusable Arkade Language spells, each an object whose `files` hold every spell's source keyed by package path, imported by package path. It ships the `DIA` library, whose `verify` fails the spend unless a given signer signed DIA's EIP-712 OracleUpdate intent for a symbol, price, timestamp, nonce and expiry. It has no runtime dependencies.
@@ -77,6 +103,8 @@ style and have not been backfilled.
 - **New contracts name the operator key only tweaked when it is the emulator key.** `Arkade.contract()` replaces a function's plain operator signer and emulator splice with the operator key tweaked by that function's Arkade Script. Linked child artifacts receive the same rewrite. Stored programs, swap offers, `new ArkadeContract`, and `ArkadeProgramScript` compile as before. Applications re-deriving a contract through `contract()` must upgrade all sides together because its address changes.
 
 - **`programFromArtifact` reads arkd's single co-signer key on request.** With `{ singleOperatorKey: true }`, a compiled `<OPERATOR_KEY:f>` reads as `{ tweak: "$operatorKey", fn: f }` alone, the program `Arkade.contract()`'s rewrite gives for a leaf that does not also name the plain `<OPERATOR_KEY>`, so `new ArkadeContract(...)` derives it too, whatever the client's emulator key. A leaf that names both keeps each where it stands, where the rewrite puts the tweaked key in the plain one's place. A leaf with both `<OPERATOR_KEY:f>` and `<EMULATOR_KEY:f>` is refused as a duplicate emulator signer, as the default read refuses it. Without the option every artifact reads as before.
+
+- **Choose the signing mode when loading or compiling Arkade artifacts.** `@arkade-os/sdk/compiler` now accepts `singleOperatorKey`, and both `compile()` and `programFromArtifact()` deprecate omitting it. Omission still uses `false`. Pin `false` for existing calls that omitted the option and keep the original mode when re-deriving an issued address. Use `true` for new contracts that rely on the operator to run Arkade Script on arkd 0.9.27 or later. A later breaking release will require an explicit mode, including in JavaScript. [SDK migration examples](packages/sdk/README.md#compiler-artifacts)
 
 - **`@arkade-os/swap` adds contract version `asset-swap-directed-nonce-v2`.** It is the nonce covenant on arkd's single co-signer: `fulfill` needs `taker` and the operator key tweaked by `fulfill`, with no emulator key, so its address does not depend on the emulator key. `ASSET_SWAP_DIRECTED_NONCE_V2` names it in `@arkade-os/swap/rfq-contract` and `/protocol`. RFQ requests now list only this directed version, and a deposit under an earlier one loads as legacy (see Breaking Changes). A binding records which version it is. A spend of a v2 deposit through another operator-co-signed leaf carries the `fulfill` script hash in `OperatorKeyTweak`.
 
@@ -116,6 +144,7 @@ style and have not been backfilled.
 - **An HD wallet separates its receive and boarding keys as soon as it registers renewal, not at the next poll.** `registerRenewal` registers the displayed boarding key, which on a fresh HD wallet is also the receive key, and `getAddress()` showed that key's renewal contract until the next poll (about a minute) rotated boarding. A payment in that window was still delegated and lost nothing, but spent the boarding rotation through the board path. `registerRenewal` now tells the wallet once it succeeds (`DelegatedWallet.onRenewalRegistered`, optional), and the wallet queues the same receive-delegation sync the poll runs. A static wallet does nothing, and a failure there never fails `registerRenewal`.
 - **The executor refuses a `renewalWindow` under 180 seconds.** Only an upper bound existed, so `registerBoarding` and `registerRenewal` accepted `0`, a negative or a tiny window. The wallet steps in for a coin at a live renewal contract only at half the window, so such a window left it no time to act before the coin was swept, and the coin was recovered only afterwards. Half of 180 s covers one 60 s settlement poll and a batch round. Both calls now throw `renewalWindow Ns must be at least 180s`, as for a window not shorter than the operator's VTXO expiry. A stored watch with such a window is no longer refreshed: `registerRenewal` skips it with a warning and the wallet renews its coins itself. `ExecutorWatchRegistration.address` is documented as the delegated address, onchain for boarding and an Arkade address for renewal.
 - **An HD wallet no longer carries a retired emulator key onto new keys.** A rotated boarding key or a new receive twin copied the emulator key of the watch it extended, as if the app had trusted it explicitly, so after a network pin rotation new deposits landed under the retired key for as long as the Executor kept it. New keys now register under the current pin unless the stored key was the app's own override. A watch registered again at its own address keeps its key. No pin has rotated yet.
+- **`Transaction.fromPSBT` decodes a PSBT carrying a witness script on a taproot input.** rust-sdk copied the spent tapleaf into `PSBT_IN_WITNESS_SCRIPT` until [rust-sdk#305](https://github.com/arkade-os/rust-sdk/pull/305). That field only applies to P2WSH, so scure ≥ 2.4 refuses such a PSBT on decode ("witnessScript without P2WSH"), while arkd accepted those transactions and indexers still serve them. The decoder now drops the field from an input whose witness UTXO is a P2TR script and decodes again, as it already does for a legacy output tap tree, and repairs a PSBT that needs both. The txid and every signature are unchanged, and `toPSBT()` no longer carries the field. A wrong witness script on any other input still fails to decode.
 
 ### Internal
 
