@@ -3,7 +3,10 @@ import { hex } from "@scure/base";
 import { hash160 } from "@scure/btc-signer/utils.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+    arkade,
     assertClaimDelegation,
+    DELEGATED_BOARDING_PROGRAM,
+    networks,
     UNIFIED_CLAIM_TEMPLATE_ID,
     UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
     UnifiedClaimDelegationError,
@@ -25,6 +28,24 @@ const secret = (byte: number) => new Uint8Array(32).fill(byte);
 const compressed = (byte: number) => secp256k1.getPublicKey(secret(byte), true);
 const xOnly = (byte: number) => schnorr.getPublicKey(secret(byte));
 const seconds = (value: bigint) => ({ type: "seconds" as const, value });
+
+it("derives the pinned operator-signed boarding address without an emulator key", () => {
+    const operatorKey = xOnly(1);
+    const boarding = new arkade.ArkadeProgramScript(
+        DELEGATED_BOARDING_PROGRAM,
+        {
+            operatorKey,
+            owner: xOnly(2),
+            boardingExitDelay: 144,
+            renewalProgram: secret(4),
+            maxFee: 200,
+        },
+        { operatorKey },
+    );
+    expect(boarding.onchainAddress(networks.regtest)).toBe(
+        "bcrt1pjp50293zrjke7kq4u8pwllg69rjtg9g0dggx9ezr3vaqnk0mnt2sy8k4gf",
+    );
+});
 
 const preimage = secret(9);
 const lockup = {

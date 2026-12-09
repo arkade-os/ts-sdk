@@ -5,7 +5,7 @@ import {
     arkade,
     Batch,
     DefaultVtxo,
-    DELEGATED_BOARDING_ARTIFACT,
+    DELEGATED_BOARDING_PROGRAM,
     EmulatorPacket,
     EsploraProvider,
     Estimator,
@@ -47,7 +47,7 @@ describe("keyless boarding", () => {
             ).satoshis,
         );
         const deposit = new arkade.ArkadeProgramScript(
-            arkade.programFromArtifact(DELEGATED_BOARDING_ARTIFACT, { singleOperatorKey: true }),
+            DELEGATED_BOARDING_PROGRAM,
             {
                 operatorKey,
                 owner: await createTestIdentity().xOnlyPublicKey(),

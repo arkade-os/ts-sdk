@@ -1343,6 +1343,7 @@ export type {
 } from "./script/executor/executorTemplate";
 export {
     DELEGATED_BOARDING_ARTIFACT,
+    DELEGATED_BOARDING_PROGRAM,
     UNIFIED_CLAIM_TEMPLATE_ID,
     UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
 } from "./script/executor/executorTemplate";
