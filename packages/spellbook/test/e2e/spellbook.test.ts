@@ -63,10 +63,13 @@ const OTHER_SIGNER = {
 };
 
 it("spends only with a price DIA signed", { timeout: TIMEOUT }, async () => {
-    const { program } = await compile({
-        entry: "contracts/price-floor.ark",
-        files: { "contracts/price-floor.ark": priceFloor, ...DIA.files },
-    });
+    const { program } = await compile(
+        {
+            entry: "contracts/price-floor.ark",
+            files: { "contracts/price-floor.ark": priceFloor, ...DIA.files },
+        },
+        { singleOperatorKey: false },
+    );
     const ark = await connect();
     const contract = ark.contract(program, {
         owner: await randomOwner(),

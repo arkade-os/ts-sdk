@@ -94,7 +94,10 @@ const artifact = (name: string) =>
 
 /** The construction proven on regtest: the artifact's constructor args, written out by hand. */
 const handBuilt = (name: string, terms: Terms, taker: Uint8Array) => {
-    const program = withExitClosure(arkade.programFromArtifact(artifact(name)), terms.exitDelay);
+    const program = withExitClosure(
+        arkade.programFromArtifact(artifact(name), { singleOperatorKey: false }),
+        terms.exitDelay,
+    );
     const id = terms.wantAsset;
     return new arkade.ArkadeProgramScript(
         program,

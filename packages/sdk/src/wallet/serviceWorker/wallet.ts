@@ -54,6 +54,7 @@ import type {
 } from "../hdWalletCapable";
 import { resolveDescriptorSigner } from "../hdWalletCapable";
 import { runWalletRestoreHooks } from "../restoreHooks";
+import { RestoreQueue } from "../restoreQueue";
 import { WalletRepository } from "../../repositories/walletRepository";
 import { ContractRepository } from "../../repositories/contractRepository";
 import { setupServiceWorker } from "../../worker/browser/utils";
@@ -2041,8 +2042,8 @@ export class ServiceWorkerWallet
     public readonly identity: Identity;
     private readonly _assetManager: IAssetManager;
     private readonly hasDelegate: boolean;
+    private readonly _restores = new RestoreQueue();
     private readonly executorServiceUrl?: string;
-    private _restoreInFlight?: Promise<void>;
     private _concurrentSpending = false;
 
     /** @see WalletConfig.concurrentSpending */
@@ -2348,24 +2349,20 @@ export class ServiceWorkerWallet
      * Mirrors {@link Wallet.restore} but drives the scan inside the service
      * worker — the materialize() callback used by `scanContracts` cannot
      * cross the postMessage boundary, so the entire flow runs worker-side
-     * and only the gapLimit / outcome cross the wire.
+     * and only the options / outcome cross the wire.
      *
      * Uses the streaming send path so the bus deadline does not race a
      * long indexer-bound scan. AggregateError thrown by the worker is
      * reconstructed here so callers can inspect `.errors`.
      */
-    async restore(opts?: { gapLimit?: number }): Promise<void> {
-        if (this._restoreInFlight) return this._restoreInFlight;
-        this._restoreInFlight = (async () => {
+    async restore(opts?: RequestRestoreWallet["payload"]): Promise<void> {
+        return this._restores.run(opts?.ignoreBirthday === true, async () => {
             await this._restoreWorkerWallet(opts);
             await runWalletRestoreHooks(this);
-        })().finally(() => {
-            this._restoreInFlight = undefined;
         });
-        return this._restoreInFlight;
     }
 
-    private async _restoreWorkerWallet(opts?: { gapLimit?: number }): Promise<void> {
+    private async _restoreWorkerWallet(opts?: RequestRestoreWallet["payload"]): Promise<void> {
         const message: RequestRestoreWallet = {
             id: getRandomId(),
             tag: this.messageTag,
