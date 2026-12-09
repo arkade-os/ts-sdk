@@ -15,6 +15,10 @@ Keep the dependency and ownership direction clear: plugins may depend on and con
 `sdk` must remain independent of plugin packages and must not import from or special-case any of
 them. Core capabilities flow from `sdk` outward to plugins.
 
+The standalone `@arkade-os/solver-discovery` client lives in `packages/solver-discovery`.
+The [solver registry](https://github.com/arkade-os/solver-registry) owns card submissions,
+schemas, and published indexes. Swap consumes a published discovery version.
+
 ## Commands
 
 ```bash

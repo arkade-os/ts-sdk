@@ -142,6 +142,8 @@ style and have not been backfilled.
 
 ### Internal
 
+- **Solver discovery moves into the SDK workspace.** Maintain and release `@arkade-os/solver-discovery` here alongside the SDK and Swap. The registry continues to validate and publish solver cards and network indexes.
+
 - **Swap uses the published solver discovery client.** The exact `@arkade-os/solver-discovery@0.5.0` dependency replaces the temporary Nostr discovery tarball.
 
 - **The npm page links the docs.** `@arkade-os/sdk` had no `homepage`, so npm linked the GitHub readme, and the README never named docs.arkadeos.com. `homepage` is now https://docs.arkadeos.com, and the README's opening lines link the docs, the Arkade skills and the docs MCP server. No code changes.

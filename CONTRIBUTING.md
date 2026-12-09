@@ -77,13 +77,14 @@ Run `git submodule update --init` after cloning.
 
 ## Releasing
 
-Package-scoped release orchestrator. Target is `sdk`, `swap`, or `all`.
+The release script accepts `sdk`, `swap`, `solver-discovery`, and `all`. The `all` target releases SDK and Swap. Release solver discovery separately.
 
 ```bash
 pnpm run release -- swap patch                # Swap bugfix only
 pnpm run release -- sdk patch                 # SDK + dependent swap patch
 pnpm run release -- sdk prepatch --preid beta # Mirrors prerelease into the dependents
-pnpm run release -- all patch                 # Bump every package
+pnpm run release -- all patch                 # SDK and Swap
+pnpm run release -- solver-discovery patch    # Discovery client only
 pnpm run release:dry-run -- sdk patch         # Preview without changes
 pnpm run release:cleanup                      # Auto-detect dirty release artifacts
 ```
