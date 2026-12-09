@@ -11,6 +11,7 @@
  * its price does.
  */
 import {
+    assetIdOf,
     computeWantAmount,
     marketLegKey,
     quoteOffer,
@@ -161,11 +162,13 @@ export const quoteFromFeed = async (
             market: input.market,
             expiresAt,
             fee: {
-                // The plan's payout returns the deposit's carrier; that part is not proceeds.
+                // The plan's payout returns an asset deposit's carrier, and charges a BTC deposit for
+                // the one it delivers: neither is proceeds or fee.
                 amount: feedSpread(
                     plan,
                     plan.receive.atomic,
                     sellsAssetForBtc(input.endpoints) ? priced : 0n,
+                    giveIsBtc && chargesCarrier(plan) ? priced : 0n,
                 ),
                 asset: input.endpoints.take.asset,
             },
@@ -188,14 +191,22 @@ export const quoteFromFeed = async (
  *
  * `carrierSats` is what an asset deposit carried to the filler, netted off a BTC payout: a payout
  * that returns it charges nothing for it, and one that does not shows it as fee.
+ * `chargedCarrierSats` is what a BTC deposit paid for the carrier delivered with an asset payout.
+ * It buys that carrier, not the asset, so it comes off the deposit before the fair conversion.
  */
-export const feedSpread = (plan: OfferPlan, take: bigint, carrierSats = 0n): bigint => {
+export const feedSpread = (
+    plan: OfferPlan,
+    take: bigint,
+    carrierSats = 0n,
+    chargedCarrierSats = 0n,
+): bigint => {
     const fair = computeWantAmount({
         deposit: plan.deposit.atomic,
         give: plan.give,
         price: plan.price,
         feeBps: 0,
         safetyBps: 0,
+        depositCharges: chargedCarrierSats,
     });
     const spread = fair + carrierSats - take;
     return spread > 0n ? spread : 0n;
@@ -204,6 +215,12 @@ export const feedSpread = (plan: OfferPlan, take: bigint, carrierSats = 0n): big
 /** Asset in, BTC out: the only shape whose carrier is denominated like the fee. */
 const sellsAssetForBtc = (endpoints: FeedQuoteInput["endpoints"]): boolean =>
     !isBtcAsset(endpoints.give.asset) && isBtcAsset(endpoints.take.asset);
+
+/** Whether the plan charged a BTC deposit for the delivered carrier: it does so only where it reads
+ * the payout as an asset, which it knows by the CAIP-19 `/asset:` id alone. */
+export const chargesCarrier = (plan: OfferPlan): boolean =>
+    plan.market.charges_delivered_carrier === true &&
+    (assetIdOf(plan.receive.asset) ?? "").includes("/asset:");
 
 /** When the price behind this card was read, plus the TTL it is good for. */
 const feedExpiry = (card: DiscoveredMarket, feed: FeedFetch, now: number): number => {

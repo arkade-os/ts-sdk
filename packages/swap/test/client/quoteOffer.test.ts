@@ -123,6 +123,9 @@ describe("the carrier a BTC deposit is priced with", () => {
 
         // The charge comes off the BTC deposit before it is converted, so a larger carrier buys less.
         expect(at546.quote.take.amount).toBeLessThan(at330.quote.take.amount);
+        // It buys the carrier, not the asset: the fee is the card's 30bps alone, at either dust.
+        expect(at330.quote.fee.amount).toBe(3n);
+        expect(at546.quote.fee.amount).toBe(3n);
         expect(at546.quote.depositCarrierSats).toBeUndefined();
         expect(at546.preparation.carrierSats).toBeUndefined();
     });
