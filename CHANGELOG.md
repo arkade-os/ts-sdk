@@ -142,6 +142,8 @@ style and have not been backfilled.
 
 ### Internal
 
+- **Swap uses the published solver discovery client.** The exact `@arkade-os/solver-discovery@0.5.0` dependency replaces the temporary Nostr discovery tarball.
+
 - **The npm page links the docs.** `@arkade-os/sdk` had no `homepage`, so npm linked the GitHub readme, and the README never named docs.arkadeos.com. `homepage` is now https://docs.arkadeos.com, and the README's opening lines link the docs, the Arkade skills and the docs MCP server. No code changes.
 
 - **`unified-htlc.ark` says why a registration proof must spend the HTLC at input 1.** The artifact was recompiled for the embedded source; its `codeHash` is unchanged. `UnifiedHTLC` and the swap client also drop two deprecated names (`ContractArtifact`, the `serverKey` program key).
