@@ -24,6 +24,7 @@ export interface AezeedSeed {
 /** Opens a 24-word aezeed phrase. Throws on a bad word, checksum or passphrase, or an unknown version. */
 export async function decodeAezeed(phrase: string, passphrase?: string): Promise<AezeedSeed> {
     const raw = phraseToBytes(phrase);
+    if (raw[0] !== 0) throw new Error(`Unsupported aezeed cipher version ${raw[0]}`);
     const salt = raw.subarray(24, 29);
     const key = await stretch(passphrase, salt);
     const plain = aezDecrypt(key, NO_NONCE, [aezeedAd(salt)], TAU, raw.subarray(1, 24));
@@ -75,11 +76,11 @@ export function assertAezeedVersion(version: number): void {
     }
 }
 
-/** True when `phrase` is a well-formed aezeed (words, version byte, checksum). Needs no passphrase. */
+/** True for 24 aezeed words with cipher version 0 and a valid checksum. Needs no passphrase. */
 export function isAezeedMnemonic(phrase: string): boolean {
     try {
-        phraseToBytes(phrase);
-        return true;
+        // The version byte guards BIP39 phrases that happen to pass the 32-bit checksum.
+        return phraseToBytes(phrase)[0] === 0;
     } catch {
         return false;
     }
@@ -111,7 +112,6 @@ function phraseToBytes(phrase: string): Uint8Array {
     if (new DataView(out.buffer).getUint32(29) !== crc32c(out.subarray(0, 29))) {
         throw new Error("Invalid aezeed checksum");
     }
-    if (out[0] !== 0) throw new Error(`Unsupported aezeed cipher version ${out[0]}`);
     return out;
 }
 
