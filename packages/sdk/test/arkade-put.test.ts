@@ -14,27 +14,30 @@ describe("compiler variable assignment opcode", () => {
     });
 
     it("assembles a compiler artifact containing OP_PUT", () => {
-        const program = arkade.programFromArtifact({
-            contractName: "Assignment",
-            constructorInputs: [],
-            functions: [
-                {
-                    name: "advance",
-                    arkade: { inputs: [], asm: ["OP_1", "OP_0", "OP_PUT", "OP_1"] },
-                    leaves: [
-                        {
-                            name: "advance",
-                            asm: [
-                                "<SERVER_KEY>",
-                                "OP_CHECKSIGVERIFY",
-                                "<EMULATOR_KEY:advance>",
-                                "OP_CHECKSIG",
-                            ],
-                        },
-                    ],
-                },
-            ],
-        });
+        const program = arkade.programFromArtifact(
+            {
+                contractName: "Assignment",
+                constructorInputs: [],
+                functions: [
+                    {
+                        name: "advance",
+                        arkade: { inputs: [], asm: ["OP_1", "OP_0", "OP_PUT", "OP_1"] },
+                        leaves: [
+                            {
+                                name: "advance",
+                                asm: [
+                                    "<SERVER_KEY>",
+                                    "OP_CHECKSIGVERIFY",
+                                    "<EMULATOR_KEY:advance>",
+                                    "OP_CHECKSIG",
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            },
+            { singleOperatorKey: false },
+        );
         const asm = program.functions.advance.arkadeScript!.asm;
         expect(asm).toEqual(["OP_1", "OP_0", "PUT", "OP_1"]);
         expect(arkade.resolveAsm(asm, {})).toEqual(new Uint8Array([0x51, 0x00, 0xbb, 0x51]));

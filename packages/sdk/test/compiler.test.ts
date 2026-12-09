@@ -36,14 +36,31 @@ contract Vault(pubkey owner, int minimum, int unused) {
 const key = (byte: number) => schnorr.getPublicKey(new Uint8Array(32).fill(byte));
 
 describe("@arkade-os/sdk/compiler", () => {
+    it.each([undefined, {}, { singleOperatorKey: "false" }])(
+        "rejects an invalid signing mode from JavaScript (%j)",
+        async (options) => {
+            const input = { entry: ENTRY, files: FILES };
+            await expect(Reflect.apply(compile, undefined, [input, options])).rejects.toThrow(
+                new TypeError(
+                    "compile: pass singleOperatorKey: false for legacy derivation or true for operator signing",
+                ),
+            );
+        },
+    );
+
     it("compiles a multi-file project into the Program programFromArtifact reads", async () => {
-        const { program, artifact, debug, diagnostics } = await compile({
-            entry: ENTRY,
-            files: FILES,
-        });
+        const { program, artifact, debug, diagnostics } = await compile(
+            {
+                entry: ENTRY,
+                files: FILES,
+            },
+            { singleOperatorKey: false },
+        );
         const raw = await compileRaw({ entry: ENTRY, files: FILES });
 
-        expect(program).toEqual(programFromArtifact(raw.artifact!, raw.debug!));
+        expect(program).toEqual(
+            programFromArtifact(raw.artifact!, { debug: raw.debug!, singleOperatorKey: false }),
+        );
         expect(debug).toEqual(raw.debug);
         const sourceMap = raw.debug!.functions.withdraw.sourceMap;
         expect(sourceMap).toContainEqual(
@@ -101,7 +118,9 @@ describe("@arkade-os/sdk/compiler", () => {
         const legacy = await compile(input, { singleOperatorKey: false });
         const native = await compile(input, { singleOperatorKey: true });
 
-        expect(legacy.program).toEqual(programFromArtifact(legacy.artifact, legacy.debug));
+        expect(legacy.program).toEqual(
+            programFromArtifact(legacy.artifact, { debug: legacy.debug, singleOperatorKey: false }),
+        );
         expect(native.program).toEqual(
             programFromArtifact(native.artifact, { debug: native.debug, singleOperatorKey: true }),
         );
@@ -111,17 +130,22 @@ describe("@arkade-os/sdk/compiler", () => {
     });
 
     it("leaves the debug file out with debug: false", async () => {
-        const { program, debug } = await compile({ entry: ENTRY, files: FILES }, { debug: false });
+        const { program, debug } = await compile(
+            { entry: ENTRY, files: FILES },
+            { singleOperatorKey: false, debug: false },
+        );
         const raw = await compileRaw({ entry: ENTRY, files: FILES });
 
         expect(debug).toBeUndefined();
-        expect(program).toEqual(programFromArtifact(raw.artifact!));
+        expect(program).toEqual(programFromArtifact(raw.artifact!, { singleOperatorKey: false }));
         expect(program.functions.withdraw.arkadeScript?.sourceMap).toBeUndefined();
     });
 
     it("rejects invalid source with every located diagnostic", async () => {
         const files = { [ENTRY]: "contract X() { function f() { require(missing); } }" };
-        const error = await compile({ entry: ENTRY, files }).catch((e) => e);
+        const error = await compile({ entry: ENTRY, files }, { singleOperatorKey: false }).catch(
+            (e) => e,
+        );
 
         expect(error).toBeInstanceOf(CompileError);
         expect(error.name).toBe("CompileError");

@@ -32,6 +32,7 @@ describe("renewProgramContractOutputs", () => {
                 "utf8",
             ),
         ),
+        { singleOperatorKey: false },
     );
 
     beforeEach(beforeEachFaucet, 60000);

@@ -28,6 +28,7 @@ const renewable = arkade.programFromArtifact(
             "utf8",
         ),
     ),
+    { singleOperatorKey: false },
 );
 
 /** `renewable` whose `renew` leaf also requires `tapscript` (a condition, a timelock, ...). */
