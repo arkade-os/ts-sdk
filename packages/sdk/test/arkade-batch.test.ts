@@ -399,7 +399,26 @@ describe("createArkadeBatchHandler without a signer", () => {
             vout: 0,
             value: 1000,
             forfeitTapLeafScript: other,
-            intentTapLeafScript: board,
+            proofTapLeafScript: board,
+            arkadeScriptBytes: new Uint8Array([1]),
+        };
+
+        expect(keyless(boarding as unknown as ArkadeBatchInput)).toThrow(
+            /must spend the leaf its proof spends/,
+        );
+    });
+
+    it("refuses a boarding input whose forfeit leaf has the proof leaf's script but another control block", () => {
+        const [board] = new VtxoScript([new Uint8Array([0x51]), new Uint8Array([0x52])]).leaves;
+        const boarding = {
+            txid: "aa".repeat(32),
+            vout: 0,
+            value: 1000,
+            forfeitTapLeafScript: [
+                { ...board[0], internalKey: new Uint8Array(32).fill(1) },
+                board[1],
+            ],
+            proofTapLeafScript: board,
             arkadeScriptBytes: new Uint8Array([1]),
         };
 
@@ -503,7 +522,7 @@ describe("createArkadeBatchHandler boarding inputs", () => {
         status: { confirmed: true },
         tapTree: script.encode(),
         forfeitTapLeafScript: script.leaves[0],
-        intentTapLeafScript: script.leaves[0],
+        proofTapLeafScript: script.leaves[0],
         arkadeScriptBytes: new Uint8Array([1]),
     } as unknown as ArkadeBatchInput;
 
@@ -560,5 +579,61 @@ describe("createArkadeBatchHandler boarding inputs", () => {
         const input = Transaction.fromPSBT(base64.decode(commitment!)).getInput(0);
         expect(input.tapLeafScript).toEqual([script.leaves[0]]);
         expect(input.tapScriptSig).toBeUndefined();
+    });
+
+    it("refuses, before confirming, an arkd that does not sign a boarding input", async () => {
+        const arkProvider = makeArkProvider();
+        vi.mocked(arkProvider.getInfo).mockResolvedValueOnce({
+            ...(await arkProvider.getInfo()),
+            version: "v0.9.27-rc.6",
+        } as never);
+        const handler = createArkadeBatchHandler(
+            INTENT_ID,
+            [boarding],
+            undefined,
+            proofDeclaring(),
+            { onchain_output_indexes: [] } as unknown as Proof.RegisterMessage,
+            makeSession(),
+            arkProvider,
+            undefined,
+            networks.regtest,
+        );
+
+        await expect(handler.onBatchStarted(makeEvents().batchStarted)).rejects.toThrow(
+            /does not sign a boarding input/,
+        );
+        expect(arkProvider.confirmRegistration).not.toHaveBeenCalled();
+    });
+
+    it("signs only the boarding inputs whose leaf names the signer's key", async () => {
+        const key = new Uint8Array(32).fill(7);
+        const owned = new VtxoScript([Script.encode([key, "CHECKSIG"])]);
+        const mine = { ...boarding, txid: "bb".repeat(32), forfeitTapLeafScript: owned.leaves[0] };
+        const signer = {
+            xOnlyPublicKey: async () => key,
+            sign: vi.fn(async (tx: Transaction, _indices?: number[]) => tx),
+        };
+        const arkProvider = makeArkProvider();
+        const handler = createArkadeBatchHandler(
+            INTENT_ID,
+            [boarding, { ...mine, proofTapLeafScript: owned.leaves[0] } as ArkadeBatchInput],
+            signer as unknown as Identity,
+            proofDeclaring(),
+            { onchain_output_indexes: [] } as unknown as Proof.RegisterMessage,
+            makeSession(),
+            arkProvider,
+            undefined,
+            networks.regtest,
+        );
+        const tx = new Transaction({ allowUnknownOutputs: true });
+        for (const txid of [(boarding as { txid: string }).txid, mine.txid]) {
+            tx.addInput({ txid: hex.decode(txid), index: 0 });
+        }
+        tx.addOutput({ script: new Uint8Array([0x51]), amount: 2000n });
+
+        await handler.onBatchStarted(makeEvents().batchStarted);
+        await handler.onBatchFinalization({ commitmentTx: base64.encode(tx.toPSBT()) } as never);
+
+        expect(signer.sign.mock.calls[0][1]).toEqual([1]);
     });
 });
