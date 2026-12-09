@@ -24,6 +24,13 @@ import {
 import { getVirtualTxs, mintCoin } from "./helpers/prevArkTx";
 import { compile, type CompileInput } from "../src/compiler";
 
+function readLegacyProgram(
+    artifact: arkade.CompilerArtifact,
+    options?: Omit<arkade.ProgramFromArtifactOptions, "singleOperatorKey">,
+): arkade.Program {
+    return arkade.programFromArtifact(artifact, { ...options, singleOperatorKey: false });
+}
+
 function xOnly(): Uint8Array {
     return schnorr.getPublicKey(schnorr.utils.randomSecretKey());
 }
@@ -398,7 +405,7 @@ describe("arkade.Arkade / ArkadeContract", () => {
     );
 
     const compilerExit = () =>
-        arkade.programFromArtifact({
+        readLegacyProgram({
             formatVersion: 1,
             contractName: "SingleSig",
             constructorInputs: [{ name: "user", type: "pubkey" }],
@@ -555,7 +562,7 @@ describe("arkade.Arkade / ArkadeContract", () => {
 
     it.each(["bytes32", "Request"])("keeps same-named inputs independent (%s)", async (type) => {
         const { ark } = await connect();
-        const program = arkade.programFromArtifact({
+        const program = readLegacyProgram({
             formatVersion: 1,
             contractName: "Hashlock",
             constructorInputs: [{ name: "digest", type: "bytes32" }],
@@ -621,7 +628,7 @@ describe("arkade.Arkade / ArkadeContract", () => {
 
     it("takes struct and array params whole by name, at deploy and at call", async () => {
         const { ark } = await connect();
-        const program = arkade.programFromArtifact({
+        const program = readLegacyProgram({
             formatVersion: 1,
             contractName: "Nested",
             constructorInputs: [
@@ -773,18 +780,21 @@ describe("arkade.Arkade / ArkadeContract", () => {
 
     it("binds a compiled contract's nested arrays and asset group records", async () => {
         const { ark } = await connect();
-        const { program } = await compile({
-            entry: "grid.ark",
-            files: {
-                "grid.ark": `pragma arkade ^0.2.0;
+        const { program } = await compile(
+            {
+                entry: "grid.ark",
+                files: {
+                    "grid.ark": `pragma arkade ^0.2.0;
 struct Board { pubkey owner; int[2][2] cells; }
 contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
   function spend(int[2][2] m, AssetGroupInput record) {
     require(tx.outputs[0].value == grid[0][1] + grid[1][2] + board.cells[1][0] + expected.amount + m[1][0] + record.amount);
   }
 }`,
+                },
             },
-        });
+            { singleOperatorKey: false },
+        );
         const deployed = {
             "grid.0.0": 1n,
             "grid.0.1": 2n,
@@ -865,7 +875,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
         const { ark, captured } = await connect({ identity: stubIdentity(receiver) });
         const external = ark.contract(
             {
-                ...arkade.programFromArtifact({
+                ...readLegacyProgram({
                     contractName: "External",
                     constructorInputs: [
                         { name: "a", type: "pubkey" },
@@ -895,7 +905,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
         );
         await expect(external.functions.spend().send()).rejects.toThrow(/external leaf signatures/);
         const tweaked = ark.contract(
-            arkade.programFromArtifact({
+            readLegacyProgram({
                 contractName: "Tweaked",
                 constructorInputs: [{ name: "user", type: "pubkey" }],
                 functions: [
@@ -1154,7 +1164,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
     describe("with the operator's key as the emulator key", () => {
         const pub = (byte: number) => schnorr.getPublicKey(new Uint8Array(32).fill(byte));
         const operator = pub(0x11);
-        const escrow = arkade.programFromArtifact(
+        const escrow = readLegacyProgram(
             JSON.parse(
                 readFileSync(
                     new URL("./fixtures/arkadec/escrow.artifact.json", import.meta.url),
@@ -1386,7 +1396,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
         );
         type Args = Record<string, arkade.ArkadeNestedValue>;
         const htlcArgs = { sender: xOnly(), receiver, preimageHash: HASH, refundTime: 900_000n };
-        const linked = () => arkade.programFromArtifact(HTLC, { contracts: [SINGLE_SIG] });
+        const linked = () => readLegacyProgram(HTLC, { contracts: [SINGLE_SIG] });
         const covenant = (contract: arkade.ArkadeContract, fn: string) =>
             hex.encode(contract.vtxoScript.functionByName(fn)!.arkadeScript!);
         const key = (contract: arkade.ArkadeContract) => hex.encode(contract.pkScript.slice(2));
@@ -1408,7 +1418,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
         ] as const)("derives the pinned children's witness programs with %s", async (_, pin) => {
             const ark = await client(pin);
             const build = (child: arkade.CompilerArtifact, args: Args) =>
-                ark.contract(arkade.programFromArtifact(child), args);
+                ark.contract(readLegacyProgram(child), args);
 
             const policy = {
                 primary: { key: receiver, weight: 5n },
@@ -1416,10 +1426,9 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
                 exitDelay: 144n,
             };
             const relay = covenant(
-                ark.contract(
-                    arkade.programFromArtifact(RELAY, { contracts: [STRUCT_VAULT, SINGLE_SIG] }),
-                    { policy },
-                ),
+                ark.contract(readLegacyProgram(RELAY, { contracts: [STRUCT_VAULT, SINGLE_SIG] }), {
+                    policy,
+                }),
                 "relay",
             );
             expect(relay).toContain(key(build(STRUCT_VAULT, { policy })));
@@ -1444,7 +1453,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             );
             const child = new arkade.ArkadeContract(
                 ark,
-                arkade.programFromArtifact(SINGLE_SIG),
+                readLegacyProgram(SINGLE_SIG),
                 { user: receiver, ...reserved },
                 keys,
             );
@@ -1462,12 +1471,6 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             ).toThrow(/'receiver' expects a 32-byte pubkey/);
         });
 
-        it.each([{}, { contracts: [] }])("reads %o as options, not as a debug file", (options) => {
-            expect(arkade.programFromArtifact(SINGLE_SIG, options)).toEqual(
-                arkade.programFromArtifact(SINGLE_SIG),
-            );
-        });
-
         it("compiles a parent linked to the contracts it instantiates", async () => {
             const ark = await client();
             const { entry, files } = (HTLC as { source?: CompileInput }).source!;
@@ -1482,7 +1485,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
                 ),
             };
 
-            const { program, contracts } = await compile(input);
+            const { program, contracts } = await compile(input, { singleOperatorKey: false });
             expect(contracts.map((c) => c.contractName)).toEqual(["SingleSig"]);
             expect(ark.contract(program, htlcArgs).pkScript).toEqual(
                 ark.contract(linked(), htlcArgs).pkScript,
@@ -1510,7 +1513,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
                 /SingleSig takes 1 constructor argument\(s\); HTLC passes 2/,
             ],
         ])("refuses %s", (_, parent, contracts, error) => {
-            expect(() => arkade.programFromArtifact(parent, { contracts })).toThrow(error);
+            expect(() => readLegacyProgram(parent, { contracts })).toThrow(error);
         });
 
         const hash = (artifact: object) =>
@@ -1554,10 +1557,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             const top = covenantArtifact("Top", pay([mid], "<k>"), [mid]);
             const k = xOnly();
             const build = (artifact: arkade.CompilerArtifact, args: Args) =>
-                ark.contract(
-                    arkade.programFromArtifact(artifact, { contracts: [mid, SINGLE_SIG] }),
-                    args,
-                );
+                ark.contract(readLegacyProgram(artifact, { contracts: [mid, SINGLE_SIG] }), args);
             const child = build(mid, { k });
             expect(covenant(build(top, { k }), "go")).toContain(key(child));
             expect(covenant(child, "go")).toContain(key(build(SINGLE_SIG, { user: k })));
@@ -1576,13 +1576,13 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
         const overChild = (count: number) => {
             const child = tweakedOnly(count);
             const top = covenantArtifact("Top", pay([child], "<k>"), [child]);
-            return arkade.programFromArtifact(top, { contracts: [child] });
+            return readLegacyProgram(top, { contracts: [child] });
         };
         const overGrandchild = (count: number) => {
             const child = tweakedOnly(count);
             const mid = covenantArtifact("Mid", pay([child], "<k>"), [child]);
             const top = covenantArtifact("Top", pay([mid], "<k>"), [mid]);
-            return arkade.programFromArtifact(top, { contracts: [mid, child] });
+            return readLegacyProgram(top, { contracts: [mid, child] });
         };
 
         it.each([
@@ -1618,13 +1618,13 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
         const overMixedChild = () => {
             const child = mixed();
             const top = covenantArtifact("Top", pay([child], "<k>"), [child]);
-            return arkade.programFromArtifact(top, { contracts: [child] });
+            return readLegacyProgram(top, { contracts: [child] });
         };
         const overMixedGrandchild = () => {
             const child = mixed();
             const mid = covenantArtifact("Mid", pay([child], "<k>"), [child]);
             const top = covenantArtifact("Top", pay([mid], "<k>"), [mid]);
-            return arkade.programFromArtifact(top, { contracts: [mid, child] });
+            return readLegacyProgram(top, { contracts: [mid, child] });
         };
 
         it.each([
@@ -1661,7 +1661,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
                     "sha256:c51460dbe09d5cf2a4ed3703f2a288ab571839df02ae178d21a9555321edb87a",
             };
             const pinned = (parent: arkade.ContractArtifact, children: arkade.ContractArtifact[]) =>
-                arkade.programFromArtifact({ ...parent, contracts: pins }, { contracts: children });
+                readLegacyProgram({ ...parent, contracts: pins }, { contracts: children });
             const solo = { ...SINGLE_SIG, contractName: "Solo" };
             expect(() => pinned(RELAY, [STRUCT_VAULT, solo])).not.toThrow();
             // All of `contracts` share one layout budget, which each spends about 89k of; past it,
@@ -1729,12 +1729,9 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
                 JSON.stringify(tweaked).replaceAll("user", "owner").replaceAll("claim", "take"),
             );
             expect(() =>
-                arkade.programFromArtifact(
-                    covenantArtifact("T", pay([tweaked], "<k>"), [tweaked]),
-                    {
-                        contracts: [renamed],
-                    },
-                ),
+                readLegacyProgram(covenantArtifact("T", pay([tweaked], "<k>"), [tweaked]), {
+                    contracts: [renamed],
+                }),
             ).not.toThrow();
             // HTLC as 0.2.0 writes it, pinning SingleSig by code hash, in a parent of the same name.
             const htlc = {
@@ -1745,9 +1742,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             const top = covenantArtifact("HTLC", pay([htlc], `<k>,<k>,0x${"00".repeat(20)},1`), [
                 htlc,
             ]);
-            expect(() =>
-                arkade.programFromArtifact(top, { contracts: [htlc, solo] }),
-            ).not.toThrow();
+            expect(() => readLegacyProgram(top, { contracts: [htlc, solo] })).not.toThrow();
             // Leaves named like array indexes would reorder HTLC's tree under the same copy.
             const reordered = {
                 ...htlc,
@@ -1756,7 +1751,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
                     leaves: group.leaves.map((leaf) => ({ ...leaf, name: `${2 - g}` })),
                 })),
             };
-            expect(() => arkade.programFromArtifact(top, { contracts: [reordered, solo] })).toThrow(
+            expect(() => readLegacyProgram(top, { contracts: [reordered, solo] })).toThrow(
                 /no arkadec 0\.2\.0 code hash: HTLC \(codeHash: '2' is not an identifier\)/,
             );
         });
@@ -1772,7 +1767,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
                 );
                 all.push(...next);
             }
-            expect(() => arkade.programFromArtifact(level[0], { contracts: all })).toThrow(
+            expect(() => readLegacyProgram(level[0], { contracts: all })).toThrow(
                 /more than 256 instantiated contracts/,
             );
         });
@@ -1792,7 +1787,7 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
                 keys.flatMap((key) => pay([heavy], key)),
                 [heavy],
             );
-            expect(() => arkade.programFromArtifact(root, { contracts: [heavy] })).toThrow(
+            expect(() => readLegacyProgram(root, { contracts: [heavy] })).toThrow(
                 /instantiated programs exceed 1048576 characters/,
             );
         });

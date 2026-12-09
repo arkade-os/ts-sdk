@@ -92,13 +92,12 @@ export interface ProgramFromArtifactOptions {
      */
     contracts?: readonly CompilerArtifact[];
     /**
-     * Read `<OPERATOR_KEY:f>` as the operator key tweaked by `f` alone, arkd's single co-signer. A leaf
-     * that also names the plain `<OPERATOR_KEY>` keeps both where they stand, unlike
-     * `Arkade.contract()`'s rewrite of the default read, which merges them into one signer.
-     * Omission uses `false`. Operator-signed spends need arkd 0.9.27 or later. Switching modes
-     * can change the derived Taproot address, so keep the original mode for issued addresses.
+     * Set `true` for the operator's key tweaked by `f`, or `false` for legacy emulator derivation.
+     * With `true`, a leaf naming both `<OPERATOR_KEY>` and `<OPERATOR_KEY:f>` keeps both signers.
+     * Operator-signed spends need arkd 0.9.27 or later. Switching modes can change the derived
+     * Taproot address, so keep the original mode for issued addresses.
      */
-    singleOperatorKey?: boolean;
+    singleOperatorKey: boolean;
 }
 
 /** A contract a program instantiates; each constructor param is a parent param or a literal. */
@@ -712,7 +711,7 @@ function parseLeaf(
         if (inner === "OPERATOR_KEY") signers.push("$operatorKey");
         else if (inner.startsWith("OPERATOR_KEY:")) {
             if (!hasCovenant) fail(`leaf '${leaf.name}': ${key} needs a covenant`);
-            // The checks the default read makes on the `<EMULATOR_KEY:f>` it rewrites this to.
+            // Legacy derivation enforces the same checks after rewriting to `<EMULATOR_KEY:f>`.
             if (operatorTweaked || emulator !== undefined) {
                 fail(`leaf '${leaf.name}': duplicate emulator signer`);
             }
@@ -766,35 +765,24 @@ function parseLeaf(
  * Adds `operatorKey`, and one `bytes32` param per `<CONTRACT:Name(…)>` placeholder, which an
  * `ArkadeContract` binds to that contract's witness program when it is built. Each `Name` needs its
  * artifact in `options.contracts` and its pin in the artifact's own `contracts`, or this throws.
- * With the build's `debug` file, passed bare or as `debug`, each covenant segment also carries its
- * `sourceMap`.
+ * With the build's file in `options.debug`, each covenant segment also carries its `sourceMap`.
  *
  * `<OPERATOR_KEY>` reads as the `operatorKey` param and `<OPERATOR_EXIT_DELAY>` as the
  * `OPERATOR_EXIT_DELAY` param. Programs built by SDK 0.5.15 and earlier name them `server` and
  * `SERVER_EXIT_DELAY`, and args may pass either name. `<OPERATOR_KEY:f>` reads as the operator
  * key followed by the emulator key tweaked by `f`'s Arkade Script, or the tweaked emulator key
- * alone in a function with a CSV, unless `singleOperatorKey` is set.
+ * alone in a function with a CSV, when `singleOperatorKey` is `false`.
  */
 export function programFromArtifact(
     artifact: CompilerArtifact,
-    options: ProgramFromArtifactOptions & { singleOperatorKey: boolean },
-): Program;
-/** @deprecated Pass `singleOperatorKey` explicitly. Use `false` to preserve legacy derivation. */
-export function programFromArtifact(
-    artifact: CompilerArtifact,
-    options?: ProgramFromArtifactOptions | ContractDebugInfo,
-): Program;
-export function programFromArtifact(
-    artifact: CompilerArtifact,
-    options?: ProgramFromArtifactOptions | ContractDebugInfo,
+    options: ProgramFromArtifactOptions,
 ): Program {
-    const {
-        debug,
-        contracts = [],
-        singleOperatorKey = false,
-    }: ProgramFromArtifactOptions = options && "functions" in options
-        ? { debug: options }
-        : (options ?? {});
+    if (typeof options?.singleOperatorKey !== "boolean") {
+        throw new TypeError(
+            "programFromArtifact: pass singleOperatorKey: false for legacy derivation or true for operator signing",
+        );
+    }
+    const { debug, contracts = [], singleOperatorKey } = options;
     const supplied: Supplied = { byHash: new Map(), unhashed: [] };
     // ponytail: one budget for the whole list, charged in list order, so its layouts cost what one
     // artifact's may; an artifact whose layout does not fit what is left matches only as-written

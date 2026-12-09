@@ -57,17 +57,14 @@ const PEER = "@arkade-os/compiler";
  */
 export async function compile(
     input: CompileInput,
-    options: CompileOptions & { singleOperatorKey: boolean },
-): Promise<CompileOutput>;
-/** @deprecated Pass `singleOperatorKey` explicitly. Use `false` to preserve legacy derivation. */
-export async function compile(
-    input: CompileInput,
-    options?: CompileOptions,
-): Promise<CompileOutput>;
-export async function compile(
-    input: CompileInput,
-    options?: CompileOptions,
+    options: CompileOptions,
 ): Promise<CompileOutput> {
+    if (typeof options?.singleOperatorKey !== "boolean") {
+        throw new TypeError(
+            "compile: pass singleOperatorKey: false for legacy derivation or true for operator signing",
+        );
+    }
+    const { contracts: passed = [], singleOperatorKey, ...compilerOptions } = options;
     let compiler: typeof import("@arkade-os/compiler");
     try {
         compiler = await import("@arkade-os/compiler");
@@ -85,7 +82,6 @@ export async function compile(
         }
         throw error;
     }
-    const { contracts: passed = [], singleOperatorKey = false, ...compilerOptions } = options ?? {};
     const result = await compiler.compile(input, compilerOptions);
     if (result.artifact === null) throw new CompileError(result.diagnostics);
     const contracts = result.contracts ?? passed;

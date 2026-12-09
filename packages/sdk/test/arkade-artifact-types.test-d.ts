@@ -6,6 +6,7 @@ import {
     type CompilerArtifact,
 } from "../src/arkade/artifact";
 import type { ArkadeArgType, ArkadeNestedValue, ContractFunctions, Program } from "../src/arkade";
+import { compile } from "../src/compiler";
 
 const nativeProgram = {
     version: 1,
@@ -88,7 +89,24 @@ const artifact = {
 it("reads an arkadec witness item that carries its encoding", () => {
     expectTypeOf<ArtifactWitnessElement["encoding"]>().toEqualTypeOf<string | undefined>();
     expectTypeOf(artifact).toExtend<CompilerArtifact>();
-    expectTypeOf(programFromArtifact).toBeCallableWith(artifact, { contracts: [artifact] });
+    expectTypeOf(programFromArtifact).toBeCallableWith(artifact, {
+        contracts: [artifact],
+        singleOperatorKey: false,
+    });
+});
+
+it("requires a signing mode on artifact and compiler calls", () => {
+    const input = { entry: "a.ark", files: {} };
+    expectTypeOf(programFromArtifact).toBeCallableWith(artifact, { singleOperatorKey: true });
+    expectTypeOf(compile).toBeCallableWith(input, { singleOperatorKey: false });
+    // @ts-expect-error The artifact alone cannot select a signing mode.
+    programFromArtifact(artifact);
+    // @ts-expect-error Other artifact options still require a signing mode.
+    programFromArtifact(artifact, { contracts: [artifact] });
+    // @ts-expect-error The source alone cannot select a signing mode.
+    compile(input);
+    // @ts-expect-error Other compiler options still require a signing mode.
+    compile(input, { debug: false });
 });
 
 it("keeps a function with dotted input names loose, since its fields bind as one argument", () => {
