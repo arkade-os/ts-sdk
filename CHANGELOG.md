@@ -69,8 +69,8 @@ style and have not been backfilled.
   phrase minted on a clock more than 30 days fast can skip a signer the wallet used.
   arkd enforces cutoffs only on spends, so an issuer sharing the xpub with stale operator
   info could still mint under a retired signer. `restore({ ignoreBirthday: true })`
-  probes every signer, also through service-worker wallets, and runs after a restore
-  already in flight instead of joining it.
+  probes every signer in that one scan, also through service-worker wallets, and runs after a
+  restore already in flight instead of joining it. The boot baseline and look-ahead stay pruned.
 - **ArkadeCash below dust can be minted and claimed.** `createCash` accepted only amounts at or above dust, because a smaller voucher sits at an OP_RETURN output that no sweep can spend, and `claimCash` could only report one. `createCash` now takes any positive whole number of sats. `claimCash` imports a subdust voucher for recovery, like one the operator swept, and lists it in `recovering` with `kind: "subdust"` (each entry there now carries `kind: "swept" | "subdust"`). The recovery pass settles it with some of the claiming wallet's own coins in the same intent, picking the smallest coin that clears dust; the top-up comes back in the same output. Transaction history shows the claim as a batch receive of what the wallet gained after fees, and the voucher's recovery record stores the same amount. While the wallet cannot clear dust, the voucher's contract and key are kept and the pass retries. An asset-bearing subdust voucher is still reported, now as `has-assets`. `readArkadeCash` counts subdust vouchers, which it reported as `unissued`, and reads an unspent one as `available`.
 
 - **New package `@arkade-os/spellbook`.** Reusable Arkade Language spells, each an object whose `files` hold every spell's source keyed by package path, imported by package path. It ships the `DIA` library, whose `verify` fails the spend unless a given signer signed DIA's EIP-712 OracleUpdate intent for a symbol, price, timestamp, nonce and expiry. It has no runtime dependencies.

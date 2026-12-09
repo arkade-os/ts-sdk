@@ -4150,8 +4150,10 @@ export class Wallet
      *
      * @param opts.gapLimit - Consecutive-unused-index window. Default 20. A non-positive /
      * non-integer value throws synchronously.
-     * @param opts.ignoreBirthday - Probe every deprecated signer, including those an aezeed
-     * identity's birthday rules out (see `signerRetiredBefore`). For funds that look missing.
+     * @param opts.ignoreBirthday - Probe every deprecated signer in this scan, including those
+     * an aezeed identity's birthday rules out. For funds that look missing. The boot baseline and
+     * the look-ahead band, including the one this restore refills, stay pruned: a later payment
+     * under a ruled-out signer needs another such restore.
      *
      * @note Concurrent calls coalesce onto the running scan and their `gapLimit` is ignored,
      * except that `ignoreBirthday` never joins a pruned scan: it runs once that one settles.
