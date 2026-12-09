@@ -274,6 +274,15 @@ export const discoveryIndex = (input: DiscoveryIndexInput): DiscoveryIndex => {
         };
     };
 
+    const hold = (snapshot: DiscoverySnapshot): DiscoverySnapshot => {
+        held = snapshot;
+        nostrExpiresAt = snapshot.markets.reduce(
+            (earliest, market) => Math.min(earliest, marketExpiryMs(market)),
+            Infinity,
+        );
+        return snapshot;
+    };
+
     const peek = async (): Promise<DiscoverySnapshot> => {
         if (injected) return injected;
         if (held) {
@@ -285,11 +294,7 @@ export const discoveryIndex = (input: DiscoveryIndexInput): DiscoveryIndex => {
             };
         }
         const cached = await fromCache();
-        if (cached) {
-            held = cached;
-            nostrExpiresAt = Infinity;
-            return cached;
-        }
+        if (cached) return hold(cached);
         // Pins are config, in hand offline; not held, so the next `load()` still asks the registry.
         if (isIndexedNetwork(network) && (registry || nostrOptions) && config.localCards?.length) {
             const { markets } = await discover({
@@ -345,16 +350,14 @@ export const discoveryIndex = (input: DiscoveryIndexInput): DiscoveryIndex => {
             source: "live" | "nostr",
             retryMs: number,
             kept: readonly DiscoveredMarket[] = [],
+            now = Date.now(),
         ): DiscoverySnapshot => {
-            const now = Date.now();
             const usable = [...result.markets, ...kept].filter((market) => isUsable(market, now));
-            nostrExpiresAt = Math.min(Infinity, ...usable.map(marketExpiryMs));
-            held = {
+            revalidateAt = fetchedAt + retryMs;
+            return hold({
                 markets: ranked(usable),
                 ref: { fetchedAt, live: true, source, ...(source === "live" ? { registry } : {}) },
-            };
-            revalidateAt = fetchedAt + retryMs;
-            return held;
+            });
         };
 
         if (registry && registryAnswered(result.sources)) {
@@ -395,35 +398,49 @@ export const discoveryIndex = (input: DiscoveryIndexInput): DiscoveryIndex => {
         if (nostrReport?.ok) {
             // Cached feed-priced markets stay quotable, as they name no responder to pin. Cached
             // negotiated ones never were, so they stay out of a live snapshot.
-            // A solver's signed relay card supersedes its cached listing.
+            // A solver's signed relay card supersedes its cached listing while it is still usable.
+            const cached = await fromCache();
             const now = Date.now();
             const onRelays = new Set(
                 result.markets
                     .filter((market) => market.sourceType === "transport" && isUsable(market, now))
                     .map((market) => market.discovery_pubkey),
             );
-            const offline = (await fromCache())?.markets.filter(
+            const offline = cached?.markets.filter(
                 (market) =>
                     market.sourceType === "registry" &&
                     marketBackendOf(market) === "feed" &&
                     !onRelays.has(market.discovery_pubkey),
             );
-            return holdLive("nostr", registry ? DEGRADED_RETRY_MS : MARKETS_CACHE_TTL_MS, offline);
+            return holdLive(
+                "nostr",
+                registry ? DEGRADED_RETRY_MS : MARKETS_CACHE_TTL_MS,
+                offline,
+                now,
+            );
         }
 
         const cached = await fromCache();
+        const now = Date.now();
+        const carried =
+            held?.markets.filter(
+                (market) => market.sourceType === "transport" && isUsable(market, now),
+            ) ?? [];
         if (cached) {
-            held = cached;
-            nostrExpiresAt = Infinity;
-            return cached;
+            return hold(
+                carried.length
+                    ? { ...cached, markets: ranked([...cached.markets, ...carried]) }
+                    : cached,
+            );
         }
         // Nothing cached to prefer: the pins still answer, without replacing any cache, and
         // only until the registry can be asked again.
         if (listedMarkets.length > 0) {
-            held = { markets: listedMarkets, ref: { fetchedAt, live: true, source: "local" } };
-            nostrExpiresAt = Infinity;
             revalidateAt = fetchedAt + DEGRADED_RETRY_MS;
-            return held;
+            return hold({
+                markets: ranked([...listedMarkets, ...carried]),
+                ref: { fetchedAt, live: true, source: "local" },
+            });
         }
         return unavailable(whyUnavailable());
     };

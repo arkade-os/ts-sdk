@@ -11,7 +11,7 @@ import { MultisigTapscript } from "../src/script/tapscript";
 
 const ENTRY = "contracts/vault.ark";
 const FILES = {
-    [ENTRY]: `pragma arkade ^0.1.0;
+    [ENTRY]: `pragma arkade ^0.2.0;
 import "../shared/limits.ark";
 
 contract Vault(pubkey owner, int minimum, int unused) {
@@ -93,6 +93,20 @@ describe("@arkade-os/sdk/compiler", () => {
                     computeArkadeScriptPublicKey(emulatorKey, withdraw.arkadeScript!),
                 ],
             }).script,
+        );
+    });
+
+    it("uses the operator key only when requested", async () => {
+        const input = { entry: ENTRY, files: FILES };
+        const legacy = await compile(input, { singleOperatorKey: false });
+        const native = await compile(input, { singleOperatorKey: true });
+
+        expect(legacy.program).toEqual(programFromArtifact(legacy.artifact, legacy.debug));
+        expect(native.program).toEqual(
+            programFromArtifact(native.artifact, { debug: native.debug, singleOperatorKey: true }),
+        );
+        expect(native.program.functions.withdraw.tapscript).not.toEqual(
+            legacy.program.functions.withdraw.tapscript,
         );
     });
 

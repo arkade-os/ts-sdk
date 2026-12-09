@@ -29,6 +29,7 @@ import { createMockExtendedVtxo } from "./contracts/helpers";
 import vectors from "./fixtures/executor/vectors.json";
 import { defaultTemplateOf, EMULATOR_TEMPLATE_IDS } from "./helpers/executorStub";
 import { jsonResponse } from "./helpers/response";
+import { ownAddress } from "./helpers/ownAddress";
 
 const { mockFetch } = vi.hoisted(() => ({ mockFetch: vi.fn() }));
 vi.mock("../src/utils/fetch", async (importActual) => ({
@@ -1164,7 +1165,7 @@ describe("delegated boarding address", () => {
         expect(await wallet.getBoardingAddress()).toBe(
             boarding.script.onchainAddress(networks.mutinynet),
         );
-        expect(await wallet.getAddress()).toBe(wallet.arkAddress.encode());
+        expect(await wallet.getAddress()).toBe(ownAddress(wallet));
     });
 
     it("keeps the wallet's own boarding address without an Executor", async () => {

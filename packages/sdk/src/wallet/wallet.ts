@@ -39,6 +39,7 @@ import {
     validateBatchRecipientsWithoutTree,
 } from "./validation";
 import { Identity, ReadonlyIdentity, isBatchSignable } from "../identity";
+import { AezeedIdentity, ReadonlyDescriptorIdentity } from "../identity/seedIdentity";
 import {
     canRecoverOnchain,
     canSpendOffchain,
@@ -100,11 +101,17 @@ import {
 import { captureInputExpiryFloor, meetsInputExpiryFloor } from "./sendInputExpiry";
 import { toBIP371TapTree, VtxoScript } from "../script/base";
 import { CSVMultisigTapscript, RelativeTimelock } from "../script/tapscript";
-import { classifyAgainstSignerSet, signerSetFromInfo, toXOnlySignerHex } from "./signerRotation";
+import {
+    classifyAgainstSignerSet,
+    signerRetiredBefore,
+    signerSetFromInfo,
+    toXOnlySignerHex,
+} from "./signerRotation";
 import { assertValidBatchExpiry, resolveBatchExpiryPolicy } from "./batchExpiry";
 import type { BatchExpiryPolicy } from "./batchExpiry";
 import { toTimelock } from "./timelockPolicy";
 import { runWalletRestoreHooks } from "./restoreHooks";
+import { RestoreQueue } from "./restoreQueue";
 import { assertValidServerUnrollScript } from "./checkpointExitDelay";
 import { READ_TIMEOUT_MS } from "../utils/fetch";
 import {
@@ -724,21 +731,18 @@ export interface BoardingUtxoGroup {
  * Why a VTXO at an arkadeCash address could neither be swept nor imported for
  * recovery by {@link Wallet.claimCash}.
  *
- * - `subdust` — below dust, so it sits at an OP_RETURN script with no spendable
- *   leaf. Unspendable as cash; `createCash` prevents minting these.
  * - `already-spent` — someone else claimed it first.
  * - `exited` — unilaterally exited onchain, so the offchain sweep cannot reach it;
  *   `Unroll.completeUnroll` is the remedy.
  * - `has-assets` — asset-bearing; the BTC-only sweep would burn the assets.
  * - `sweep-failed` — spendable, but its own sweep was rejected.
- * - `recovery-failed` — operator-swept and recoverable in principle, but the
- *   import that hands it to the wallet's recovery machinery failed.
+ * - `recovery-failed` — swept or subdust, but the import that hands it to the
+ *   wallet's recovery machinery failed.
  *
- * An output the operator swept whose import *succeeds* is not reported here — it lands
- * in {@link ArkadeCashClaimResult.recovering} instead.
+ * An output whose import *succeeds* is not reported here — it lands in
+ * {@link ArkadeCashClaimResult.recovering} instead.
  */
 export type ArkadeCashUnclaimedReason =
-    | "subdust"
     | "already-spent"
     | "exited"
     | "has-assets"
@@ -763,6 +767,14 @@ export interface ArkadeCashVtxoRef {
     value: number;
 }
 
+/**
+ * A VTXO {@link Wallet.claimCash} imported for recovery. `subdust` settles only alongside some of
+ * the claiming wallet's own coins, so it waits until that wallet holds enough.
+ */
+export interface ArkadeCashRecoveringVtxo extends ArkadeCashVtxoRef {
+    kind: "swept" | "subdust";
+}
+
 /** A VTXO {@link Wallet.claimCash} left behind, with the reason why. */
 export interface ArkadeCashUnclaimedVtxo extends ArkadeCashVtxoRef {
     reason: ArkadeCashUnclaimedReason;
@@ -784,17 +796,17 @@ export interface ArkadeCashClaimResult {
     /** Satoshis swept to this wallet instantly (the thin single-key sweep). */
     swept: number;
     /**
-     * Operator-swept outputs imported for recovery. These funds are not in the
-     * wallet yet: a swept VTXO can only move through a settlement, so
-     * `claimCash` imports it as a signable contract and hands it to the
-     * wallet's own recovery machinery, which settles it back (rotation-aware)
-     * on the normal retry cadence. The amount arrives as a fresh VTXO once
-     * that settlement finalizes.
+     * Swept or subdust outputs imported for recovery. These funds are not in
+     * the wallet yet: neither can move through the thin sweep, so `claimCash`
+     * imports them as a signable contract and hands them to the wallet's own
+     * recovery machinery, which settles them back (rotation-aware) on the
+     * normal retry cadence. The amount arrives as a fresh VTXO once that
+     * settlement finalizes.
      */
     recovering: {
         /** Satoshis imported for recovery. */
         amount: number;
-        vtxos: ArkadeCashVtxoRef[];
+        vtxos: ArkadeCashRecoveringVtxo[];
     };
     unclaimed: {
         /** Satoshis left behind. */
@@ -1052,6 +1064,22 @@ export class ReadonlyWallet implements IReadonlyWallet {
             }
         }
         this._deprecatedSigners = next;
+    }
+
+    /** The aezeed birthday the identity carries, if any; discovery prunes signers against it. */
+    protected get identityBirthday(): Date | undefined {
+        const identity = this.identity;
+        return identity instanceof AezeedIdentity || identity instanceof ReadonlyDescriptorIdentity
+            ? identity.birthday
+            : undefined;
+    }
+
+    /** Deprecated signers (x-only) a receive script of this wallet could have been minted under. */
+    protected discoverableDeprecatedSigners(): Uint8Array[] {
+        const birthday = this.identityBirthday;
+        return [...this._deprecatedSigners]
+            .filter(([, cutoff]) => !signerRetiredBefore(cutoff, birthday))
+            .map(([signer]) => hex.decode(signer));
     }
 
     /**
@@ -1330,7 +1358,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
         const boardingTimelock: RelativeTimelock =
             config.boardingTimelock ?? toTimelock(info.boardingExitDelay);
 
-        const serverPubKey = toXOnly(hex.decode(info.signerPubkey), "ark signer key");
+        const serverPubKey = toXOnly(hex.decode(info.signerPubkey), "operator signer key");
 
         const delegatePubKey = await delegatePubKeyPromise;
 
@@ -1428,19 +1456,6 @@ export class ReadonlyWallet implements IReadonlyWallet {
     }
 
     /**
-     * The wallet's own address, under its own key: what its hrp and operator key are read from.
-     * Not where to receive; that is {@link getAddress}, which answers the delegated twin once the
-     * executor watches this key.
-     */
-    get arkAddress(): ArkAddress {
-        return this.offchainTapscript.address(this.network.hrp, this.operatorPubkey);
-    }
-
-    async getOwnAddress(): Promise<string> {
-        return this.arkAddress.encode();
-    }
-
-    /**
      * Get the pkScript hex for the wallet's primary offchain address.
      * For the full wallet-owned script set registered in ContractManager, use getWalletScripts().
      */
@@ -1455,7 +1470,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
      * {@link IExecutorManager.registerRenewal}.
      *
      * The answer changes without a receipt when a watch registers or ends, and when the operator
-     * signer rotates: do not store it. Use {@link arkAddress} for the wallet's own address.
+     * signer rotates: see {@link IReadonlyWallet.getAddress} for keeping what holds it bound.
      */
     async getAddress(): Promise<string> {
         // Both read before the first await: a rotation in between must not mix two epochs.
@@ -2719,7 +2734,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
             });
             const baselineSigners = [
                 this.offchainTapscript.options.serverPubKey,
-                ...[...this._deprecatedSigners.keys()].map((h) => hex.decode(h)),
+                ...this.discoverableDeprecatedSigners(),
             ];
             const seenBaselineScripts = new Set<string>();
             const baseline: CreateContractParams[] = [];
@@ -2786,7 +2801,11 @@ export class ReadonlyWallet implements IReadonlyWallet {
             // default one (degenerate equal delays) keeps that type and the manager widens its scope.
             const boardingCsvTimelock =
                 this.boardingTapscript.options.csvTimelock ?? DefaultVtxo.Script.DEFAULT_TIMELOCK;
-            for (const serverPubKey of baselineSigners) {
+            const boardingSigners = [
+                this.offchainTapscript.options.serverPubKey,
+                ...[...this._deprecatedSigners.keys()].map((h) => hex.decode(h)),
+            ];
+            for (const serverPubKey of boardingSigners) {
                 const baselineBoarding = new DefaultVtxo.Script({
                     pubKey: baselinePubkey,
                     serverPubKey,
@@ -3043,7 +3062,7 @@ export class Wallet
         return {
             network: { hrp: this.network.hrp },
             serverPubKey: this.offchainTapscript.options.serverPubKey,
-            deprecatedSignerPubKeys: [...this._deprecatedSigners.keys()].map((h) => hex.decode(h)),
+            deprecatedSignerPubKeys: this.discoverableDeprecatedSigners(),
             csvTimelocks: this.walletContractTimelocks,
             delegatePubKey:
                 this.offchainTapscript instanceof DelegateVtxo.Script
@@ -3753,7 +3772,7 @@ export class Wallet
      * the stable public API.
      */
     async rotateServerSigner(newServerPubKey: Bytes, checkpointTapscript: string): Promise<void> {
-        const xonly = toXOnly(newServerPubKey, "ark signer key");
+        const xonly = toXOnly(newServerPubKey, "operator signer key");
 
         // Validate the operator-controlled checkpoint script FIRST (the provider defaults it to ""
         // when omitted), as `Wallet.create` does, so a bad rotation is side-effect-free and the
@@ -3905,7 +3924,7 @@ export class Wallet
     private readonly _settlingOutpoints = new Set<string>();
 
     /** Coalesces concurrent {@link restore} calls into one scan; cleared on settle. */
-    private _restoreInFlight?: Promise<void>;
+    private readonly _restores = new RestoreQueue();
 
     private _addPendingSpends(inputs: readonly ExtendedCoin[]): void {
         for (const input of inputs) {
@@ -4131,25 +4150,29 @@ export class Wallet
      *
      * @param opts.gapLimit - Consecutive-unused-index window. Default 20. A non-positive /
      * non-integer value throws synchronously.
+     * @param opts.ignoreBirthday - Probe every deprecated signer, including those an aezeed
+     * identity's birthday rules out (see `signerRetiredBefore`). For funds that look missing.
      *
-     * @note Concurrent calls coalesce onto the running scan; their `gapLimit` is ignored.
+     * @note Concurrent calls coalesce onto the running scan and their `gapLimit` is ignored,
+     * except that `ignoreBirthday` never joins a pruned scan: it runs once that one settles.
      */
-    async restore(opts?: { gapLimit?: number }): Promise<void> {
-        // Coalesce FIRST so an ignored `gapLimit` never surfaces a misleading validation error.
-        if (this._restoreInFlight) return this._restoreInFlight;
+    async restore(opts?: { gapLimit?: number; ignoreBirthday?: boolean }): Promise<void> {
+        const ignoreBirthday = opts?.ignoreBirthday === true;
         const gapLimit = opts?.gapLimit ?? 20;
-        if (!Number.isInteger(gapLimit) || gapLimit <= 0) {
-            throw new Error(
-                `restore: gapLimit must be a positive integer (got ${String(opts?.gapLimit)})`,
-            );
-        }
-        this._restoreInFlight = (async () => {
-            await this._runRestore(gapLimit);
-            await runWalletRestoreHooks(this);
-        })().finally(() => {
-            this._restoreInFlight = undefined;
-        });
-        return this._restoreInFlight;
+        return this._restores.run(
+            ignoreBirthday,
+            async () => {
+                await this._runRestore(gapLimit, ignoreBirthday);
+                await runWalletRestoreHooks(this);
+            },
+            () => {
+                if (!Number.isInteger(gapLimit) || gapLimit <= 0) {
+                    throw new Error(
+                        `restore: gapLimit must be a positive integer (got ${String(opts?.gapLimit)})`,
+                    );
+                }
+            },
+        );
     }
 
     /**
@@ -4204,7 +4227,7 @@ export class Wallet
         return [...templates, ...emulated.filter((t) => !stored.has(key(t)))];
     }
 
-    private async _runRestore(gapLimit: number): Promise<void> {
+    private async _runRestore(gapLimit: number, ignoreBirthday: boolean): Promise<void> {
         // Keyring foreign keys sit outside the derivation tree the gap scan walks, so only the
         // unwrapped HD provider counts. `instanceof` (inside the getter), not duck-typing: a
         // non-HD provider exposing a same-named method would TypeError mid-scan.
@@ -4228,10 +4251,14 @@ export class Wallet
 
         // Current and deprecated signers from one fresh snapshot so they're mutually consistent
         // (NArk parity), rather than mixing a stale instance signer with fresh history.
-        const currentSignerPubKey = toXOnly(hex.decode(arkInfo.signerPubkey), "ark signer key");
-        const deprecatedSignerPubKeys = arkInfo.deprecatedSigners.map((s) =>
-            toXOnly(hex.decode(s.pubkey), "deprecated signer key"),
+        const currentSignerPubKey = toXOnly(
+            hex.decode(arkInfo.signerPubkey),
+            "operator signer key",
         );
+        const birthday = ignoreBirthday ? undefined : this.identityBirthday;
+        const deprecatedSignerPubKeys = arkInfo.deprecatedSigners
+            .filter((s) => !signerRetiredBefore(s.cutoffDate, birthday))
+            .map((s) => toXOnly(hex.decode(s.pubkey), "deprecated signer key"));
 
         const deps: DiscoveryDeps = {
             indexerProvider: this.indexerProvider,
@@ -4484,7 +4511,7 @@ export class Wallet
         await Promise.allSettled([...this.reservationWrites]);
         // Drain an in-flight restore so it can't hit torn-down managers (deadlock-free:
         // _runRestore never calls dispose()).
-        await this._restoreInFlight?.catch(() => undefined);
+        await this._restores.pending?.catch(() => undefined);
 
         this._serverInfoUnsub?.();
         this._serverInfoUnsub = undefined;
@@ -6355,18 +6382,18 @@ export class Wallet
      * key and returns the encoded token, claimable via `claimCash()` without sharing an address.
      *
      * Short-lived: it carries a private key, so hand it over and claim it promptly. Unclaimed past
-     * its batch expiry it is swept, and `claimCash` can only report it.
+     * its batch expiry it is swept, and `claimCash` recovers it through a settlement.
      *
-     * @param amount - Whole sats at or above dust (below dust mints an unspendable OP_RETURN).
+     * @param amount - Positive whole sats. Below dust mints an OP_RETURN output, which
+     * `claimCash` recovers only together with some of the claiming wallet's own coins.
      * @returns The encoded arkadeCash string (e.g., "arkadecash1...")
      */
     async createCash(amount: number): Promise<string> {
-        // A bare `amount < dust` guard would let NaN, Infinity and fractional
-        // amounts through (all compare false), and `send` itself defaults every
-        // falsy amount to a dust send rather than rejecting it.
-        if (!Number.isSafeInteger(amount) || amount < Number(this.dustAmount)) {
+        // A bare `amount <= 0` guard would let NaN and fractional amounts through,
+        // and `send` itself defaults every falsy amount to a dust send.
+        if (!Number.isSafeInteger(amount) || amount <= 0) {
             throw new Error(
-                `Invalid ArkadeCash amount ${amount}: must be a whole number of sats >= dust (${this.dustAmount})`,
+                `Invalid ArkadeCash amount ${amount}: must be a positive whole number of sats`,
             );
         }
 
@@ -6403,9 +6430,11 @@ export class Wallet
      * in the keyring) and handed to the wallet's own recovery machinery, which
      * settles it back on the normal retry cadence. That import is the only
      * thing `claimCash` persists, and the key is purged once recovery
-     * completes. Anything neither sweepable nor recoverable — subdust, already
-     * claimed, or asset-bearing — is returned in `unclaimed` with a per-VTXO
-     * reason and otherwise ignored.
+     * completes. A subdust output is imported the same way, and settles once
+     * this wallet can add enough of its own coins to clear dust. Anything
+     * neither sweepable nor recoverable — already claimed, exited or
+     * asset-bearing — is returned in `unclaimed` with a per-VTXO reason and
+     * otherwise ignored.
      *
      * The arkadeCash string is the recovery token: a claim interrupted between
      * submit and finalize is completed by simply re-running `claimCash`, which
@@ -6526,11 +6555,11 @@ export class Wallet
             }
         }
 
-        // Operator-swept outputs can only move through a settlement, so import the
+        // Swept and subdust outputs can only move through a settlement, so import the
         // arkadeCash key as a signable contract and let the wallet's recovery
         // machinery settle it back. All recoverable VTXOs share the one arkadeCash
         // script, so a single import covers them.
-        const recovering: ArkadeCashVtxoRef[] = [];
+        const recovering: ArkadeCashRecoveringVtxo[] = [];
         if (recoverable.length > 0) {
             try {
                 await this.importArkadeCashForRecovery(
@@ -6539,7 +6568,12 @@ export class Wallet
                     cash.address(this.network.hrp),
                 );
                 for (const vtxo of recoverable) {
-                    recovering.push({ txid: vtxo.txid, vout: vtxo.vout, value: vtxo.value });
+                    recovering.push({
+                        txid: vtxo.txid,
+                        vout: vtxo.vout,
+                        value: vtxo.value,
+                        kind: isSubdust(vtxo, this.dustAmount) ? "subdust" : "swept",
+                    });
                 }
                 // Kick recovery promptly rather than waiting for the poll loop.
                 // Non-blocking: recovery is a full settlement (a batch round)
@@ -6746,7 +6780,7 @@ export class Wallet
 
     /**
      * Split the VTXOs at an arkadeCash address into three buckets: the ones the
-     * thin sweep can move (`spendable`), the operator-swept ones that must go
+     * thin sweep can move (`spendable`), the swept or subdust ones that must go
      * through a recovery settlement (`recoverable`), and the ones that can
      * only be reported (`unclaimed`).
      */
@@ -6765,22 +6799,16 @@ export class Wallet
             } else if (vtxo.isUnrolled) {
                 // Before the dust/swept checks: no offchain spend reaches it whatever its state.
                 unclaimed.push(cashReport(vtxo, "exited"));
-            } else if (isSubdust(vtxo, this.dustAmount)) {
-                // The indexer flags subdust swept, so it must be checked before the swept case,
-                // which would otherwise claim it is recoverable.
-                unclaimed.push(cashReport(vtxo, "subdust"));
             } else if (vtxo.assets && vtxo.assets.length > 0) {
-                // The thin sweep builds a BTC-only output; sweeping an
-                // asset-bearing VTXO with it would burn the assets. Detected up
-                // front rather than left to the operator to reject. Checked before
-                // the swept case: a swept asset VTXO must stay report-only, not
-                // ride the BTC-only recovery import.
+                // The thin sweep builds a BTC-only output, which would burn the
+                // assets. Checked before the subdust and swept cases, and the
+                // recovery pass skips asset VTXOs too, so one never rides the
+                // recovery import.
                 unclaimed.push(cashReport(vtxo, "has-assets"));
-            } else if (vtxo.isSwept) {
-                // The operator swept the batch at expiry. The funds are still
-                // owed, but only a settlement can move them — no sweep can. The
-                // caller imports these as a signable contract and hands them to
-                // the wallet's recovery machinery.
+            } else if (vtxo.isSwept || isSubdust(vtxo, this.dustAmount)) {
+                // Swept at batch expiry, or subdust (no spendable leaf): only a
+                // settlement can move them, so the caller imports these as a
+                // signable contract for the wallet's recovery machinery.
                 //
                 // Bare `isSwept`, not a recovery capability: this branch is
                 // about sweptness alone, not about past-expiry coins.

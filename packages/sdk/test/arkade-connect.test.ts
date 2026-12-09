@@ -147,6 +147,13 @@ describe("resolveOperator", () => {
         );
     });
 
+    it("throws when the operator's network has no default Esplora URL", async () => {
+        vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info("testnet4"));
+        await expect(
+            arkade.resolveOperator({ operatorUrl: "http://localhost:7070" }),
+        ).rejects.toThrow("No default Esplora URL for the operator's network 'testnet4'");
+    });
+
     it("server arm yields an emulator only with emulatorUrl", async () => {
         vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info("regtest"));
         const bare = await arkade.resolveOperator({ operatorUrl: "http://localhost:7070" });
@@ -194,14 +201,14 @@ describe("Arkade.connect with service", () => {
             deprecatedSigners: [{ pubkey: deprecated, cutoffDate: 0n }],
         });
         const ark = await arkade.Arkade.connect({ service: { network: "bitcoin" } });
-        expect(ark.operatorCosigns(ark.emulatorKey)).toBe(true);
-        expect(ark.operatorCosigns(hex.decode(deprecated))).toBe(true);
+        expect(ark.isOperatorKey(ark.emulatorKey)).toBe(true);
+        expect(ark.isOperatorKey(hex.decode(deprecated))).toBe(true);
 
         const own = await arkade.Arkade.connect({
             service: { network: "bitcoin" },
             emulatorPubkey: "02" + TEST_PUB_KEY_HEX,
         });
-        expect(own.operatorCosigns(own.emulatorKey)).toBe(false);
+        expect(own.isOperatorKey(own.emulatorKey)).toBe(false);
     });
 
     it("keeps an explicit emulatorPubkey without an emulator provider", async () => {

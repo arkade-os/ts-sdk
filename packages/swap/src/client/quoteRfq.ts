@@ -260,7 +260,7 @@ const covenantInputs = (input: RfqQuoteInput): CovenantInputs => {
     const network = networkFromOperatorInfo(input.info);
     const arkade = input.corridors.get("arkade").deps;
     return {
-        operatorPubkey: toXOnly(hex.decode(input.info.signerPubkey), "ark signer key"),
+        operatorPubkey: toXOnly(hex.decode(input.info.signerPubkey), "operator signer key"),
         emulatorPubkey: emulatorPubkeyFor(input.info, arkade.emulatorPubkey),
         claimDelay: unilateralClaimDelay(Number(input.info.unilateralExitDelay)),
         hrp: network.hrp,
@@ -370,7 +370,7 @@ const quoteArkadeAsset = async (
         receiveAddress,
         maker.pkScript,
         networkFromOperatorInfo(input.info).hrp,
-        toXOnly(hex.decode(input.info.signerPubkey), "ark signer key"),
+        toXOnly(hex.decode(input.info.signerPubkey), "operator signer key"),
     );
     const carrierRequest =
         choice === undefined
@@ -465,7 +465,7 @@ const quoteArkadeAsset = async (
             receiveAddress:
                 receiveAddress ??
                 new ArkAddress(
-                    toXOnly(hex.decode(input.info.signerPubkey), "ark signer key"),
+                    toXOnly(hex.decode(input.info.signerPubkey), "operator signer key"),
                     maker.pkScript.slice(2),
                     networkFromOperatorInfo(input.info).hrp,
                 ).encode(),

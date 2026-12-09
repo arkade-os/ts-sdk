@@ -9,6 +9,7 @@ import {
     verifyCardSig,
     type Card,
     type DiscoveredMarket,
+    type IndexMarket,
 } from "@arkade-os/solver-discovery";
 import type { OpenRfqBid } from "../openRfq";
 import { eligibleMarkets, type MarketCandidate } from "./market";
@@ -59,6 +60,39 @@ export const freezeOpenRfqValue = <T>(value: T): T => {
     return value;
 };
 
+const relayHref = (relay: string): string | undefined => {
+    try {
+        const url = new URL(relay);
+        if (!/^wss?:$/.test(url.protocol) || url.username || url.password || relay.includes("#"))
+            return undefined;
+        return url.href;
+    } catch {
+        return undefined;
+    }
+};
+
+const matchesOpenMarket = (entry: DiscoveredMarket, market: IndexMarket): boolean => {
+    const { source: _source, sourceType, expiresAt: _expiresAt, ...content } = entry;
+    if (sourceType !== "transport") return stableStringify(content) === stableStringify(market);
+
+    const relays = content.transports?.nostr.relays;
+    if (!relays?.length) return false;
+    const advertised = new Set(market.transports?.nostr.relays.map(relayHref));
+    if (
+        !relays.every((relay) => {
+            const href = relayHref(relay);
+            return href !== undefined && advertised.has(href);
+        })
+    )
+        return false;
+
+    // Discovery keeps only the configured relay intersection. Compare all other terms as signed.
+    return (
+        stableStringify(content) ===
+        stableStringify({ ...market, transports: { nostr: { relays } } })
+    );
+};
+
 export const openBidCandidates = (
     bid: OpenRfqBid,
     route: ResolvedRoute,
@@ -79,25 +113,21 @@ export const openBidCandidates = (
         const projected = indexMarketFromCard(signedCard, market);
         if (!projected.ok) return [];
         const matches = route.snapshot.ref.live
-            ? route.snapshot.markets.filter((entry) => {
-                  const {
-                      source: _source,
-                      sourceType: _sourceType,
-                      expiresAt: _expiresAt,
-                      ...content
-                  } = entry;
-                  return stableStringify(content) === stableStringify(projected.market);
-              })
+            ? route.snapshot.markets.filter((entry) => matchesOpenMarket(entry, projected.market))
             : [];
         const known =
             policy?.allowedRegistries === undefined
                 ? matches[0]
                 : matches.find((entry) => policy.allowedRegistries!.includes(entry.source));
+        const relays =
+            known?.sourceType === "transport" ? known.transports?.nostr.relays : undefined;
         return [
             freezeOpenRfqValue({
                 ...projected.market,
                 source: known?.source ?? `nostr:${bid.solverPubkey}`,
                 sourceType: known?.sourceType ?? "local",
+                ...(relays === undefined ? {} : { transports: { nostr: { relays: [...relays] } } }),
+                ...(known?.expiresAt === undefined ? {} : { expiresAt: known.expiresAt }),
             } satisfies DiscoveredMarket),
         ];
     });

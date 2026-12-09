@@ -26,6 +26,7 @@
             "!packages/swap/src/legacy/*.program.v1.json",
             "!packages/swap/src/contracts/*.json",
             "!packages/sdk/src/script/contracts/*.json",
+            "!packages/spellbook/contracts/*.json",
             "!**/fixtures/arkadec/**"
         ]
     },

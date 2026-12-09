@@ -8,9 +8,16 @@ import {
     instantiate,
     type Template,
     UNIFIED_CLAIM_TEMPLATE_ID,
+    UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
     type Value,
 } from "./executorTemplate";
 import unifiedClaim from "./unified_claim.json";
+import unifiedOnchainClaim from "./unified_onchain_claim.json";
+
+const CLAIM_TEMPLATES = {
+    arkade: { id: UNIFIED_CLAIM_TEMPLATE_ID, doc: unifiedClaim as Template },
+    bitcoin: { id: UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID, doc: unifiedOnchainClaim as Template },
+} as const;
 
 /** This Executor is not claiming the lockup, which leaves it to the receiver to claim. */
 export class UnifiedClaimDelegationError extends Error {
@@ -25,7 +32,8 @@ const refuse = (message: string, cause?: unknown): never => {
 };
 
 /**
- * The Executor delegation that claims `lockup` while the receiver is offline: pass `templateId`
+ * The Executor delegation that claims `lockup`, on either rail, while the receiver is offline:
+ * pass `templateId`
  * and `variables` to `registerDelegation`, then check the answer with
  * {@link assertClaimDelegation} against `script`, the lockup's own output script in hex.
  *
@@ -39,7 +47,7 @@ const refuse = (message: string, cause?: unknown): never => {
  * @throws {UnifiedClaimDelegationError} if this Executor cannot claim this lockup.
  */
 export function unifiedClaimDelegation(
-    lockup: UnifiedHTLC.Options & { rail: "arkade" },
+    lockup: UnifiedHTLC.Options,
     preimage: Uint8Array,
     executor: ExecutorInfo,
 ): { templateId: string; variables: Record<string, string>; script: string } {
@@ -51,6 +59,11 @@ export function unifiedClaimDelegation(
     if (executor.operatorPubkey.slice(2).toLowerCase() !== hex.encode(lockup.operatorKey)) {
         return refuse("the Executor runs on another operator key than the lockup's");
     }
+    // the onchain template leaves alone a coin that carries an asset
+    if (lockup.rail === "bitcoin" && lockup.asset !== undefined) {
+        return refuse("the Executor claims no asset on the Bitcoin rail");
+    }
+    const template = CLAIM_TEMPLATES[lockup.rail];
     try {
         const args = UnifiedHTLC.args(lockup);
         const compressed = (key: Uint8Array) => concatBytes(Uint8Array.of(2), key);
@@ -70,7 +83,7 @@ export function unifiedClaimDelegation(
             asset_gidx: Number(args["asset.gidx"]),
             min_asset_amount: Number(args.minAssetAmount),
         };
-        const doc = unifiedClaim as Template;
+        const { doc } = template;
         // Without an emulator key, whatever the Executor runs: the template names the operator's.
         const derived = instantiate(doc, doc.inputs[0].contract, variables, {
             operatorPubkey: executor.operatorPubkey,
@@ -81,10 +94,10 @@ export function unifiedClaimDelegation(
             return refuse("the bundled template derives another script than the lockup's");
         }
         return {
-            templateId: UNIFIED_CLAIM_TEMPLATE_ID,
+            templateId: template.id,
             variables: encodeVariables({
                 ...variables,
-                preimage: seal(hex.decode(sealingPubkey), preimage, UNIFIED_CLAIM_TEMPLATE_ID),
+                preimage: seal(hex.decode(sealingPubkey), preimage, template.id),
             }),
             script: hex.encode(script.pkScript),
         };
@@ -95,15 +108,19 @@ export function unifiedClaimDelegation(
 }
 
 /**
- * Throw unless the registered `delegation` is an active claim watching `expected`, the script
- * {@link unifiedClaimDelegation} returned. The Executor has the preimage by then: this only decides
+ * Throw unless the registered `delegation` is an active claim of `templateId` watching `expected`,
+ * as {@link unifiedClaimDelegation} returned them. The Executor has the preimage by then: this only decides
  * whether the receive counts as claimable offline.
  *
  * @throws {UnifiedClaimDelegationError}
  */
-export function assertClaimDelegation(delegation: ExecutorDelegation, expected: string): void {
+export function assertClaimDelegation(
+    delegation: ExecutorDelegation,
+    expected: string,
+    templateId: string = UNIFIED_CLAIM_TEMPLATE_ID,
+): void {
     // other templates over the same artifact, a refund's, watch the same script
-    if (delegation.templateId !== UNIFIED_CLAIM_TEMPLATE_ID) {
+    if (delegation.templateId !== templateId) {
         refuse(`delegation ${delegation.id} runs template ${delegation.templateId}, not the claim`);
     }
     // a repeated registration answers with the existing delegation, ended or not

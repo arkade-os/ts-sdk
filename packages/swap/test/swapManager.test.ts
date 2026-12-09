@@ -312,6 +312,8 @@ const fakeChain = (state: {
     status?: Record<string, boolean>;
     failStatus?: boolean;
     feeRate?: number;
+    /** The address history, as the OPTIONAL `getScriptFundings` reads it. No field, no method. */
+    fundings?: ChainUtxo[];
 }): FakeChain => {
     const spendLookups: { txid: string; vout: number }[] = [];
     return {
@@ -324,6 +326,13 @@ const fakeChain = (state: {
                       const confirmed = state.status?.[txid];
                       if (confirmed === undefined) return "missing";
                       return confirmed ? "confirmed" : "unconfirmed";
+                  },
+              }),
+        ...(state.fundings === undefined
+            ? {}
+            : {
+                  async getScriptFundings() {
+                      return state.fundings ?? [];
                   },
               }),
         ...(state.feeRate === undefined
@@ -1327,6 +1336,174 @@ describe("RfqSwapManager — an onchain-send payout that has not confirmed", () 
 
         expect(isRfqSwapTerminal(swap.state)).toBe(false);
         expect(await m.hasSwap(RFQ_ID)).toBe(true);
+    });
+
+    it("settles on a confirmed claim of a fill it never saw, found in the history", async () => {
+        const claim = await ourClaim();
+        const swap = onchainSwap();
+        const m = manager({
+            indexer: lockupTaken(),
+            chain: fakeChain({
+                utxos: [],
+                fundings: [FILL],
+                spend: { txHex: claim.txHex },
+                status: { [claim.txid]: true },
+            }),
+            now: SAFE_NOW,
+            spies: spies(),
+        });
+        await m.addSwap(swap);
+        await m.poll();
+
+        expect(swap.state).toBe("settled");
+        expect(swap.claimTxid).toBe(claim.txid);
+    });
+
+    it("holds a claim found in the history as claimed until it confirms", async () => {
+        const claim = await ourClaim();
+        const state: Parameters<typeof fakeChain>[0] = {
+            utxos: [],
+            fundings: [FILL],
+            spend: { txHex: claim.txHex },
+            status: { [claim.txid]: false },
+        };
+        const swap = onchainSwap();
+        const m = manager({
+            indexer: lockupTaken(),
+            chain: fakeChain(state),
+            now: SAFE_NOW,
+            spies: spies(),
+        });
+        await m.addSwap(swap);
+        await m.poll();
+
+        expect(swap.state).toBe("claimed");
+        expect(await m.hasSwap(RFQ_ID)).toBe(true);
+
+        state.status = { [claim.txid]: true };
+        await m.poll();
+
+        expect(swap.state).toBe("settled");
+    });
+
+    const REPLACED = { ...FILL, txid: "44".repeat(32) };
+    const DECOY = { ...FILL, txid: "22".repeat(32), amount: BigInt(400) };
+
+    it.each<[string, ChainUtxo, ChainUtxo[]]>([
+        ["a fill the solver has since replaced", REPLACED, []],
+        ["a decoy still at the script", DECOY, [DECOY]],
+    ])("finds the claimed fill past %s on record", async (_name, stored, utxos) => {
+        const claim = await ourClaim();
+        const chain = fakeChain({
+            utxos,
+            fundings: [...utxos, FILL],
+            mtp: SAFE_NOW,
+            status: { [claim.txid]: true },
+        });
+        chain.getSpendingTx = async (txid) => (txid === FILL.txid ? { txHex: claim.txHex } : null);
+        const swap = onchainSwap({
+            funding: { txid: stored.txid, vout: stored.vout, amount: Number(stored.amount) },
+        });
+        const m = manager({ indexer: lockupTaken(), chain, now: SAFE_NOW, spies: spies() });
+        await m.addSwap(swap);
+        await m.poll();
+
+        expect(swap.state).toBe("settled");
+        expect(swap.claimTxid).toBe(claim.txid);
+    });
+
+    const onReplaced = {
+        funding: { txid: REPLACED.txid, vout: REPLACED.vout, amount: Number(REPLACED.amount) },
+        claimAttempts: [
+            {
+                txid: REPLACED.txid,
+                vout: REPLACED.vout,
+                amount: Number(REPLACED.amount),
+                broadcastAt: SAFE_NOW,
+            },
+        ],
+    };
+
+    it.each<[string, Partial<OnchainSendSwap>]>([
+        ["an attempt that never went out", onReplaced],
+        [
+            "a claim that went with it",
+            {
+                ...onReplaced,
+                state: "claimed",
+                claimTxid: "55".repeat(32),
+                claimSubmittedAt: SAFE_NOW,
+            },
+        ],
+    ])("finds the claimed fill past a replaced one with %s", async (_name, over) => {
+        const claim = await ourClaim();
+        const chain = fakeChain({
+            utxos: [],
+            fundings: [FILL],
+            mtp: SAFE_NOW,
+            status: { [claim.txid]: true },
+        });
+        chain.getSpendingTx = async (txid) => (txid === FILL.txid ? { txHex: claim.txHex } : null);
+        const swap = onchainSwap(over);
+        const m = manager({ indexer: lockupTaken(), chain, now: SAFE_NOW, spies: spies() });
+        await m.addSwap(swap);
+        await m.poll();
+
+        expect(swap.state).toBe("settled");
+        expect(swap.claimTxid).toBe(claim.txid);
+    });
+
+    it("waits the bump interval before replacing a claim it found in the history", async () => {
+        const claim = await ourClaim();
+        let now = SAFE_NOW;
+        const s = spies();
+        const swap = onchainSwap();
+        const m = manager({
+            indexer: lockupTaken(),
+            chain: fakeChain({
+                utxos: [],
+                fundings: [FILL],
+                spend: { txHex: claim.txHex },
+                status: { [claim.txid]: false },
+            }),
+            now: () => now,
+            spies: s,
+        });
+        await m.addSwap(swap);
+        await m.poll();
+
+        expect(s.claims).toHaveLength(0);
+        // The rate a replacement has to outbid.
+        expect(swap.claimFeeRateSatVb).toBe(1);
+
+        now += ONCHAIN_CLAIM_BUMP_SECONDS;
+        await m.poll();
+
+        expect(s.claims.map(({ options }) => options)).toEqual([{ bump: true }]);
+    });
+
+    it("never replaces a covenant claim it found in the history", async () => {
+        const claim = await ourClaim();
+        const s = spies();
+        const swap = onchainSwap({
+            htlc: { ...htlcOf(), covenant: {} } as unknown as OnchainSendSwap["htlc"],
+        });
+        const m = manager({
+            indexer: lockupTaken(),
+            chain: fakeChain({
+                utxos: [],
+                fundings: [FILL],
+                spend: { txHex: claim.txHex },
+                status: { [claim.txid]: false },
+            }),
+            now: SAFE_NOW,
+            spies: s,
+        });
+        await m.addSwap(swap);
+        await m.poll();
+
+        expect(swap.claimTxid).toBe(claim.txid);
+        expect(s.claims).toHaveLength(0);
     });
 
     it("settles on the solver's claim alone when the chain source cannot answer", async () => {

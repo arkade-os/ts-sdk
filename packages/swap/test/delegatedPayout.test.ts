@@ -130,7 +130,7 @@ describe("a maker whose Executor watches its key", () => {
         });
 
         expect(decodeOffer(hex.decode(offer.offerHex)).makerPkScript).toEqual(
-            wallet.arkAddress.pkScript,
+            wallet.offchainTapscript.pkScript,
         );
         await wallet.dispose();
     });

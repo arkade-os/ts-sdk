@@ -240,6 +240,34 @@ describe("Nostr solver card discovery", () => {
         },
     );
 
+    it("keeps a cached listing if its relay replacement expires during the cache read", async () => {
+        scan.mockResolvedValue([{ ...assetDelivery(), createdAt: NOW - MAX_CARD_AGE_SECONDS + 1 }]);
+        const repository = new InMemoryAssetSwapRepository();
+        const cached = {
+            markets: [{ ...spotCard, discovery_pubkey: SOLVER_DISCOVERY_KEY }],
+            fetchedAt: NOW * 1000,
+        };
+        vi.spyOn(repository, "getCachedMarkets").mockImplementationOnce(async () => {
+            vi.setSystemTime((NOW + 2) * 1000);
+            return cached;
+        });
+        const index = discoveryIndex({
+            network: "regtest",
+            repository,
+            config: {
+                registryUrl: REGISTRY,
+                nostr: { ...NOSTR, allowedPriceFeeds: [ASSET_FEED] },
+                fetchImpl: async () => {
+                    throw new Error("registry unavailable");
+                },
+            },
+        });
+
+        const snapshot = await index.load();
+        expect(snapshot.markets).toEqual(cached.markets);
+        expect(snapshot.ref).toMatchObject({ live: true, source: "nostr" });
+    });
+
     it.each([
         ["no relays", { relays: [] }],
         ["an http relay", { relays: ["https://relay.example"] }],
@@ -316,6 +344,52 @@ describe("Nostr solver card discovery", () => {
         );
         expect(await index.peek()).toEqual(snapshot);
     });
+
+    it.each(["cache", "local"] as const)(
+        "keeps unexpired relay markets alongside the %s fallback after both reads fail",
+        async (source) => {
+            const aged = pointedSolver("aged").card();
+            const fresh = pointedSolver("fresh").card();
+            scan.mockResolvedValueOnce([
+                { ...aged, createdAt: NOW - MAX_CARD_AGE_SECONDS + 1 },
+                fresh,
+            ]);
+            scan.mockRejectedValue(new Error("relays did not answer"));
+            const fetchImpl = vi
+                .fn<typeof fetch>()
+                .mockResolvedValueOnce(new Response(JSON.stringify(indexOf([lightningCard]))))
+                .mockRejectedValue(new Error("registry unavailable"));
+            const { solver: _solver, source: _source, sourceType: _type, ...market } = spotCard;
+            const repository = source === "cache" ? new InMemoryAssetSwapRepository() : undefined;
+            const index = discoveryIndex({
+                network: "regtest",
+                repository,
+                config: {
+                    registryUrl: REGISTRY,
+                    nostr: NOSTR,
+                    fetchImpl,
+                    localCards:
+                        source === "local"
+                            ? [{ card: { version: 0, name: "pinned", markets: [market] } }]
+                            : undefined,
+                },
+            });
+
+            expect((await index.load()).markets.map((entry) => entry.solver)).toContain("aged");
+            vi.setSystemTime((NOW + 2) * 1000);
+            const fallback = await index.load({ refresh: true });
+            const fallbackMarket = source === "cache" ? lightningCard.solver : "pinned";
+            expect(fallback.ref).toMatchObject({ live: source === "local", source });
+            expect(fallback.markets.map((entry) => entry.solver).sort()).toEqual(
+                [fallbackMarket, "fresh"].sort(),
+            );
+            expect(await index.peek()).toEqual(fallback);
+            vi.setSystemTime((NOW + MAX_CARD_AGE_SECONDS) * 1000);
+            expect((await index.peek()).markets.map((entry) => entry.solver)).toEqual([
+                fallbackMarket,
+            ]);
+        },
+    );
 
     it("refreshes a held Nostr market by the time its card expires", async () => {
         const card = pointedSolver("unlisted").card();

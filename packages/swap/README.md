@@ -81,17 +81,15 @@ against a fixed market list offline.
 ## Discover solvers over Nostr
 
 Set `discovery.nostr.relays` to find operators that publish fresh, signed solver cards
-on those relays for your wallet's network. Keep the registry URL for both sources,
-or disable it for relay-only discovery.
+on those relays for your wallet's network. The default registry also participates.
+Add `registryUrl: null` for relay-only discovery. Choose relays whose write policy
+you trust, since open publishing can crowd out cards in the bounded discovery window.
 
 ```ts
 const client = createSwapClient({
     wallet,
     repository,
-    discovery: {
-        registryUrl: null,
-        nostr: { relays: ["wss://nostr.arkade.sh"] },
-    },
+    discovery: { nostr: { relays: ["wss://nostr.arkade.sh"] } },
 });
 const markets = await client.markets();
 const quote = await client.quote({ to: invoice });
@@ -99,8 +97,9 @@ const quote = await client.quote({ to: invoice });
 
 Relay-discovered markets carry `sourceType: "transport"` and `source: "nostr:<pubkey>"`.
 Signatures identify the publishing key. The quote is addressed to that key using
-the configured relays that the card also advertises. Applications can use
-`policy.selectMarket` to choose among candidates. An existing
+the configured relays that the card also advertises. The default route choice
+prefers live registry and pinned markets. Applications can use `policy.selectMarket`
+to choose among candidates. An existing
 `policy.allowedRegistries` still requires an exact source match. The client keeps
 these cards in memory and rechecks them on refresh.
 
@@ -168,6 +167,9 @@ A receive the Executor could not take has no `offlineClaim` and is claimed onlin
 can open the preimage once registered; see
 [Offline claims of a unified HTLC](../sdk/README.md#offline-claims-of-a-unified-htlc) for what
 that trusts it with, and for the claim template it must have registered.
+
+`corridors.onchain.executor` does the same for a withdrawal's Bitcoin HTLC, after the lockup is
+funded. The Executor claims after one confirmation, so only a quote asking for one is delegated.
 
 Arkade-to-Bitcoin withdrawals through the client are currently unavailable: no released solver
 serves unified Bitcoin quotes yet, so they are refused before funding, as above. The rest of

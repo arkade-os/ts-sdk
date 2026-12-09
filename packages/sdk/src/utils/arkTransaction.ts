@@ -951,7 +951,7 @@ export async function submitOffchainTx(
         const finalArkTx = Transaction.fromPSBT(base64.decode(response.finalArkTx));
         const serverPubkeys = new Set(
             [verify.serverPubkey, ...(verify.deprecatedServerPubkeys ?? [])].map((key) =>
-                hex.encode(toXOnly(key, "server key")),
+                hex.encode(toXOnly(key, "operator signer key")),
             ),
         );
         for (let i = 0; i < offchainTx.arkTx.inputsLength; i++) {

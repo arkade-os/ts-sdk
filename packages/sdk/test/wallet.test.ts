@@ -3144,7 +3144,6 @@ describe("Wallet.updateDbAfterOffchainTx", () => {
             // function would bind the change to this instead of the
             // snapshot.
             offchainTapscript: tapscriptOld,
-            arkAddress: tapscriptOld.address("ark", TEST_SERVER_PUB_KEY),
             walletRepository: { saveVtxos, saveTransactions },
             getContractManager,
         } as any;

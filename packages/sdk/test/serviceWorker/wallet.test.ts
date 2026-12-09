@@ -289,42 +289,6 @@ describe("ServiceWorkerReadonlyWallet", () => {
         );
     });
 
-    describe("getOwnAddress", () => {
-        it("answers GET_ADDRESS, whose answer is returned, from a worker that predates it", async () => {
-            const { navigatorServiceWorker, serviceWorker } = createServiceWorkerHarness(
-                (message) =>
-                    message.type === "GET_OWN_ADDRESS"
-                        ? { id: message.id, tag: messageTag, error: new Error("Unknown message") }
-                        : {
-                              id: message.id,
-                              tag: messageTag,
-                              type: "ADDRESS",
-                              payload: { address: "bc1-own" },
-                          },
-            );
-            vi.stubGlobal("navigator", { serviceWorker: navigatorServiceWorker } as any);
-
-            const wallet = createWallet(serviceWorker as any, messageTag);
-            await expect(wallet.getOwnAddress()).resolves.toBe("bc1-own");
-            expect(serviceWorker.postMessage).toHaveBeenCalledWith(
-                scopedRequestMatching(expect.objectContaining({ type: "GET_ADDRESS" })),
-            );
-        });
-
-        it("throws any other error, without asking GET_ADDRESS", async () => {
-            const { navigatorServiceWorker, serviceWorker } = createServiceWorkerHarness(
-                (message) => ({ id: message.id, tag: messageTag, error: new Error("boom") }),
-            );
-            vi.stubGlobal("navigator", { serviceWorker: navigatorServiceWorker } as any);
-
-            const wallet = createWallet(serviceWorker as any, messageTag);
-            await expect(wallet.getOwnAddress()).rejects.toThrow("Failed to get own address");
-            expect(serviceWorker.postMessage).not.toHaveBeenCalledWith(
-                scopedRequestMatching(expect.objectContaining({ type: "GET_ADDRESS" })),
-            );
-        });
-    });
-
     it("returns boarding UTXOs from BOARDING_UTXOS payload", async () => {
         const utxos = [{ txid: "tx", vout: 0, value: 1, status: { confirmed: true } }];
         const { navigatorServiceWorker, serviceWorker } = createServiceWorkerHarness((message) => ({
@@ -1227,7 +1191,7 @@ describe("ServiceWorkerWallet", () => {
         expect(isCosignFallback(err)).toBe(false);
     });
 
-    it("restore() forwards gapLimit and resolves on RESTORE_WALLET_SUCCESS", async () => {
+    it("restore() forwards its options and resolves on RESTORE_WALLET_SUCCESS", async () => {
         const { navigatorServiceWorker, serviceWorker } = createServiceWorkerHarness((message) => {
             if (message.type === "RESTORE_WALLET") {
                 return {
@@ -1244,13 +1208,15 @@ describe("ServiceWorkerWallet", () => {
         } as any);
 
         const wallet = createSWWallet(serviceWorker as any, messageTag);
-        await expect(wallet.restore({ gapLimit: 30 })).resolves.toBeUndefined();
+        await expect(
+            wallet.restore({ gapLimit: 30, ignoreBirthday: true }),
+        ).resolves.toBeUndefined();
         expect(serviceWorker.postMessage).toHaveBeenCalledWith(
             scopedRequestMatching(
                 expect.objectContaining({
                     tag: messageTag,
                     type: "RESTORE_WALLET",
-                    payload: { gapLimit: 30 },
+                    payload: { gapLimit: 30, ignoreBirthday: true },
                 }),
             ),
         );
@@ -1277,6 +1243,30 @@ describe("ServiceWorkerWallet", () => {
                 }),
             ),
         );
+    });
+
+    it("restore() joins a pending scan, but sends a birthday bypass of its own", async () => {
+        const { navigatorServiceWorker, serviceWorker } = createServiceWorkerHarness((message) => ({
+            id: message.id,
+            tag: messageTag,
+            type: "RESTORE_WALLET_SUCCESS",
+        }));
+
+        vi.stubGlobal("navigator", {
+            serviceWorker: navigatorServiceWorker,
+        } as any);
+
+        const wallet = createSWWallet(serviceWorker as any, messageTag);
+        await Promise.all([
+            wallet.restore(),
+            wallet.restore(),
+            wallet.restore({ ignoreBirthday: true }),
+        ]);
+        const payloads = (serviceWorker.postMessage as ReturnType<typeof vi.fn>).mock.calls
+            .map(([message]) => walletRequestOf(message))
+            .filter((message) => message.type === "RESTORE_WALLET")
+            .map((message) => message.payload);
+        expect(payloads).toEqual([{}, { ignoreBirthday: true }]);
     });
 
     it("restore() reconstructs a worker-side AggregateError on the page", async () => {

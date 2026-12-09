@@ -1,0 +1,16 @@
+pragma arkade ^0.2.0;
+
+import { DIA } from "@arkade-os/spellbook/lib/dia.ark";
+
+contract PriceFloor(pubkey owner, bytes signer, bytes symbol, int floor) {
+  @allow(unsigned-spend-path, "a test fixture: anyone may spend once DIA prices symbol at or above floor")
+  function spend(int price, int timestamp, int nonce, int expiry, signature sig) {
+    DIA.verify(signer, symbol, price, timestamp, nonce, expiry, sig);
+    require(price >= floor);
+  }
+
+  function exit(signature ownerSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(ownerSig, owner));
+  }
+}

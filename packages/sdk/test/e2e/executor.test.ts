@@ -19,6 +19,7 @@ import {
     SingleKey,
     Transaction,
     UNIFIED_CLAIM_TEMPLATE_ID,
+    UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
     UnifiedClaimDelegationError,
     unifiedClaimDelegation,
     UnifiedHTLC,
@@ -30,7 +31,9 @@ import {
     type ExecutorWatchRegistration,
 } from "../../src";
 import { ArkAddress } from "../../src/script/address";
-import { ESPLORA_API_URL, faucetOnchain, waitFor } from "./utils";
+import { networks } from "../../src/networks";
+import { ESPLORA_API_URL, faucetOnchain, mineBlocks, waitFor } from "./utils";
+import { ownAddress } from "../helpers/ownAddress";
 
 // The Executor of the sdk-executor stack (arkade-regtest `executor` profile), which seeds and
 // trusts its default templates at startup.
@@ -268,7 +271,7 @@ describe.skipIf(!reachable).sequential("Executor renewal delegation", () => {
         );
         renewalScript = row.script;
         expect(await alice.getAddress()).toBe(renewal.address);
-        expect(alice.arkAddress.encode()).not.toBe(renewal.address);
+        expect(ownAddress(alice)).not.toBe(renewal.address);
     });
 
     // covers every wait below: two funding waits of 170 s and the renewal wait of 600 s
@@ -595,5 +598,82 @@ describe.skipIf(!reachable).sequential("Executor unified claim", () => {
         expect(() => assertClaimDelegation(delegation, claim.script)).toThrow(
             UnifiedClaimDelegationError,
         );
+    });
+});
+
+// The Bitcoin rail: the daemon watches the HTLC's output on chain, claims it after one
+// confirmation, and arkd co-signs and broadcasts the claim.
+describe.skipIf(!reachable).sequential("Executor unified onchain claim", () => {
+    const AMOUNT = 20_000;
+    const FEE_CAP = 1_000;
+    const daemon = new RestExecutorProvider(EXECUTOR_URL);
+    const esplora = async (path: string) => (await fetch(`${ESPLORA_URL}${path}`)).json();
+    const seconds = (value: bigint) => ({ type: "seconds" as const, value });
+
+    it("claims a funded HTLC to the receiver's program, revealing the preimage", {
+        timeout: 180_000,
+    }, async () => {
+        const templates = await daemon.listTemplates();
+        expect(templates.find((t) => t.id === UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID)?.status).toBe(
+            "active",
+        );
+        const info = await daemon.getInfo();
+        const preimage = crypto.getRandomValues(new Uint8Array(32));
+        const receiverScript = await SingleKey.fromRandomBytes().xOnlyPublicKey();
+        const lockup = {
+            rail: "bitcoin" as const,
+            sender: await SingleKey.fromRandomBytes().xOnlyPublicKey(),
+            receiver: await SingleKey.fromRandomBytes().xOnlyPublicKey(),
+            operatorKey: hex.decode(info.operatorPubkey).subarray(1),
+            preimageHash: hash160(preimage),
+            refundLocktime: BigInt(Math.floor(Date.now() / 1000) + 3600),
+            claimDelay: seconds(2048n),
+            jointRefundDelay: seconds(1024n),
+            soloRefundDelay: seconds(1024n),
+            minExitDelay: seconds(1024n),
+            senderScript: await SingleKey.fromRandomBytes().xOnlyPublicKey(),
+            receiverScript,
+            minClaimSat: BigInt(AMOUNT - FEE_CAP),
+            claimFeeCapSat: BigInt(FEE_CAP),
+        };
+        const claim = unifiedClaimDelegation(lockup, preimage, info);
+        assertClaimDelegation(
+            await daemon.registerDelegation(claim.templateId, claim.variables),
+            claim.script,
+            claim.templateId,
+        );
+
+        const htlc = UnifiedHTLC.script(lockup).onchainAddress(networks.regtest);
+        faucetOnchain(htlc, AMOUNT);
+        type EsploraTx = {
+            txid: string;
+            vin: { txid: string; witness?: string[] }[];
+            vout: { scriptpubkey: string; value: number }[];
+        };
+        const txsAt = async () => (await esplora(`/address/${htlc}/txs`)) as EsploraTx[];
+        let funding: EsploraTx | undefined;
+        await waitFor(
+            async () => {
+                funding = (await txsAt()).find((t) =>
+                    t.vout.some((o) => o.scriptpubkey === claim.script),
+                );
+                return funding !== undefined;
+            },
+            { timeout: 30_000, interval: 1_000 },
+        );
+        // the claim is the one transaction at the address that spends the funding
+        let tx: EsploraTx | undefined;
+        await waitFor(
+            async () => {
+                mineBlocks(1);
+                tx = (await txsAt()).find((t) => t.vin.some((i) => i.txid === funding!.txid));
+                return tx !== undefined;
+            },
+            { timeout: 120_000, interval: 3_000 },
+        );
+        if (!tx) throw new Error("unreachable");
+        expect(tx.vin[0].witness).toContain(hex.encode(preimage));
+        const payout = tx.vout.find((o) => o.scriptpubkey === `5120${hex.encode(receiverScript)}`);
+        expect(payout?.value).toBeGreaterThanOrEqual(AMOUNT - FEE_CAP);
     });
 });

@@ -40,14 +40,27 @@ export const swapPrograms: Record<
     wantBtc: arkade.parseProgram(wantBtcProgramV1 as ProgramJson),
 };
 
+const emulatorSigning = { singleOperatorKey: false };
 const directedSwapPrograms: typeof swapPrograms = {
-    wantAsset: arkade.programFromArtifact(assetSwapDirectedArtifact as CompilerArtifact),
-    wantBtc: arkade.programFromArtifact(satsSwapDirectedArtifact as CompilerArtifact),
+    wantAsset: arkade.programFromArtifact(
+        assetSwapDirectedArtifact as CompilerArtifact,
+        emulatorSigning,
+    ),
+    wantBtc: arkade.programFromArtifact(
+        satsSwapDirectedArtifact as CompilerArtifact,
+        emulatorSigning,
+    ),
 };
 
 const nonceSwapPrograms: typeof swapPrograms = {
-    wantAsset: arkade.programFromArtifact(assetSwapDirectedNonceArtifact as CompilerArtifact),
-    wantBtc: arkade.programFromArtifact(satsSwapDirectedNonceArtifact as CompilerArtifact),
+    wantAsset: arkade.programFromArtifact(
+        assetSwapDirectedNonceArtifact as CompilerArtifact,
+        emulatorSigning,
+    ),
+    wantBtc: arkade.programFromArtifact(
+        satsSwapDirectedNonceArtifact as CompilerArtifact,
+        emulatorSigning,
+    ),
 };
 
 const singleKey = { singleOperatorKey: true };

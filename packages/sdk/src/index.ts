@@ -11,12 +11,19 @@ export {
     PasskeyUnconfirmed,
 } from "./identity/passkey";
 export type { WebAuthnClient, PrfUnavailableReason } from "./identity/passkey";
-export type { PasskeySource, PasskeyMnemonic } from "./identity/seedIdentity";
+export type {
+    PasskeySource,
+    PasskeyMnemonic,
+    AezeedOptions,
+    AezeedOrigin,
+} from "./identity/seedIdentity";
+export { isAezeedMnemonic } from "./identity/aezeed";
 export { TreeSignerSession } from "./tree/signingSession";
 import { SingleKey, ReadonlySingleKey } from "./identity/singleKey";
 import {
     SeedIdentity,
     MnemonicIdentity,
+    AezeedIdentity,
     ReadonlyDescriptorIdentity,
 } from "./identity/seedIdentity";
 import type {
@@ -197,6 +204,7 @@ import {
     type ArkadeCashUnclaimedReason,
     type ArkadeCashUnclaimedVtxo,
     type ArkadeCashVtxoRef,
+    type ArkadeCashRecoveringVtxo,
     ArkadeCashCreateError,
     ArkadeCashOperatorMismatchError,
     DescriptorSigningProviderMissingError,
@@ -731,6 +739,7 @@ export {
     ReadonlySingleKey,
     SeedIdentity,
     MnemonicIdentity,
+    AezeedIdentity,
     ReadonlyDescriptorIdentity,
     isBatchSignable,
     DescriptorIdentity,
@@ -1177,6 +1186,7 @@ export type {
     ArkadeCashUnclaimedReason,
     ArkadeCashUnclaimedVtxo,
     ArkadeCashVtxoRef,
+    ArkadeCashRecoveringVtxo,
     SettlementConfig,
     IVtxoManager,
     RenewVtxosOptions,
@@ -1339,7 +1349,10 @@ export type {
     ExecutorContractKeys,
     ExecutorDefault,
 } from "./script/executor/executorTemplate";
-export { UNIFIED_CLAIM_TEMPLATE_ID } from "./script/executor/executorTemplate";
+export {
+    UNIFIED_CLAIM_TEMPLATE_ID,
+    UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
+} from "./script/executor/executorTemplate";
 export {
     assertClaimDelegation,
     UnifiedClaimDelegationError,

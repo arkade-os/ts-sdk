@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { compile } from "@arkade-os/compiler";
+import { compile } from "@arkade-os/compiler-0.1.0";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { hex } from "@scure/base";
 import { describe, expect, it } from "vitest";

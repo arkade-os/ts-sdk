@@ -438,9 +438,9 @@ describe("arkade.Arkade / ArkadeContract", () => {
         expect(ark.operatorExitDelay).toBe(144n);
     });
 
-    it.each([undefined, -1n, 0n])("rejects unusable server exit delay %s", async (delay) => {
+    it.each([undefined, -1n, 0n])("rejects an unusable operator exit delay %s", async (delay) => {
         const ark = await compilerClient(delay);
-        expect(() => ark.contract(compilerExit())).toThrow(/positive unilateral exit delay/);
+        expect(() => ark.contract(compilerExit())).toThrow(/positive exit delay/);
     });
 
     it.each([
@@ -776,7 +776,7 @@ describe("arkade.Arkade / ArkadeContract", () => {
         const { program } = await compile({
             entry: "grid.ark",
             files: {
-                "grid.ark": `pragma arkade ^0.1.0;
+                "grid.ark": `pragma arkade ^0.2.0;
 struct Board { pubkey owner; int[2][2] cells; }
 contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
   function spend(int[2][2] m, AssetGroupInput record) {
@@ -1468,11 +1468,22 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
             );
         });
 
-        it("compiles a parent with the artifacts of the contracts it instantiates", async () => {
+        it("compiles a parent linked to the contracts it instantiates", async () => {
             const ark = await client();
-            const input = (HTLC as { source?: CompileInput }).source!;
-            const child = await compile({ ...input, entry: "single_sig/single_sig.ark" });
-            const { program } = await compile(input, { contracts: [child.artifact] });
+            const { entry, files } = (HTLC as { source?: CompileInput }).source!;
+            // The 0.1.0 source compiles to the same scripts under the current pragma.
+            const input = {
+                entry,
+                files: Object.fromEntries(
+                    Object.entries(files).map(([path, text]) => [
+                        path,
+                        text.replace("^0.1.0", "^0.2.0"),
+                    ]),
+                ),
+            };
+
+            const { program, contracts } = await compile(input);
+            expect(contracts.map((c) => c.contractName)).toEqual(["SingleSig"]);
             expect(ark.contract(program, htlcArgs).pkScript).toEqual(
                 ark.contract(linked(), htlcArgs).pkScript,
             );

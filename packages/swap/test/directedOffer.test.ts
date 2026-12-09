@@ -94,7 +94,10 @@ const artifact = (name: string) =>
 
 /** The construction proven on regtest: the artifact's constructor args, written out by hand. */
 const handBuilt = (name: string, terms: Terms, taker: Uint8Array) => {
-    const program = withExitClosure(arkade.programFromArtifact(artifact(name)), terms.exitDelay);
+    const program = withExitClosure(
+        arkade.programFromArtifact(artifact(name), { singleOperatorKey: false }),
+        terms.exitDelay,
+    );
     const id = terms.wantAsset;
     return new arkade.ArkadeProgramScript(
         program,
@@ -531,6 +534,23 @@ describe("a recorded binding", () => {
     it("survives JSON and rebuilds the binding it recorded", () => {
         const stored = JSON.parse(JSON.stringify(recordOfferBinding(binding)));
         expect(offerBindingOf(stored)).toEqual(binding);
+    });
+
+    it("accepts the operator key under its deprecated name, serverPublicKey", () => {
+        const { operatorPublicKey, ...rest } = binding;
+        const legacy = { ...rest, serverPublicKey: operatorPublicKey };
+        expect(offerFromBinding(legacy)).toEqual(offerFromBinding(binding));
+        expect(recordOfferBinding(legacy)).toEqual(recordOfferBinding(binding));
+    });
+
+    it("reads serverPublicKey when operatorPublicKey is present but undefined", () => {
+        const { operatorPublicKey, ...rest } = binding;
+        const spread = {
+            ...rest,
+            serverPublicKey: operatorPublicKey,
+            operatorPublicKey: undefined,
+        };
+        expect(offerFromBinding(spread)).toEqual(offerFromBinding(binding));
     });
 
     it.each([

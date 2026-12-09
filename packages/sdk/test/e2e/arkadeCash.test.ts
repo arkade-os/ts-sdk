@@ -91,7 +91,7 @@ describe("ArkadeCash", () => {
     it("should reject invalid createCash amounts", async () => {
         const alice = await fundedWallet(10000);
 
-        for (const amount of [0, -1, 0.5, NaN, Infinity, 1]) {
+        for (const amount of [0, -1, 0.5, NaN, Infinity]) {
             await expect(alice.wallet.createCash(amount)).rejects.toThrow(
                 "Invalid ArkadeCash amount",
             );
@@ -225,5 +225,68 @@ describe("ArkadeCash", () => {
 
         // The double claim recovered the single VTXO exactly once.
         expect((await bob.wallet.getBalance()).total).toBe(5000);
+    }, 240_000);
+
+    it("should recover a subdust arkadeCash with the claimer's own coins", async () => {
+        const alice = await fundedWallet(10000);
+        const bob = await fundedWallet(10000);
+
+        const cashStr = await alice.wallet.createCash(1);
+        const cashScript = hex.encode(ArkadeCash.fromString(cashStr).vtxoScript.pkScript);
+        await waitForCashFunded(cashStr);
+
+        const result = await bob.wallet.claimCash(cashStr);
+        expect(result.swept).toBe(0);
+        expect(result.recovering.vtxos).toEqual([
+            expect.objectContaining({ value: 1, kind: "subdust" }),
+        ]);
+        expect(result.unclaimed.amount).toBe(0);
+
+        const manager = await bob.wallet.getContractManager();
+        const vtxoManager = await bob.wallet.getVtxoManager();
+        await waitFor(
+            async () => {
+                await vtxoManager.recoverImportedContracts();
+                return (await bob.wallet.getBalance()).total >= 10001;
+            },
+            { timeout: 120_000, interval: 3000 },
+        );
+        // The top-up comes back to Bob; only the voucher's sat is new.
+        expect((await bob.wallet.getBalance()).total).toBe(10001);
+
+        await waitFor(
+            async () => {
+                await vtxoManager.recoverImportedContracts();
+                return (await manager.getContracts({ script: cashScript })).length === 0;
+            },
+            { timeout: 30_000, interval: 2000 },
+        );
+    }, 240_000);
+
+    it("should wait to recover a subdust arkadeCash until the claimer has funds", async () => {
+        const alice = await fundedWallet(10000);
+        const bob = await createTestArkWallet();
+
+        const cashStr = await alice.wallet.createCash(1);
+        const cashScript = hex.encode(ArkadeCash.fromString(cashStr).vtxoScript.pkScript);
+        await waitForCashFunded(cashStr);
+
+        expect((await bob.wallet.claimCash(cashStr)).recovering.amount).toBe(1);
+
+        const manager = await bob.wallet.getContractManager();
+        const vtxoManager = await bob.wallet.getVtxoManager();
+        await vtxoManager.recoverImportedContracts();
+        expect(await manager.getContracts({ script: cashScript })).toHaveLength(1);
+
+        faucetOffchain(await bob.wallet.getAddress(), 10000);
+        await waitFor(async () => (await bob.wallet.getVtxos()).length > 0);
+        await waitFor(
+            async () => {
+                await vtxoManager.recoverImportedContracts();
+                return (await bob.wallet.getBalance()).total >= 10001;
+            },
+            { timeout: 120_000, interval: 3000 },
+        );
+        expect((await bob.wallet.getBalance()).total).toBe(10001);
     }, 240_000);
 });

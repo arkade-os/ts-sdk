@@ -364,6 +364,47 @@ function deductOffchainOutputFee(
     return subtotal - offchainOutputFee(subtotal, estimator, arkAddress);
 }
 
+/**
+ * Pick wallet coins to lift a recovery batch that can't settle alone (a subdust voucher) over
+ * dust in the same intent: the smallest single coin that suffices, else largest-first. Keeps a
+ * slot free by dropping the batch's smallest input; that one waits for the next pass. `null`
+ * when the candidates can't reach dust. `net` must price every recovery input and candidate.
+ */
+export function selectTopUpForRecovery<
+    R extends { txid: string; vout: number; value: number },
+    C extends { txid: string; vout: number; value: number },
+>(
+    recovery: R[],
+    candidates: C[],
+    net: ReadonlyMap<string, bigint>,
+    settles: (subtotal: bigint) => boolean,
+    vtxoMaxAmount: bigint,
+): { recovery: R[]; topUp: C[] } | null {
+    const kept = recovery.slice(0, MAX_VTXOS_PER_SETTLEMENT - 1);
+    const base = subtotalOf(kept, net);
+    const keptGross = kept.reduce((sum, vtxo) => sum + BigInt(vtxo.value), 0n);
+    const fits = (gross: bigint) => vtxoMaxAmount < 0n || keptGross + gross <= vtxoMaxAmount;
+
+    for (const coin of [...candidates].sort((a, b) => a.value - b.value)) {
+        if (fits(BigInt(coin.value)) && settles(base + subtotalOf([coin], net))) {
+            return { recovery: kept, topUp: [coin] };
+        }
+    }
+
+    const topUp: C[] = [];
+    let added = 0n;
+    let addedGross = 0n;
+    for (const coin of byValueDescending(candidates)) {
+        if (kept.length + topUp.length >= MAX_VTXOS_PER_SETTLEMENT) break;
+        if (!fits(addedGross + BigInt(coin.value))) continue;
+        topUp.push(coin);
+        added += subtotalOf([coin], net);
+        addedGross += BigInt(coin.value);
+        if (settles(base + added)) return { recovery: kept, topUp };
+    }
+    return null;
+}
+
 function offchainOutputFee(amount: bigint, estimator: Estimator, arkAddress: string): bigint {
     // Mirror the estimator's early return before `ArkAddress.decode`: an operator that doesn't
     // price outputs shouldn't make a decodable address a precondition for renewing/recovering.
@@ -1581,9 +1622,11 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
     }
 
     /**
-     * Settle one imported recovery contract's swept VTXOs back to the wallet,
-     * then purge the contract and its key once nothing spendable remains.
-     * Called only with a recovery-capable wallet (see
+     * Settle one imported recovery contract's swept and subdust VTXOs back to
+     * the wallet, then purge the contract and its key once nothing spendable
+     * remains. A batch that can't clear dust alone takes a top-up from the
+     * wallet's own coins in the same intent, or waits until the wallet has
+     * them. Called only with a recovery-capable wallet (see
      * {@link recoverImportedContracts}).
      */
     private async recoverOneImportedContract(
@@ -1593,9 +1636,15 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
         info: OperatorInfo | undefined,
         dustAmount: bigint,
     ): Promise<void> {
-        // Only swept-but-unspent VTXOs can be recovered; a re-run after a
-        // partial/complete recovery sees the rest already spent.
-        const recoverable = vtxos.filter((vtxo) => vtxo.isSwept && !isVtxoSpent(vtxo));
+        // Only swept or subdust VTXOs can be recovered; a re-run after a
+        // partial/complete recovery sees the rest already spent. Asset-bearing
+        // ones stay put: claimCash reports them unclaimed, not recovering.
+        const recoverable = vtxos.filter(
+            (vtxo) =>
+                (vtxo.isSwept || isSubdust(vtxo, dustAmount)) &&
+                !isVtxoSpent(vtxo) &&
+                !vtxo.assets?.length,
+        );
 
         // Price against the intent-fee policy BEFORE capping, so an input that
         // can't pay its own fee neither takes a viable one's slot nor joins the
@@ -1604,16 +1653,44 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
         // overflow recovers next cycle. `info` is undefined only with no ark
         // provider wired, which prices as zero.
         const estimator = new Estimator(info?.fees.intentFee ?? {});
-        const { payable, net } = priceSettlementInputs(recoverable, estimator);
+        const priced = priceSettlementInputs(recoverable, estimator);
+        const { payable } = priced;
+        const net = new Map(priced.net);
         const vtxoMaxAmount = info?.vtxoMaxAmount ?? -1n;
-        const batch =
+        let batch =
             payable.length > 0 ? capSettlementBatch(byValueDescending(payable), vtxoMaxAmount) : [];
 
         if (batch.length > 0) {
-            // The output fee only lowers this, so a sub-dust net subtotal can't
-            // settle: skip before rotating, and retry on a later cycle.
-            const subtotal = subtotalOf(batch, net);
-            if (subtotal < dustAmount) return;
+            let topUp: NormalizedExtendedVirtualCoin[] = [];
+            // Pre-rotation on purpose: selection must not rotate a wallet it
+            // then skips. If rotation changes the output fee, the dust check
+            // after it catches the difference.
+            const preAddress = await wallet.getAddress();
+            const settles = (subtotal: bigint) =>
+                deductOffchainOutputFee(subtotal, estimator, preAddress) >= dustAmount;
+            if (!settles(subtotalOf(batch, net))) {
+                const pool = priceSettlementInputs(
+                    (
+                        await wallet.getSpendableVtxos({
+                            withRecoverable: false,
+                            genericallySpendableOnly: true,
+                        })
+                    ).filter((vtxo) => !vtxo.assets?.length),
+                    estimator,
+                );
+                for (const [key, value] of pool.net) net.set(key, value);
+                const selection = selectTopUpForRecovery(
+                    batch,
+                    pool.payable,
+                    net,
+                    settles,
+                    vtxoMaxAmount,
+                );
+                // Skip before rotating; retry once the wallet holds enough.
+                if (!selection) return;
+                ({ recovery: batch, topUp } = selection);
+            }
+            const subtotal = subtotalOf([...batch, ...topUp], net);
 
             // Rotation guard: if a swept input is under a now-deprecated signer
             // and the wallet's own snapshot is that old signer, pin the wallet
@@ -1633,17 +1710,23 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
             const totalAmount = deductOffchainOutputFee(subtotal, estimator, arkAddress);
             if (totalAmount < dustAmount) return;
 
-            const settledTxid = await wallet.settle({
-                inputs: batch,
-                outputs: [{ address: arkAddress, amount: totalAmount }],
-            });
+            // Marked so settle refuses a top-up coin reserved since selection.
+            const settledTxid = await wallet.settle(
+                markSdkPicked({
+                    inputs: [...batch, ...topUp],
+                    outputs: [{ address: arkAddress, amount: totalAmount }],
+                }),
+            );
             // Bookkeeping only: the settle already succeeded, so a failed
-            // write must not skip the purge below.
+            // write must not skip the purge below. Records what the wallet
+            // gained, net of every fee: the output less the top-up it put in.
+            const topUpValue = topUp.reduce((sum, coin) => sum + BigInt(coin.value), 0n);
+            const gained = totalAmount - topUpValue;
             try {
                 await wallet.correlateArkadeCashRecovery?.(
                     contract.script,
                     settledTxid,
-                    Number(totalAmount),
+                    Number(gained > 0n ? gained : 0n),
                 );
             } catch (error) {
                 console.error(
