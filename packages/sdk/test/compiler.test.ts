@@ -96,6 +96,20 @@ describe("@arkade-os/sdk/compiler", () => {
         );
     });
 
+    it("uses the operator key only when requested", async () => {
+        const input = { entry: ENTRY, files: FILES };
+        const legacy = await compile(input, { singleOperatorKey: false });
+        const native = await compile(input, { singleOperatorKey: true });
+
+        expect(legacy.program).toEqual(programFromArtifact(legacy.artifact, legacy.debug));
+        expect(native.program).toEqual(
+            programFromArtifact(native.artifact, { debug: native.debug, singleOperatorKey: true }),
+        );
+        expect(native.program.functions.withdraw.tapscript).not.toEqual(
+            legacy.program.functions.withdraw.tapscript,
+        );
+    });
+
     it("leaves the debug file out with debug: false", async () => {
         const { program, debug } = await compile({ entry: ENTRY, files: FILES }, { debug: false });
         const raw = await compileRaw({ entry: ENTRY, files: FILES });

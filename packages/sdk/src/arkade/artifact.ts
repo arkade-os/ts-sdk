@@ -775,6 +775,15 @@ function parseLeaf(
  */
 export function programFromArtifact(
     artifact: CompilerArtifact,
+    options: ProgramFromArtifactOptions & { singleOperatorKey: boolean },
+): Program;
+/** @deprecated Pass `singleOperatorKey` explicitly. Use `false` to preserve legacy derivation. */
+export function programFromArtifact(
+    artifact: CompilerArtifact,
+    options?: ProgramFromArtifactOptions | ContractDebugInfo,
+): Program;
+export function programFromArtifact(
+    artifact: CompilerArtifact,
     options?: ProgramFromArtifactOptions | ContractDebugInfo,
 ): Program {
     const {
