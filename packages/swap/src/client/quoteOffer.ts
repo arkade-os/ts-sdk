@@ -218,7 +218,7 @@ const sellsAssetForBtc = (endpoints: FeedQuoteInput["endpoints"]): boolean =>
 
 /** Whether the plan charged a BTC deposit for the delivered carrier: it does so only where it reads
  * the payout as an asset, which it knows by the CAIP-19 `/asset:` id alone. */
-const chargesCarrier = (plan: OfferPlan): boolean =>
+export const chargesCarrier = (plan: OfferPlan): boolean =>
     plan.market.charges_delivered_carrier === true &&
     (assetIdOf(plan.receive.asset) ?? "").includes("/asset:");
 

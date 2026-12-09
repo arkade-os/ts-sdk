@@ -588,6 +588,23 @@ describe("quote() on a negotiated asset market", () => {
         expect(quote.depositCarrierSats).toBeUndefined();
     });
 
+    it.each([
+        ["a card that does not charge it", canonicalAssetCard, "330"],
+        ["a published zero", carrierChargingCard, "0"],
+    ])("measures a BTC deposit's fee in full on %s", async (_, card, carrier_sats) => {
+        const { client } = await setup({
+            snapshot: [card],
+            answer: (payload) =>
+                arkadeAssetAnswer(payload, CLOCK, {
+                    toAmount: CARD_PAYOUT,
+                    quote: { carrier_sats },
+                }),
+        });
+        const quote = await client.quote(buy());
+
+        expect(quote.fee).toEqual({ amount: 3n, asset: USD });
+    });
+
     it("quotes a BTC deposit the same with the carrier charge absent", async () => {
         const charging = await setup({ snapshot: [carrierChargingCard] });
         const absent = await setup({ snapshot: [canonicalAssetCard] });
