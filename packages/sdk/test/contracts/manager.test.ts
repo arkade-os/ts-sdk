@@ -901,6 +901,28 @@ describe("ContractManager", () => {
                 }
             });
 
+            it("refuses to retire a row it cannot annotate, before any indexer call", async () => {
+                const mgr = await newManager();
+                try {
+                    const unreadable = { ...lockup, type: "unregistered-type", state: "active" };
+                    await (mgr as any).config.contractRepository.saveContract({
+                        ...unreadable,
+                        createdAt: 1,
+                    });
+                    getVtxos().mockClear();
+
+                    await expect(
+                        mgr.setContractWatchState(lockup.script, "retained"),
+                    ).rejects.toThrow(`Cannot retire ${lockup.script}: its VTXOs cannot be read`);
+                    expect(getVtxos()).not.toHaveBeenCalled();
+                    expect((await mgr.getContracts({ script: lockup.script }))[0].watch).not.toBe(
+                        "retained",
+                    );
+                } finally {
+                    await mgr.dispose();
+                }
+            });
+
             it.each([
                 ["already retained", "retained", "retained"],
                 ["moving away from retained", "retained", "watched"],

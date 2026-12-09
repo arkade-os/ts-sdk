@@ -2034,6 +2034,14 @@ export class ContractManager implements IContractManager {
             // Last look, while still watched: no unfiltered read refreshes a retained row, so a
             // spend nobody recorded yet would stay unspent in the repository for good.
             if (existing && watchStateOf(existing) !== "retained") {
+                // A row this build cannot annotate drops its VTXOs without failing the fetch.
+                try {
+                    deriveContractTapscripts(existing);
+                } catch (err) {
+                    throw new Error(`Cannot retire ${script}: its VTXOs cannot be read`, {
+                        cause: err,
+                    });
+                }
                 const failure = await this.trySync(() =>
                     this.fetchContractVxosFromIndexer([existing]),
                 );

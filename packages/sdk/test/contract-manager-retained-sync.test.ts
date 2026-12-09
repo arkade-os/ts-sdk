@@ -43,7 +43,9 @@ describe("unfiltered contract reads sync watched rows only", () => {
         while (managers.length) await managers.pop()!.dispose();
     });
 
-    const setup = async (opts: { vtxoSyncMaxAgeMs?: number; rows?: Contract[] } = {}) => {
+    const setup = async (
+        opts: { vtxoSyncMaxAgeMs?: number; rows?: Contract[]; unfunded?: string[] } = {},
+    ) => {
         const contractRepository = new InMemoryContractRepository();
         const walletRepository = new InMemoryWalletRepository();
         const rows = opts.rows ?? [
@@ -52,6 +54,7 @@ describe("unfiltered contract reads sync watched rows only", () => {
         ];
         for (const contract of rows) {
             await contractRepository.saveContract(contract);
+            if (opts.unfunded?.includes(contract.script)) continue;
             // A coin each, so a read that drops a retained row's VTXOs shows.
             await saveVtxosForContract(walletRepository, contract, [
                 createMockExtendedVtxo({
@@ -158,9 +161,13 @@ describe("unfiltered contract reads sync watched rows only", () => {
         const { manager, indexer, walletRepository } = await setup({
             vtxoSyncMaxAgeMs: 60_000,
             rows: [row(WATCHED[0], "watched"), awaiting, row(RETAINED[0], "retained")],
+            unfunded: [awaiting.script],
         });
         // Synced within budget, funded afterwards (the funding landed behind the manager).
         await manager.getContractsWithVtxos();
+        expect((await manager.getContracts({ script: awaiting.script }))[0].watch).toBe(
+            "awaiting-funds",
+        );
         await saveVtxosForContract(walletRepository, awaiting, [
             createMockExtendedVtxo({ script: awaiting.script, txid: "ee".repeat(32) }),
         ]);
