@@ -12,9 +12,9 @@ addresses even when they pay the same amount to the same receiver. Both
 variants follow the spend paths below.
 
 The nonce pair names the operator once per leaf: `fulfill` is `taker` and the operator key
-tweaked by `fulfill`, `cancel` is `user` and the operator key. `programFromArtifact` reads that,
-by default, as the server key beside the `fulfill`-tweaked emulator key, the leaves drawn below,
-so existing deposits keep their addresses.
+tweaked by `fulfill`, `cancel` is `user` and the operator key. Nonce v1 passes
+`{ singleOperatorKey: false }` to `programFromArtifact`, so `fulfill` keeps the server key and
+the `fulfill`-tweaked emulator key shown below and existing deposits keep their addresses.
 
 Contract version `asset-swap-directed-nonce-v2` reads the same artifacts with
 `{ singleOperatorKey: true }`. Its `fulfill` takes `takerSig` and a single co-signature from arkd
