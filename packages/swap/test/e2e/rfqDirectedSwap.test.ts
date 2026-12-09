@@ -16,6 +16,7 @@ import {
     Extension,
     InMemoryContractRepository,
     InMemoryWalletRepository,
+    RestEmulatorProvider,
     RestIndexerProvider,
     RestOperatorProvider,
     SingleKey,
@@ -58,6 +59,7 @@ const TICKER = "DAS";
 const PRICE = 100_000;
 
 const indexer = new RestIndexerProvider(OPERATOR_URL);
+const emulator = new RestEmulatorProvider(EMULATOR_URL);
 const repository = new InMemoryAssetSwapRepository();
 const clientKey = crypto.getRandomValues(new Uint8Array(32));
 let client: Wallet;
@@ -152,9 +154,9 @@ describe.each(directions)("directed swap, $name", ({ give, take, amount, step })
 
     it("R2: takes the taker's fill through the fulfill leaf", async () => {
         const coins = await coinsOf(solver);
-        const fillTxid = await fillOffer(solver, OPERATOR_URL, filled.binding, {
+        const fillTxid = await fillOffer(solver, filled.binding, {
             fund: coins,
-            emulator: EMULATOR_URL,
+            emulator,
             fundingTxid: filled.txid,
         });
         const { checkpoint, ark } = await spendOf(filled);
@@ -173,9 +175,9 @@ describe.each(directions)("directed swap, $name", ({ give, take, amount, step })
     it("R3a: refuses the stranger's fillOffer before anything is sent", async () => {
         refused = await accept(give, take, amount + step);
         await expect(
-            fillOffer(stranger, OPERATOR_URL, refused.binding, {
+            fillOffer(stranger, refused.binding, {
                 fund: await coinsOf(stranger),
-                emulator: EMULATOR_URL,
+                emulator,
                 fundingTxid: refused.txid,
             }),
         ).rejects.toThrow("fulfill: external leaf signatures are required");
@@ -292,9 +294,9 @@ describe("directed swap, once", () => {
         const { restored, records } = await restoreFromSeed(deposit.txid);
         await restored[Symbol.asyncDispose]();
         expect(records.some((r) => r.fundingTxid === deposit.txid)).toBe(false);
-        await fillOffer(solver, OPERATOR_URL, deposit.binding, {
+        await fillOffer(solver, deposit.binding, {
             fund: await coinsOf(solver),
-            emulator: EMULATOR_URL,
+            emulator,
             fundingTxid: deposit.txid,
         });
         expect(leafOf((await spendOf(deposit)).checkpoint)).toBe(
@@ -497,7 +499,7 @@ function unitsAt(ark: Transaction, vout: number): bigint {
 }
 
 async function plan(wallet: Wallet, deposit: Deposit) {
-    const graph = await buildOfferFillPlan(wallet, OPERATOR_URL, deposit.binding, {
+    const graph = await buildOfferFillPlan(wallet, deposit.binding, {
         fund: await coinsOf(wallet),
         fundingTxid: deposit.txid,
     });

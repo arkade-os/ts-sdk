@@ -7,6 +7,9 @@ import {
     CSVMultisigTapscript,
     Extension,
     MultisigTapscript,
+    RestEmulatorProvider,
+    RestIndexerProvider,
+    RestOperatorProvider,
     Transaction,
     VtxoScript,
     asset,
@@ -128,11 +131,17 @@ const identity = {
     xOnlyPublicKey: async () => takerKey,
     sign: vi.fn(async (tx: Transaction) => tx),
 };
+const operator = new RestOperatorProvider("http://ark");
+const indexer = new RestIndexerProvider("http://ark");
+const emulator = new RestEmulatorProvider("http://emulator.test");
 const wallet = {
     identity,
     getAddress: async () =>
         new ArkAddress(SERVER_KEY, hex.decode("22".repeat(32)), "tark").encode(),
     getContractManager: async () => state.managed,
+    getOperatorInfo: () => operator.getInfo(),
+    getOutputIndexer: async () => indexer,
+    getSubmitProvider: async () => ({}),
 } as unknown as IWallet;
 
 const fundingCoin = (value: number) => {
@@ -206,9 +215,9 @@ describe("buildOfferFillPlan (taxi-sponsored, unsigned)", () => {
             changeScript?: Uint8Array;
             fund?: FundCoin[];
         } = {},
-        offer: Parameters<typeof buildOfferFillPlan>[2] = planOfferHex,
+        offer: Parameters<typeof buildOfferFillPlan>[1] = planOfferHex,
     ) =>
-        buildOfferFillPlan(wallet, "http://ark", offer, {
+        buildOfferFillPlan(wallet, offer, {
             fund: [solver] as never,
             payoutScript: SOLVER_PAYOUT,
             assetCarrierSats: BigInt(330),
@@ -287,12 +296,12 @@ describe("buildOfferFillPlan (taxi-sponsored, unsigned)", () => {
         reset();
         state.vtxos = [satsDeposit()];
         const solver = solverCoin();
-        const fill = (offer: Parameters<typeof fillOffer>[2]) =>
-            fillOffer(wallet, "http://ark", offer, {
+        const fill = (offer: Parameters<typeof fillOffer>[1]) =>
+            fillOffer(wallet, offer, {
                 fund: [solver] as never,
                 payoutScript: SOLVER_PAYOUT,
                 assetCarrierSats: BigInt(330),
-                emulator: "http://emulator.test",
+                emulator,
             });
         await fill(planOfferHex);
         const fromHex = state.arkTx;
@@ -313,16 +322,16 @@ describe("buildOfferFillPlan (taxi-sponsored, unsigned)", () => {
         const deposit = satsDeposit();
         const solver = solverCoin();
         state.vtxos = [deposit];
-        const plan = await buildOfferFillPlan(wallet, "http://ark", planOfferHex, {
+        const plan = await buildOfferFillPlan(wallet, planOfferHex, {
             fund: [solver] as never,
             payoutScript: SOLVER_PAYOUT,
             assetCarrierSats: BigInt(330),
         });
-        const txid = await fillOffer(wallet, "http://ark", planOfferHex, {
+        const txid = await fillOffer(wallet, planOfferHex, {
             fund: [solver] as never,
             payoutScript: SOLVER_PAYOUT,
             assetCarrierSats: BigInt(330),
-            emulator: "http://emulator.test",
+            emulator,
         });
         const submitted = Transaction.fromPSBT(base64.decode(state.arkTx!));
         const planned = Transaction.fromPSBT(base64.decode(plan.arkTx));
@@ -354,8 +363,8 @@ describe("buildOfferFillPlan (taxi-sponsored, unsigned)", () => {
             const nonceHex = hex.encode(encodeOffer({ ...nonced, swapPkScript: script.pkScript }));
             const solver = solverCoin();
             state.vtxos = [satsDeposit()];
-            const spentLeaf = async (offer: Parameters<typeof buildOfferFillPlan>[2]) => {
-                const plan = await buildOfferFillPlan(wallet, "http://ark", offer, {
+            const spentLeaf = async (offer: Parameters<typeof buildOfferFillPlan>[1]) => {
+                const plan = await buildOfferFillPlan(wallet, offer, {
                     fund: [solver] as never,
                     payoutScript: SOLVER_PAYOUT,
                     assetCarrierSats: BigInt(330),
@@ -448,7 +457,7 @@ describe("buildOfferFillPlan (taxi-sponsored, unsigned)", () => {
         state.vtxos = [deposit];
         const solver = solverCoin();
         await expect(
-            buildOfferFillPlan(wallet, "http://ark", planOfferHex, {
+            buildOfferFillPlan(wallet, planOfferHex, {
                 fund: [solver, solver] as never,
                 payoutScript: SOLVER_PAYOUT,
                 assetCarrierSats: BigInt(330),
@@ -480,14 +489,14 @@ describe("buildOfferFillPlan (taxi-sponsored, unsigned)", () => {
         const second = { txid: first.txid, vout: 1, value: 500 };
         state.vtxos = [first, second];
         await expect(
-            buildOfferFillPlan(wallet, "http://ark", planOfferHex, {
+            buildOfferFillPlan(wallet, planOfferHex, {
                 fund: [solverCoin()] as never,
                 payoutScript: SOLVER_PAYOUT,
                 fundingTxid: first.txid,
             }),
         ).rejects.toThrow(/pass fundingOutpoint to select one/);
 
-        const plan = await buildOfferFillPlan(wallet, "http://ark", planOfferHex, {
+        const plan = await buildOfferFillPlan(wallet, planOfferHex, {
             fund: [solverCoin()] as never,
             payoutScript: SOLVER_PAYOUT,
             fundingOutpoint: { txid: first.txid, vout: 1 },
@@ -512,7 +521,7 @@ describe("buildOfferFillPlan (taxi-sponsored, unsigned)", () => {
     it("coalesces a small sats fare into the sponsor change", async () => {
         reset();
         state.vtxos = [satsDeposit()];
-        const plan = await buildOfferFillPlan(wallet, "http://ark", planOfferHex, {
+        const plan = await buildOfferFillPlan(wallet, planOfferHex, {
             fund: [solverCoin()] as never,
             payoutScript: SOLVER_PAYOUT,
             assetCarrierSats: 330n,
@@ -540,7 +549,7 @@ describe("buildOfferFillPlan (taxi-sponsored, unsigned)", () => {
             changeScript: TAXI_CHANGE_SCRIPT,
         };
         await expect(
-            buildOfferFillPlan(wallet, "http://ark", planOfferHex, {
+            buildOfferFillPlan(wallet, planOfferHex, {
                 fund: [solverCoin()] as never,
                 payoutScript: SOLVER_PAYOUT,
                 sponsor: sponsor as never,
@@ -552,7 +561,7 @@ describe("buildOfferFillPlan (taxi-sponsored, unsigned)", () => {
         reset();
         state.vtxos = [satsDeposit()];
         const plan = await sponsored(state.vtxos[0], solverCoin(), taxiCoin());
-        const repriced = await buildOfferFillPlan(wallet, "http://ark", planOfferHex, {
+        const repriced = await buildOfferFillPlan(wallet, planOfferHex, {
             fund: [solverCoin()] as never,
             payoutScript: SOLVER_PAYOUT,
             assetCarrierSats: BigInt(331),
@@ -635,7 +644,7 @@ describe("buildOfferFillPlan (taxi-sponsored, unsigned)", () => {
             },
         ]) {
             await expect(
-                buildOfferFillPlan(wallet, "http://ark", planOfferHex, {
+                buildOfferFillPlan(wallet, planOfferHex, {
                     ...base,
                     assetCarrierSats: carrier.value,
                 }),
@@ -718,7 +727,7 @@ describe("buildOfferFillPlan (taxi-sponsored, unsigned)", () => {
         const solver = solverCoin();
         const taxi = taxiCoin();
         state.vtxos = [deposit];
-        const plan = await buildOfferFillPlan(wallet, "http://ark", planOfferHex, {
+        const plan = await buildOfferFillPlan(wallet, planOfferHex, {
             fund: [solver] as never,
             payoutScript: SOLVER_PAYOUT,
             assetCarrierSats: BigInt(330),
@@ -768,7 +777,7 @@ describe("buildOfferFillPlan (taxi-sponsored, unsigned)", () => {
             assets: [{ assetId: STRAY_ASSET, amount: 9 }],
         };
         const taxi = taxiCoin();
-        const plan = await buildOfferFillPlan(wallet, "http://ark", offerHex, {
+        const plan = await buildOfferFillPlan(wallet, offerHex, {
             fund: [solver] as never,
             payoutScript: TAKER_PAYOUT,
             sponsor: {

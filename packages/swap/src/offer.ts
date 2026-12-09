@@ -12,9 +12,6 @@ import { concatBytes } from "@scure/btc-signer/utils.js";
 import {
     ASSET_CARRIER_SATS as SDK_ASSET_CARRIER_SATS,
     ArkAddress,
-    RestOperatorProvider,
-    RestEmulatorProvider,
-    RestIndexerProvider,
     arkade,
     asset,
     networkFromOperatorInfo,
@@ -1316,7 +1313,6 @@ export interface SponsorFillInput {
  */
 export async function fillOffer(
     wallet: IWallet,
-    operatorUrl: string,
     offerHex: string | OfferBinding | LegacyOfferBinding,
     opts: {
         fund: FillFunding[];
@@ -1332,7 +1328,7 @@ export async function fillOffer(
         assetCarrierSats?: bigint;
 
         /** Not needed when the operator holds the offer's emulator key: it cosigns the fill. */
-        emulator?: EmulatorProvider | string;
+        emulator?: EmulatorProvider;
 
         emulatorPubkey?: string;
     },
@@ -1348,7 +1344,7 @@ export async function fillOffer(
         emulatorPubkey,
     } = opts;
     const target = typeof offerHex === "string" ? decodeOffer(hex.decode(offerHex)) : offerHex;
-    const contract = await connectFillContract(wallet, operatorUrl, target, {
+    const contract = await connectFillContract(wallet, target, {
         swapAddress,
         emulator,
         emulatorPubkey,
@@ -1369,27 +1365,26 @@ export async function fillOffer(
 
 export async function connectFillContract(
     wallet: IWallet,
-    operatorUrl: string,
     offer: Offer | OfferBinding | LegacyOfferBinding,
     opts: {
         swapAddress?: string;
-        emulator?: EmulatorProvider | string;
+        emulator?: EmulatorProvider;
         emulatorPubkey?: string;
     } = {},
 ): Promise<arkade.ArkadeContract> {
     const { swapAddress, emulator, emulatorPubkey } = opts;
-    const contractManager = await wallet.getContractManager();
+    const [contractManager, info, indexer, submitter] = await Promise.all([
+        wallet.getContractManager(),
+        wallet.getOperatorInfo({ requireLive: true }),
+        wallet.getOutputIndexer(),
+        wallet.getSubmitProvider(),
+    ]);
     const client = await arkade.Arkade.connect({
-        arkade: new RestOperatorProvider(operatorUrl),
-        indexer: new RestIndexerProvider(operatorUrl),
+        arkade: { getInfo: async () => info, ...submitter },
+        indexer,
         identity: wallet.identity,
         contractManager,
-        ...(emulator !== undefined
-            ? {
-                  emulator:
-                      typeof emulator === "string" ? new RestEmulatorProvider(emulator) : emulator,
-              }
-            : {}),
+        ...(emulator !== undefined ? { emulator } : {}),
         ...(emulatorPubkey ? { emulatorPubkey } : {}),
     });
 
@@ -1402,7 +1397,7 @@ export async function connectFillContract(
     const rebuilt = compileSwapBinding(binding);
     if (funded && hex.encode(rebuilt.pkScript) !== hex.encode(funded)) {
         throw new Error(
-            "rebuilt covenant does not match the offer's swapPkScript — the server " +
+            "rebuilt covenant does not match the offer's swapPkScript — the operator " +
                 "signing key has likely rotated since funding; pass swapAddress (the " +
                 "funded address) to pin the original key",
         );
