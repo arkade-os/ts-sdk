@@ -54,7 +54,9 @@ style and have not been backfilled.
   release can retire address variants by bumping the version. As in lnd, the 16-byte
   entropy is the BIP32 root, followed by the usual BIP86 template.
   `isAezeedMnemonic()` tells the two formats apart without the passphrase, since both use
-  the BIP39 English wordlist. `MnemonicIdentity` remains the default.
+  the BIP39 English wordlist. It goes by checksum, so a phrase under an unknown cipher
+  version still counts as aezeed and opening it names the version. `MnemonicIdentity` remains
+  the default.
   The AEZ cipher is a self-contained port with no `Buffer` dependency, checked against the
   AEZ reference vectors and lnd's own output. `@noble/hashes` becomes a direct dependency.
   A service worker from an older SDK cannot hydrate the new `aezeed` envelope and throws,
