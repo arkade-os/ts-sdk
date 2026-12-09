@@ -7,7 +7,7 @@
 
 import type {
     CompileInput,
-    CompileOptions,
+    CompileOptions as CompilerOptions,
     CompilerArtifact,
     DebugInfo,
     Diagnostic,
@@ -16,7 +16,9 @@ import type {
 import { programFromArtifact, type ProgramFromArtifactOptions } from "./arkade/artifact";
 import type { Program } from "./arkade/program";
 
-export type { CompileInput, CompileOptions, CompilerArtifact, DebugInfo, Diagnostic };
+export type { CompileInput, CompilerArtifact, DebugInfo, Diagnostic };
+export type CompileOptions = CompilerOptions &
+    Pick<ProgramFromArtifactOptions, "contracts" | "singleOperatorKey">;
 
 export interface CompileOutput {
     program: Program;
@@ -51,11 +53,20 @@ const PEER = "@arkade-os/compiler";
 /**
  * Compile `input.entry` and its imports from `input.files` into a {@link Program}, linked to the
  * contracts it instantiates. `contracts` takes their artifacts when the compiler does not return
- * them.
+ * them. See {@link ProgramFromArtifactOptions.singleOperatorKey} for signing and address derivation.
  */
 export async function compile(
     input: CompileInput,
-    options?: CompileOptions & Pick<ProgramFromArtifactOptions, "contracts">,
+    options: CompileOptions & { singleOperatorKey: boolean },
+): Promise<CompileOutput>;
+/** @deprecated Pass `singleOperatorKey` explicitly. Use `false` to preserve legacy derivation. */
+export async function compile(
+    input: CompileInput,
+    options?: CompileOptions,
+): Promise<CompileOutput>;
+export async function compile(
+    input: CompileInput,
+    options?: CompileOptions,
 ): Promise<CompileOutput> {
     let compiler: typeof import("@arkade-os/compiler");
     try {
@@ -74,13 +85,13 @@ export async function compile(
         }
         throw error;
     }
-    const { contracts: passed = [], ...compilerOptions } = options ?? {};
+    const { contracts: passed = [], singleOperatorKey = false, ...compilerOptions } = options ?? {};
     const result = await compiler.compile(input, compilerOptions);
     if (result.artifact === null) throw new CompileError(result.diagnostics);
     const contracts = result.contracts ?? passed;
     const debug = result.debug ?? undefined;
     return {
-        program: programFromArtifact(result.artifact, { debug, contracts }),
+        program: programFromArtifact(result.artifact, { debug, contracts, singleOperatorKey }),
         artifact: result.artifact,
         contracts,
         ...(debug ? { debug } : {}),
