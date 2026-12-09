@@ -22,6 +22,7 @@ import {
     instantiate,
     type Template,
 } from "../src/script/executor/executorTemplate";
+import delegatedBoarding from "../src/script/executor/delegated_boarding.json";
 import unifiedClaim from "../src/script/executor/unified_claim.json";
 import unifiedOnchainClaim from "../src/script/executor/unified_onchain_claim.json";
 
@@ -49,25 +50,15 @@ it("derives the pinned operator-signed boarding address without an emulator key"
 });
 
 it("exports a copy of the boarding artifact, not the one the templates compile", () => {
-    const artifact = DELEGATED_BOARDING_ARTIFACT as { codeHash?: string };
-    const { codeHash } = artifact;
-    artifact.codeHash = "tampered";
+    type Leaves = { functions: { leaves: { asm: string[] }[] }[] };
+    const exported = (DELEGATED_BOARDING_ARTIFACT as unknown as Leaves).functions[0].leaves[0].asm;
+    const bundled = (delegatedBoarding as unknown as Leaves).functions[0].leaves[0].asm;
+    const [token] = exported;
+    exported[0] = "OP_TRUE";
     try {
-        expect(
-            new arkade.ArkadeProgramScript(
-                DELEGATED_BOARDING_PROGRAM,
-                {
-                    operatorKey: xOnly(1),
-                    owner: xOnly(2),
-                    boardingExitDelay: 144,
-                    renewalProgram: secret(4),
-                    maxFee: 200,
-                },
-                { operatorKey: xOnly(1) },
-            ).onchainAddress(networks.regtest),
-        ).toBe("bcrt1pjp50293zrjke7kq4u8pwllg69rjtg9g0dggx9ezr3vaqnk0mnt2sy8k4gf");
+        expect(bundled[0]).toBe(token);
     } finally {
-        artifact.codeHash = codeHash;
+        exported[0] = token;
     }
 });
 
