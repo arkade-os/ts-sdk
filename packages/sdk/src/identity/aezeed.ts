@@ -76,11 +76,11 @@ export function assertAezeedVersion(version: number): void {
     }
 }
 
-/** True for 24 aezeed words with a valid checksum, whatever the cipher version. Needs no passphrase. */
+/** True for 24 aezeed words with cipher version 0 and a valid checksum. Needs no passphrase. */
 export function isAezeedMnemonic(phrase: string): boolean {
     try {
-        phraseToBytes(phrase);
-        return true;
+        // The version byte guards BIP39 phrases that happen to pass the 32-bit checksum.
+        return phraseToBytes(phrase)[0] === 0;
     } catch {
         return false;
     }
