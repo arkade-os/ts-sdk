@@ -117,7 +117,9 @@ receive; an exact take amount minimizes estimated deposit. Estimates use
 flat fees, legacy fee supersession, and the supplied carrier amount. Missing or
 failed feeds and plans outside payout limits rank last; ties use manual order.
 Only candidates in the same direction are compared, and direction groups retain
-their first occurrence order. Input arrays and preferences are never mutated.
+their first occurrence order, except that a direction whose candidates are all
+deprioritized moves behind the others. Input arrays and preferences are never
+mutated.
 
 These are advertised-price estimates, not execution guarantees. No RFQs are
 sent; same-asset corridor estimates use the published fees without a feed.
@@ -259,9 +261,11 @@ Arkade network.
 
 The built-in reader queries kind `SOLVER_CARD_KIND` using the selected
 network's `d` tag, verifies the event signatures, and returns the latest
-authenticated publication per key. It uses the platform WebSocket or Node's
-`ws` fallback, waits up to `timeoutMs` (5 seconds by default), and closes the
-connections it owns. Pass `pool` to share an existing Nostr pool.
+authenticated publication per key. It skips an event over its size or tag
+limits, so a newer card that exceeds them leaves the older card in place. It
+uses the platform WebSocket or Node's `ws` fallback, waits up to `timeoutMs`
+(5 seconds by default), and closes the connections it owns. Pass `pool` to
+share an existing Nostr pool.
 
 A custom `fetch` can replace the reader. It must authenticate the event kind,
 network tag, author, and signed `created_at`, then return the latest event per
@@ -282,7 +286,9 @@ An open market has `sourceType: "transport"`, `source: "nostr:<pubkey>"` with th
 Nostr adapter, and `expiresAt` in Unix seconds.
 
 The `nostr` source report distinguishes an empty successful query from a failed
-query. Discovery fetches no pricing feeds.
+query. A query fails only when no relay completed it and no authenticated card
+arrived, so a relay that sends cards and then closes early counts as an answer.
+Discovery fetches no pricing feeds.
 Applications can rank same-asset candidates by their advertised fees without a feed.
 `rankSolverMarkets` skips cross-asset estimates for open markets and keeps
 those candidates available for quoting. Applications that explicitly price
@@ -334,7 +340,8 @@ markets are held out with a warning, but the solvers it lists still resolve over
 their transports, so a pointer-listed solver with a fresh card keeps trading.
 Past `STALE_LISTING_TRUST_FACTOR` (4) max-ages the index vouches for no one and
 its solvers stop resolving too, so a registry's removal of a solver eventually
-wins. Local pins are unaffected.
+wins over its listing. Open Nostr discovery, when configured, can still return
+that solver's own fresh card as a transport market. Local pins are unaffected.
 
 ## Expo / React Native
 
@@ -363,19 +370,22 @@ function QuoteForm({ market }) {
     <>
       <input value={quote.giveAmount} onChange={(e) => quote.setGiveAmount(e.target.value)} />
       <input value={quote.wantAmount} onChange={(e) => quote.setWantAmount(e.target.value)} />
-      <button disabled={!quote.plan?.limits.withinLimits}>Create offer</button>
+      <button disabled={quote.status !== "success" || !quote.plan?.limits.withinLimits}>
+        Create offer
+      </button>
     </>
   );
 }
 ```
 
 `useOfferQuote(market, opts)` returns the active input, both display amounts,
-the latest `OfferPlan`, loading/error state, and the give/want setters. With
-`give: "base"` the give field is the base amount and the want field the quote
-amount; swap them for `give: "quote"`. `quote.solvable` says whether the market
-declares limits for — can pay out — the side received under `give` (null while
-no market is selected), and `quote.plan?.receive.atomic` is the `wantAmount` to
-request.
+the latest `OfferPlan`, loading/error state, and the give/want setters. While a
+new quote loads, `plan` keeps the last completed one, so gate actions on
+`status === "success"` as above. With `give: "base"` the give field is the
+base amount and the want field the quote amount; swap them for
+`give: "quote"`. `quote.solvable` says whether the market declares limits for
+— can pay out — the side received under `give` (null while no market is
+selected), and `quote.plan?.receive.atomic` is the `wantAmount` to request.
 
 The package does not install React for you: importing
 `@arkade-os/solver-discovery/react` requires React in the app, while the root
