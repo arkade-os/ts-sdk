@@ -775,6 +775,17 @@ test("validateIndex: rejects a market whose ids name another network than the in
     assert.match(validateIndex(dual, "bitcoin").errors.join("\n"), /names network "signet"/);
 });
 
+test("validateIndex: rejects two solvers entries with one name", () => {
+    const idx = validIndex();
+    const entry = (pk: string) => ({ name: "carol", discovery_pubkey: pk, transports: RELAYS });
+    idx.solvers = [entry("a".repeat(64))];
+    assert.equal(validateIndex(idx, "bitcoin").ok, true);
+    idx.solvers.push(entry("b".repeat(64)));
+    assert.deepEqual(validateIndex(idx, "bitcoin").errors, [
+        "/solvers/1/name duplicates an earlier entry",
+    ]);
+});
+
 // Cards and index entries part ways here, and the difference is deliberate.
 // `validateCard` is strict, so a card carrying emulator_pubkey is rejected;
 // index entries are checked non-strictly, so a registry still publishing the

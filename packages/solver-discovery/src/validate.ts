@@ -888,7 +888,17 @@ export function validateIndex(
     }
     if (input.solvers !== undefined) {
         if (!Array.isArray(input.solvers)) add(errors, "/solvers", "must be an array");
-        else input.solvers.forEach((s, i) => checkIndexSolver(errors, `/solvers/${i}`, s));
+        else {
+            // Transport refresh replaces a listing's markets by solver name.
+            const names = new Set<unknown>();
+            input.solvers.forEach((s, i) => {
+                checkIndexSolver(errors, `/solvers/${i}`, s);
+                if (!isObject(s)) return;
+                if (names.has(s.name))
+                    add(errors, `/solvers/${i}/name`, "duplicates an earlier entry");
+                names.add(s.name);
+            });
+        }
     }
 
     return errors.length === 0
