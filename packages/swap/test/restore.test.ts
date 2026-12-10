@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import { base64, hex } from "@scure/base";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { asset, Extension, Transaction, UnknownPacket } from "@arkade-os/sdk";
+import legacyFixture from "./fixtures/legacy-swap-records.json";
 import {
     bindingFromOffer,
+    decodeOffer,
     encodeOffer,
     offerContract,
     Offer,
@@ -1041,6 +1043,22 @@ describe("restoreAssetSwaps — reopening records the scan left pending", () => 
         const result = await reask(indexer, [record(offer, funding.txid)]);
 
         expect(result.restored).toMatchObject([{ status: "recoverable" }]);
+    });
+
+    it("leaves a row holding a removed asset-swap-v2 offer as it is", async () => {
+        const { offerHex, fundingTxid } = (
+            legacyFixture.records as unknown as {
+                id: string;
+                offerHex: string;
+                fundingTxid: string;
+            }[]
+        ).find((r) => r.id === "asset-swap-v2-pending")!;
+        const offer = decodeOffer(hex.decode(offerHex));
+        const indexer = makeIndexer([], [depositVtxo(offer, fundingTxid, { isSwept: true })]);
+
+        const result = await reask(indexer, [record(offer, fundingTxid, { offerHex })]);
+
+        expect(result).toEqual({ restored: [], scannedTxids: [] });
     });
 });
 

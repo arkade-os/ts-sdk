@@ -25,6 +25,7 @@ import {
     offerFromBinding,
     recordOfferBinding,
     storedOffer,
+    swapProgramBinding,
     type LegacyOfferBinding,
     type OfferBinding,
 } from "./offer";
@@ -307,6 +308,8 @@ export async function restoreAssetSwaps(
     for (const swap of reopen) {
         try {
             const source = storedOffer(swap);
+            // throws on a removed version, which restore leaves as it is, as the scan does
+            if (!("version" in source)) swapProgramBinding(source, operatorPubkey);
             reopened.push({
                 fundingTx: { type: "sent", redeemTxid: swap.fundingTxid },
                 offer: "version" in source ? offerFromBinding(source) : source,
