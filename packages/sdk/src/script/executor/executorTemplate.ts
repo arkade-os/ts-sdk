@@ -72,7 +72,7 @@ export const DELEGATED_BOARDING_ARTIFACT: Readonly<CompilerArtifact> = structure
     delegatedBoarding as CompilerArtifact,
 );
 
-/** A boarding program whose `board()` leaf arkd 0.9.27+ can sign without an owner signature. */
+/** A boarding program whose `board()` leaf arkd can sign without an owner signature. */
 export const DELEGATED_BOARDING_PROGRAM: Program = programFromArtifact(delegatedBoarding, {
     singleOperatorKey: true,
 });
