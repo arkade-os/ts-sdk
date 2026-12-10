@@ -459,8 +459,8 @@ The `solver-registry` bin validates a registry's `solvers/<network>/*.json` card
 writes one `<network>.json` index per network. Run it from the registry root:
 
 ```sh
-npx solver-registry --check     # validate only
-npx solver-registry --out=dist  # validate and write dist/<network>.json
+npx -p @arkade-os/solver-discovery solver-registry --check     # validate only
+npx -p @arkade-os/solver-discovery solver-registry --out=dist  # write dist/<network>.json
 ```
 
 `--commit=<sha>` and `--generated-at=<unix seconds>` pin the index metadata. By default
