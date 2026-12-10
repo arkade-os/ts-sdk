@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { toAtomic, fromAtomic, displayPrice, displayPriceString } from "../src/assets.ts";
 import { planOffer, quoteOffer } from "../src/offer.ts";
 import type { Market } from "../src/types.ts";
-import { makeCorridorMarket, makeMarket, mockFetch } from "./helpers.ts";
+import { BTC, makeCorridorMarket, makeMarket, mockFetch } from "./helpers.ts";
 
 // --- conversion (Arkade Assets are 8-decimal) ---
 
@@ -214,6 +214,76 @@ test("planOffer: returns the carrier the maker fronted, with no card field gatin
     );
 });
 
+test("planOffer: charges the carrier on a legacy issuance id, but not on legacy btc", () => {
+    const legacy = { id: "4".repeat(68), name: "DePix", ticker: "DePix", decimals: 8 };
+    const priced = {
+        give: "base" as const,
+        giveAmount: "1",
+        feedValue: "377000",
+        carrierSats: 330n,
+    };
+    assert.ok(
+        planOffer({
+            market: arkadeMarket({ quote_asset: legacy, charges_delivered_carrier: true }),
+            ...priced,
+        }).receive.atomic <
+            planOffer({ market: arkadeMarket({ quote_asset: legacy }), ...priced }).receive.atomic,
+    );
+    const btcOut = { give: "quote" as const, giveAmount: "1", feedValue: "377000" };
+    const legacyBtc = { base_asset: { ...BTC, id: "btc" }, quote_asset: legacy };
+    assert.equal(
+        planOffer({
+            market: arkadeMarket({ ...legacyBtc, charges_delivered_carrier: true }),
+            ...btcOut,
+        }).receive.atomic,
+        planOffer({ market: arkadeMarket(legacyBtc), ...btcOut }).receive.atomic,
+    );
+});
+
+test("planOffer: rejects a negative bigint amount like a negative string", () => {
+    const base = { market: arkadeMarket(), give: "base" as const, feedValue: "377000" };
+    assert.throws(() => planOffer({ ...base, wantAmount: -1n }), /non-negative/);
+    assert.throws(() => planOffer({ ...base, giveAmount: -1n }), /non-negative/);
+});
+
+test("planOffer: refuses to charge the carrier to a deposit that does not settle in sats", () => {
+    const market = arkadeMarket({
+        base_asset: { id: DEPIX_ID, name: "DePix", ticker: "DePix", decimals: 8 },
+        quote_asset: ERC20,
+        charges_delivered_carrier: true,
+    });
+    const give = { give: "quote" as const, giveAmount: "1", feedValue: "1" };
+    assert.throws(() => planOffer({ market, ...give, carrierSats: 330n }), /settle in sats/);
+});
+
+test("planOffer: returns the carrier only on a leg that settles in sats", () => {
+    for (const asset of [ERC20, ETH]) {
+        const market = arkadeMarket({
+            base_asset: { id: DEPIX_ID, name: "DePix", ticker: "DePix", decimals: 8 },
+            quote_asset: asset,
+        });
+        const give = { market, give: "base" as const, giveAmount: "1", feedValue: "377000" };
+        assert.equal(
+            planOffer({ ...give, carrierSats: 330n }).receive.atomic,
+            planOffer(give).receive.atomic,
+            asset.id,
+        );
+    }
+});
+
+test("planOffer: no deposit returns no carrier, and a want the carrier covers costs one unit", () => {
+    const shared = {
+        market: arkadeMarket({ min_base_amount: "100" }),
+        give: "quote" as const,
+        feedValue: "377000",
+        carrierSats: 330n,
+    };
+    assert.equal(planOffer({ ...shared, giveAmount: 0n }).receive.atomic, 0n);
+    const covered = planOffer({ ...shared, wantAmount: 200n });
+    assert.equal(covered.deposit.atomic, 1n);
+    assert.ok(planOffer({ ...shared, giveAmount: 1n }).receive.atomic >= 200n);
+});
+
 test("planOffer: wantAmount inverts giveAmount with deposit charges applied", () => {
     const market = arkadeMarket({
         solver_fee: { base: { flat: "1000000" }, quote: { flat: "7000000" } },
@@ -353,6 +423,13 @@ test("planOffer: names the field when a market's asset decimals are malformed", 
 // --- offer quotes ---
 
 const DEPIX_ID = `arkade:bitcoin/asset:${"4".repeat(68)}`;
+const ERC20 = {
+    id: `eip155:1/erc20:0x${"a".repeat(40)}`,
+    name: "USDC",
+    ticker: "USDC",
+    decimals: 6,
+};
+const ETH = { id: "eip155:1/slip44:60", name: "Ether", ticker: "ETH", decimals: 18 };
 
 function arkadeMarket(overrides: Partial<Market> = {}): Market {
     return makeMarket({
