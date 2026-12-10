@@ -178,7 +178,7 @@ style and have not been backfilled.
 
 - **`@arkade-os/spellbook` passes the signing mode to `compile()`, and its docs stop implying `codeHash` guards addresses.** Its README example, the `@example` in `src/index.ts` and both test files called the deprecated signature, so they would not survive the release that requires the mode. The hash covers the artifact, not the mode, so the README now says it catches artifact drift and that address stability needs a pinned mode and a `pkScript` fixture. `programFromArtifact`'s TSDoc says the legacy derivation applies when `singleOperatorKey` is `false`, where it said "unless set", and the SDK README links the option's TSDoc instead of restating which value to pick.
 
-- **`@arkade-os/swap`: `readLockupFate` reads `P` from the checkpoint alone.** It also read the ark tx of a claim whose checkpoint arkd stored without the condition witness until the claim was finalized. arkd now stores the witness on the checkpoint at submit.
+- **`@arkade-os/swap`: `readLockupFate` reads `P` from the checkpoint alone.** It also read the ark tx of a claim whose checkpoint arkd had stored without the condition witness. arkd now stores the witness on the checkpoint at submit. A legacy VHTLC claim stored that way reads `unknown`, never `returned`.
 
 ## [0.5.15] - 2026-11-26
 

@@ -183,7 +183,7 @@ export function createArkadeBatchHandler(
                 }),
             );
 
-            // Its leaf check must throw before the registration is confirmed.
+            // Refuses an operator-signed input off its proof's leaf before confirming.
             await operatorSignedInputs();
 
             await arkProvider.confirmRegistration(intentId);
