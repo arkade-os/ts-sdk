@@ -24,12 +24,15 @@ import {
     assetRfqNonce,
     cancelOffer,
     createOffer,
-    decodeOffer,
+    encodeOffer,
     getAssetSwaps,
+    type OfferBinding,
+    offerFromBinding,
     restoreAssetSwaps,
     watchOfferSwaps,
     type Tx,
 } from "../../src/protocol";
+import { offerBindingOf } from "../../src/offer";
 
 const OPERATOR_URL = "http://localhost:7070";
 // mempool serves the Esplora REST API under `/api`; the root path is the HTML UI
@@ -63,7 +66,7 @@ describe("maker-side swap loop (regtest)", () => {
     const wantAsset = asset.AssetId.fromString("aa".repeat(32) + "0000");
     let offer: Awaited<ReturnType<typeof createOffer>>;
     let fundingTxid: string;
-    let restoredOfferHex: string;
+    let restoredBinding: OfferBinding;
     // the tx feed a wallet would pass to the restore scan, grown as the flow
     // progresses — entries are the package's own Tx shape, built from real txids
     const history: Tx[] = [];
@@ -115,9 +118,8 @@ describe("maker-side swap loop (regtest)", () => {
 
         // the offer read back off the funding tx is byte-identical to the one
         // we embedded — the whole persistence contract rests on this
-        restoredOfferHex = restored[0].offerHex!;
-        expect(restoredOfferHex).toBe(offer.offerHex);
-        expect(() => decodeOffer(hex.decode(restoredOfferHex))).not.toThrow();
+        restoredBinding = offerBindingOf(restored[0].binding!);
+        expect(hex.encode(encodeOffer(offerFromBinding(restoredBinding)))).toBe(offer.offerHex);
     }, 120_000);
 
     // everything below runs through the real createOffer -> register ->
@@ -172,13 +174,13 @@ describe("maker-side swap loop (regtest)", () => {
     }, 120_000);
 
     it("cancels the offer cooperatively and restores it as cancelled", async () => {
-        // cancel from the restored bytes, not the createOffer result:
+        // cancel from the restored binding, not the createOffer result:
         // this is the restored-wallet path, plus the swapAddress pin.
         // It doubles as the escape-hatch assertion: cancel names its input
         // outpoint, so the escrow marker must not close the one spend route the
         // maker actually owns. A future tightening that gates explicit inputs
         // would strand every offer deposit, and would fail here.
-        const cancelTxid = await cancelOffer(wallet, restoredOfferHex, {
+        const cancelTxid = await cancelOffer(wallet, restoredBinding, {
             repository,
             fundingTxid,
             swapAddress: offer.address,

@@ -34,9 +34,12 @@ import {
     assetRfqNonce,
     cancelOffer,
     createOffer,
+    encodeOffer,
+    offerFromBinding,
     restoreAssetSwaps,
     type Tx,
 } from "../../src/protocol";
+import { offerBindingOf } from "../../src/offer";
 
 const OPERATOR_URL = "http://localhost:7070";
 const ESPLORA_API_URL = "http://localhost:3000/api";
@@ -165,7 +168,8 @@ describe("the asset -> BTC offer direction (regtest)", () => {
             swapPkScript: script,
             status: "pending",
         });
-        expect(restored[0].offerHex).toBe(offer.offerHex);
+        const binding = offerBindingOf(restored[0].binding!);
+        expect(hex.encode(encodeOffer(offerFromBinding(binding)))).toBe(offer.offerHex);
     }, 240_000);
 
     it("cancels it, restores the cancel, and returns every unit", async () => {
