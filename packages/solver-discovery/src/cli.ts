@@ -1,15 +1,25 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseArgs } from "node:util";
 import { reduceNetwork, unknownNetworks, type CardFile, type NetworkResult } from "./registry.ts";
 import { NETWORKS } from "./types.ts";
 
-const args = process.argv.slice(2);
-const option = (name: string) =>
-    args.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+const { values } = parseArgs({
+    options: {
+        check: { type: "boolean" },
+        out: { type: "string" },
+        commit: { type: "string" },
+        "generated-at": { type: "string" },
+    },
+});
 const cwd = process.cwd();
 const solversDir = join(cwd, "solvers");
+if (!existsSync(solversDir)) {
+    console.error(`No solvers/ directory in ${cwd}; run solver-registry from a registry root.`);
+    process.exit(1);
+}
 
 function readCards(dir: string): CardFile[] {
     if (!existsSync(dir)) return [];
@@ -19,8 +29,8 @@ function readCards(dir: string): CardFile[] {
 }
 
 function resolveCommit(): string {
-    const explicit = option("commit") || process.env.GITHUB_SHA;
-    if (explicit) return explicit;
+    const explicit = values.commit ?? process.env.GITHUB_SHA;
+    if (explicit !== undefined) return explicit;
     try {
         return execFileSync("git", ["rev-parse", "HEAD"], {
             cwd,
@@ -58,20 +68,20 @@ function formatReport(results: NetworkResult[], unknown: string[]): string {
     return lines.join("\n");
 }
 
-const generatedAt = option("generated-at");
+// Anything but digits becomes NaN, which the index check rejects.
+const seconds = (s: string) => (/^\d+$/.test(s) ? Number(s) : Number.NaN);
+const generatedAt = values["generated-at"];
 const meta = {
-    generatedAt: generatedAt ? Number(generatedAt) : Math.floor(Date.now() / 1000),
+    generatedAt: generatedAt === undefined ? Math.floor(Date.now() / 1000) : seconds(generatedAt),
     commit: resolveCommit(),
 };
 const results = NETWORKS.map((network) =>
     reduceNetwork(readCards(join(solversDir, network)), network, meta),
 );
 const unknown = unknownNetworks(
-    existsSync(solversDir)
-        ? readdirSync(solversDir, { withFileTypes: true })
-              .filter((entry) => entry.isDirectory())
-              .map((entry) => entry.name)
-        : [],
+    readdirSync(solversDir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name),
 );
 const report = formatReport(results, unknown);
 console.log(report);
@@ -83,8 +93,9 @@ if (summary) {
     });
 }
 
-if (!args.includes("--check")) {
-    const outDir = option("out") ?? cwd;
+if (!values.check) {
+    const outDir = values.out ?? cwd;
+    mkdirSync(outDir, { recursive: true });
     for (const result of results) {
         if (!result.ok) continue;
         const outPath = join(outDir, `${result.network}.json`);

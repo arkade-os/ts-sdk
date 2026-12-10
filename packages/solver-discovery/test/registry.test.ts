@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join, posix } from "node:path";
 import { Ajv } from "ajv";
@@ -180,6 +182,90 @@ for (const { case: caseName, expect } of REJECTION_CASES) {
         assert.ok(allMessages.includes(expect), `${caseName}: ${allMessages}`);
     });
 }
+
+test("the reducer admits exactly the relay and price_feed strings the card schema admits", () => {
+    const validate = compile("card.schema.json");
+    const urls = [
+        "wss://relay.example.com",
+        "ws://127.0.0.1:7000/a?b=c#d",
+        "wss://[::1]:443",
+        "wss://[",
+        "wss://relay.example.com/{x}",
+        'wss://relay.example.com/"q"',
+        "wss://relay.example.com/%zz",
+        "wss://relay.example.com/a\\b",
+        "wss://relay.example.com/é",
+    ];
+    const verdicts = urls.flatMap((url) => {
+        const relay = card("valid/solvers/bitcoin/alice.json");
+        relay.discovery_pubkey = "d".repeat(64);
+        relay.transports = { nostr: { relays: [url] } };
+        const feed = card("valid/solvers/bitcoin/alice.json");
+        feed.markets[0].price_feed = url.replace(/^wss?/, "https");
+        return [relay, feed].map((c) => {
+            const files = [{ file: "alice.json", raw: JSON.stringify(c) }];
+            const schemaOk = validate(c);
+            assert.equal(reduceNetwork(files, "bitcoin", FIXED_META).ok, schemaOk, url);
+            return schemaOk;
+        });
+    });
+    assert.ok(verdicts.includes(true) && verdicts.includes(false));
+});
+
+test("reduction fails rather than publish an index its readers refuse", () => {
+    const reduce = (c: unknown, meta = FIXED_META) => {
+        const files = [{ file: "alice.json", raw: JSON.stringify(c) }];
+        const result = reduceNetwork(files, "bitcoin", meta);
+        assert.equal(result.ok, false);
+        return result.errors.map((e) => `${e.file}: ${e.messages.join("; ")}`).join("\n");
+    };
+    const alice = card("valid/solvers/bitcoin/alice.json");
+    const nan = { ...FIXED_META, generatedAt: Number.NaN };
+    assert.match(reduce(alice, nan), /^generated index: \/generated_at must/);
+    assert.match(
+        reduce(alice, { ...FIXED_META, commit: "abc" }),
+        /^generated index: \/commit must/,
+    );
+    alice.markets[0].quote_asset.ticker = "USD Coin";
+    assert.match(reduce(alice), /^alice\.json: \/markets\/0 derives the v0 pair "BTC\/USD Coin"/);
+    alice.markets[0].quote_asset.ticker = "USD.C-1_x";
+    const ok = reduceNetwork(
+        [{ file: "alice.json", raw: JSON.stringify(alice) }],
+        "bitcoin",
+        FIXED_META,
+    );
+    assert.equal(ok.ok, true, JSON.stringify(ok.errors));
+});
+
+test("cli: refuses a missing solvers/ root, an unknown flag and a bad timestamp; creates --out", () => {
+    const cli = join(here, "..", "src", "cli.ts");
+    const run = (cwd: string, ...args: string[]) =>
+        spawnSync(process.execPath, ["--experimental-strip-types", cli, ...args], {
+            cwd,
+            encoding: "utf8",
+            env: { ...process.env, GITHUB_STEP_SUMMARY: "" },
+        });
+    const root = mkdtempSync(join(tmpdir(), "solver-registry-"));
+    try {
+        assert.match(run(root, "--check").stderr, /^No solvers\/ directory/);
+        mkdirSync(join(root, "solvers", "bitcoin"), { recursive: true });
+        const alice = JSON.stringify(card("valid/solvers/bitcoin/alice.json"));
+        writeFileSync(join(root, "solvers", "bitcoin", "alice.json"), alice);
+        assert.notEqual(run(root, "--chek").status, 0);
+        assert.equal(run(root, "--check", "--generated-at=abc").status, 1);
+        const written = run(
+            root,
+            "--out=dist/v0",
+            `--commit=${"a".repeat(40)}`,
+            "--generated-at=7",
+        );
+        assert.equal(written.status, 0, written.stderr);
+        const index = JSON.parse(readFileSync(join(root, "dist", "v0", "bitcoin.json"), "utf8"));
+        assert.equal(index.generated_at, 7);
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
 
 test("index solvers: every card with a discovery_pubkey, pointers included, sorted by name", () => {
     const mutinynet = reduceDir("valid/solvers", "mutinynet");
