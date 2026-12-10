@@ -46,11 +46,6 @@ export {
     pushClaim,
 } from "./claim";
 export {
-    type ClaimPacketInput,
-    sealClaimPacket,
-    type SealedClaimPacket,
-} from "./claimPacket";
-export {
     LockupContractMissing,
     lockupContractParams,
     type LockupContractReader,
@@ -58,7 +53,6 @@ export {
     registerLockupContract,
     SWAP_LOCKUP_CONTRACT_KIND,
     SWAP_LOCKUP_CONTRACT_LABEL,
-    SWAP_LOCKUP_CONTRACT_TYPE,
 } from "./lockupContract";
 export {
     discoverMarkets,
@@ -97,8 +91,6 @@ export {
     ASSET_SWAP_CONTRACT_VERSIONS,
     ASSET_SWAP_DERIVABLE_VERSIONS,
     ASSET_SWAP_V2,
-    ASSET_SWAP_DIRECTED,
-    ASSET_SWAP_DIRECTED_NONCE,
     ASSET_SWAP_DIRECTED_NONCE_V2,
     type AssetSwapContractVersion,
     assetRfqNonce,
@@ -106,10 +98,7 @@ export {
 } from "./program";
 export {
     awaitOnchainFill,
-    buildHtlcClaim,
-    buildHtlcRefund,
     type ChainUtxo,
-    claimOnchainFill,
     classifyOnchainHtlc,
     extractPreimage,
     type HtlcUtxo,
@@ -121,10 +110,8 @@ export {
     ONCHAIN_DUST_SATS,
     ONCHAIN_ORDER_MARGIN_SECONDS,
     ONCHAIN_SECONDS_PER_BLOCK,
-    type OnchainHtlc,
     type OnchainHtlcParams,
     type OnchainHtlcPhase,
-    onchainHtlcScript,
     type OnchainNetwork,
     paymentHashOf,
 } from "./onchainHtlc";
@@ -135,24 +122,6 @@ export {
     type CrossAssetRailDeps,
     type CrossAssetSwap,
 } from "./payment/crossAsset";
-export {
-    solverRendezvous,
-    type SolverRendezvous,
-} from "./payment/rendezvous";
-export {
-    SOLVER_LIGHTNING_RAIL,
-    solverLightningRail,
-    type SolverLightningRailDeps,
-    solverLightningRendezvous,
-    type SolverLightningSend,
-} from "./payment/solverLightning";
-export {
-    SOLVER_ONCHAIN_RAIL,
-    solverOnchainRail,
-    type SolverOnchainRailDeps,
-    solverOnchainRendezvous,
-    type SolverOnchainSend,
-} from "./payment/solverOnchain";
 export {
     awaitRfqResolution,
     findLockupVtxos,
@@ -190,15 +159,12 @@ export {
     assertArkadeFundable,
     canonicalAssetAmount,
     deriveLightningReceive,
-    deriveOnchainSend,
     httpTransport,
     LIGHTNING_BTC,
     LIGHTNING_RECEIVE_PAIR,
     LIGHTNING_SEND_PAIR,
-    lightningReceiveContract,
     type LightningReceiveContractParams,
     lightningReceiveRequest,
-    lightningSendContract,
     type LightningSendContractParams,
     lightningSendRequest,
     normalizeMakerPkScript,
@@ -208,10 +174,7 @@ export {
     onchainSendRequest,
     type RelaySocket,
     relayTransport,
-    requestLightningReceive,
-    requestLightningSend,
     requestArkadeSwap,
-    requestOnchainSend,
     type RfqQuote,
     type RfqRefusalReason,
     type RfqStatus,

@@ -111,7 +111,11 @@ cmd_test() {
       if [ "${#TEST_FILES[@]}" -gt 0 ]; then
         ARK_ENV=docker pnpm -C "$ROOT_DIR/packages/sdk" exec vitest run "${TEST_FILES[@]}"
       elif [ "$PKG" = "sdk-executor" ]; then
-        ARK_ENV=docker pnpm -C "$ROOT_DIR/packages/sdk" exec vitest run test/e2e/executor.test.ts
+        local files
+        files=$(node "$ROOT_DIR/scripts/e2e-groups.mjs" sdk-executor | cut -f2)
+        : "${files:?no sdk-executor group in the CI matrix}"
+        # shellcheck disable=SC2086
+        ARK_ENV=docker pnpm -C "$ROOT_DIR/packages/sdk" exec vitest run $files
       else
         ARK_ENV=docker pnpm -C "$ROOT_DIR/packages/sdk" run test:integration
       fi

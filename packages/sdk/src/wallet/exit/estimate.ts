@@ -215,7 +215,7 @@ export async function computeExitLayout(opts: ExitOptions, feeRate: number): Pro
     );
 
     // Per-VTXO sweep resolution; why the wallet key must come along: see `prepareUnrollTransaction`
-    // in unroll.ts (here a VHTLC coin would be silently skipped as unexitable).
+    // in unroll.ts.
     const walletDescriptor = hex.encode(await pubkeyPromise);
     const resolvedPaths = await Promise.allSettled(
         vtxos.map(async (vtxo) => {

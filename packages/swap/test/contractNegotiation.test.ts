@@ -9,12 +9,8 @@ import {
     deriveOffer,
     offerContract,
 } from "../src/offer";
-import { ASSET_SWAP_V2, ASSET_SWAP_DIRECTED, type AssetSwapContractVersion } from "../src/program";
-import {
-    ASSET_SWAP_DIRECTED_NONCE,
-    ASSET_SWAP_DIRECTED_NONCE_V2,
-    assetRfqNonce,
-} from "../src/protocol";
+import { ASSET_SWAP_V2 } from "../src/program";
+import { ASSET_SWAP_DIRECTED_NONCE_V2, assetRfqNonce } from "../src/protocol";
 import type { AttestingRfqTransport } from "../src/client/transport";
 import { canFailoverQuote } from "../src/client/solverRouting";
 import { SolverResponseInvalid } from "../src/transportErrors";
@@ -47,24 +43,19 @@ const quoteOf = (
 });
 
 const setup = async (
-    quotedVersion: AssetSwapContractVersion,
-    contractVersion?: string,
+    contractVersion: string | null = ASSET_SWAP_DIRECTED_NONCE_V2,
     attestedResponder: string | null = TAKER,
 ) => {
     const f = await acceptWallet();
     const quoted = await deriveOffer(f.wallet, {
         wantAmount: 50_000n,
         wantAsset,
-        emulatorPubkey,
-        contractVersion: quotedVersion,
-        ...(quotedVersion !== ASSET_SWAP_V2 ? { taker: hex.decode(TAKER) } : {}),
-        ...(quotedVersion === ASSET_SWAP_DIRECTED_NONCE ||
-        quotedVersion === ASSET_SWAP_DIRECTED_NONCE_V2
-            ? { nonce: assetRfqNonce(RFQ_ID) }
-            : {}),
+        contractVersion: ASSET_SWAP_DIRECTED_NONCE_V2,
+        taker: hex.decode(TAKER),
+        nonce: assetRfqNonce(RFQ_ID),
     });
     const requestQuote = vi.fn(async (_payload: Record<string, unknown>) =>
-        quoteOf(quoted, contractVersion),
+        quoteOf(quoted, contractVersion ?? undefined),
     );
     const transport: AttestingRfqTransport = {
         ...(attestedResponder === null ? {} : { attestedResponder }),
@@ -73,11 +64,11 @@ const setup = async (
         close: async () => {},
     };
     vi.mocked(createOffer).mockClear();
-    const request = () =>
+    const request = (cosigner?: string) =>
         requestArkadeSwap(f.wallet, transport, {
             wantAsset,
             amount: 700n,
-            emulatorPubkey,
+            ...(cosigner === undefined ? {} : { emulatorPubkey: cosigner }),
             rfqId: RFQ_ID,
             now: 1_800_000_000,
         });
@@ -85,58 +76,38 @@ const setup = async (
 };
 
 describe("requestArkadeSwap contract version negotiation", () => {
-    it("prefers the nonce version, and advertises the single-key nonce version last", async () => {
-        const f = await setup(ASSET_SWAP_DIRECTED, ASSET_SWAP_DIRECTED);
+    it("advertises only asset-swap-directed-nonce-v2, naming no co-signer", async () => {
+        const f = await setup();
         await f.request();
-        expect(f.requestQuote.mock.calls[0]?.[0]).toMatchObject({
-            contract_versions: [
-                ASSET_SWAP_DIRECTED_NONCE,
-                ASSET_SWAP_DIRECTED,
-                ASSET_SWAP_DIRECTED_NONCE_V2,
-            ],
-        });
+        const [sent] = f.requestQuote.mock.calls[0]!;
+        expect(sent.contract_versions).toEqual([ASSET_SWAP_DIRECTED_NONCE_V2]);
+        expect(sent.profile).not.toHaveProperty("emulator_pubkey");
     });
 
-    it("advertises the single-key nonce version first when arkd co-signs by default", async () => {
-        const f = await setup(ASSET_SWAP_DIRECTED_NONCE_V2, ASSET_SWAP_DIRECTED_NONCE_V2);
-        await requestArkadeSwap(
-            f.wallet,
-            {
-                requestQuote: f.requestQuote,
-                attestedResponder: TAKER,
-                status: async () => null,
-                close: async () => {},
-            },
-            { wantAsset, amount: 700n, rfqId: RFQ_ID, now: 1_800_000_000 },
-        ).catch(() => {});
-        expect(f.requestQuote.mock.calls[0]?.[0]).toMatchObject({
-            contract_versions: [
-                ASSET_SWAP_DIRECTED_NONCE_V2,
-                ASSET_SWAP_DIRECTED_NONCE,
-                ASSET_SWAP_DIRECTED,
-            ],
-        });
+    it("throws when an RFQ asset swap names a co-signer other than the operator", async () => {
+        const f = await setup();
+        await expect(f.request(emulatorPubkey)).rejects.toThrow("co-signed by the operator alone");
+        expect(f.requestQuote).not.toHaveBeenCalled();
     });
 
-    it.each([ASSET_SWAP_DIRECTED_NONCE, ASSET_SWAP_DIRECTED_NONCE_V2] as const)(
-        "derives a %s offer bound to the requested RFQ id",
-        async (version) => {
-            const f = await setup(version, version);
-            const result = await f.request();
-            expect(result.address).toBe(f.quoted.address);
-            const decoded = decodeOffer(hex.decode(result.offerHex));
-            expect(decoded.nonce).toEqual(assetRfqNonce(RFQ_ID));
-            expect(decoded.taker).toEqual(hex.decode(TAKER));
-            expect(result.offerHex).not.toContain(RFQ_ID);
-            expect(bindingFromOffer(decoded, f.quoted.operatorPubkey).version).toBe(version);
-        },
-    );
+    it("takes the operator's own compressed key as the co-signer", async () => {
+        const f = await setup();
+        const result = await f.request(`02${hex.encode(f.quoted.operatorPubkey)}`);
+        expect(result.address).toBe(f.quoted.address);
+        expect(f.requestQuote.mock.calls[0]![0].profile).not.toHaveProperty("emulator_pubkey");
+    });
 
-    it("binds the attested responder as the taker of the offer it registers", async () => {
-        const f = await setup(ASSET_SWAP_DIRECTED, ASSET_SWAP_DIRECTED);
+    it("derives a nonce-v2 offer bound to the requested RFQ id and the attested taker", async () => {
+        const f = await setup();
         const result = await f.request();
         expect(result.address).toBe(f.quoted.address);
-        expect(decodeOffer(hex.decode(result.offerHex)).taker).toEqual(hex.decode(TAKER));
+        const decoded = decodeOffer(hex.decode(result.offerHex));
+        expect(decoded.nonce).toEqual(assetRfqNonce(RFQ_ID));
+        expect(decoded.taker).toEqual(hex.decode(TAKER));
+        expect(result.offerHex).not.toContain(RFQ_ID);
+        expect(bindingFromOffer(decoded, f.quoted.operatorPubkey).version).toBe(
+            ASSET_SWAP_DIRECTED_NONCE_V2,
+        );
         expect(createOffer).toHaveBeenCalledWith(
             f.wallet,
             expect.objectContaining({ taker: hex.decode(TAKER) }),
@@ -144,8 +115,8 @@ describe("requestArkadeSwap contract version negotiation", () => {
         expect(f.contracts.map((row) => row.script)).toEqual([hex.encode(result.swapPkScript)]);
     });
 
-    it("refuses a directed quote over a transport that attests nobody, before creating the offer", async () => {
-        const f = await setup(ASSET_SWAP_DIRECTED, ASSET_SWAP_DIRECTED, null);
+    it("refuses a quote over a transport that attests nobody, before creating the offer", async () => {
+        const f = await setup(ASSET_SWAP_DIRECTED_NONCE_V2, null);
         await expect(f.request()).rejects.toMatchObject({
             name: "QuoteVerificationFailed",
             check: "responder",
@@ -155,7 +126,7 @@ describe("requestArkadeSwap contract version negotiation", () => {
     });
 
     it("refuses a quote that names no contract version, before creating the offer", async () => {
-        const f = await setup(ASSET_SWAP_V2);
+        const f = await setup(null);
         const error = await f.request().catch((e: unknown) => e);
         expect(error).toBeInstanceOf(SolverResponseInvalid);
         expect(canFailoverQuote(error)).toBe(true);
@@ -163,30 +134,35 @@ describe("requestArkadeSwap contract version negotiation", () => {
         expect(createOffer).not.toHaveBeenCalled();
     });
 
-    it.each(["asset-swap-v3", ASSET_SWAP_V2])("refuses a quote echoing %s", async (version) => {
-        const f = await setup(ASSET_SWAP_V2, version);
-        await expect(f.request()).rejects.toThrow(
-            `solver chose contract version ${version}, not one of ${ASSET_SWAP_DIRECTED_NONCE}, ${ASSET_SWAP_DIRECTED}, ${ASSET_SWAP_DIRECTED_NONCE_V2}`,
-        );
-        expect(createOffer).not.toHaveBeenCalled();
-    });
+    it.each(["asset-swap-v3", ASSET_SWAP_V2, "asset-swap-directed", "asset-swap-directed-nonce"])(
+        "refuses a quote echoing %s, before creating the offer",
+        async (version) => {
+            const f = await setup(version);
+            const error = await f.request().catch((e: unknown) => e);
+            expect(error).toBeInstanceOf(SolverResponseInvalid);
+            expect((error as Error).message).toBe(
+                `solver chose contract version ${version}, not one of ${ASSET_SWAP_DIRECTED_NONCE_V2}`,
+            );
+            expect(createOffer).not.toHaveBeenCalled();
+        },
+    );
 
     it("does not ask again without the list after a bare unsupported_payload", async () => {
-        const f = await setup(ASSET_SWAP_V2);
+        const f = await setup(null);
         f.requestQuote.mockRejectedValueOnce(new SwapRefusal("unsupported_payload"));
         await expect(f.request()).rejects.toMatchObject({ reason: "unsupported_payload" });
         expect(f.requestQuote).toHaveBeenCalledTimes(1);
     });
 
     it("does not retry any other refusal", async () => {
-        const f = await setup(ASSET_SWAP_DIRECTED, ASSET_SWAP_DIRECTED);
+        const f = await setup();
         f.requestQuote.mockRejectedValueOnce(new SwapRefusal("no_liquidity"));
         await expect(f.request()).rejects.toMatchObject({ reason: "no_liquidity" });
         expect(f.requestQuote).toHaveBeenCalledTimes(1);
     });
 
     it("does not retry a solver that read the list and supports none of it", async () => {
-        const f = await setup(ASSET_SWAP_DIRECTED, ASSET_SWAP_DIRECTED);
+        const f = await setup();
         f.requestQuote.mockRejectedValueOnce(
             new SwapRefusal("unsupported_payload", undefined, {
                 errorCode: "contract_version_unsupported",
@@ -200,7 +176,7 @@ describe("requestArkadeSwap contract version negotiation", () => {
 });
 
 describe("requestVersionedQuote", () => {
-    const advertised = [ASSET_SWAP_DIRECTED, ASSET_SWAP_V2];
+    const advertised = [ASSET_SWAP_DIRECTED_NONCE_V2, ASSET_SWAP_V2];
     const request = { rfq_id: "33".repeat(32), contract_versions: advertised };
     const answering = (contractVersion?: string) => ({
         requestQuote: vi.fn(async (_payload: Record<string, unknown>) =>
@@ -211,7 +187,7 @@ describe("requestVersionedQuote", () => {
     });
 
     it("rejects an empty list before sending anything", async () => {
-        const transport = answering(ASSET_SWAP_DIRECTED);
+        const transport = answering(ASSET_SWAP_DIRECTED_NONCE_V2);
         await expect(requestVersionedQuote(transport, request, [])).rejects.toThrow(
             "contractVersions is empty",
         );
@@ -244,7 +220,7 @@ describe("requestVersionedQuote", () => {
     });
 
     it("refuses a retried quote that names a contract version nobody advertised", async () => {
-        const transport = answering(ASSET_SWAP_DIRECTED);
+        const transport = answering(ASSET_SWAP_DIRECTED_NONCE_V2);
         transport.requestQuote.mockRejectedValueOnce(new SwapRefusal("unsupported_payload"));
         await expect(requestVersionedQuote(transport, request, advertised)).rejects.toThrow(
             "but none was advertised",

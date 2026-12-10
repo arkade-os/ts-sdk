@@ -1,0 +1,75 @@
+{
+    "name": "@arkade-os/solver-discovery",
+    "version": "0.5.0",
+    "description": "Portable ESM client for discovering solver price feeds from Arkade solver registries (browser / Node / Expo).",
+    "license": "MIT",
+    "type": "module",
+    "sideEffects": false,
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        },
+        "./react": {
+            "types": "./dist/react.d.ts",
+            "default": "./dist/react.js"
+        }
+    },
+    "types": "./dist/index.d.ts",
+    "main": "./dist/index.js",
+    "files": [
+        "dist",
+        "README.md"
+    ],
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/arkade-os/ts-sdk.git",
+        "directory": "packages/solver-discovery"
+    },
+    "bugs": {
+        "url": "https://github.com/arkade-os/ts-sdk/issues"
+    },
+    "homepage": "https://github.com/arkade-os/ts-sdk/tree/master/packages/solver-discovery#readme",
+    "engines": {
+        "node": ">=20.19"
+    },
+    "scripts": {
+        "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
+        "format": "biome format --write src test tsconfig.json tsconfig.test.json",
+        "lint": "biome format src test tsconfig.json tsconfig.test.json && pnpm run typecheck",
+        "test": "pnpm run test:unit",
+        "test:unit": "node --experimental-strip-types --test test/*.test.ts",
+        "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json && tsc -p test/types/tsconfig.json",
+        "prepack": "pnpm run build"
+    },
+    "devDependencies": {
+        "@types/ws": "^8.18.2",
+        "typescript": "5.9.2"
+    },
+    "keywords": [
+        "arkade",
+        "ark",
+        "solver",
+        "price-feed",
+        "discovery",
+        "bitcoin",
+        "expo"
+    ],
+    "publishConfig": {
+        "access": "public"
+    },
+    "dependencies": {
+        "@noble/curves": "^2.4.0",
+        "@noble/hashes": "^2.4.0",
+        "nostr-tools": "2.24.1",
+        "ws": "8.23.1"
+    },
+    "peerDependencies": {
+        "react": ">=16.8.0"
+    },
+    "peerDependenciesMeta": {
+        "react": {
+            "optional": true
+        }
+    }
+}

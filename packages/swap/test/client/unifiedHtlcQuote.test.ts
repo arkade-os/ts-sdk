@@ -2,7 +2,6 @@ import { hex } from "@scure/base";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSwapClient } from "../../src/client/client";
 import type { QuoteInput } from "../../src/client/quote";
-import { onchainHtlcScript } from "../../src/onchainHtlc";
 import { UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
 import { SwapRefusal, expectQuote, unilateralRefundWithoutReceiverDelay } from "../../src/rfq";
 import {
@@ -13,7 +12,6 @@ import {
     BOARDING_ADDRESS,
     CLAIM_DELAY,
     EMULATOR_PUBKEY_HEX,
-    HTLC_REFUND_PUBKEY,
     PAYMENT_HASH,
     RECEIVER_PK_SCRIPT,
     clockAt,
@@ -320,28 +318,6 @@ describe("unified HTLC Bitcoin RFQ negotiation", () => {
             contract_versions: [UNIFIED_HTLC_V1],
             profile: { max_network_fee: "1000" },
         });
-        await client[Symbol.asyncDispose]();
-    });
-
-    it("refuses a unified quote that still uses the two-leaf Bitcoin HTLC", async () => {
-        const { client, transport } = await clientWith(async (request) => {
-            const quote = await unifiedHtlcAnswer(request);
-            const { payment_hash, payout_pubkey } = request.profile as Record<string, string>;
-            const legacy = onchainHtlcScript(
-                {
-                    paymentHash: payment_hash!,
-                    claimKey: hex.decode(payout_pubkey!),
-                    refundKey: HTLC_REFUND_PUBKEY,
-                    refundLocktime: CLOCK.htlcLocktime,
-                },
-                "regtest",
-            );
-            return { ...quote, profile: { ...quote.profile, htlc_address: legacy.address } };
-        });
-        await expect(client.quote(ONCHAIN)).rejects.toMatchObject({
-            actual: expect.stringMatching(/bcrt1p/),
-        });
-        expect(transport.sent).toHaveLength(1);
         await client[Symbol.asyncDispose]();
     });
 

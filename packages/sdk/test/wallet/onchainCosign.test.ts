@@ -360,35 +360,14 @@ describe("cosign outcomes through Ramps.offboardExact", () => {
         expect(row.spentBy).toBeFalsy();
     });
 
-    it("an arkd without the endpoint fails the first offboard; later ones settle unsent", async () => {
+    it("an unstructured 404 rethrows, skips settle and leaves the coins pending", async () => {
         const { wallet, arkProvider, walletRepository, boardingScriptHex } = await makeWallet();
-        const fetch = arkdReplies(arkProvider, 404);
-        const first = offboard(wallet);
-        expect(await first.result).toBeInstanceOf(OnchainCosignAmbiguousError);
-        expect(first.settle).not.toHaveBeenCalled();
+        arkdReplies(arkProvider, 404);
+        const { settle, result } = offboard(wallet);
+        expect(await result).toBeInstanceOf(OnchainCosignAmbiguousError);
+        expect(settle).not.toHaveBeenCalled();
         const [row] = await collectScriptVtxos(walletRepository, boardingScriptHex);
         expect(row.spentBy).toBe(sentPsbt(arkProvider).id);
-
-        const second = offboard(wallet);
-        expect(await second.result).toBe("txSETTLE");
-        expect(fetch).toHaveBeenCalledTimes(1);
-    });
-
-    it("an arkd older than v0.9.22 is never sent the signed tx, so offboardExact settles", async () => {
-        const { wallet, arkProvider } = await makeWallet();
-        const fetch = vi.fn(async (url: string) =>
-            Response.json(url.endsWith("/v1/info") ? { version: "v0.9.21" } : { txid: COSIGNED }),
-        );
-        vi.stubGlobal("fetch", fetch);
-        const rest = new RestOperatorProvider("http://ark");
-        await rest.getInfo();
-        arkProvider.cosignOnchainTx.mockImplementation((psbt: string) =>
-            rest.cosignOnchainTx(psbt),
-        );
-        const { settle, result } = offboard(wallet);
-        expect(await result).toBe("txSETTLE");
-        expect(settle).toHaveBeenCalledTimes(1);
-        expect(fetch.mock.calls.filter(([u]) => u.endsWith("/onchain/cosign"))).toHaveLength(0);
     });
 
     it("a fee-rate failure before submission falls back to settle", async () => {

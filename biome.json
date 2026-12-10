@@ -22,7 +22,6 @@
             "!**/pnpm-lock.yaml",
             "!**/*.md",
             "!packages/swap/src/*.program.json",
-            "!packages/swap/src/legacy/*.program.v0.json",
             "!packages/swap/src/legacy/*.program.v1.json",
             "!packages/swap/src/contracts/*.json",
             "!packages/sdk/src/script/contracts/*.json",

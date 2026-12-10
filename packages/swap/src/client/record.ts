@@ -22,6 +22,7 @@ import type { Outcome } from "./outcome";
 import type { Artifact, Instrument, Route } from "./route";
 import type { MarketRef, QuoteId, QuoteLeg } from "./quote";
 import { executorClaimOf } from "./offlineClaim";
+import { ASSET_SWAP_DIRECTED_NONCE_V2, ASSET_SWAP_V2, UNIFIED_HTLC_V1 } from "../rfq-contract";
 
 /** Which family a record belongs to — what the drive's outcome table branches on without a read. */
 export type SwapFamily = "offer" | "rfq";
@@ -173,7 +174,7 @@ interface OfferSwapRecordFields extends SwapRecordCommon {
 }
 
 /**
- * The three corridor routes: a VHTLC lockup, its clocks and its secrets.
+ * The three corridor routes: a unified HTLC lockup, its clocks and its secrets.
  *
  * **No covenant tree here.** `accept()` registers a contract row before the lockup can be funded,
  * keyed by the script its params derive (`createContract` refuses params that don't reproduce it);
@@ -259,6 +260,26 @@ export interface Swap {
     readonly createdAt: number;
     readonly updatedAt: number;
 }
+
+/** {@link Swap.blockedReason} of a live swap whose covenant this release can no longer rebuild. */
+export const LEGACY_SWAP_CONTRACT =
+    "this swap uses a removed contract version, so this wallet will not drive it";
+
+const CURRENT_OFFER_VERSIONS: ReadonlySet<string> = new Set([
+    ASSET_SWAP_V2,
+    ASSET_SWAP_DIRECTED_NONCE_V2,
+]);
+
+/** Whether this release drives the record's contract version. A record with no binding is an
+ * undirected `asset-swap-v2` offer. */
+export const isCurrentContractVersion = (record: {
+    readonly family?: SwapFamily;
+    readonly contractVersion?: string;
+    readonly binding?: { readonly version: string };
+}): boolean =>
+    record.family === "offer"
+        ? record.binding === undefined || CURRENT_OFFER_VERSIONS.has(record.binding.version)
+        : record.contractVersion === UNIFIED_HTLC_V1;
 
 // ── §D's codec, at the record boundary and nowhere else ──
 
@@ -391,7 +412,11 @@ export const swapOf = (record: SwapRecord, outcome: Outcome): Swap => ({
         ? { offlineClaim: "executor" as const }
         : {}),
     ...(record.failure === undefined ? {} : { failure: record.failure }),
-    ...(record.blockedReason === undefined ? {} : { blockedReason: record.blockedReason }),
+    ...(outcome === "needs_recovery" && !isCurrentContractVersion(record)
+        ? { blockedReason: LEGACY_SWAP_CONTRACT }
+        : record.blockedReason === undefined
+          ? {}
+          : { blockedReason: record.blockedReason }),
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
 });

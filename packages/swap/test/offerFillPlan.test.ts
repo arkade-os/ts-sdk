@@ -17,11 +17,7 @@ import {
     type IWallet,
 } from "@arkade-os/sdk";
 import { digestJointGraph } from "../src/jointGraph";
-import {
-    ASSET_SWAP_DIRECTED_NONCE,
-    ASSET_SWAP_DIRECTED_NONCE_V2,
-    assetRfqNonce,
-} from "../src/program";
+import { ASSET_SWAP_DIRECTED_NONCE_V2, assetRfqNonce } from "../src/program";
 import {
     bindingFromOffer,
     decodeOffer,
@@ -354,7 +350,7 @@ describe("buildOfferFillPlan (taxi-sponsored, unsigned)", () => {
         expect(plan.inputOwners).toEqual([null, "solver"]);
     });
 
-    it.each([ASSET_SWAP_DIRECTED_NONCE, ASSET_SWAP_DIRECTED_NONCE_V2] as const)(
+    it.each([ASSET_SWAP_DIRECTED_NONCE_V2] as const)(
         "fills a %s deposit through its own fulfill leaf",
         async (version) => {
             reset();

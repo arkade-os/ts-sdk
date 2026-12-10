@@ -8,7 +8,6 @@ import {
     type ExecutorInfo,
     type ExecutorProvider,
 } from "../providers/executor";
-import { arkdPredates } from "../providers/ark";
 import type { Contract } from "../contracts/types";
 import type { ContractFilter } from "../repositories/contractRepository";
 import {
@@ -1115,13 +1114,6 @@ export class ExecutorManagerImpl implements IExecutorManager {
         if (emulator !== undefined && info.emulatorPubkey?.toLowerCase() !== emulator) {
             throw new Error(
                 `executor's emulator key ${info.emulatorPubkey ?? "(none)"} is not the trusted ${emulator}`,
-            );
-        }
-        // Only a version read as older is refused: operators do not always advertise one (mutinynet's
-        // `/v1/info` leaves it empty), and an unreadable version is not judged, as for onchain cosign.
-        if (emulator === undefined && arkdPredates(operator.version, 9, 27) === true) {
-            throw new Error(
-                `operator version "${operator.version}" is not arkd 0.9.27 or later, whose signer co-signs the executor's default templates`,
             );
         }
         const fault = renewalWindowFault(options.renewalWindow, operator.vtxoTreeExpiry);

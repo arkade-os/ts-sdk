@@ -391,7 +391,7 @@ const profileOf = (
                 ...onchainSendProfile({
                     htlc: preparation.htlc,
                     htlcParams: preparation.htlcParams,
-                    ...(preparation.onchainHtlc ? { onchainHtlc: preparation.onchainHtlc } : {}),
+                    onchainHtlc: preparation.onchainHtlc,
                     l1Network: preparation.l1Network,
                     minConfirmations: preparation.minConfirmations,
                     expectedAmount: toSafeNumber(preparation.expectedAmount, "expectedAmount"),
@@ -551,7 +551,7 @@ const claimTarget = (input: AcceptInput, preparation: QuotePreparation) => {
         const lockup = preparation.unifiedLockup;
         return executor && lockup && { executor, lockup, preimage: preparation.secrets.preimage };
     }
-    if (preparation.route !== "arkade->onchain" || !("covenant" in preparation.htlc)) return;
+    if (preparation.route !== "arkade->onchain") return;
     const { executor } = input.corridors.get("onchain").deps;
     if (!executor) return;
     if (preparation.minConfirmations !== 1) {

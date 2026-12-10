@@ -85,7 +85,6 @@ import type {
     HDWalletCapable,
 } from "./wallet/hdWalletCapable";
 import { ArkAddress } from "./script/address";
-import { VHTLC } from "./script/vhtlc";
 import { UnifiedHTLC } from "./script/contracts/unifiedHtlc";
 import { DefaultVtxo } from "./script/default";
 import { DelegateVtxo } from "./script/delegate";
@@ -414,7 +413,6 @@ import {
     GetVtxosOptions,
     GetUtxosOptions,
     IndexerUtxo,
-    IndexerUtxosUnsupportedError,
     PageResponse,
     BatchInfo,
     ChainTx,
@@ -640,10 +638,6 @@ import { DefaultContractHandler } from "./contracts/handlers/default";
 import type { DefaultContractParams } from "./contracts/handlers/default";
 import { DelegateContractHandler } from "./contracts/handlers/delegate";
 import type { DelegateContractParams } from "./contracts/handlers/delegate";
-import { VHTLCContractHandler } from "./contracts/handlers/vhtlc";
-import type { VHTLCContractParams } from "./contracts/handlers/vhtlc";
-import { VHTLCV2ContractHandler } from "./contracts/handlers/vhtlcV2";
-import type { VHTLCV2ContractParams } from "./contracts/handlers/vhtlcV2";
 import { isCsvSpendable, isCltvSatisfied } from "./contracts/handlers/helpers";
 import { BoardingContractHandler } from "./contracts/handlers/boarding";
 import type { BoardingContractParams } from "./contracts/handlers/boarding";
@@ -814,14 +808,12 @@ export {
     READ_TIMEOUT_MS,
     RestIndexerProvider,
     RestEmulatorProvider,
-    IndexerUtxosUnsupportedError,
     DEFAULT_VTXO_PAGE_SIZE,
     // Script-related
     ArkAddress,
     DefaultVtxo,
     DelegateVtxo,
     VtxoScript,
-    VHTLC,
     UnifiedHTLC,
     assembleBtcdTaprootTree,
     scriptFromTapLeafScript,
@@ -1017,8 +1009,6 @@ export {
     contractHandlers,
     DefaultContractHandler,
     DelegateContractHandler,
-    VHTLCContractHandler,
-    VHTLCV2ContractHandler,
     BoardingContractHandler,
     ArkadeContractHandler,
     ExecutorContractHandler,
@@ -1275,8 +1265,6 @@ export type {
     VtxoExclusion,
     DefaultContractParams,
     DelegateContractParams,
-    VHTLCContractParams,
-    VHTLCV2ContractParams,
     BoardingContractParams,
     ExecutorContractParams,
     ArkadeContractParams,
@@ -1350,6 +1338,8 @@ export type {
     ExecutorDefault,
 } from "./script/executor/executorTemplate";
 export {
+    DELEGATED_BOARDING_ARTIFACT,
+    DELEGATED_BOARDING_PROGRAM,
     UNIFIED_CLAIM_TEMPLATE_ID,
     UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
 } from "./script/executor/executorTemplate";

@@ -11,13 +11,12 @@ import {
     type RfqHashlockProjection,
     type RfqSignerProjection,
 } from "./rfqProfileParts";
+import { type OnchainHtlcParams, type OnchainNetwork } from "./onchainHtlc";
 import {
-    onchainHtlcScript,
-    type OnchainHtlc,
-    type OnchainHtlcParams,
-    type OnchainNetwork,
-} from "./onchainHtlc";
-import { covenantOnchainHtlc, type OnchainHtlcTerms } from "./unifiedOnchainHtlc";
+    covenantOnchainHtlc,
+    type CovenantOnchainHtlc,
+    type OnchainHtlcTerms,
+} from "./unifiedOnchainHtlc";
 import { UNIFIED_HTLC_V1 } from "./rfq-contract";
 import type { LightningReceiveSwap, OnchainSendSwap, RfqSwap } from "./swapManager";
 
@@ -120,7 +119,7 @@ export interface OnchainSendProfile extends Record<string, unknown> {
     minConfirmations: number;
     expectedAmount: number;
     /** Where the claim PAYS, hex. The spender's own choice, so nothing else
-     * gives it back — and `buildHtlcClaim` needs it. */
+     * gives it back. */
     payoutPkScript: string;
     /** The fill's outpoint and value, learned on first sighting. Without it a SPENT htlc
      * reads as never funded, and no replacement claim can be signed — `classifyOnchainHtlc`. */
@@ -134,7 +133,7 @@ export interface OnchainSendProfile extends Record<string, unknown> {
 }
 
 /**
- * Build the profile's L1 half from what `requestOnchainSend` returned.
+ * Build the profile's L1 half from the onchain send's derivation.
  *
  * Exists because the mapping is easy to get wrong by hand: `htlcParams.refundLocktime` becomes
  * `htlcLocktime` (the record's `refundLocktime` is the arkade lockup's), keys go bytes to hex, and
@@ -142,13 +141,13 @@ export interface OnchainSendProfile extends Record<string, unknown> {
  * `signer` and `hashlock` still come from `rfqSecretsProfile`, as for every corridor.
  */
 export function onchainSendProfile(result: {
-    htlc: Pick<OnchainHtlc, "address">;
+    htlc: Pick<CovenantOnchainHtlc, "address">;
     htlcParams: OnchainHtlcParams;
     l1Network: OnchainNetwork;
     minConfirmations: number;
     expectedAmount: number;
     payoutPkScript: Uint8Array;
-    onchainHtlc?: OnchainHtlcTerms;
+    onchainHtlc: OnchainHtlcTerms;
 }): Omit<OnchainSendProfile, "signer" | "hashlock"> {
     return {
         claimKey: hex.encode(result.htlcParams.claimKey),
@@ -156,7 +155,7 @@ export function onchainSendProfile(result: {
         htlcLocktime: result.htlcParams.refundLocktime,
         network: result.l1Network,
         htlcAddress: result.htlc.address,
-        ...(result.onchainHtlc ? { onchainHtlc: result.onchainHtlc } : {}),
+        onchainHtlc: result.onchainHtlc,
         minConfirmations: result.minConfirmations,
         expectedAmount: result.expectedAmount,
         payoutPkScript: hex.encode(result.payoutPkScript),
@@ -164,8 +163,8 @@ export function onchainSendProfile(result: {
 }
 
 /**
- * The one corridor that stores script parameters: the L1 HTLC is not an arkade contract, and
- * `OnchainHtlc` exposes only derived values, never its keys.
+ * The one corridor that stores script parameters: the L1 HTLC is not an arkade contract, so no
+ * contract row holds them.
  */
 const OnchainSendCorridor: RfqCorridorHandler<OnchainSendProfile> = {
     kind: "onchain_send",
@@ -188,8 +187,8 @@ const OnchainSendCorridor: RfqCorridorHandler<OnchainSendProfile> = {
     },
 
     hydrate(profile, { contractVersion }) {
-        const hasCovenant = profile.onchainHtlc !== undefined;
-        if (hasCovenant !== (contractVersion === UNIFIED_HTLC_V1)) {
+        const terms = profile.onchainHtlc;
+        if (terms === undefined || contractVersion !== UNIFIED_HTLC_V1) {
             throw new Error("onchain_send record's L1 terms do not match its contract version");
         }
         const { paymentHash } = hydrateHashlock(profile);
@@ -201,7 +200,7 @@ const OnchainSendCorridor: RfqCorridorHandler<OnchainSendProfile> = {
         }
         // Required, never defaulted: `confirmations < undefined` is false, so a missing value
         // deletes the confirmation gate and the swap claims an unconfirmed fill with the preimage.
-        // Locktime, keys and network are checked by `onchainHtlcScript`.
+        // Locktime, keys and network are checked by `covenantOnchainHtlc`.
         if (!Number.isInteger(profile.minConfirmations) || profile.minConfirmations < 1) {
             throw new Error(
                 `onchain_send record carries no usable minConfirmations ` +
@@ -222,16 +221,13 @@ const OnchainSendCorridor: RfqCorridorHandler<OnchainSendProfile> = {
             refundKey: hex.decode(profile.refundKey),
             refundLocktime: profile.htlcLocktime,
         };
-        const htlc =
-            profile.onchainHtlc === undefined
-                ? onchainHtlcScript(params, profile.network)
-                : covenantOnchainHtlc(
-                      params,
-                      profile.onchainHtlc,
-                      BigInt(profile.expectedAmount),
-                      profile.network,
-                  );
-        if (profile.onchainHtlc && profile.payoutPkScript !== profile.onchainHtlc.payoutPkScript) {
+        const htlc = covenantOnchainHtlc(
+            params,
+            terms,
+            BigInt(profile.expectedAmount),
+            profile.network,
+        );
+        if (profile.payoutPkScript !== terms.payoutPkScript) {
             throw new Error("onchain_send record has inconsistent L1 payout scripts");
         }
         // `rebuildRfqSwap`'s check for the arkade lockup, done here for L1: catch wrong
@@ -247,11 +243,7 @@ const OnchainSendCorridor: RfqCorridorHandler<OnchainSendProfile> = {
             htlc,
             minConfirmations: profile.minConfirmations,
             expectedAmount: profile.expectedAmount,
-            // Optional here, required at the write: throwing on an older
-            // record would strand the refund it is still owed.
-            ...(profile.payoutPkScript
-                ? { payoutPkScript: hex.decode(profile.payoutPkScript) }
-                : {}),
+            payoutPkScript: hex.decode(terms.payoutPkScript),
             ...(profile.funding ? { funding: profile.funding } : {}),
             ...(Array.isArray(profile.claimAttempts)
                 ? { claimAttempts: profile.claimAttempts }
