@@ -32,7 +32,7 @@ Release and regtest/integration workflows are documented in `CONTRIBUTING.md`.
 
 ## Changelog
 
-A commit that changes `packages/**/src` or any `package.json` (root included) must add a `CHANGELOG.md` entry; other changes may skip it. Add it under `## [Unreleased]` in the same commit as the change, grouped and styled to match the existing entries (bolded headline, root-cause prose, section ordering); the `[Unreleased]` header is retitled to `## [X.Y.Z] - YYYY-MM-DD` by hand at release time — no script or CI step does this.
+A commit that changes `packages/**/src` or any `package.json` (root included) must add a `CHANGELOG.md` entry; other changes may skip it. Add it under `## [Unreleased]` in the same commit as the change, grouped and styled to match the existing entries (bolded headline, root-cause prose, section ordering); the `[Unreleased]` header is retitled to `## [X.Y.Z] - YYYY-MM-DD` by hand at release time — no script or CI step does this. A release of a package other than the SDK on its own names the package: `## [@arkade-os/solver-discovery X.Y.Z] - YYYY-MM-DD`.
 
 ## Contracts Subsystem Ownership
 

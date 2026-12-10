@@ -1,12 +1,16 @@
 # Changelog
 
-All notable changes to `@arkade-os/sdk` are documented here. Entries land
-under `## [Unreleased]` in the same commit as the change, grouped in this
-order (omit empty sections): `### Breaking Changes`, `### Features`,
-`### Bug Fixes`, `### Performance`, `### Internal`. See
+All notable changes to the packages released from this repository
+(`@arkade-os/sdk`, `@arkade-os/swap`, `@arkade-os/solver-discovery`) are
+documented here. Entries land under `## [Unreleased]` in the same commit as
+the change, grouped in this order (omit empty sections): `### Breaking Changes`,
+`### Features`, `### Bug Fixes`, `### Performance`, `### Internal`. An entry
+for a package other than the SDK names that package. An SDK release is titled
+`## [X.Y.Z]`; a release of another package on its own names the package, e.g.
+`## [@arkade-os/solver-discovery X.Y.Z]`. See
 [`AGENTS.md`](AGENTS.md#changelog) for the mechanism.
 
-This file covers the **0.4.x** line. Pre-0.4 release history (0.3.x and
+This file covers the SDK's **0.4.x** line. Pre-0.4 release history (0.3.x and
 earlier) lives in `git log` — those entries were not written in this
 style and have not been backfilled.
 

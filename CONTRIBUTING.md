@@ -77,7 +77,7 @@ Run `git submodule update --init` after cloning.
 
 ## Releasing
 
-The release script accepts `sdk`, `swap`, `solver-discovery`, and `all`. The `all` target releases SDK and Swap. Release solver discovery separately.
+The release script accepts `sdk`, `swap`, `solver-discovery`, and `all`. The `all` target releases SDK and Swap. Release solver discovery separately. Swap installs `@arkade-os/solver-discovery` from npm, not from the workspace: release discovery first, then bump Swap's exact pin in a separate change.
 
 ```bash
 pnpm run release -- swap patch                # Swap bugfix only
