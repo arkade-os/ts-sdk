@@ -9,12 +9,12 @@
  */
 
 import { base64, hex } from "@scure/base";
-import { sha256 } from "@scure/btc-signer/utils.js";
-import { SigHash, OutScript, Address } from "@scure/btc-signer";
+import { equalBytes, sha256 } from "@scure/btc-signer/utils.js";
+import { SigHash, OutScript, Address, Script, TaprootControlBlock } from "@scure/btc-signer";
 import { tapLeafHash } from "@scure/btc-signer/payment.js";
 
 import type { Identity } from "../identity";
-import type { OperatorProvider } from "../providers/ark";
+import { arkdPredates, type OperatorProvider } from "../providers/ark";
 import type { EmulatorProvider, ConnectorTreeNode } from "../providers/emulator";
 import type { Network } from "../networks";
 import type { ExtendedCoin, Recipient } from "../wallet";
@@ -26,7 +26,12 @@ import type {
     BatchFinalizationEvent,
 } from "../providers/ark";
 
-import { VtxoScript } from "../script/base";
+import {
+    proofTapLeafScriptOf,
+    scriptFromTapLeafScript,
+    VtxoScript,
+    type TapLeafScript,
+} from "../script/base";
 import { CSVMultisigTapscript } from "../script/tapscript";
 import { assertValidBatchExpiry, resolveBatchExpiryPolicy } from "../wallet/batchExpiry";
 import type { BatchExpiryPolicy } from "../wallet/batchExpiry";
@@ -73,13 +78,26 @@ export type ArkadeBatchInput = ArkadeExtendedCoin | ArkadeExtendedVirtualCoin;
 const isVtxoCoin = (input: ArkadeBatchInput): input is ArkadeExtendedVirtualCoin =>
     isVirtualCoin(input);
 
+const sameLeaf = (a: TapLeafScript, b: TapLeafScript): boolean =>
+    equalBytes(TaprootControlBlock.encode(a[0]), TaprootControlBlock.encode(b[0])) &&
+    equalBytes(a[1], b[1]);
+
+const leafNamesKey = (leaf: TapLeafScript, xOnlyKey: Uint8Array): boolean =>
+    Script.decode(scriptFromTapLeafScript(leaf)).some(
+        (op) => op instanceof Uint8Array && equalBytes(op, xOnlyKey),
+    );
+
 export function createArkadeBatchHandler(
     intentId: string,
     inputs: ArkadeBatchInput[],
     /**
      * Signs forfeits and boarding inputs. `undefined` only when every input's forfeit leaf names
-     * just the server and the emulator, which co-signs at finalization: a leaf that also needs a
-     * user key would reach arkd unsigned and fail the batch.
+     * just the server and the emulator, which co-signs at finalization, or, with no emulator, just
+     * the operator, whose signer (a final arkd 0.9.27 or later) signs a boarding input itself.
+     *
+     * With no emulator, a boarding input with an Arkade script whose leaf does not name the
+     * signer's key is left to the operator. A leaf that also needs a key the caller does not hold
+     * reaches arkd unsigned and fails the batch, and arkd can convict the deposit's script for it.
      */
     signer: Identity | undefined,
     signedProof: string,
@@ -100,12 +118,46 @@ export function createArkadeBatchHandler(
     /** Overrides for the `batchExpiry` bounds; defaults derive from `network`. */
     batchExpiryPolicy?: Partial<BatchExpiryPolicy>,
 ): Batch.Handler {
-    if (!signer && inputs.some((input) => !isVtxoCoin(input))) {
-        throw new Error("createArkadeBatchHandler: boarding inputs need a signer");
+    if (!signer && emulator && inputs.some((input) => !isVtxoCoin(input))) {
+        throw new Error(
+            "createArkadeBatchHandler: boarding inputs need a signer unless the operator runs their Arkade Script",
+        );
     }
     if (!signer && inputs.some((input) => input.arkadeScriptBytes.length === 0)) {
         throw new Error("createArkadeBatchHandler: inputs without an Arkade script need a signer");
     }
+    if (
+        !signer &&
+        inputs.some(
+            (input) =>
+                !isVtxoCoin(input) &&
+                !sameLeaf(input.forfeitTapLeafScript, proofTapLeafScriptOf(input)),
+        )
+    ) {
+        throw new Error(
+            "createArkadeBatchHandler: a boarding input with no signer must spend the leaf its proof spends",
+        );
+    }
+    // Boarding inputs arkd's signer signs, not the caller: with no emulator, those with an Arkade
+    // script whose leaf the signer's key is not in.
+    let operatorSigned: Promise<Set<ArkadeBatchInput>> | undefined;
+    const operatorSignedInputs = () =>
+        (operatorSigned ??= (async () => {
+            const left = new Set<ArkadeBatchInput>();
+            if (emulator) return left;
+            const key = signer ? await signer.xOnlyPublicKey() : undefined;
+            for (const input of inputs) {
+                if (isVtxoCoin(input) || input.arkadeScriptBytes.length === 0) continue;
+                if (key && leafNamesKey(input.forfeitTapLeafScript, key)) continue;
+                if (!sameLeaf(input.forfeitTapLeafScript, proofTapLeafScriptOf(input))) {
+                    throw new Error(
+                        "createArkadeBatchHandler: a boarding input left to the operator must spend the leaf its proof spends",
+                    );
+                }
+                left.add(input);
+            }
+            return left;
+        })());
     let batchId: string;
     let sweepTapTreeRoot: Uint8Array;
     // Assigned only after the tree it commits to has been validated, so it
@@ -130,6 +182,15 @@ export function createArkadeBatchHandler(
                     ...batchExpiryPolicy,
                 }),
             );
+
+            // arkd signs a boarding input itself only from 0.9.27; before that the round times out
+            // unsigned and arkd convicts the deposit's script.
+            const leftToOperator = await operatorSignedInputs();
+            if (arkdPredates(info.version, 9, 27) === true && leftToOperator.size) {
+                throw new Error(
+                    `createArkadeBatchHandler: arkd ${info.version} does not sign a boarding input for the operator; arkd 0.9.27 or later does`,
+                );
+            }
 
             await arkProvider.confirmRegistration(intentId);
 
@@ -243,6 +304,8 @@ export function createArkadeBatchHandler(
             const connectorLeaves = connectorTree?.leaves() || [];
 
             const boardingIndices: number[] = [];
+            const signedIndices: number[] = [];
+            const leftToOperator = await operatorSignedInputs();
 
             for (const input of inputs) {
                 if (!isVtxoCoin(input)) {
@@ -277,6 +340,7 @@ export function createArkadeBatchHandler(
                         sighashType: SigHash.DEFAULT,
                     });
                     boardingIndices.push(boardingIdx);
+                    if (!leftToOperator.has(input)) signedIndices.push(boardingIdx);
                     continue;
                 }
 
@@ -334,8 +398,8 @@ export function createArkadeBatchHandler(
             // Sign boarding inputs on the commitment tx
             // The emulator already knows the arkade scripts from the proof,
             // so we don't modify the commitment tx outputs (which would change the txid).
-            if (boardingIndices.length > 0) {
-                commitmentPsbt = await signer!.sign(commitmentPsbt, boardingIndices);
+            if (signedIndices.length > 0 && signer) {
+                commitmentPsbt = await signer.sign(commitmentPsbt, signedIndices);
             }
 
             // Build connector tree nodes for the emulator
