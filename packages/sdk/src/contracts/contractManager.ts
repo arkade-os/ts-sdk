@@ -2760,6 +2760,13 @@ export class ContractManager implements IContractManager {
         for (const contract of awaiting) {
             try {
                 if (!(await hasVtxosForContract(this.config.walletRepository, contract))) continue;
+                // Coins stored by an earlier build: this one's syncs drop them, so retiring would
+                // freeze them stale once a handler appears.
+                try {
+                    deriveContractTapscripts(contract);
+                } catch {
+                    continue;
+                }
                 // No last look: the funding was just persisted, or synced within budget.
                 await this.writeWatchState(contract.script, "retained");
             } catch (err) {

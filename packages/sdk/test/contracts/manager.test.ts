@@ -942,6 +942,32 @@ describe("ContractManager", () => {
                 }
             });
 
+            it("keeps a funded awaiting-funds row watched when it cannot annotate it", async () => {
+                const walletRepo = new InMemoryWalletRepository();
+                const mgr = await newManager(walletRepo);
+                try {
+                    await (mgr as any).config.contractRepository.saveContract({
+                        ...lockup,
+                        type: "unregistered-type",
+                        state: "active",
+                        watch: "awaiting-funds",
+                        createdAt: 1,
+                    });
+                    await walletRepo.saveVtxos(lockup.address, [
+                        createMockExtendedVtxo({ txid: "cd".repeat(32), script: lockup.script }),
+                    ]);
+                    getVtxos().mockResolvedValue({ vtxos: [unspent()] });
+
+                    await mgr.getContractsWithVtxos({ script: lockup.script });
+
+                    expect((await mgr.getContracts({ script: lockup.script }))[0].watch).toBe(
+                        "awaiting-funds",
+                    );
+                } finally {
+                    await mgr.dispose();
+                }
+            });
+
             it("demoting a funded awaiting-funds row makes no extra indexer call", async () => {
                 const mgr = await newManager();
                 try {
