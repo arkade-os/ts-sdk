@@ -35,6 +35,7 @@ import {
     solverFor,
     solverTransport,
     spotCard,
+    assetCard,
 } from "./fixtures";
 import { ArkAddress } from "@arkade-os/sdk";
 import { schnorr } from "@noble/curves/secp256k1.js";
@@ -82,7 +83,7 @@ const clientWith = async (
 };
 
 const withCards = (over: Record<string, unknown> = {}) =>
-    clientWith({ snapshot: [lightningCard, onchainCard, spotCard], ...over });
+    clientWith({ snapshot: [lightningCard, onchainCard, assetCard], ...over });
 
 beforeEach(() => {
     vi.useFakeTimers();
@@ -317,7 +318,7 @@ describe("what the snapshot serves", () => {
         });
         expect(resolution.give.asset).toBe("arkade:regtest/slip44:1");
         expect(resolution.take.asset).toBe(`arkade:regtest/asset:${USD_ASSET_ID}`);
-        expect(resolution.market?.kind === "card" && resolution.market.backend).toBe("feed");
+        expect(resolution.market?.kind === "card" && resolution.market.backend).toBe("rfq");
     });
 
     it("does not touch the network to answer", async () => {
@@ -409,29 +410,5 @@ describe("a quote against a cache-served card", () => {
         // A live card names the key the responder check pins against, so this
         // is the one path on which the invoice reaches a solver at all.
         expect(transport.sent).toHaveLength(1);
-    });
-
-    it("leaves a feed-priced market on the stale snapshot, having nothing to pin", async () => {
-        const repository = new InMemoryAssetSwapRepository();
-        const registryUrl = "https://registry.example/regtest.json";
-        await repository.saveCachedMarkets("regtest", registryUrl, {
-            markets: [spotCard],
-            fetchedAt: Date.now(),
-        });
-        const fetchImpl = vi.fn(async () => {
-            throw new Error("registry unreachable");
-        }) as unknown as typeof fetch & ReturnType<typeof vi.fn>;
-        const { client } = await clientWith({ registryUrl, repository, fetchImpl });
-
-        const quote = await client.quote({
-            give: "BTC",
-            take: "USD",
-            amount: 10_000n,
-            amountOn: "give",
-        });
-        // No re-pin attempted: the refresh is the addressed backend's, and a
-        // feed quote discloses nothing to a responder.
-        expect(quote.market.backend).toBe("feed");
-        expect(fetchImpl).toHaveBeenCalledTimes(1);
     });
 });

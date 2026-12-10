@@ -23,10 +23,7 @@ import type { Corridor, CorridorId } from "./corridor";
 import type { Hex, Pubkey } from "./primitives";
 import type { Artifact, Instrument, Route } from "./route";
 
-/**
- * A quote's identity, minted by the client at quote time on every backend: feed-priced quotes
- * have no solver id, and `accept()` is idempotent by quote id *only* (§3.2).
- */
+/** Minted by the client at quote time; `accept()` is idempotent by quote id *only* (§3.2). */
 export type QuoteId = string;
 
 /**
@@ -56,7 +53,7 @@ export interface QuoteInput {
     amountOn?: AmountOn;
 }
 
-/** Which backend priced a quote. The card decides it; no client switch does. */
+/** Which backend priced a quote. Every new quote is `"rfq"`; `"feed"` is only on stored records. */
 export type MarketBackend = "rfq" | "feed";
 
 /** Where a snapshot came from, and how fresh it is. */
@@ -67,13 +64,13 @@ export interface SnapshotRef {
      * Every card that can supply the key an addressed RFQ's responder is checked against came
      * from this read or from config, never from local storage.
      *
-     * `false` is marked, not refused: a stale snapshot still prices a feed-priced quote. It cannot
+     * `false` is marked, not refused. It cannot
      * pin a responder, because cached cards are only partly revalidated (`isMarketShaped`).
      */
     readonly live: boolean;
     /**
      * Which source answered: `live` when a registry answered, `nostr` for direct relay
-     * discovery (joined by cached feed-priced markets while a registry is down), `cache` for
+     * discovery, `cache` for
      * persisted markets, `injected` for a configured snapshot, or `local` for pinned cards alone.
      */
     readonly source: "live" | "nostr" | "cache" | "injected" | "local";
@@ -101,7 +98,6 @@ export interface CardMarketRef {
     readonly sourceType: SourceType;
     /** The solver's name, as the card publishes it. Display, never identity. */
     readonly solver: string;
-    /** The card's signing key. Absent on spot cards, which need no rendezvous. */
     readonly discoveryPubkey?: Pubkey;
     /** The card's display label, e.g. `BTC/lightning:BTC`. Display only. */
     readonly pair: string;
@@ -172,8 +168,7 @@ export interface Quote {
     readonly solver?: Pubkey;
     /** Evidence for an explicit open-RFQ selection. */
     readonly auction?: AuctionProvenance;
-    /** Unix seconds. Non-optional on both backends — a feed-priced quote has no
-     * wire expiry to inherit, so the client mints one from the feed's freshness. */
+    /** Unix seconds. */
     readonly expiresAt: number;
     /**
      * Corridor routes: when the trader's value comes back if the swap does not complete. Absent on

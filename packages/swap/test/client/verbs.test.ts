@@ -17,7 +17,6 @@ import type { FeeCeiling } from "../../src/client/verbs";
 import type { SwapPolicy } from "../../src/client/policy";
 import {
     BITCOIN_PAYOUT_ADDRESS,
-    EMULATOR_PUBKEY_HEX,
     NETWORK,
     OPERATOR_PUBKEY,
     PAYMENT_HASH,
@@ -31,7 +30,7 @@ import {
     onchainCard,
     solverFor,
     solverTransport,
-    spotCard,
+    assetCard,
     type AcceptWallet,
     stubFeeEstimate,
 } from "./fixtures";
@@ -68,8 +67,7 @@ const harness = async (policy?: SwapPolicy): Promise<Harness> => {
     const client = createSwapClient({
         wallet: wallet.wallet,
         repository,
-        discovery: { snapshot: [lightningCard, onchainCard, spotCard] },
-        emulatorPubkey: EMULATOR_PUBKEY_HEX,
+        discovery: { snapshot: [lightningCard, onchainCard, assetCard] },
         transportFor: () => solverTransport(solverFor(CLOCK)),
         fetchImpl: feedServing().fetch,
         ...(policy === undefined ? {} : { policy }),

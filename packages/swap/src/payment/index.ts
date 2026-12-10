@@ -1,14 +1,3 @@
-/** Payment rails backed by an Arkade Intents solver. They live here because
- *  the SDK does not depend on this package; `PaymentRail` is structural, so
- *  the app registers them with `use()`. */
-export {
-    CROSS_ASSET_RAIL,
-    crossAssetRail,
-    type CrossAssetPhase,
-    type CrossAssetRailDeps,
-    type CrossAssetSwap,
-} from "./crossAsset";
-
 /** The v2 swap rails: `SwapClient`-backed, one dep each, and the router that
  *  registers them beside core's own. */
 export {

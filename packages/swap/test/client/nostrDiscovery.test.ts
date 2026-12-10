@@ -173,7 +173,7 @@ describe("Nostr solver card discovery", () => {
         );
     });
 
-    it("joins relay cards with cached feed markets when a configured registry is down", async () => {
+    it("keeps cached markets out of a relay snapshot when a configured registry is down", async () => {
         scan.mockResolvedValue([pointedSolver("unlisted").card()]);
         const repository = new InMemoryAssetSwapRepository();
         await repository.saveCachedMarkets("regtest", REGISTRY, {
@@ -194,62 +194,25 @@ describe("Nostr solver card discovery", () => {
 
         const snapshot = await index.load();
         expect(snapshot.ref).toMatchObject({ live: true, source: "nostr" });
-        // The cached negotiated card cannot pin a responder, so it stays out.
-        expect(snapshot.markets.map((market) => market.solver).sort()).toEqual(
-            [spotCard.solver, "unlisted"].sort(),
-        );
+        expect(snapshot.markets.map((market) => market.solver)).toEqual(["unlisted"]);
         expect((await repository.getCachedMarkets("regtest", REGISTRY))?.markets).toEqual([
             spotCard,
             lightningCard,
         ]);
     });
 
-    it.each([
-        ["supersedes", [ASSET_FEED], ["transport"]],
-        ["leaves alone when it is refused", [], ["registry"]],
-    ])(
-        "a solver's relay card %s its cached listing while the registry is down",
-        async (_case, allowedPriceFeeds, sourceTypes) => {
-            // It names a price feed, so the allowlist decides whether the relay card is usable.
-            scan.mockResolvedValue([assetDelivery()]);
-            const repository = new InMemoryAssetSwapRepository();
-            await repository.saveCachedMarkets("regtest", REGISTRY, {
-                markets: [
-                    {
-                        ...spotCard,
-                        solver: "unlisted-asset",
-                        discovery_pubkey: SOLVER_DISCOVERY_KEY,
-                    },
-                ],
-                fetchedAt: NOW * 1000,
-            });
-            const index = discoveryIndex({
-                network: "regtest",
-                repository,
-                config: {
-                    registryUrl: REGISTRY,
-                    nostr: { ...NOSTR, allowedPriceFeeds },
-                    fetchImpl: async () => {
-                        throw new Error("registry unavailable");
-                    },
-                },
-            });
-
-            const { markets } = await index.load();
-            expect(markets.map((market) => market.sourceType)).toEqual(sourceTypes);
-        },
-    );
-
-    it("keeps a cached listing if its relay replacement expires during the cache read", async () => {
-        scan.mockResolvedValue([{ ...assetDelivery(), createdAt: NOW - MAX_CARD_AGE_SECONDS + 1 }]);
+    it("a solver's relay card supersedes its cached listing while the registry is down", async () => {
+        scan.mockResolvedValue([assetDelivery()]);
         const repository = new InMemoryAssetSwapRepository();
-        const cached = {
-            markets: [{ ...spotCard, discovery_pubkey: SOLVER_DISCOVERY_KEY }],
+        await repository.saveCachedMarkets("regtest", REGISTRY, {
+            markets: [
+                {
+                    ...spotCard,
+                    solver: "unlisted-asset",
+                    discovery_pubkey: SOLVER_DISCOVERY_KEY,
+                },
+            ],
             fetchedAt: NOW * 1000,
-        };
-        vi.spyOn(repository, "getCachedMarkets").mockImplementationOnce(async () => {
-            vi.setSystemTime((NOW + 2) * 1000);
-            return cached;
         });
         const index = discoveryIndex({
             network: "regtest",
@@ -263,9 +226,8 @@ describe("Nostr solver card discovery", () => {
             },
         });
 
-        const snapshot = await index.load();
-        expect(snapshot.markets).toEqual(cached.markets);
-        expect(snapshot.ref).toMatchObject({ live: true, source: "nostr" });
+        const { markets } = await index.load();
+        expect(markets.map((market) => market.sourceType)).toEqual(["transport"]);
     });
 
     it.each([

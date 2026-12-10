@@ -47,7 +47,6 @@ import {
 } from "../../src/client/record";
 import {
     BITCOIN_PAYOUT_ADDRESS,
-    EMULATOR_PUBKEY_HEX,
     FUNDING_TXID,
     OPERATOR_PUBKEY,
     PAYMENT_HASH,
@@ -61,7 +60,7 @@ import {
     onchainCard,
     solverFor,
     solverTransport,
-    spotCard,
+    assetCard,
     type AcceptWallet,
     stubFeeEstimate,
 } from "./fixtures";
@@ -87,8 +86,7 @@ const setup = async (
     const client = createSwapClient({
         wallet: wallet.wallet,
         ...(over.omitRepository ? {} : { repository }),
-        discovery: { snapshot: [lightningCard, onchainCard, spotCard] },
-        emulatorPubkey: EMULATOR_PUBKEY_HEX,
+        discovery: { snapshot: [lightningCard, onchainCard, assetCard] },
         transportFor: () => solverTransport(solverFor(over.solverClock ?? CLOCK)),
         fetchImpl: feedServing().fetch,
     });
@@ -263,8 +261,9 @@ describe("accept() — the offer extension packet", () => {
         // at a covenant nobody can see, which is the silent loss this asserts
         // against.
         const stored = (await h.repository.getSwapRecord(quote.id)) as OfferSwapRecord;
-        expect(hex.encode(payment?.extensions?.[0]?.payload as Uint8Array)).toBe(stored.offerHex);
-        expect(decodeOffer(hex.decode(stored.offerHex!)).wantAmount).toBe(quote.take.amount);
+        const packet = decodeOffer(payment?.extensions?.[0]?.payload as Uint8Array);
+        expect(hex.encode(packet.swapPkScript)).toBe(stored.swapPkScript);
+        expect(packet.wantAmount).toBe(quote.take.amount);
     });
 
     it("records nothing for the default, so the funding is the one above", async () => {
@@ -356,7 +355,6 @@ describe("accept() — idempotency by quote id", () => {
             await resolveCorridorBase({
                 wallet: h.wallet.wallet,
                 operator: walletOperator(h.wallet.wallet),
-                emulatorPubkey: EMULATOR_PUBKEY_HEX,
                 requireLive: false,
             }),
         );
@@ -754,35 +752,6 @@ describe("accept() — reconcile from evidence before a second funding", () => {
         const swap = await h.client.accept(quote);
         expect(swap.fundingTxid).toBeUndefined();
         expect(h.wallet.sent).toHaveLength(0);
-    });
-
-    it("does not adopt a deposit already stamped on an identical swap", async () => {
-        let fail = false;
-        const h = await setup({
-            failSend: () => (fail ? new Error("crashed mid-send") : undefined!),
-        });
-        const first = await quoteFor(h, "spot");
-        const second = await quoteFor(h, "spot");
-        const stampedFirst = await h.client.accept(first);
-        expect(stampedFirst.fundingTxid).toBeDefined();
-
-        fail = true;
-        await expect(h.client.accept(second)).rejects.toThrow(/crashed mid-send/);
-        const a = (await h.repository.getSwapRecord(first.id)) as OfferSwapRecord;
-        const b = (await h.repository.getSwapRecord(second.id)) as OfferSwapRecord;
-        // Identical offers derive one address: the first one's deposit sits where the second looks.
-        expect(b.swapPkScript).toBe(a.swapPkScript);
-        h.wallet.deposits.set(a.swapPkScript, [
-            { txid: stampedFirst.fundingTxid!, value: Number(second.give.amount) },
-        ]);
-
-        fail = false;
-        const retried = await h.client.accept(second);
-
-        expect(retried.fundingTxid).toBeUndefined();
-        expect((await h.repository.getSwapRecord(second.id))?.fundingTxid).toBeUndefined();
-        // only the first swap's send landed; the second is neither adopted nor sent again
-        expect(h.wallet.sent).toHaveLength(1);
     });
 
     it("matches an asset deposit on the asset entry, not the sat carrier", async () => {
@@ -1414,7 +1383,6 @@ describe("accept() — a funding that never started", () => {
             await resolveCorridorBase({
                 wallet: h.wallet.wallet,
                 operator: walletOperator(h.wallet.wallet),
-                emulatorPubkey: EMULATOR_PUBKEY_HEX,
                 requireLive: false,
             }),
         );
@@ -1487,7 +1455,8 @@ describe("accept() — a funding that never started", () => {
         await vi.advanceTimersByTimeAsync(30_000);
         expect(claim.mock.calls.length).toBeGreaterThan(0);
         const calls = claim.mock.calls.length;
-        await vi.advanceTimersByTimeAsync(30_000);
+        // inside the directed-cancel grace, so the funded deposit is not reclaimed yet
+        await vi.advanceTimersByTimeAsync(20_000);
         expect(claim.mock.calls.length).toBe(calls);
         expect(((await h.repository.getSwapRecord(quote.id)) as OfferSwapRecord).status).toBe(
             "pending",
@@ -1691,72 +1660,6 @@ it("publishes a freshly persisted unsent outcome to the current drive", async ()
     expect((await h.client.swaps())[0]?.outcome).toBe("cancelled");
     unsubscribe();
     await h.client[Symbol.asyncDispose]();
-});
-
-it("keeps a delayed first accept watched when a second identical offer is cancelled", async () => {
-    const h = await setup();
-    const older = await quoteFor(h, "spot");
-    const newer = await quoteFor(h, "spot");
-    let release = () => {};
-    let entered = () => {};
-    const saving = new Promise<void>((resolve) => (entered = resolve));
-    const blocked = new Promise<void>((resolve) => (release = resolve));
-    const create = h.repository.createSwapRecordIfAbsent.bind(h.repository);
-    vi.spyOn(h.repository, "createSwapRecordIfAbsent").mockImplementation(async (record) => {
-        if (record.id === older.id) {
-            entered();
-            await blocked;
-        }
-        return create(record);
-    });
-    const send = vi
-        .spyOn(h.wallet.wallet, "send")
-        .mockRejectedValueOnce(new SendDeadlineExceededError(NOW + 1))
-        .mockResolvedValue(FUNDING_TXID);
-    const accepting = h.client.accept(older);
-    await saving;
-    try {
-        await expect(h.client.accept(newer, { validUntil: NOW + 1 })).rejects.toBeInstanceOf(
-            SendDeadlineExceededError,
-        );
-        const cancelled = (await h.repository.getSwapRecord(newer.id)) as OfferSwapRecord;
-        expect(cancelled.status).toBe("cancelled");
-        expect(h.wallet.contracts).toHaveLength(1);
-        expect(h.wallet.watched).not.toContainEqual([cancelled.swapPkScript, "retained"]);
-        release();
-        const funded = await accepting;
-        expect(funded.fundingTxid).toBe(FUNDING_TXID);
-        expect(send).toHaveBeenCalledTimes(2);
-        expect(h.wallet.watched.at(-1)).toEqual([cancelled.swapPkScript, "watched"]);
-    } finally {
-        release();
-        await accepting;
-        await h.client[Symbol.asyncDispose]();
-    }
-});
-
-it("keeps a failed record save watched without pinning another wallet's identical offer", async () => {
-    const first = await setup();
-    const second = await setup();
-    const unsaved = await quoteFor(first, "spot");
-    const cancelled = await quoteFor(second, "spot");
-    vi.spyOn(first.repository, "createSwapRecordIfAbsent").mockRejectedValue(
-        new Error("store offline"),
-    );
-    await expect(first.client.accept(unsaved)).rejects.toThrow("store offline");
-    vi.spyOn(second.wallet.wallet, "send").mockRejectedValue(
-        new SendDeadlineExceededError(NOW + 1),
-    );
-    await expect(second.client.accept(cancelled, { validUntil: NOW + 1 })).rejects.toBeInstanceOf(
-        SendDeadlineExceededError,
-    );
-    const script = first.wallet.contracts[0]?.script;
-    expect(second.wallet.contracts[0]?.script).toBe(script);
-    expect(first.wallet.watched).toEqual([[script, "watched"]]);
-    expect(first.wallet.sent).toHaveLength(0);
-    expect(second.wallet.watched.at(-1)).toEqual([script, "retained"]);
-    await first.client[Symbol.asyncDispose]();
-    await second.client[Symbol.asyncDispose]();
 });
 
 it.each(["spot", "lightningSend"] as const)(

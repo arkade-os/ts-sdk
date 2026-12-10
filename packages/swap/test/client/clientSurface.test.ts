@@ -16,10 +16,9 @@ import { InMemoryAssetSwapRepository, type AssetSwapRepository } from "../../src
 import type { SwapRecord } from "../../src/client/record";
 import type { QuoteInput } from "../../src/client/quote";
 import {
-    EMULATOR_PUBKEY_HEX,
     acceptWallet,
     assetCard,
-    canonicalSpotCard,
+    canonicalAssetCard,
     clockAt,
     feedServing,
     lightningCard,
@@ -27,7 +26,6 @@ import {
     rivalLightningCard,
     solverFor,
     solverTransport,
-    spotCard,
     USD_ASSET_ID,
     type AcceptWallet,
 } from "./fixtures";
@@ -66,10 +64,9 @@ const harness = async (
         wallet: wallet.wallet,
         ...(over.omitRepository ? {} : { repository }),
         discovery: {
-            snapshot: over.snapshot ?? [lightningCard, onchainCard, spotCard],
+            snapshot: over.snapshot ?? [lightningCard, onchainCard, assetCard],
             ...(over.discoveryNetwork === undefined ? {} : { network: over.discoveryNetwork }),
         },
-        emulatorPubkey: EMULATOR_PUBKEY_HEX,
         transportFor: () => solverTransport(solverFor(CLOCK)),
         fetchImpl: feedServing().fetch,
         ...(over.drive === undefined && over.allowedRegistries === undefined
@@ -222,8 +219,8 @@ describe("markets()", () => {
     });
 
     it.each([
-        ["legacy", spotCard],
-        ["CAIP-19", canonicalSpotCard],
+        ["legacy", assetCard],
+        ["CAIP-19", canonicalAssetCard],
     ])("reads a %s card's legs: asset, decimals and limits", async (_form, card) => {
         const h = await harness({ snapshot: [card] });
         const [market] = await h.client.markets();
@@ -245,8 +242,8 @@ describe("markets()", () => {
     it("reads a disabled side as null, and still lists a card with both disabled", async () => {
         const h = await harness({
             snapshot: [
-                { ...spotCard, max_quote_amount: "0" },
-                { ...spotCard, max_base_amount: "0", max_quote_amount: "0" },
+                { ...assetCard, max_quote_amount: "0" },
+                { ...assetCard, max_base_amount: "0", max_quote_amount: "0" },
             ],
         });
         const markets = await h.client.markets();
@@ -279,7 +276,7 @@ describe("markets()", () => {
     });
 
     it("names a legacy leg as resolve() does under a discovery network override", async () => {
-        const h = await harness({ snapshot: [spotCard], discoveryNetwork: "mutinynet" });
+        const h = await harness({ snapshot: [assetCard], discoveryNetwork: "mutinynet" });
         const [market] = await h.client.markets();
         const resolution = await h.client.resolve(SPOT);
         expect(market?.legs[0].asset).toBe(resolution.give.asset);

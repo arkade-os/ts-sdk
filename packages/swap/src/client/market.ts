@@ -7,7 +7,6 @@
  * a registry may publish either leg as base.
  */
 import {
-    isRfqMarket,
     marketCorridor,
     marketLegKey,
     selectMarkets,
@@ -20,7 +19,7 @@ import type { DiscoveryLeg } from "./aliases";
 import type { AssetId, NetworkRef } from "./assetId";
 import type { DiscoverySnapshot } from "./discovery";
 import type { SwapPolicy } from "./policy";
-import type { CardMarketRef, MarketBackend, MarketRef, SnapshotRef } from "./quote";
+import type { CardMarketRef, MarketRef, SnapshotRef } from "./quote";
 import { marketPairLabel } from "../marketShape";
 
 /** One card that can price this route, with what the route needs read off it. */
@@ -28,8 +27,6 @@ export interface MarketCandidate {
     readonly card: DiscoveredMarket;
     /** Which side of the card the trader gives; the other side is received. */
     readonly give: Side;
-    /** Which backend the card selects. The card decides, never the client. */
-    readonly backend: MarketBackend;
     /** The canonical market key — see {@link marketKeyOf}. */
     readonly key: string;
 }
@@ -54,39 +51,12 @@ export const marketKeyOf = (card: DiscoveredMarket): string => {
 };
 
 /**
- * Whether a card names a rendezvous a request can be addressed to: a signing
- * key, and at least one relay to reach it on.
- */
-const hasRendezvous = (card: DiscoveredMarket): boolean =>
-    typeof card.discovery_pubkey === "string" && (card.transports?.nostr?.relays?.length ?? 0) > 0;
-
-/**
- * Whether a corridor card can actually be addressed: it needs its discovery key and relays.
+ * Whether a card can actually be addressed: it needs its discovery key and relays.
  * Dropping it here keeps "no market serves this pair" one answer instead of a transport error
  * that reads like an outage.
  */
 export const isAddressable = (card: DiscoveredMarket): boolean =>
-    !isRfqMarket(card) || hasRendezvous(card);
-
-/**
- * Which backend a card selects — the card decides it, never the client.
- *
- * A card with a leg off arkade has no other option: that route's terms exist
- * only once a solver has quoted them. A card with both legs on arkade is
- * negotiated too **when it names a rendezvous**, which is the one thing that
- * separates the two asset cards in the wild: the solver that publishes relays
- * and a discovery key is asking to be asked, and its quote is the binding
- * artifact — signed, size-aware, and the thing whose `offer_address` the
- * client's own derivation is checked against. A card that names no rendezvous
- * advertises a price and nothing to negotiate with, so its own feed is the only
- * thing that can price it.
- *
- * Not a second execution model and not a client switch: one request-for-quote
- * shape over every route, with the card saying whether the answer comes back
- * over the wire or is computed from the formula the card advertises.
- */
-export const marketBackendOf = (card: DiscoveredMarket): MarketBackend =>
-    isRfqMarket(card) || hasRendezvous(card) ? "rfq" : "feed";
+    typeof card.discovery_pubkey === "string" && (card.transports?.nostr?.relays?.length ?? 0) > 0;
 
 /**
  * The cards on a snapshot this client may act on at all: the policy's registry allowlist, then
@@ -153,7 +123,6 @@ export const eligibleMarkets = (
         return selected.map((card) => ({
             card,
             give: side,
-            backend: marketBackendOf(card),
             key: marketKeyOf(card),
         }));
     };
@@ -189,7 +158,7 @@ export const chooseMarket = (
 
 /** The provenance a candidate leaves on every quote it prices. */
 export const marketRefOf = (candidate: MarketCandidate, snapshot: SnapshotRef): CardMarketRef =>
-    cardMarketOf(candidate.card, snapshot, candidate.key, candidate.backend);
+    cardMarketOf(candidate.card, snapshot, candidate.key);
 
 /** A card's own provenance — the same fields {@link marketRefOf} writes, read
  * off the card rather than off a routed candidate. */
@@ -197,11 +166,10 @@ export const cardMarketOf = (
     card: DiscoveredMarket,
     snapshot: SnapshotRef,
     key: string,
-    backend: MarketBackend,
 ): CardMarketRef => ({
     kind: "card",
     key,
-    backend,
+    backend: "rfq",
     source: card.source,
     sourceType: card.sourceType,
     solver: card.solver,
@@ -223,7 +191,7 @@ export interface MarketLeg {
      * The card's announced bounds, in atomic units. Indicative: the solver can still refuse.
      * `null`: the solver will not pay this leg out; a one-way card still routes it as the give leg.
      * Only an amount pinned with `amountOn: "take"` is checked: a give-pinned amount still resolves,
-     * and a feed card still quotes it, even if the resulting take is out of range.
+     * even if the resulting take is out of range.
      */
     readonly limits: { readonly min: bigint; readonly max: bigint } | null;
 }
@@ -253,6 +221,6 @@ export const marketOf = (
     snapshot: SnapshotRef,
     network: NetworkRef,
 ): Market => ({
-    ...cardMarketOf(card, snapshot, marketKeyOf(card), marketBackendOf(card)),
+    ...cardMarketOf(card, snapshot, marketKeyOf(card)),
     legs: [marketLegOf(card, "base", network), marketLegOf(card, "quote", network)],
 });

@@ -17,7 +17,14 @@ import {
 import { arkadeAsset, btcOn } from "../../src/client/assetId";
 import { toDiscoveryLeg } from "../../src/client/aliases";
 import { asset } from "@arkade-os/sdk";
-import { lightningCard, onchainCard, rivalLightningCard, spotCard, USD_ASSET_ID } from "./fixtures";
+import {
+    assetCard,
+    lightningCard,
+    onchainCard,
+    rivalLightningCard,
+    spotCard,
+    USD_ASSET_ID,
+} from "./fixtures";
 
 const snapshotOf = (markets: DiscoveredMarket[]): DiscoverySnapshot => ({
     markets,
@@ -104,16 +111,15 @@ describe("the eligible set", () => {
         const receive = eligibleMarkets(snapshot, { give: LIGHTNING_BTC, take: ARKADE_BTC });
 
         expect(send.map((c) => c.card)).toEqual([lightningCard]);
-        expect(send[0]).toMatchObject({ give: "base", backend: "rfq" });
+        expect(send[0]).toMatchObject({ give: "base" });
         expect(receive.map((c) => c.card)).toEqual([lightningCard]);
         // Giving the quote side is the other orientation of the same card.
-        expect(receive[0]).toMatchObject({ give: "quote", backend: "rfq" });
+        expect(receive[0]).toMatchObject({ give: "quote" });
     });
 
-    it("reads the backend off the card, never off the route", () => {
+    it("drops an asset card that names no rendezvous", () => {
         const snapshot = snapshotOf([spotCard]);
-        const [candidate] = eligibleMarkets(snapshot, { give: ARKADE_BTC, take: ARKADE_USD });
-        expect(candidate).toMatchObject({ backend: "feed", give: "base" });
+        expect(eligibleMarkets(snapshot, { give: ARKADE_BTC, take: ARKADE_USD })).toEqual([]);
     });
 
     it("serves no market for a pair nobody lists", () => {
@@ -129,7 +135,7 @@ describe("the eligible set", () => {
     it("drops a corridor card nothing can address", () => {
         const { discovery_pubkey, ...unreachable } = lightningCard;
         expect(isAddressable(unreachable)).toBe(false);
-        expect(isAddressable(spotCard)).toBe(true);
+        expect(isAddressable(assetCard)).toBe(true);
         const snapshot = snapshotOf([unreachable]);
         expect(eligibleMarkets(snapshot, { give: ARKADE_BTC, take: LIGHTNING_BTC })).toEqual([]);
     });
@@ -226,7 +232,6 @@ describe("choosing between candidates", () => {
                 selectMarket: () => ({
                     card: spotCard,
                     give: "base",
-                    backend: "feed",
                     key: marketKeyOf(spotCard),
                 }),
             }),
@@ -291,9 +296,14 @@ describe("BTC on a test network, against cards carrying a CAIP-19 id", () => {
             give: toDiscoveryLeg(btcOn("arkade", "mutinynet")),
             take: toDiscoveryLeg(usdt),
         };
-        const candidates = eligibleMarkets(snapshotOf([frenchman, lightningCard]), legs);
-        expect(candidates.map((c) => c.card)).toEqual([frenchman]);
-        expect(candidates[0]).toMatchObject({ give: "base", backend: "feed" });
+        const card = {
+            ...frenchman,
+            discovery_pubkey: assetCard.discovery_pubkey,
+            transports: assetCard.transports,
+        };
+        const candidates = eligibleMarkets(snapshotOf([card, lightningCard]), legs);
+        expect(candidates.map((c) => c.card)).toEqual([card]);
+        expect(candidates[0]).toMatchObject({ give: "base" });
     });
 
     it("still finds a legacy card with no CAIP-19 id, by its corridor key", () => {

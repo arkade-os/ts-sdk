@@ -30,6 +30,7 @@ import {
     SOLVER_DISCOVERY_KEY,
     SOLVER_PUBKEY,
     USD_ASSET_ID,
+    assetCard,
     clockAt,
     feedServing,
     hdWallet,
@@ -240,34 +241,6 @@ describe("quote() on arkade -> arkade", () => {
         amountOn: "give",
     });
 
-    it("prices from the card's feed, with no round trip to anybody", async () => {
-        const { client, transport, feed } = await setup();
-        const quote = await client.quote(exchange());
-
-        // 10_000 sats at 0.1 cents/sat, less the card's 30bps and no cushion.
-        expect(quote.give.amount).toBe(10_000n);
-        expect(quote.take).toEqual({
-            asset: `arkade:regtest/asset:${spotCard.quote_asset.id}`,
-            amount: 997n,
-        });
-        expect(quote.fee).toEqual({
-            amount: 3n,
-            asset: `arkade:regtest/asset:${spotCard.quote_asset.id}`,
-        });
-        expect(quote.market.backend).toBe("feed");
-        expect(transport.sent).toHaveLength(0);
-        expect(feed.calls()).toBe(1);
-    });
-
-    it("mints an expiry from the feed's own freshness, since the plan carries none", async () => {
-        const { client } = await setup();
-        const quote = await client.quote(exchange());
-        expect(quote.expiresAt).toBe(NOW + 30);
-        expect(quote.solver).toBeUndefined();
-        expect(quote.lock).toBeUndefined();
-        expect(quote.refundLocktime).toBeUndefined();
-    });
-
     it("resolves a ticker against the cards themselves", async () => {
         const { client } = await setup();
         const resolution = await client.resolve(exchange());
@@ -330,7 +303,7 @@ describe("the boundary quote() stops at", () => {
         return { repository, calls };
     };
 
-    it("writes no record on either backend, and reaches no contract manager", async () => {
+    it("writes no record on either route, and reaches no contract manager", async () => {
         const { repository, calls } = recording();
         const wallet = await hdWallet();
         const transport = solverTransport(solverFor(CLOCK));
@@ -338,8 +311,7 @@ describe("the boundary quote() stops at", () => {
         const client = createSwapClient({
             wallet,
             repository,
-            discovery: { snapshot: [lightningCard, onchainCard, spotCard] },
-            emulatorPubkey: EMULATOR_PUBKEY_HEX,
+            discovery: { snapshot: [lightningCard, onchainCard, assetCard] },
             transportFor: () => transport,
             fetchImpl: feed.fetch,
         });

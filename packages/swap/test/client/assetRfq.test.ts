@@ -60,7 +60,6 @@ import {
     assetCard,
     assetPairCard,
     canonicalAssetCard,
-    canonicalSpotCard,
     clockAt,
     feedServing,
     hdWallet,
@@ -512,42 +511,13 @@ describe("quote() on a negotiated asset market", () => {
         expect(await collectSwapRecords(repository)).toEqual([]);
     });
 
-    it("prices from the card's feed when it names no rendezvous", async () => {
-        // The same pair, the same assets, one card: the two fields that can be
-        // addressed are the whole difference, and the card decides.
+    it("refuses a card that names no rendezvous, having sent nothing", async () => {
         const { client, transport } = await setup({ snapshot: [spotCard] });
-        const quote = await client.quote(buy());
-
-        expect(quote.market.backend).toBe("feed");
-        expect(quote.take.amount).toBe(CARD_PAYOUT);
-        expect(quote.solver).toBeUndefined();
+        await expect(client.quote(buy())).rejects.toThrow(UnsupportedRoute);
         expect(transport.sent).toHaveLength(0);
     });
 
-    it("asks for a feed-priced asset deposit's carrier back in the payout", async () => {
-        const { client } = await setup({ snapshot: [canonicalSpotCard] });
-        const quote = await client.quote(sell());
-
-        expect(quote.market.backend).toBe("feed");
-        // 1_000 cents is 10_000 sats, less 30bps, plus the 330-sat carrier the deposit rides on.
-        expect(quote.take).toEqual({ asset: BTC, amount: 10_300n });
-        expect(quote.fee).toEqual({ amount: 30n, asset: BTC });
-    });
-
-    it("counts the carrier as fee on a legacy card the plan returns none of it on", async () => {
-        // solver-discovery only recognises a carrier-riding leg by its CAIP-19 `/asset:` id.
-        const { client } = await setup({ snapshot: [spotCard] });
-        const quote = await client.quote(sell());
-
-        expect(quote.take).toEqual({ asset: BTC, amount: 9_970n });
-        expect(quote.fee).toEqual({ amount: 360n, asset: BTC });
-    });
-
-    it("quotes a card that names its legs in CAIP-19, on either backend", async () => {
-        // What a deployed solver publishes. The plan's pair check read the
-        // card's `AssetInfo.id` raw and compared it against the leg's short id,
-        // so a canonical card failed as a pair mismatch on both backends —
-        // after the request had already gone out on the negotiated one.
+    it("quotes a card that names its legs in CAIP-19", async () => {
         const negotiated = await setup({ snapshot: [canonicalAssetCard] });
         const quote = await negotiated.client.quote(buy());
 
@@ -555,12 +525,6 @@ describe("quote() on a negotiated asset market", () => {
         expect(quote.give).toEqual({ asset: BTC, amount: 10_000n });
         expect(quote.take).toEqual({ asset: USD, amount: CARD_PAYOUT });
         expect(negotiated.transport.sent[0]).toMatchObject({ pair: ASSET_BUY_PAIR });
-
-        const priced = await setup({ snapshot: [canonicalSpotCard] });
-        const fromFeed = await priced.client.quote(buy());
-
-        expect(fromFeed.market.backend).toBe("feed");
-        expect(fromFeed.take.amount).toBe(CARD_PAYOUT);
     });
 
     it("quotes a BTC deposit on a card that charges for the delivered carrier", async () => {
@@ -977,12 +941,9 @@ describe("accept() on a negotiated asset market", () => {
         expect(quote.fee).toEqual({ amount: 10_230n, asset: BTC });
     });
 
-    it.each([
-        ["negotiated", assetCard],
-        ["feed-priced CAIP-19", canonicalSpotCard],
-    ])("attaches no carrier to a %s BTC deposit", async (_, card) => {
+    it("attaches no carrier to a negotiated BTC deposit", async () => {
         const wallet = await acceptWallet();
-        const { client, repository } = await setup({ wallet, snapshot: [card] });
+        const { client, repository } = await setup({ wallet, snapshot: [assetCard] });
         const quote = await client.quote(buy());
         expect(quote.depositCarrierSats).toBeUndefined();
         await client.accept(quote);
@@ -990,89 +951,6 @@ describe("accept() on a negotiated asset market", () => {
         const stored = (await repository.getSwapRecord(quote.id)) as OfferSwapRecord;
         expect(stored.carrierSats).toBeUndefined();
         expect(wallet.sent[0]?.amount).toBe(10_000);
-    });
-
-    it("prices a feed BTC deposit's delivered carrier at the operator's dust, and records none", async () => {
-        const wallet = await acceptWallet();
-        Object.assign(wallet.wallet, {
-            getOperatorInfo: async () => ({ ...ARK_INFO, dust: 546n }),
-        });
-        const card = { ...canonicalSpotCard, charges_delivered_carrier: true };
-        const { client, repository } = await setup({ wallet, snapshot: [card] });
-        const quote = await client.quote(buy());
-
-        expect(quote.market.backend).toBe("feed");
-        expect(quote.depositCarrierSats).toBeUndefined();
-        // The card's payout less the 546-sat carrier, 55 cents at the fixture price.
-        expect(quote.take.amount).toBe(CARD_PAYOUT - 55n);
-        await client.accept(quote);
-
-        const stored = (await repository.getSwapRecord(quote.id)) as OfferSwapRecord;
-        expect(stored.carrierSats).toBeUndefined();
-        expect(wallet.sent[0]?.amount).toBe(10_000);
-    });
-
-    it("quotes a feed BTC deposit without the operator where the card charges no carrier", async () => {
-        const wallet = await acceptWallet();
-        Object.assign(wallet.wallet, {
-            // the client's own parse reads a snapshot; only a live read fails
-            getOperatorInfo: async (opts?: { requireLive?: boolean }) => {
-                if (opts?.requireLive) throw new Error("operator down");
-                return ARK_INFO;
-            },
-        });
-        const { client } = await setup({ wallet, snapshot: [canonicalSpotCard] });
-
-        expect((await client.quote(buy())).take.amount).toBe(CARD_PAYOUT);
-    });
-
-    it("refuses a feed BTC deposit on a charging card when the operator reports no dust", async () => {
-        const wallet = await acceptWallet();
-        Object.assign(wallet.wallet, { getOperatorInfo: async () => ({ ...ARK_INFO, dust: 0n }) });
-        const card = { ...canonicalSpotCard, charges_delivered_carrier: true };
-        const { client } = await setup({ wallet, snapshot: [card] });
-
-        await expect(client.quote(buy())).rejects.toThrow(
-            "the Arkade operator reports dust 0, which cannot carry an asset deposit",
-        );
-    });
-
-    it.each([
-        { dust: 330n, card: canonicalSpotCard, net: 9_970n, fee: 30n },
-        { dust: 546n, card: canonicalSpotCard, net: 9_970n, fee: 30n },
-        { dust: 546n, card: spotCard, net: 9_424n, fee: 576n },
-    ])(
-        "prices, records and funds the operator's $dust-sat dust as a feed deposit's carrier",
-        async ({ dust, card, net, fee }) => {
-            const wallet = await acceptWallet();
-            let reported = dust;
-            Object.assign(wallet.wallet, {
-                getOperatorInfo: async () => ({ ...ARK_INFO, dust: reported }),
-            });
-            const { client, repository } = await setup({ wallet, snapshot: [card] });
-            const quote = await client.quote(sell());
-
-            expect(quote.market.backend).toBe("feed");
-            expect(quote.depositCarrierSats).toBe(dust);
-            expect(quote.take.amount - dust).toBe(net);
-            expect(quote.fee).toEqual({ amount: fee, asset: BTC });
-            reported = 777n;
-            await client.accept(quote);
-
-            const stored = (await repository.getSwapRecord(quote.id)) as OfferSwapRecord;
-            expect(stored.carrierSats).toBe(dust.toString());
-            expect(wallet.sent[0]?.amount).toBe(Number(dust));
-        },
-    );
-
-    it("refuses a feed asset deposit when the operator reports no dust", async () => {
-        const wallet = await acceptWallet();
-        Object.assign(wallet.wallet, { getOperatorInfo: async () => ({ ...ARK_INFO, dust: 0n }) });
-        const { client } = await setup({ wallet, snapshot: [canonicalSpotCard] });
-
-        await expect(client.quote(sell())).rejects.toThrow(
-            "the Arkade operator reports dust 0, which cannot carry an asset deposit",
-        );
     });
 
     it("records no carrier for a BTC deposit the card charges a delivered carrier on", async () => {

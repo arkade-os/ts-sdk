@@ -116,13 +116,6 @@ export {
     paymentHashOf,
 } from "./onchainHtlc";
 export {
-    CROSS_ASSET_RAIL,
-    type CrossAssetPhase,
-    crossAssetRail,
-    type CrossAssetRailDeps,
-    type CrossAssetSwap,
-} from "./payment/crossAsset";
-export {
     awaitRfqResolution,
     findLockupVtxos,
     isRfqTerminal,
