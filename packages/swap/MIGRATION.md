@@ -24,6 +24,11 @@ rewrites its record, its v1 row or its contract row:
 move a stuck swap's funds after upgrading, follow `packages/swap/scripts/RECOVER-LEGACY.md` on the
 never-merged recovery branch ([#1358](https://github.com/arkade-os/ts-sdk/pull/1358)).
 
+An undirected `asset-swap-v2` offer is legacy too: `createOffer` made one without a taker, and a
+feed-priced `quote()` funded one. Cancel it before upgrading. After the upgrade, restore and the
+offer watcher leave its deposit unscanned and a v1 row holding it untouched, and `accept()` never
+funds one that was never sent.
+
 ### Removed exports
 
 - `/protocol`: `requestLightningSend`, `requestLightningReceive`, `requestOnchainSend`,
@@ -42,13 +47,28 @@ never-merged recovery branch ([#1358](https://github.com/arkade-os/ts-sdk/pull/1
   offline claims, use `corridors.lightning.executor`.
 - `/protocol`: `SWAP_LOCKUP_CONTRACT_TYPE`. No replacement: lockup registration is internal to
   `accept()`.
-- `/protocol` and `/rfq-contract`: `ASSET_SWAP_DIRECTED`, `ASSET_SWAP_DIRECTED_NONCE`. Use
-  `ASSET_SWAP_DIRECTED_NONCE_V2`.
+- `/protocol` and `/rfq-contract`: `ASSET_SWAP_DIRECTED`, `ASSET_SWAP_DIRECTED_NONCE`,
+  `ASSET_SWAP_V2`, `ASSET_SWAP_BASELINE`. Use `ASSET_SWAP_DIRECTED_NONCE_V2`.
+- `/protocol`: `swapPrograms`, `ASSET_SWAP_DERIVABLE_VERSIONS`. No replacement: every offer is
+  `asset-swap-directed-nonce-v2`, and an offer with no taker and no nonce throws.
+- `/protocol`: `crossAssetRail`, `CROSS_ASSET_RAIL`, `CrossAssetPhase`, `CrossAssetRailDeps`,
+  `CrossAssetSwap`. Use `createSwapClient`.
+- `/advanced`: `quoteFromFeed`, `FeedQuoteInput`, `OfferPreparation`, `marketBackendOf`. Use
+  `quote()`: a card is quotable only when it names a rendezvous, and a feed-only card answers
+  `UnsupportedRoute`. `MarketCandidate.backend`, `cardMarketOf`'s `backend` parameter and
+  `FeedFetch.fetchedAt` are removed with them.
 
 `corridors.lightning.covclaimd` is removed too; it was already ignored.
 
 `lightningSendRequest`, `lightningReceiveRequest` and `onchainSendRequest` (`/protocol`) no longer
 take `emulatorPubkey`. A solver refuses a `unified-htlc-v1` request that names one.
+
+Neither do `SwapClientConfig`, `resolveCorridorBase` and `CorridorBase` (`/advanced`), or
+`requestArkadeSwap`, `arkadeSwapRequest`, `createOffer` and `fillOffer` (`/protocol`): the operator
+co-signs every offer. `fillOffer`'s `emulator` option is deprecated and unused.
+
+An asset `quote()` and `requestArkadeSwap` ask once, with the advertised versions, and refuse a
+quote that names none; they no longer retry a solver that predates contract versions.
 
 ## `@arkade-os/boltz-swap` (any version) → `@arkade-os/swap` — the package is gone
 
