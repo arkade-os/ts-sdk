@@ -380,8 +380,12 @@ function QuoteForm({ market }) {
 
 `useOfferQuote(market, opts)` returns the active input, both display amounts,
 the latest `OfferPlan`, loading/error state, and the give/want setters. While a
-new quote loads, `plan` keeps the last completed one, so gate actions on
-`status === "success"` as above. With `give: "base"` the give field is the
+new quote loads, `plan` keeps the last completed one and `status` is
+`"loading"` from the first render after an edit, so gate actions on
+`status === "success"` as above. Aborting `opts.signal` ends a pending quote
+with `status: "error"`. Pass `opts.carrierSats`, the connected Service's dust,
+for a market that sets `charges_delivered_carrier`; every quote on such a
+market fails without it. With `give: "base"` the give field is the
 base amount and the want field the quote amount; swap them for
 `give: "quote"`. `quote.solvable` says whether the market declares limits for
 — can pay out — the side received under `give` (null while no market is

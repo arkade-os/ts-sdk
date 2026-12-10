@@ -18,6 +18,8 @@ export type UseOfferQuoteOptions = FetchFeedOptions & {
     /** Which side the maker deposits. Defaults to `base`. */
     give?: Side;
     safetyBps?: number;
+    /** Required on a market declaring `charges_delivered_carrier`, which `planOffer` refuses to price without. */
+    carrierSats?: bigint;
 } & InitialAmountOptions;
 
 export interface UseOfferQuoteResult {
@@ -64,6 +66,8 @@ function asError(error: unknown): Error {
 interface QuoteState {
     key: string;
     give: Side;
+    /** On success, the {@link quoteInputs} the plan was computed for. */
+    inputs?: string;
     feedValue: string | number | null;
     plan: OfferPlan | null;
     status: OfferQuoteStatus;
@@ -73,6 +77,15 @@ interface QuoteState {
 /** The state, but only if it was computed for the current (market, give) identity. */
 function matching(s: QuoteState | null, key: string | null, give: Side): QuoteState | null {
     return s && s.key === key && s.give === give ? s : null;
+}
+
+function quoteInputs(
+    input: OfferQuoteInputSide,
+    amount: string,
+    safetyBps: number | undefined,
+    carrierSats: bigint | undefined,
+): string {
+    return `${input}:${safetyBps}:${carrierSats}:${amount}`;
 }
 
 /**
@@ -85,6 +98,7 @@ export function useOfferQuote(
     opts: UseOfferQuoteOptions = {},
 ): UseOfferQuoteResult {
     const {
+        carrierSats,
         fetchImpl,
         give = "base",
         initialGiveAmount,
@@ -115,12 +129,15 @@ export function useOfferQuote(
         value: string;
     } | null>(null);
 
+    // Typing into the field the hook last filled makes it the user's, which a switch must keep.
     const setGiveAmount = useCallback((amount: string) => {
+        if (mirrorRef.current?.input === "want") mirrorRef.current = null;
         setActiveInput("give");
         setGiveAmountValue(amount);
     }, []);
 
     const setWantAmount = useCallback((amount: string) => {
+        if (mirrorRef.current?.input === "give") mirrorRef.current = null;
         setActiveInput("want");
         setWantAmountValue(amount);
     }, []);
@@ -233,6 +250,7 @@ export function useOfferQuote(
                               giveAmount: activeAmount,
                               feedValue: nextFeedValue,
                               safetyBps,
+                              carrierSats,
                           })
                         : planOffer({
                               market: selectedMarket,
@@ -240,12 +258,14 @@ export function useOfferQuote(
                               wantAmount: activeAmount,
                               feedValue: nextFeedValue,
                               safetyBps,
+                              carrierSats,
                           });
 
                 if (cancelled) return;
                 setQuoteState({
                     key,
                     give,
+                    inputs: quoteInputs(activeInput, activeAmount, safetyBps, carrierSats),
                     feedValue: nextFeedValue ?? null,
                     plan: nextPlan,
                     status: "success",
@@ -257,7 +277,8 @@ export function useOfferQuote(
                 if (activeInput === "give") setWantAmountValue(mirrored);
                 else setGiveAmountValue(mirrored);
             } catch (err) {
-                if (cancelled || controller.signal.aborted) return;
+                // Only cleanup's abort is silent: it sets `cancelled` first. The caller's ends in error.
+                if (cancelled) return;
                 setQuoteState((s) => ({
                     key,
                     give,
@@ -281,6 +302,7 @@ export function useOfferQuote(
     }, [
         activeAmount,
         activeInput,
+        carrierSats,
         give,
         marketKey,
         refreshNonce,
@@ -294,6 +316,10 @@ export function useOfferQuote(
         // Expose quote state only while its identity matches the current props —
         // stale cross-market values are structurally unreachable.
         const current = matching(quoteState, marketKey, give);
+        // An edit renders once before its effect marks the quote loading; the plan is stale there too.
+        const stale =
+            current?.status === "success" &&
+            current.inputs !== quoteInputs(activeInput, activeAmount, safetyBps, carrierSats);
         return {
             market: market ?? null,
             give,
@@ -306,18 +332,20 @@ export function useOfferQuote(
             setWantAmount,
             feedValue: current?.feedValue ?? null,
             plan: current?.plan ?? null,
-            status: current?.status ?? "idle",
+            status: stale ? "loading" : (current?.status ?? "idle"),
             error: current?.error ?? null,
             refresh,
         };
     }, [
         activeInput,
+        carrierSats,
         give,
         giveAmount,
         market,
         marketKey,
         quoteState,
         refresh,
+        safetyBps,
         setGiveAmount,
         setWantAmount,
         solvable,
