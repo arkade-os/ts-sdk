@@ -12,9 +12,11 @@ test("verifyCardSig: the signer's card verifies in any key order; tampered or ma
     });
     assert.equal(verifyCardSig(card), true);
     const { sig, markets, ...rest } = card;
-    assert.equal(verifyCardSig({ markets, sig, ...rest }), true);
+    const reordered = { markets, sig, ...rest };
+    assert.equal(verifyCardSig(reordered), true);
 
-    assert.equal(verifyCardSig({ ...card, name: "bob" }), false);
+    const renamed = { ...card, name: "bob" };
+    assert.equal(verifyCardSig(renamed), false);
     assert.equal(verifyCardSig({ ...card, discovery_pubkey: KEYS[1].pk }), false);
     assert.equal(verifyCardSig({ ...card, sig: "zz" }), false);
     assert.equal(verifyCardSig({ ...card, sig: undefined }), false);

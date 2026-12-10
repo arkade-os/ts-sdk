@@ -35,11 +35,11 @@
     },
     "scripts": {
         "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
-        "format": "biome format --write src test tsconfig.json",
-        "lint": "biome format src test tsconfig.json && pnpm run typecheck",
+        "format": "biome format --write src test tsconfig.json tsconfig.test.json",
+        "lint": "biome format src test tsconfig.json tsconfig.test.json && pnpm run typecheck",
         "test": "pnpm run test:unit",
         "test:unit": "node --experimental-strip-types --test test/*.test.ts",
-        "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p test/types/tsconfig.json",
+        "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json && tsc -p test/types/tsconfig.json",
         "prepack": "pnpm run build"
     },
     "devDependencies": {

@@ -83,7 +83,8 @@ test("cost ordering puts a cooling preferred solver last and skips its estimate 
 
 test("solverId scopes claimed keys to provenance and stays stable across term refreshes", () => {
     const { card } = candidate("one");
-    assert.equal(solverId(card, network), solverId({ ...card, fee_bps: 90 }, network));
+    const refreshed = { ...card, fee_bps: 90 };
+    assert.equal(solverId(card, network), solverId(refreshed, network));
     assert.deepEqual(JSON.parse(solverId(card, network)), [
         network,
         "registry",
