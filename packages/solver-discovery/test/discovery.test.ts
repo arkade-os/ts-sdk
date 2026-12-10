@@ -94,21 +94,26 @@ test("fetchIndex: flags a stale index", async () => {
 });
 
 test("fetchIndex: a fetch that rejects with a non-Error still fails just that registry", async () => {
-    const fetchImpl: FetchLike = async (url, init) => {
-        if (url === REG_BAD) throw null;
-        return mockFetch(routes)(url, init);
-    };
-    assert.deepEqual(await fetchIndex(REG_BAD, { fetchImpl, now: NOW }), {
-        url: REG_BAD,
-        ok: false,
-        error: "fetch failed: null",
-        warnings: [],
-    });
-    const { markets } = await discover({ registries: [REG_A, REG_BAD], fetchImpl, now: NOW });
-    assert.deepEqual(
-        markets.map((m) => m.solver),
-        ["bob", "alice"],
-    );
+    for (const [rejection, error] of [
+        [null, "fetch failed: null"],
+        [Object.create(null), "fetch failed: unprintable error"],
+    ]) {
+        const fetchImpl: FetchLike = async (url, init) => {
+            if (url === REG_BAD) throw rejection;
+            return mockFetch(routes)(url, init);
+        };
+        assert.deepEqual(await fetchIndex(REG_BAD, { fetchImpl, now: NOW }), {
+            url: REG_BAD,
+            ok: false,
+            error,
+            warnings: [],
+        });
+        const { markets } = await discover({ registries: [REG_A, REG_BAD], fetchImpl, now: NOW });
+        assert.deepEqual(
+            markets.map((m) => m.solver),
+            ["bob", "alice"],
+        );
+    }
 });
 
 test("discover: nesting too deep to recurse over does not sink the other registries", async () => {

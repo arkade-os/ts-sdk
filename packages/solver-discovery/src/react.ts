@@ -50,7 +50,12 @@ function initialAmount(value: InitialAmount | undefined): string {
 }
 
 function asError(error: unknown): Error {
-    return error instanceof Error ? error : new Error(String(error));
+    if (error instanceof Error) return error;
+    try {
+        return new Error(String(error));
+    } catch {
+        return new Error("unprintable error");
+    }
 }
 
 /**

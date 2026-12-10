@@ -95,6 +95,23 @@ test("useOfferQuote: aborting the caller's signal ends loading with the abort er
     h.unmount();
 });
 
+test("useOfferQuote: a fetch rejecting with a value that has no string form reports an error", async () => {
+    const fetchImpl: FetchLike = async () => {
+        throw Object.create(null);
+    };
+    const h = renderHook(
+        () => useOfferQuote(A, { fetchImpl, initialGiveAmount: "0.01" }),
+        undefined,
+    );
+    await tick();
+    const { status, error } = h.settle();
+    assert.deepEqual(
+        { status, message: error?.message },
+        { status: "error", message: "unprintable error" },
+    );
+    h.unmount();
+});
+
 test("useOfferQuote: a signal aborted before the quote starts reports an error", async () => {
     const signal = AbortSignal.abort();
     const h = renderHook(

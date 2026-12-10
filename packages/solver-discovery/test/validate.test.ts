@@ -748,6 +748,19 @@ test("validateIndex: rejects a v0 id that names another asset than its caip19_id
     ]);
 });
 
+test("validateIndex: a v0 id that refuses string conversion is an error, not a throw", () => {
+    const idx = validIndex();
+    const { base_asset } = idx.markets[0];
+    const id = JSON.parse('{"toString":null}') as string;
+    idx.markets[0] = {
+        ...idx.markets[0],
+        base_asset: { ...base_asset, id, caip19_id: base_asset.id },
+    };
+    assert.deepEqual(validateIndex(idx, "bitcoin").errors, [
+        '/markets/0/base_asset/id must be "btc" or 68 lowercase hex chars',
+    ]);
+});
+
 test("validateIndex: rejects a market whose ids name another network than the index", () => {
     const idx = validIndex();
     idx.network = "signet";
