@@ -1190,7 +1190,8 @@ export class RfqSwapManager {
     }
 
     /** Stop watching a finished swap's lockup. `retained`, not deleted: the row keeps the
-     * lockup's history readable while leaving the subscription and poll. Best-effort. */
+     * lockup's history readable while leaving the subscription and poll. Best-effort: it syncs
+     * first, so it fails offline, after `finalize` reported completion; the lockup stays watched. */
     private retireContract(swap: RfqSwap): void {
         // Only a confirmed row: retiring a nonexistent one would report a spurious failure.
         if (!this.deps.contracts || !this.registered.get(swap.rfqId)) return;
@@ -1198,7 +1199,9 @@ export class RfqSwapManager {
         if (!LOCKUP_RETIRABLE.includes(swap.state)) return;
         void this.deps.contracts
             .setContractWatchState(hex.encode(swap.lockupPkScript), "retained")
-            .catch((error: unknown) => this.emitFailed(swap, error));
+            .catch((error: unknown) =>
+                console.warn(`[swap] could not retire lockup of ${swap.rfqId}`, error),
+            );
     }
 
     private arm(): void {

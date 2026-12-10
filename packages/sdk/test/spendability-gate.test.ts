@@ -340,7 +340,7 @@ describe("getSpendableVtxos", () => {
         );
     });
 
-    it("can exclude retained contracts from a funding read without changing default reads", async () => {
+    it("can exclude retained contracts from a funding read, and default reads return their coins without syncing them", async () => {
         const indexer = onlineIndexer([vtxo(MARKED_SCRIPT, 10_000)]);
         const getVtxos = vi.spyOn(indexer, "getVtxos");
         const { wallet, contractRepository, defaultScript } = await seededWallet({
@@ -374,9 +374,32 @@ describe("getSpendableVtxos", () => {
         expect(scriptsOf(await wallet.getSpendableVtxos())).toEqual(
             [defaultScript, MARKED_SCRIPT].sort(),
         );
-        expect(getVtxos.mock.calls.flatMap(([options]) => options?.scripts ?? [])).toContain(
-            MARKED_SCRIPT,
-        );
+        // The retained row's stored coins are returned, but only background monitoring and an
+        // explicit `script`/`watch` filter refresh it.
+        const unfiltered = getVtxos.mock.calls.flatMap(([options]) => options?.scripts ?? []);
+        expect(unfiltered).toContain(ESCROW_SCRIPT);
+        expect(unfiltered).not.toContain(MARKED_SCRIPT);
+    });
+
+    it("still syncs a retained, generically spendable contract on the spend path", async () => {
+        // Coin selection must see a refund address's coin as the indexer has it.
+        const indexer = onlineIndexer([vtxo(MARKED_SCRIPT, 10_000)]);
+        const getVtxos = vi.spyOn(indexer, "getVtxos");
+        const { wallet, contractRepository, defaultScript } = await seededWallet({
+            indexerProvider: indexer,
+        });
+        const [marked] = await collectContracts(contractRepository, { script: MARKED_SCRIPT });
+        await contractRepository.saveContract({ ...marked, watch: "retained" });
+
+        getVtxos.mockClear();
+        const selected = await wallet.getSpendableVtxos({ genericallySpendableOnly: true });
+
+        expect(scriptsOf(selected)).toEqual([defaultScript, MARKED_SCRIPT].sort());
+        // Not `queried` alone: the wallet's own boot sync also queries, for the watched rows.
+        const scoped = getVtxos.mock.calls
+            .map(([options]) => options?.scripts ?? [])
+            .find((scripts) => scripts.includes(MARKED_SCRIPT));
+        expect(scoped?.sort()).toEqual([defaultScript, MARKED_SCRIPT].sort());
     });
 
     it("drops gated contracts while getVtxos keeps them", async () => {

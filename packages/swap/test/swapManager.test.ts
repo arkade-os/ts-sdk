@@ -506,6 +506,9 @@ const fakeContracts = (
          * reads (getContracts) stay answerable, so a test can pin one failure
          * event on the lockup read itself. */
         failVtxosRead?: () => boolean;
+        /** Fails `setContractWatchState`, as a real manager does when the indexer is down
+         * for the lockup's last sync. */
+        failRetire?: () => boolean;
         /** Rows written by something other than this manager — what the request
          * entrypoints leave behind before the caller funds. */
         preexisting?: CreateContractParams[];
@@ -567,6 +570,8 @@ const fakeContracts = (
             if (!rows.has(script)) {
                 throw new Error(`Contract ${script} not found`);
             }
+            if (over.failRetire?.())
+                throw new Error(`Cannot retire ${script}: its last sync failed`);
             rows.set(script, watch);
             retired.push({ script, watch });
         },
@@ -4229,6 +4234,40 @@ describe("RfqSwapManager — the lockup as a contract", () => {
         // but it is out of every background channel.
         expect(contracts.created.map((row) => row.script)).toEqual([LOCKUP_SCRIPT_HEX]);
         expect(contracts.watched()).toEqual([]);
+    });
+
+    it("reports a settled swap as completed only, when retiring its lockup fails", async () => {
+        // Retiring syncs the lockup first, so it fails whenever the indexer is down. By then
+        // `finalize` has told listeners the swap completed; a failure event on top would
+        // report one swap as both.
+        const s = spies();
+        const contracts = fakeContracts({ failRetire: () => true });
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const completed: string[] = [];
+        const failures: string[] = [];
+        const m = manager({
+            indexer: fakeIndexer({ vtxos: spentBy(CLAIM_SPEND.txid), txs: [CLAIM_SPEND] }),
+            contracts,
+            now: SAFE_NOW,
+            spies: s,
+        });
+        m.onSwapCompleted((swap) => completed.push(swap.rfqId));
+        m.onSwapFailed((_swap, error) => failures.push(error.message));
+
+        const swap = swapWithLockup();
+        await m.addSwap(swap);
+        await m.poll();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        expect(swap.state).toBe("settled");
+        expect(completed).toEqual([RFQ_ID]);
+        expect(failures).toEqual([]);
+        expect(contracts.watched()).toEqual([LOCKUP_SCRIPT_HEX]);
+        expect(warn).toHaveBeenCalledWith(
+            expect.stringContaining(RFQ_ID),
+            expect.objectContaining({ message: expect.stringContaining("Cannot retire") }),
+        );
+        warn.mockRestore();
     });
 
     it("does not try to retire a row it never managed to write", async () => {

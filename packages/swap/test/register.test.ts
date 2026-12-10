@@ -7,7 +7,6 @@ import {
     CSVMultisigTapscript,
     InMemoryContractRepository,
     InMemoryWalletRepository,
-    ProviderUnavailableError,
     ReadonlySingleKey,
     ReadonlyWallet,
     type OperatorProvider,
@@ -496,12 +495,10 @@ describe("a new offer's unilateral exit", () => {
 
 // ── Re-offering a retired script, against a real contract manager ────────────
 
-/** Offline: every indexer read fails retryably, so the row still persists. */
-const offlineIndexer = () =>
+/** Answers every read with nothing: retiring a script syncs it first, so it needs an indexer. */
+const emptyIndexer = () =>
     ({
-        getVtxos: async () => {
-            throw new ProviderUnavailableError("operator down");
-        },
+        getVtxos: async () => ({ vtxos: [] }),
         subscribeForScripts: async () => "sub-1",
         unsubscribeForScripts: async () => undefined,
         getSubscription: async function* () {},
@@ -512,7 +509,7 @@ const realWallet = async (contractRepository = new InMemoryContractRepository())
         arkProvider: {
             getInfo: async () => arkInfo(),
         } as Partial<OperatorProvider> as OperatorProvider,
-        indexerProvider: offlineIndexer(),
+        indexerProvider: emptyIndexer(),
         onchainProvider: {
             getCoins: async () => [],
             getTransactions: async () => [],

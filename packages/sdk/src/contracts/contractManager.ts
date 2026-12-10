@@ -23,6 +23,7 @@ import {
     hasCandidates,
     isContractVtxoEvent,
     isDiscoverable,
+    isWatchedContract,
     watchStateOf,
 } from "./types";
 import { ContractWatcher, ContractWatcherConfig } from "./contractWatcher";
@@ -86,6 +87,16 @@ import { isOnchainScoped, scopeOf } from "./scope";
  */
 export function areCoalescibleContractTypes(a: string, b: string): boolean {
     return (a === "default" && b === "boarding") || (a === "boarding" && b === "default");
+}
+
+/**
+ * The rows a read syncs. An unfiltered read covers what background monitoring covers; a caller
+ * that names any field (`script`, `watch`, `type`, ...) asked for exactly those rows, retained
+ * included. `{}` and a structured clone of a filter with `undefined` fields count as unfiltered.
+ */
+function syncScope(filter: GetContractsFilter | undefined, contracts: Contract[]): Contract[] {
+    const unfiltered = filter === undefined || Object.values(filter).every((v) => v === undefined);
+    return unfiltered ? contracts.filter(isWatchedContract) : contracts;
 }
 
 /** A {@link Contract} for {@link ContractWatcher.addContract} only; never persisted. */
@@ -363,7 +374,9 @@ export interface IContractManager extends Disposable {
     getContracts(filter?: GetContractsFilter): Promise<Contract[]>;
 
     /** List contracts (all when no filter) with their current virtual outputs. `unspentOnly`
-     * omits spent VTXOs from the repository result; it does not narrow the provider sync. */
+     * omits spent VTXOs from the repository result; it does not narrow the provider sync.
+     * An unfiltered read syncs watched rows only and returns retained rows' stored VTXOs; pass
+     * `watch` or `script` (any filter field) to refresh retained rows too. */
     getContractsWithVtxos(
         filter?: GetContractsFilter,
         pageSize?: number,
@@ -377,7 +390,8 @@ export interface IContractManager extends Disposable {
      * Contracts with their repository VTXOs, answered without waiting on the indexer. A sync
      * older than `vtxoSyncMaxAgeMs` is requested in the background (skipped while the lazy boot
      * runs); check {@link getSyncState} before trusting the result. For display, never coin
-     * selection.
+     * selection. An unfiltered read requests a sync for watched rows only; pass `watch` or
+     * `script` to refresh retained rows.
      *
      * The read itself never waits, but reaching the manager can: without `lazyInitialization`
      * its construction runs the boot sync, and a read racing it (a worker still handling
@@ -474,8 +488,9 @@ export interface IContractManager extends Disposable {
      * resubscribe); a missing `watch` field counts as `watched`.
      *
      * `retained` drops the script from the subscription and sweep while keeping the row (history,
-     * annotation, restore). `awaiting-funds` watches only until funded, then the manager demotes
-     * it to `retained`.
+     * annotation, restore). It syncs the script once first, while still watched, and throws,
+     * leaving the state unchanged, if that sync fails. `awaiting-funds` watches only until
+     * funded, then the manager demotes it to `retained`.
      *
      * @see ContractWatchState
      */
@@ -1748,18 +1763,22 @@ export class ContractManager implements IContractManager {
     ): Promise<ContractWithVtxos[]> {
         assertNonNegativeMs("maxSyncAgeMs", options?.maxSyncAgeMs);
         const contracts = await this.getContracts(filter);
+        // The read returns every resolved row; only the indexer fetch narrows.
+        const syncSet = syncScope(filter, contracts);
         // Best-effort: a retryable failure serves repository state (no partial write or cursor move).
         if (
             this.syncedWithin(
-                contracts,
+                syncSet,
                 options?.maxSyncAgeMs ??
                     (options?.requireSynced ? 0 : (this.config.vtxoSyncMaxAgeMs ?? 0)),
             )
         ) {
             // Skipping the fetch must not skip the repository-only demotion it carries.
-            await this.demoteFundedAwaitingContracts(contracts);
+            await this.demoteFundedAwaitingContracts(syncSet);
         } else {
-            const failure = await this.trySync(() => this.syncContracts({ contracts, pageSize }));
+            const failure = await this.trySync(() =>
+                this.syncContracts({ contracts: syncSet, pageSize }),
+            );
             if (failure && options?.requireSynced) {
                 throw new Error("Spendable VTXO read requires an online contract sync", {
                     cause: failure,
@@ -1781,8 +1800,9 @@ export class ContractManager implements IContractManager {
 
     async getStoredContractsWithVtxos(filter?: GetContractsFilter): Promise<ContractWithVtxos[]> {
         const contracts = await this.getContracts(filter);
-        if (!this.syncedWithin(contracts, this.config.vtxoSyncMaxAgeMs ?? 0)) {
-            this.requestCatchUpSync(contracts);
+        const syncSet = syncScope(filter, contracts);
+        if (!this.syncedWithin(syncSet, this.config.vtxoSyncMaxAgeMs ?? 0)) {
+            this.requestCatchUpSync(syncSet);
         }
         const vtxos = await this.getVtxosForContracts(contracts);
         return contracts.map((contract) => ({
@@ -2026,6 +2046,34 @@ export class ContractManager implements IContractManager {
 
     /** @see IContractManager.setContractWatchState */
     async setContractWatchState(script: string, watch: ContractWatchState): Promise<void> {
+        if (watch === "retained") {
+            const [existing] = await collectContracts(this.config.contractRepository, { script });
+            // Last look, while still watched: no unfiltered read refreshes a retained row, so a
+            // spend nobody recorded yet would stay unspent in the repository for good.
+            if (existing && watchStateOf(existing) !== "retained") {
+                // A row this build cannot annotate drops its VTXOs without failing the fetch.
+                try {
+                    deriveContractTapscripts(existing);
+                } catch (err) {
+                    throw new Error(`Cannot retire ${script}: its VTXOs cannot be read`, {
+                        cause: err,
+                    });
+                }
+                const failure = await this.trySync(() =>
+                    this.fetchContractVxosFromIndexer([existing]),
+                );
+                // Stay watched: polling longer costs requests, retiring over a gap costs correctness.
+                if (failure) {
+                    throw new Error(`Cannot retire ${script}: its last sync failed`, {
+                        cause: failure,
+                    });
+                }
+            }
+        }
+        await this.writeWatchState(script, watch);
+    }
+
+    private async writeWatchState(script: string, watch: ContractWatchState): Promise<void> {
         await this.updateExistingContract(script, (existing) =>
             watchStateOf(existing) === watch ? undefined : { ...existing, watch },
         );
@@ -2733,7 +2781,15 @@ export class ContractManager implements IContractManager {
         for (const contract of awaiting) {
             try {
                 if (!(await hasVtxosForContract(this.config.walletRepository, contract))) continue;
-                await this.setContractWatchState(contract.script, "retained");
+                // Coins stored by an earlier build: this one's syncs drop them, so retiring would
+                // freeze them stale once a handler appears.
+                try {
+                    deriveContractTapscripts(contract);
+                } catch {
+                    continue;
+                }
+                // No last look: the funding was just persisted, or synced within budget.
+                await this.writeWatchState(contract.script, "retained");
             } catch (err) {
                 console.warn(
                     `[contracts] could not demote funded contract ${contract.script}`,
