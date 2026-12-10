@@ -186,11 +186,16 @@ test("discover: merges registries + local card, dedupes, ranks; isolates failure
 test("discover: with registries omitted, follows each network's published index and tags it as the default", async () => {
     for (const network of NETWORKS) {
         const url = registryIndexUrl(network);
+        const onNetwork = (id: string) =>
+            network === "bitcoin"
+                ? id
+                : id.replace(":bitcoin/", `:${network}/`).replace("/slip44:0", "/slip44:1");
+        const alice = idxMarket("alice", 30);
+        alice.base_asset = { ...alice.base_asset, id: onNetwork(alice.base_asset.id) };
+        alice.quote_asset = { ...alice.quote_asset, id: onNetwork(alice.quote_asset.id) };
         const res = await discover({
             network,
-            fetchImpl: mockFetch({
-                [url]: { body: index("c".repeat(40), [idxMarket("alice", 30)], network) },
-            }),
+            fetchImpl: mockFetch({ [url]: { body: index("c".repeat(40), [alice], network) } }),
             now: NOW,
         });
         assert.deepEqual(

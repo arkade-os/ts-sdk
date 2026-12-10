@@ -748,6 +748,33 @@ test("validateIndex: rejects a v0 id that names another asset than its caip19_id
     ]);
 });
 
+test("validateIndex: rejects a market whose ids name another network than the index", () => {
+    const idx = validIndex();
+    idx.network = "signet";
+    assert.deepEqual(validateIndex(idx, "signet").errors, [
+        '/markets/0 base_asset/id names network "bitcoin", expected "signet" for this index',
+        '/markets/0 quote_asset/id names network "bitcoin", expected "signet" for this index',
+    ]);
+    const dual = validIndex();
+    dual.markets[0] = {
+        ...makeCorridorMarket("lightning"),
+        base_asset: {
+            ...dual.markets[0].base_asset,
+            id: "btc",
+            caip19_id: "arkade:signet/slip44:1",
+        },
+        quote_asset: {
+            ...dual.markets[0].base_asset,
+            id: "btc",
+            caip19_id: "bolt11:signet/slip44:1",
+        },
+        quote_corridor: "lightning",
+        pair: "BTC/lightning:BTC",
+        solver: "bob",
+    };
+    assert.match(validateIndex(dual, "bitcoin").errors.join("\n"), /names network "signet"/);
+});
+
 // Cards and index entries part ways here, and the difference is deliberate.
 // `validateCard` is strict, so a card carrying emulator_pubkey is rejected;
 // index entries are checked non-strictly, so a registry still publishing the

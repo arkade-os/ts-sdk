@@ -486,7 +486,7 @@ export function marketCorridorErrors(
 export function marketNetworkErrors(
     market: { base_asset?: unknown; quote_asset?: unknown },
     network: string,
-    scope: "directory" | "local" = "directory",
+    scope: "directory" | "local" | "index" = "directory",
 ): string[] {
     const errors: string[] = [];
     for (const side of ["base", "quote"] as const) {
@@ -496,9 +496,9 @@ export function marketNetworkErrors(
         const reference = chainReferenceOf(assetIdOf(asset));
         if (reference !== undefined && reference !== network) {
             errors.push(
-                scope === "local"
-                    ? `${side}_asset/id names network "${reference}", expected "${network}" for this pin`
-                    : `${side}_asset/id names network "${reference}" but this card lives under the "${network}" directory`,
+                scope === "directory"
+                    ? `${side}_asset/id names network "${reference}" but this card lives under the "${network}" directory`
+                    : `${side}_asset/id names network "${reference}", expected "${network}" for this ${scope === "local" ? "pin" : "index"}`,
             );
         }
     }
@@ -746,9 +746,11 @@ function checkTransports(errors: string[], path: string, v: unknown): void {
 }
 
 /** An index entry is a market plus reducer-added provenance (`solver`, optional pubkey/transports). */
-function checkIndexMarket(errors: string[], path: string, v: unknown): void {
+function checkIndexMarket(errors: string[], path: string, v: unknown, network?: Network): void {
     checkMarket(errors, path, v, false);
     if (!isObject(v)) return;
+    if (network)
+        for (const message of marketNetworkErrors(v, network, "index")) add(errors, path, message);
     checkPattern(errors, `${path}/solver`, v.solver, NAME, 'must match "^[a-z0-9-]+$"');
     if (v.discovery_pubkey !== undefined) {
         checkPattern(
@@ -881,7 +883,8 @@ export function validateIndex(
     if (!Array.isArray(input.markets)) {
         add(errors, "/markets", "must be an array");
     } else {
-        input.markets.forEach((m, i) => checkIndexMarket(errors, `/markets/${i}`, m));
+        const network = isNetwork(input.network) ? input.network : undefined;
+        input.markets.forEach((m, i) => checkIndexMarket(errors, `/markets/${i}`, m, network));
     }
     if (input.solvers !== undefined) {
         if (!Array.isArray(input.solvers)) add(errors, "/solvers", "must be an array");
