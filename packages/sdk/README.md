@@ -1691,7 +1691,7 @@ Declarations retain the compiler's native scalar names: `pubkey`, `signature`, `
 
 The normalized Program remains an SDK representation: compiler `constructorInputs` become `params`, spend groups and their `leaves` become named `functions`, and covenant `arkade` becomes `arkadeScript`. `parseProgram` and `stringifyProgram` read and write that normalized representation, and `programFromArtifact` reads the compiler format. Their old names, `parseArtifact` and `stringifyArtifact`, remain as deprecated aliases. Existing deployment and call methods use the same syntax for imported and hand-written programs.
 
-Set `singleOperatorKey` when calling `arkade.programFromArtifact()` or `compile()` from `@arkade-os/sdk/compiler`. Use `true` for new operator-signed contracts and `false` to preserve an integration's previous implicit derivation. SDK contract rows already store their normalized Program and keys for recovery. [Signing mode option](./src/arkade/artifact.ts)
+Set `singleOperatorKey` when calling `arkade.programFromArtifact()` or `compile()` from `@arkade-os/sdk/compiler`; the [option's documentation](./src/arkade/artifact.ts) says which value to pick. SDK contract rows already store their normalized Program and keys for recovery.
 
 Omitting the option still uses `false` and is deprecated. A later breaking release will require an explicit boolean and reject omission at runtime for JavaScript callers. Add `singleOperatorKey` to existing options such as `{ contracts }` or `{ debug }`. For a bare debug file, replace `arkade.programFromArtifact(artifact, debug)` with `arkade.programFromArtifact(artifact, { singleOperatorKey: false, debug })` to preserve the original derivation.
 

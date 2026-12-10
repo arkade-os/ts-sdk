@@ -50,6 +50,8 @@ style and have not been backfilled.
 
 ### Features
 
+- **`createArkadeBatchHandler` boards with no signer when the operator runs the Arkade Script.** With no emulator, a boarding input with an Arkade script whose leaf the signer's key is not in (every one, with no signer) goes to arkd unsigned, and the signer of a final arkd 0.9.27 or later signs it, as on the DelegatedBoarding `board()` path (0.9.27 release candidates before rc.6 lack that code). A service can board a deposit it holds no key for, and in the same batch the coins it does hold a key for. The handler does not read the leaf's keys: arkd signs only a leaf whose keys are the operator's, so a leaf that also names a key nobody signs for reaches arkd unsigned, the round times out, and arkd can convict the deposit's script and ban it. Against an arkd before 0.9.27 or a pre-release of it, the handler throws before confirming the registration for the same reason; an unreadable version is not judged. Such an input must spend the leaf its proof spends, control block included, or the handler throws before confirming the registration: arkd refuses any other leaf. With an emulator, boarding inputs still need a signer. Pass `DELEGATED_BOARDING_PROGRAM` to `ArkadeProgramScript` to build an operator-signed deposit. `DELEGATED_BOARDING_ARTIFACT` exposes a read-only copy of the raw artifact and its `codeHash` for callers that pin the contract.
+
 - **Opt-in aezeed recovery phrases.** `AezeedIdentity.generate()` mints, and
   `AezeedIdentity.fromMnemonic()` opens, lnd-format 24-word aezeed phrases. Unlike BIP39,
   the words carry the day the wallet was created and a version. The identity exposes them
@@ -60,9 +62,11 @@ style and have not been backfilled.
   release can retire address variants by bumping the version. As in lnd, the 16-byte
   entropy is the BIP32 root, followed by the usual BIP86 template.
   `isAezeedMnemonic()` tells the two formats apart without the passphrase, since both use
-  the BIP39 English wordlist. `MnemonicIdentity` remains the default.
+  the BIP39 English wordlist. It checks the cipher version byte as well as the 32-bit
+  checksum, so a BIP39 phrase is misread as aezeed about once in 2^40. Opening a phrase
+  under an unknown cipher version names the version. `MnemonicIdentity` remains the default.
   The AEZ cipher is a self-contained port with no `Buffer` dependency, checked against the
-  AEZ reference vectors and lnd's own output. `@noble/hashes` becomes a direct dependency.
+  AEZ reference vectors and lnd's own output.
   A service worker from an older SDK cannot hydrate the new `aezeed` envelope and throws,
   so ship page and worker together.
 - **Restore skips deprecated signers retired before an aezeed wallet existed.** For an
@@ -70,12 +74,13 @@ style and have not been backfilled.
   signer whose advertised cutoff passed more than 30 days before the wallet's birthday:
   restore, the boot-time receive baseline and the look-ahead band. Boarding rows still
   cover every signer. On mainnet today that halves the candidate scripts per index. A
-  signer with no advertised cutoff is always probed, and so is every signer when the
-  birthday lies in the future (a phrase minted under a wrong clock).
+  signer with no advertised cutoff is always probed, and so is every signer while the
+  birthday lies in the future (a phrase minted under a fast clock). Once that date passes, a
+  phrase minted on a clock more than 30 days fast can skip a signer the wallet used.
   arkd enforces cutoffs only on spends, so an issuer sharing the xpub with stale operator
   info could still mint under a retired signer. `restore({ ignoreBirthday: true })`
-  probes every signer, also through service-worker wallets, and runs after a restore
-  already in flight instead of joining it.
+  probes every signer in that one scan, also through service-worker wallets, and runs after a
+  restore already in flight instead of joining it. The boot baseline and look-ahead stay pruned.
 - **ArkadeCash below dust can be minted and claimed.** `createCash` accepted only amounts at or above dust, because a smaller voucher sits at an OP_RETURN output that no sweep can spend, and `claimCash` could only report one. `createCash` now takes any positive whole number of sats. `claimCash` imports a subdust voucher for recovery, like one the operator swept, and lists it in `recovering` with `kind: "subdust"` (each entry there now carries `kind: "swept" | "subdust"`). The recovery pass settles it with some of the claiming wallet's own coins in the same intent, picking the smallest coin that clears dust; the top-up comes back in the same output. Transaction history shows the claim as a batch receive of what the wallet gained after fees, and the voucher's recovery record stores the same amount. While the wallet cannot clear dust, the voucher's contract and key are kept and the pass retries. An asset-bearing subdust voucher is still reported, now as `has-assets`. `readArkadeCash` counts subdust vouchers, which it reported as `unissued`, and reads an unspent one as `available`.
 
 - **New package `@arkade-os/spellbook`.** Reusable Arkade Language spells, each an object whose `files` hold every spell's source keyed by package path, imported by package path. It ships the `DIA` library, whose `verify` fails the spend unless a given signer signed DIA's EIP-712 OracleUpdate intent for a symbol, price, timestamp, nonce and expiry. It has no runtime dependencies.
@@ -143,6 +148,7 @@ style and have not been backfilled.
 - **The executor refuses a `renewalWindow` under 180 seconds.** Only an upper bound existed, so `registerBoarding` and `registerRenewal` accepted `0`, a negative or a tiny window. The wallet steps in for a coin at a live renewal contract only at half the window, so such a window left it no time to act before the coin was swept, and the coin was recovered only afterwards. Half of 180 s covers one 60 s settlement poll and a batch round. Both calls now throw `renewalWindow Ns must be at least 180s`, as for a window not shorter than the operator's VTXO expiry. A stored watch with such a window is no longer refreshed: `registerRenewal` skips it with a warning and the wallet renews its coins itself. `ExecutorWatchRegistration.address` is documented as the delegated address, onchain for boarding and an Arkade address for renewal.
 - **An HD wallet no longer carries a retired emulator key onto new keys.** A rotated boarding key or a new receive twin copied the emulator key of the watch it extended, as if the app had trusted it explicitly, so after a network pin rotation new deposits landed under the retired key for as long as the Executor kept it. New keys now register under the current pin unless the stored key was the app's own override. A watch registered again at its own address keeps its key. No pin has rotated yet.
 - **`Transaction.fromPSBT` decodes a PSBT carrying a witness script on a taproot input.** rust-sdk copied the spent tapleaf into `PSBT_IN_WITNESS_SCRIPT` until [rust-sdk#305](https://github.com/arkade-os/rust-sdk/pull/305). That field only applies to P2WSH, so scure ≥ 2.4 refuses such a PSBT on decode ("witnessScript without P2WSH"), while arkd accepted those transactions and indexers still serve them. The decoder now drops the field from an input whose witness UTXO is a P2TR script and decodes again, as it already does for a legacy output tap tree, and repairs a PSBT that needs both. The txid and every signature are unchanged, and `toPSBT()` no longer carries the field. A wrong witness script on any other input still fails to decode.
+- **`@arkade-os/swap` no longer counts an asset buy's carrier as fee.** Every Arkade asset output holds a carrier of a few sats, 330 on mainnet. A solver that prices the carrier takes it out of a BTC deposit and converts the rest, and the buyer receives it under the asset. `quote.fee` measured the spread against the whole deposit, so it counted the carrier too, valued in the asset. On a 3,000-sat buy with a 1.4% spread, the fee read about 12%. The fee is now measured against the deposit less the carrier. A feed-priced quote reads the carrier from the card's `charges_delivered_carrier`, and a negotiated one from the solver's `carrier_sats`, but only on a card that charges it; a published zero is none. A buy quote whose `carrier_sats` is malformed or above the operator's dust is now refused, as a sell quote already was. Sells, and buys from a solver that doesn't charge the carrier, keep the fee they had. (#1356)
 - **`@arkade-os/solver-discovery` aborts a feed or index request once it stops waiting for it.** `fetchText` raced the request against `timeoutMs` and the caller's `signal` without giving `fetchImpl` a signal, so a timed-out or cancelled request kept its connection open. It now passes one and aborts it on every exit, including an HTTP error. The caller's `signal` also cancels a pending response body, which could hang `discover()`, and an already-aborted `signal` sends no request. `timeoutMs` still bounds only the wait for headers.
 
 ### Internal
@@ -170,6 +176,8 @@ style and have not been backfilled.
 
 - **Messages say "the operator" where they said "Arkade server".** The changed messages are the onchain cosigning errors, the digest mismatch, the missing `GetUtxos` error, the wallet's network check and swap's operator info error. For example, `Arkade server does not support onchain cosigning` now reads `The operator does not support onchain cosigning`. An onchain spend through a function with the operator key fails only when the emulator must cosign, with `Emulator-cosigned onchain spends require a function without the operator key as a plain signer`. Code that matches these messages must match the new text. A service worker rebuilds the onchain cosigning errors from their prefixes, so a page and its worker must come from the same release, as they already must since 0.5.13. The internal `DEFAULT_ARKADE_SERVER_URL` is now `DEFAULT_OPERATOR_URL`, and the regtest helper `waitForArkServer` is now `waitForOperator`.
 - **Messages and key labels say "operator" where they said "server" or "ark".** A malformed operator key now fails as `operator signer key is not a compressed or x-only public key`, where the label was `ark signer key` or `server key`. The Arkade client's exit delay errors, its refusal of an input that only the operator signs, `renewProgramContractOutputs`'s provider and fee errors, and swap's missing exit delay error say "the operator". `renewProgramContractOutputs` also names the provider the client lacks, an emulator or an indexer, instead of asking for both. Code that matches these messages must match the new text.
+
+- **`@arkade-os/spellbook` passes the signing mode to `compile()`, and its docs stop implying `codeHash` guards addresses.** Its README example, the `@example` in `src/index.ts` and both test files called the deprecated signature, so they would not survive the release that requires the mode. The hash covers the artifact, not the mode, so the README now says it catches artifact drift and that address stability needs a pinned mode and a `pkScript` fixture. `programFromArtifact`'s TSDoc says the legacy derivation applies when `singleOperatorKey` is `false`, where it said "unless set", and the SDK README links the option's TSDoc instead of restating which value to pick.
 
 ## [0.5.15] - 2026-11-26
 
