@@ -11,12 +11,13 @@ import {
     type IWallet,
 } from "@arkade-os/sdk";
 import { encodeOffer, fillOffer, offerContract, type Offer } from "../src/offer";
+import { ASSET_SWAP_DIRECTED_NONCE_V2, assetRfqNonce } from "../src/program";
 
 /**
  * `fill.test.ts` mocks `ArkadeContract`, so the real builder is never
  * constructed — which is how `fillOffer` shipped unable to submit anything.
  * Here only the three REST providers are stubbed, and the assertions read the
- * ark tx the emulator was actually handed.
+ * ark tx the co-signer was actually handed.
  */
 const state = vi.hoisted(() => ({
     vtxos: [] as unknown[],
@@ -135,6 +136,15 @@ const wallet = {
     getContractManager: async () => state.managed,
 } as unknown as IWallet;
 
+/** The same offer quoted to this wallet, so it fills as the bound taker. */
+const directed: Omit<Offer, "swapPkScript"> = {
+    ...offer,
+    taker: takerKey,
+    nonce: assetRfqNonce("cd".repeat(32)),
+};
+const directedScript = offerContract(directed, SERVER_KEY, ASSET_SWAP_DIRECTED_NONCE_V2);
+const directedHex = hex.encode(encodeOffer({ ...directed, swapPkScript: directedScript.pkScript }));
+
 const fundingCoin = (value: number) => {
     const vs = new VtxoScript([
         MultisigTapscript.encode({ pubkeys: [takerKey, SERVER_KEY] }).script,
@@ -190,9 +200,8 @@ describe("fillOffer against the REAL Arkade builder", () => {
     it("puts the maker at output 0 and the taker's payout at output 1", async () => {
         reset();
         state.vtxos = [deposit()];
-        await fillOffer(wallet, "http://ark", offerHex, {
+        await fillOffer(wallet, "http://ark", directedHex, {
             fund: [fundingCoin(80_000)] as never,
-            emulator: "http://emulator.test",
             payoutScript: TAKER_PAYOUT,
         });
 
@@ -219,9 +228,8 @@ describe("fillOffer against the REAL Arkade builder", () => {
         // 1-sat deposit carrying the asset, funded to exactly wantAmount:
         // 1 + 50_000 in, 50_000 to the maker, so surplus is 1.
         state.vtxos = [{ ...mintCoin(1), assets: [{ assetId: DEPOSIT_ASSET, amount: 2_000 }] }];
-        await fillOffer(wallet, "http://ark", offerHex, {
+        await fillOffer(wallet, "http://ark", directedHex, {
             fund: [fundingCoin(50_000)] as never,
-            emulator: "http://emulator.test",
             payoutScript: TAKER_PAYOUT,
         });
 
@@ -236,15 +244,14 @@ describe("fillOffer against the REAL Arkade builder", () => {
         const registered = deposit();
         state.vtxos = [];
         state.managed = {
-            getContracts: async () => [{ script: hex.encode(script.pkScript) }],
+            getContracts: async () => [{ script: hex.encode(directedScript.pkScript) }],
             getContractsWithVtxos: async () => [{ vtxos: [registered] }],
         };
-        await fillOffer(wallet, "http://ark", offerHex, {
+        await fillOffer(wallet, "http://ark", directedHex, {
             fund: [fundingCoin(80_000)] as never,
-            emulator: "http://emulator.test",
             payoutScript: TAKER_PAYOUT,
         });
-        expect(state.emulatorSubmits).toBe(1);
+        expect(state.operatorFinalizes).toBe(1);
         // 60_000 (the manager's deposit) + 80_000 − 50_000: the payout can only
         // balance if the coin the manager served is the one that was spent.
         expect(built().getOutput(1)!.amount).toBe(BigInt(registered.value + 80_000 - 50_000));

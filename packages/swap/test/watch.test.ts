@@ -10,7 +10,7 @@ import {
     recordOfferBinding,
     type Offer,
 } from "../src/offer";
-import { assetRfqNonce } from "../src/program";
+import { ASSET_SWAP_DIRECTED_NONCE_V2, assetRfqNonce } from "../src/program";
 import { InMemoryAssetSwapRepository } from "../src/repository";
 import { addAssetSwap, getAssetSwaps, type AssetSwap } from "../src/store";
 import { retireSettledOfferContracts } from "../src/coverage";
@@ -22,6 +22,7 @@ const key = (seed: string) => schnorr.getPublicKey(hex.decode(seed.repeat(32)));
 const OPERATOR_KEY = key("11");
 const MAKER_KEY = key("22");
 const EMULATOR_KEY = key("33");
+const TAKER_KEY = key("44");
 const MAKER_PK_SCRIPT = new Uint8Array([0x51, 0x20, ...key("55")]);
 const FUNDING_TXID = "ab".repeat(32);
 
@@ -34,8 +35,11 @@ const makeOffer = (side: "want-asset" | "want-btc" = "want-asset"): Offer => {
         makerPkScript: MAKER_PK_SCRIPT,
         makerPublicKey: MAKER_KEY,
         emulatorPubkey: EMULATOR_KEY,
+        taker: TAKER_KEY,
+        nonce: assetRfqNonce("cd".repeat(32)),
     };
-    return { ...binding, swapPkScript: offerContract(binding, OPERATOR_KEY).pkScript };
+    const contract = offerContract(binding, OPERATOR_KEY, ASSET_SWAP_DIRECTED_NONCE_V2);
+    return { ...binding, swapPkScript: contract.pkScript };
 };
 
 const swapFor = (offer: Offer, overrides: Partial<AssetSwap> = {}): AssetSwap => ({

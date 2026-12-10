@@ -1133,6 +1133,7 @@ describe("the offer half", () => {
         const funding = offerFunding();
         const record = offerRecord({
             fundingTxid: funding.txid,
+            swapPkScript: OFFER_SCRIPT,
             assetPayment: { receiveAddress: OFFER_ADDRESS, validUntil: 0 },
         });
         const h = await build({
@@ -1388,7 +1389,12 @@ describe("the offer half", () => {
         const funding = offerFunding();
         const repository = memoryRepository();
         await repository.saveSwapRecord(
-            offerRecord({ id: funding.txid, fundingTxid: funding.txid, status: "recoverable" }),
+            offerRecord({
+                id: funding.txid,
+                fundingTxid: funding.txid,
+                swapPkScript: OFFER_SCRIPT,
+                status: "recoverable",
+            }),
         );
         await repository.markTxidsScanned([funding.txid]);
         const { drive } = await restoreOver(

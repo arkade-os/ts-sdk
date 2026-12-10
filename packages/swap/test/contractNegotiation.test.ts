@@ -115,6 +115,25 @@ describe("requestArkadeSwap contract version negotiation", () => {
         expect(f.contracts.map((row) => row.script)).toEqual([hex.encode(result.swapPkScript)]);
     });
 
+    it("byte-identity pin: both RFQ derivations produce one offer, script and address", async () => {
+        const f = await setup();
+        const result = await f.request();
+        const bytesOf = (o: { offerHex: string; swapPkScript: Uint8Array; address: string }) => ({
+            offerHex: o.offerHex,
+            swapPkScript: hex.encode(o.swapPkScript),
+            address: o.address,
+        });
+        const pinned = {
+            offerHex:
+                "010022512064dea8c0695189eed6a6ee578c30f68790b00256b8c9b84934b234f19d35a69c020008000000000000c350030022aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa00000500225120d793631af7aa0e709439dd47fc001acd0b0727670b6670ea528ac83cb0127f4a07002055355ca83c973f1d97ce0e3843c85d78905af16b4dc531bc488e57212d230116040020462779ad4aad39514614751a71085f2f10e1c7a593e4e030efb5b8721ce55b0b080020531fe6068134503d2723133227c867ac8fa6c83c537e9a44c3c5bdbdcb1fe3370c00090100000000000010000d0020c364092805253fb5a151c212bb362faff55b2992e7b6913609dc3207d039b280",
+            swapPkScript: "512064dea8c0695189eed6a6ee578c30f68790b00256b8c9b84934b234f19d35a69c",
+            address:
+                "tark1qpf3lesxsy69q0f8yvfnyf7gv7kglfkg83fhaxjyc0zmm0wtrl3nwex74rqxj5vfamt2dmjh3sc0dpuskqp9dwxfhpynfv357xwntf5uvukqhc",
+        };
+        expect(bytesOf(f.quoted)).toEqual(pinned);
+        expect(bytesOf(result)).toEqual(pinned);
+    });
+
     it("refuses a quote over a transport that attests nobody, before creating the offer", async () => {
         const f = await setup(ASSET_SWAP_DIRECTED_NONCE_V2, null);
         await expect(f.request()).rejects.toMatchObject({

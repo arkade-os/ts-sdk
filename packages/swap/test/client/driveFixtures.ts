@@ -31,7 +31,15 @@ import {
 } from "@arkade-os/sdk";
 import { unilateralRefundWithoutReceiverDelay } from "../../src/rfq";
 import { UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
-import { encodeOffer, offerContract, OFFER_PACKET_TYPE, type Offer } from "../../src/offer";
+import {
+    bindingFromOffer,
+    encodeOffer,
+    offerContract,
+    OFFER_PACKET_TYPE,
+    recordOfferBinding,
+    type Offer,
+} from "../../src/offer";
+import { ASSET_SWAP_DIRECTED_NONCE_V2, assetRfqNonce } from "../../src/program";
 import type { LockupSpendIndexer } from "../../src/refund";
 import { InMemoryAssetSwapRepository } from "../../src/repository";
 import { SWAP_LOCKUP_CONTRACT_KIND, lockupSpendPath } from "../../src/lockupContract";
@@ -197,6 +205,17 @@ export const OFFER: Offer = {
 export const OFFER_SCRIPT = hex.encode(OFFER.swapPkScript);
 export const OFFER_ADDRESS = offerContract(OFFER_BINDING, OPERATOR).address(HRP, OPERATOR).encode();
 
+/** OFFER's terms quoted to the solver, as a real RFQ record binds them. */
+const QUOTED_TERMS = { ...OFFER_BINDING, taker: SOLVER, nonce: assetRfqNonce("ab".repeat(32)) };
+const QUOTED = offerContract(QUOTED_TERMS, OPERATOR, ASSET_SWAP_DIRECTED_NONCE_V2);
+const QUOTED_RECORD = {
+    binding: recordOfferBinding(
+        bindingFromOffer({ ...QUOTED_TERMS, swapPkScript: QUOTED.pkScript }, OPERATOR),
+    ),
+    swapAddress: QUOTED.address(HRP, OPERATOR).encode(),
+    swapPkScript: hex.encode(QUOTED.pkScript),
+};
+
 /** The funding transaction: the covenant output plus the offer packet. */
 export const offerFunding = (): { psbt: string; txid: string } => {
     const tx = new Transaction({ allowUnknownOutputs: true });
@@ -272,7 +291,8 @@ export const offerSpend = (
     return { psbt: base64.encode(tx.toPSBT()), txid: tx.id };
 };
 
-/** A v2 offer record. `offerHex` is never decoded by anything under test here —
+/** A v2 offer record, bound like an accepted RFQ offer unless `over` names a covenant field.
+ * The placeholder `offerHex` is never decoded by anything under test here —
  * only the watcher's spend classifier reads it, and these tests drive the
  * restore path instead. */
 export const offerRecord = (over: Partial<OfferSwapRecord> = {}): OfferSwapRecord =>
@@ -289,9 +309,9 @@ export const offerRecord = (over: Partial<OfferSwapRecord> = {}): OfferSwapRecor
         market: { ...MARKET, backend: "feed" },
         expiresAt: REFUND_LOCKTIME,
         status: "pending",
-        offerHex: "00",
-        swapAddress: WALLET_ADDRESS,
-        swapPkScript: OFFER_SCRIPT,
+        ...("offerHex" in over || "binding" in over || "swapPkScript" in over
+            ? { offerHex: "00", swapAddress: WALLET_ADDRESS, swapPkScript: OFFER_SCRIPT }
+            : QUOTED_RECORD),
         createdAt: 1_000,
         updatedAt: 1_000,
         ...over,

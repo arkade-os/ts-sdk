@@ -20,8 +20,10 @@ const info = {
 const params = {
     wantAmount: 50_000n,
     wantAsset: asset.AssetId.fromString("aa".repeat(32) + "0000"),
-    emulatorPubkey: `02${hex.encode(recipientKey)}`,
-};
+    taker: hex.decode(SOLVER_DISCOVERY_KEY),
+    contractVersion: ASSET_SWAP_DIRECTED_NONCE_V2,
+    nonce: assetRfqNonce("11".repeat(32)),
+} as const;
 const fixture = () => {
     const getAddress = vi.fn(async () => makerAddress);
     const xOnlyPublicKey = vi.fn(async () => makerKey);

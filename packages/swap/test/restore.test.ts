@@ -64,6 +64,14 @@ const makeOffer = (
     };
 };
 
+/** `makeOffer`'s terms quoted to one taker, under asset-swap-directed-nonce-v2. */
+const directedOffer = (...args: Parameters<typeof makeOffer>): Offer => {
+    const { swapPkScript: _, ...terms } = makeOffer(...args);
+    const bound = { ...terms, taker: key("66"), nonce: assetRfqNonce("cd".repeat(32)) };
+    const script = offerContract(bound, OPERATOR_KEY, ASSET_SWAP_DIRECTED_NONCE_V2);
+    return { ...bound, swapPkScript: script.pkScript };
+};
+
 const scriptOf = (offer: Offer) => hex.encode(offer.swapPkScript);
 
 const nonceBound = (version: AssetSwapContractVersion, emulatorPubkey = EMULATOR_KEY) => {
@@ -169,7 +177,7 @@ describe("classifySpend", () => {
         // the case a net-delta reading gets wrong: an asset offer's cancel takes
         // the asset out of the covenant and puts the same asset back, so every
         // wallet-level asset figure nets to zero and looks exactly like a fill
-        const offer = makeOffer("want-btc", BigInt(21_000));
+        const offer = directedOffer("want-btc", BigInt(21_000));
         const deposit = { txid: "ab".repeat(32), vout: 0 };
         const cancel = spendPsbt([{ offer, deposit, via: "cancel" }]);
         const fill = spendPsbt([{ offer, deposit, via: "fulfill" }]);
@@ -199,7 +207,10 @@ describe("classifySpend", () => {
         // written, so the swap stays `pending`, the restore scan re-queues it
         // forever, and retireOfferContract never runs — leaving a dead script
         // in the subscription and the failsafe poll for the wallet's lifetime.
-        const offer = makeOffer("want-btc", BigInt(21_000), { type: "blocks", value: BigInt(144) });
+        const offer = directedOffer("want-btc", BigInt(21_000), {
+            type: "blocks",
+            value: BigInt(144),
+        });
         const deposit = { txid: "ab".repeat(32), vout: 0 };
         const parse = (psbt: string) => Transaction.fromPSBT(base64.decode(psbt));
 
@@ -216,11 +227,11 @@ describe("classifySpend", () => {
     it("leaves an exit-less offer with nothing to match the exit leaf against", async () => {
         // functionByName("exit") is undefined there, and a filter that let an
         // undefined leaf through would match any spend carrying no tapleaf
-        const withExit = makeOffer("want-btc", BigInt(21_000), {
+        const withExit = directedOffer("want-btc", BigInt(21_000), {
             type: "blocks",
             value: BigInt(144),
         });
-        const withoutExit = makeOffer("want-btc", BigInt(21_000));
+        const withoutExit = directedOffer("want-btc", BigInt(21_000));
         const deposit = { txid: "ab".repeat(32), vout: 0 };
         const exitSpend = Transaction.fromPSBT(
             base64.decode(spendPsbt([{ offer: withExit, deposit, via: "exit" }]).psbt),
@@ -233,8 +244,8 @@ describe("classifySpend", () => {
         // a solver batching fills, or any tx touching two of a maker's offers:
         // per-input leaves answer per deposit, where a transaction-level rollup
         // would give both deposits the same answer
-        const cancelled = makeOffer("want-btc", BigInt(21_000));
-        const filled = makeOffer("want-btc", BigInt(22_000));
+        const cancelled = directedOffer("want-btc", BigInt(21_000));
+        const filled = directedOffer("want-btc", BigInt(22_000));
         const a = { txid: "ab".repeat(32), vout: 0 };
         const b = { txid: "cd".repeat(32), vout: 1 };
         const { psbt } = spendPsbt([
@@ -253,7 +264,7 @@ describe("classifySpend", () => {
         // spends the checkpoint's output — same leaf, different outpoint. A
         // classifier handed only the ark tx answers `indeterminate` for every
         // real spend, which is precisely the bug the e2e caught.
-        const offer = makeOffer("want-btc", BigInt(21_000));
+        const offer = directedOffer("want-btc", BigInt(21_000));
         const deposit = { txid: "ab".repeat(32), vout: 0 };
         const checkpoint = spendPsbt([{ offer, deposit, via: "cancel" }]);
         // the ark tx spends the checkpoint, not the deposit
@@ -286,7 +297,7 @@ describe("classifySpend", () => {
     });
 
     it("is indeterminate for a wrong server key or a spend by neither leaf", async () => {
-        const offer = makeOffer("want-asset", BigInt(992));
+        const offer = directedOffer("want-asset", BigInt(992));
         const deposit = { txid: "ab".repeat(32), vout: 0 };
         const { psbt } = spendPsbt([{ offer, deposit, via: "cancel" }]);
         const parsed = Transaction.fromPSBT(base64.decode(psbt));
@@ -303,8 +314,7 @@ describe("classifySpend", () => {
 
 describe("restoreAssetSwaps", () => {
     it("rebuilds a fulfilled BTC->asset swap from the funding tx offer packet and its spend", async () => {
-        const offer = makeOffer("want-asset", BigInt(992));
-        const payload = encodeOffer(offer);
+        const offer = directedOffer("want-asset", BigInt(992));
         const funding = fundingPsbt(offer);
         const fill = spendPsbt([
             { offer, deposit: { txid: funding.txid, vout: 0 }, via: "fulfill" },
@@ -326,7 +336,7 @@ describe("restoreAssetSwaps", () => {
             fromAmount: "10000",
             toAmount: "992",
             swapPkScript: scriptOf(offer),
-            offerHex: hex.encode(payload),
+            binding: recordOfferBinding(bindingFromOffer(offer, OPERATOR_KEY)),
             status: "fulfilled",
             spentTxid: fill.txid,
             createdAt: 1_700_000_000_000,
@@ -350,7 +360,7 @@ describe("restoreAssetSwaps", () => {
     });
 
     it("marks a spend that took the cancel leaf as cancelled", async () => {
-        const offer = makeOffer("want-asset", BigInt(992));
+        const offer = directedOffer("want-asset", BigInt(992));
         const funding = fundingPsbt(offer);
         const cancel = spendPsbt([
             { offer, deposit: { txid: funding.txid, vout: 0 }, via: "cancel" },
@@ -374,7 +384,7 @@ describe("restoreAssetSwaps", () => {
         // as a contract, the asset leaves and returns within the wallet's own
         // coins, so every net asset figure for this tx is zero — identical to a
         // fill. The leaf is not.
-        const offer = makeOffer("want-btc", BigInt(21_000));
+        const offer = directedOffer("want-btc", BigInt(21_000));
         const funding = fundingPsbt(offer);
         const cancel = spendPsbt([
             { offer, deposit: { txid: funding.txid, vout: 0 }, via: "cancel" },
@@ -392,7 +402,7 @@ describe("restoreAssetSwaps", () => {
     });
 
     it("rebuilds an asset->BTC swap with the deposit amount from the covenant vtxo assets", async () => {
-        const offer = makeOffer("want-btc", BigInt(21_000));
+        const offer = directedOffer("want-btc", BigInt(21_000));
         const funding = fundingPsbt(offer);
         const fill = spendPsbt([
             { offer, deposit: { txid: funding.txid, vout: 0 }, via: "fulfill" },
@@ -418,7 +428,7 @@ describe("restoreAssetSwaps", () => {
     it("rebuilds an asset<->asset swap, deposit identified by the funding rider", async () => {
         // a want-asset offer whose funding vtxo carries a different asset: the
         // TLV names no deposit, so its identity comes from the vtxo's own rider
-        const offer = makeOffer("want-asset", BigInt(992)); // wants ASSET_ID
+        const offer = directedOffer("want-asset", BigInt(992)); // wants ASSET_ID
         const funding = fundingPsbt(offer);
         const fill = spendPsbt([
             { offer, deposit: { txid: funding.txid, vout: 0 }, via: "fulfill" },
@@ -442,7 +452,7 @@ describe("restoreAssetSwaps", () => {
     });
 
     it("keeps an unspent deposit pending and a swept one recoverable", async () => {
-        const offer = makeOffer("want-asset", BigInt(992));
+        const offer = directedOffer("want-asset", BigInt(992));
         const funding = fundingPsbt(offer);
         for (const [extra, status] of [
             [{}, "pending"],
@@ -465,7 +475,7 @@ describe("restoreAssetSwaps", () => {
             depositVtxo(offer, txid, { isSwept: true, isSpent: true, settledBy: ROUND });
 
         it("is cancelled when the round is in the wallet's history", async () => {
-            const offer = makeOffer("want-asset", BigInt(992));
+            const offer = directedOffer("want-asset", BigInt(992));
             const funding = fundingPsbt(offer);
             const indexer = makeIndexer([funding], [recovered(offer, funding.txid)]);
 
@@ -479,7 +489,7 @@ describe("restoreAssetSwaps", () => {
         });
 
         it("is cancelled when the wallet ran the round, though history lacks it", async () => {
-            const offer = makeOffer("want-asset", BigInt(992));
+            const offer = directedOffer("want-asset", BigInt(992));
             const funding = fundingPsbt(offer);
             const indexer = makeIndexer([funding], [recovered(offer, funding.txid)]);
 
@@ -494,7 +504,7 @@ describe("restoreAssetSwaps", () => {
         });
 
         it("is left unscanned when the round is not the wallet's", async () => {
-            const offer = makeOffer("want-asset", BigInt(992));
+            const offer = directedOffer("want-asset", BigInt(992));
             const funding = fundingPsbt(offer);
             const indexer = makeIndexer([funding], [recovered(offer, funding.txid)]);
 
@@ -505,7 +515,7 @@ describe("restoreAssetSwaps", () => {
     });
 
     it("classifies a swept deposit's offchain spend rather than reading it recoverable", async () => {
-        const offer = makeOffer("want-asset", BigInt(992));
+        const offer = directedOffer("want-asset", BigInt(992));
         const funding = fundingPsbt(offer);
         const cancel = spendPsbt([
             { offer, deposit: { txid: funding.txid, vout: 0 }, via: "cancel" },
@@ -523,7 +533,7 @@ describe("restoreAssetSwaps", () => {
     it("leaves a spend it cannot classify unscanned, rather than guessing", async () => {
         // the spender is not fetchable yet. Persisting a guess here is what made
         // a mislabel permanent: a stored swap is skipped by every later scan.
-        const offer = makeOffer("want-asset", BigInt(992));
+        const offer = directedOffer("want-asset", BigInt(992));
         const funding = fundingPsbt(offer);
         const indexer = makeIndexer([funding], [spentVtxo(offer, funding.txid, "not-fetchable")]);
 
@@ -542,7 +552,7 @@ describe("restoreAssetSwaps", () => {
     });
 
     it("skips sent txs without an offer packet and already-known swaps", async () => {
-        const offer = makeOffer("want-asset", BigInt(992));
+        const offer = directedOffer("want-asset", BigInt(992));
         const funding = fundingPsbt(offer);
         const plainTx = new Transaction({ allowUnknownOutputs: true });
         plainTx.addInput({ txid: new Uint8Array(32), index: 1 });
@@ -569,7 +579,7 @@ describe("restoreAssetSwaps", () => {
     });
 
     it("never re-fetches txids that already got an authoritative answer", async () => {
-        const offer = makeOffer("want-asset", BigInt(992));
+        const offer = directedOffer("want-asset", BigInt(992));
         const funding = fundingPsbt(offer);
         const indexer = makeIndexer([funding], []);
 
@@ -587,7 +597,7 @@ describe("restoreAssetSwaps", () => {
     it("leaves a txid unscanned while the declared deposit asset is missing from the vtxo", async () => {
         // a want-btc offer's TLV names the deposit asset; if the indexer hasn't
         // attached the rider yet, persisting now would burn a zero-amount record
-        const offer = makeOffer("want-btc", BigInt(21_000));
+        const offer = directedOffer("want-btc", BigInt(21_000));
         const funding = fundingPsbt(offer);
         const indexer = makeIndexer([funding], [spentVtxo(offer, funding.txid, "fill-txid")]);
 
@@ -599,7 +609,7 @@ describe("restoreAssetSwaps", () => {
     it("leaves a txid unscanned when its psbt is missing from the response", async () => {
         // two candidates requested, the indexer answers for only one: the missing
         // txid must stay unscanned or its swap could never be restored
-        const offer = makeOffer("want-asset", BigInt(992));
+        const offer = directedOffer("want-asset", BigInt(992));
         const funding = fundingPsbt(offer);
         const fill = spendPsbt([
             { offer, deposit: { txid: funding.txid, vout: 0 }, via: "fulfill" },
@@ -618,7 +628,7 @@ describe("restoreAssetSwaps", () => {
     it("leaves a txid unscanned while its funding vtxo is not yet indexed", async () => {
         // the offer packet is there but getVtxos lags behind the tx feed: marking
         // the txid scanned now would permanently orphan a still-pending swap
-        const offer = makeOffer("want-asset", BigInt(992));
+        const offer = directedOffer("want-asset", BigInt(992));
         const funding = fundingPsbt(offer);
         const indexer = makeIndexer([funding], []);
 
@@ -634,7 +644,7 @@ describe("restoreAssetSwaps", () => {
     });
 
     it("leaves a failed fetch unscanned so it retries on a later scan", async () => {
-        const funding = fundingPsbt(makeOffer("want-asset", BigInt(992)));
+        const funding = fundingPsbt(directedOffer("want-asset", BigInt(992)));
         const indexer = {
             getVirtualTxs: async () => {
                 throw new Error("indexer down");
@@ -652,7 +662,7 @@ describe("restoreAssetSwaps", () => {
         // failed chunk let its txids be marked scanned, those swaps could never
         // be rebuilt — later scans skip answered txids.
         const offers = Array.from({ length: 51 }, (_, i) =>
-            makeOffer("want-asset", BigInt(1_000 + i)),
+            directedOffer("want-asset", BigInt(1_000 + i)),
         );
         const funded = offers.map((offer) => ({ offer, ...fundingPsbt(offer) }));
         const firstChunk = funded.slice(0, 50);
@@ -681,7 +691,7 @@ describe("restoreAssetSwaps", () => {
     });
 
     it("names the covenant's own address when given the network prefix", async () => {
-        const offer = makeOffer("want-asset", BigInt(992));
+        const offer = directedOffer("want-asset", BigInt(992));
         const funding = fundingPsbt(offer);
         const txs = [walletTx(funding.txid, "sent")];
         const indexer = makeIndexer([funding], [depositVtxo(offer, funding.txid)]);
@@ -697,7 +707,7 @@ describe("restoreAssetSwaps", () => {
     });
 
     it("leaves a deposit unresolved when the operator key does not rebuild the funded script", async () => {
-        const offer = makeOffer("want-asset", BigInt(992));
+        const offer = directedOffer("want-asset", BigInt(992));
         const funding = fundingPsbt(offer);
         const txs = [walletTx(funding.txid, "sent")];
         const indexer = makeIndexer([funding], [depositVtxo(offer, funding.txid)]);
@@ -761,14 +771,14 @@ describe("restoreAssetSwaps — recovery sources", () => {
     });
 
     it("leaves an undecodable packet for a later build, and marks no packet or a foreign one scanned", async () => {
-        const offer = makeOffer("want-asset", BigInt(992));
+        const offer = directedOffer("want-asset", BigInt(992));
         const garbled = fundedWith(offer, [
             new UnknownPacket(OFFER_PACKET_TYPE, Uint8Array.of(0x06, 0, 1, 0)),
         ]);
-        const foreign = fundedWith(makeOffer("want-asset", BigInt(993)), [
+        const foreign = fundedWith(directedOffer("want-asset", BigInt(993)), [
             new UnknownPacket(0x7f, Uint8Array.of(1)),
         ]);
-        const plain = fundedWith(makeOffer("want-asset", BigInt(994)));
+        const plain = fundedWith(directedOffer("want-asset", BigInt(994)));
         const funded = [garbled, foreign, plain];
         const indexer = makeIndexer(funded, []);
 
@@ -782,21 +792,23 @@ describe("restoreAssetSwaps — recovery sources", () => {
     });
 
     it("keeps the first source's answer when two know the same deposit", async () => {
-        const offer = makeOffer("want-asset", BigInt(992));
+        const offer = directedOffer("want-asset", BigInt(992));
         const funding = fundingPsbt(offer);
         const indexer = makeIndexer([funding], [depositVtxo(offer, funding.txid)]);
-        const other = bindingFromOffer(makeOffer("want-asset", BigInt(1)), OPERATOR_KEY);
+        const other = bindingFromOffer(directedOffer("want-asset", BigInt(1)), OPERATOR_KEY);
 
         const { restored } = await restoreWith(indexer, funding.txid, [
             packetRecoverySource(indexer),
             knowing(funding.txid, other),
         ]);
 
-        expect(restored).toMatchObject([{ offerHex: hex.encode(encodeOffer(offer)) }]);
+        expect(restored).toMatchObject([
+            { binding: recordOfferBinding(bindingFromOffer(offer, OPERATOR_KEY)) },
+        ]);
     });
 
     it("still restores from the packet when another source throws", async () => {
-        const offer = makeOffer("want-asset", BigInt(992));
+        const offer = directedOffer("want-asset", BigInt(992));
         const funding = fundingPsbt(offer);
         const indexer = makeIndexer([funding], [depositVtxo(offer, funding.txid)]);
         const broken: OfferRecoverySource = {
@@ -853,7 +865,7 @@ describe("restoreAssetSwaps — recovery sources", () => {
     });
 
     it("skips an answer bound under a removed version, and keeps the rest", async () => {
-        const offer = makeOffer("want-asset", BigInt(992));
+        const offer = directedOffer("want-asset", BigInt(992));
         const funding = fundingPsbt(offer);
         const indexer = makeIndexer([funding], [depositVtxo(offer, funding.txid)]);
         const removed: OfferBinding = {
@@ -866,7 +878,9 @@ describe("restoreAssetSwaps — recovery sources", () => {
             packetRecoverySource(indexer),
         ]);
 
-        expect(restored).toMatchObject([{ offerHex: hex.encode(encodeOffer(offer)) }]);
+        expect(restored).toMatchObject([
+            { binding: recordOfferBinding(bindingFromOffer(offer, OPERATOR_KEY)) },
+        ]);
     });
 
     it("restores a ratio-carrying solverd packet byte for byte", async () => {
@@ -924,7 +938,7 @@ describe("restoreAssetSwaps — reopening records the scan left pending", () => 
         });
 
     it("re-answers a record both skip lists would otherwise block forever", async () => {
-        const offer = makeOffer("want-asset", BigInt(992));
+        const offer = directedOffer("want-asset", BigInt(992));
         const funding = fundingPsbt(offer);
         const fill = spendPsbt([
             { offer, deposit: { txid: funding.txid, vout: 0 }, via: "fulfill" },
@@ -954,7 +968,7 @@ describe("restoreAssetSwaps — reopening records the scan left pending", () => 
     });
 
     it("never re-fetches the funding tx: the offer comes off the record", async () => {
-        const offer = makeOffer("want-asset", BigInt(992));
+        const offer = directedOffer("want-asset", BigInt(992));
         const funding = fundingPsbt(offer);
         const fill = spendPsbt([
             { offer, deposit: { txid: funding.txid, vout: 0 }, via: "fulfill" },
@@ -968,7 +982,7 @@ describe("restoreAssetSwaps — reopening records the scan left pending", () => 
     });
 
     it("keeps the stored record when the deposit is still unspent", async () => {
-        const offer = makeOffer("want-asset", BigInt(992));
+        const offer = directedOffer("want-asset", BigInt(992));
         const funding = fundingPsbt(offer);
         const indexer = makeIndexer([], [depositVtxo(offer, funding.txid)]);
 
@@ -982,7 +996,7 @@ describe("restoreAssetSwaps — reopening records the scan left pending", () => 
     it("resolves an in-flight cancel once its deposit is spent", async () => {
         // what a `cancelling` record exists for: the user cancelled, the wallet
         // closed before the spend landed, and `reopen` is what finishes it
-        const offer = makeOffer("want-asset", BigInt(992));
+        const offer = directedOffer("want-asset", BigInt(992));
         const funding = fundingPsbt(offer);
         const cancel = spendPsbt([
             { offer, deposit: { txid: funding.txid, vout: 0 }, via: "cancel" },
@@ -999,7 +1013,7 @@ describe("restoreAssetSwaps — reopening records the scan left pending", () => 
 
     it("preserves the fields only the stored record carries", async () => {
         // a `createOffer` record knows its swap address; the scan writes ""
-        const offer = makeOffer("want-asset", BigInt(992));
+        const offer = directedOffer("want-asset", BigInt(992));
         const funding = fundingPsbt(offer);
         const fill = spendPsbt([
             { offer, deposit: { txid: funding.txid, vout: 0 }, via: "fulfill" },
@@ -1018,7 +1032,7 @@ describe("restoreAssetSwaps — reopening records the scan left pending", () => 
 
     it("answers a funding tx once when it is also a scan candidate", async () => {
         // the shape arkade-os/wallet#962 leaves behind if it adopts `reopen`
-        const offer = makeOffer("want-asset", BigInt(992));
+        const offer = directedOffer("want-asset", BigInt(992));
         const funding = fundingPsbt(offer);
         const fill = spendPsbt([
             { offer, deposit: { txid: funding.txid, vout: 0 }, via: "fulfill" },
@@ -1041,7 +1055,7 @@ describe("restoreAssetSwaps — reopening records the scan left pending", () => 
     });
 
     it("reports a swept deposit as recoverable on the run that catches it", async () => {
-        const offer = makeOffer("want-asset", BigInt(992));
+        const offer = directedOffer("want-asset", BigInt(992));
         const funding = fundingPsbt(offer);
         const indexer = makeIndexer([], [depositVtxo(offer, funding.txid, { isSwept: true })]);
 

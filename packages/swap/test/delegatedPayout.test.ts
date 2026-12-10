@@ -19,6 +19,7 @@ import {
     type OperatorProvider,
 } from "@arkade-os/sdk";
 import { createOffer, decodeOffer } from "../src/offer";
+import { ASSET_SWAP_DIRECTED_NONCE_V2, assetRfqNonce } from "../src/program";
 import { requestArkadeSwap } from "../src/rfq";
 import type { AttestingRfqTransport } from "../src/client/transport";
 
@@ -27,6 +28,11 @@ const signerKey = "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b70407587
 const emulatorPubkey = "02466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27";
 const testAsset = asset.AssetId.fromString("aa".repeat(32) + "0000");
 const owner = hex.decode("02" + hex.encode(schnorr.getPublicKey(makerKey)));
+const directed = {
+    taker: schnorr.getPublicKey(new Uint8Array(32).fill(7)),
+    contractVersion: ASSET_SWAP_DIRECTED_NONCE_V2,
+    nonce: assetRfqNonce("11".repeat(32)),
+} as const;
 
 const arkInfo = () => ({
     boardingExitDelay: 144n,
@@ -113,7 +119,7 @@ describe("a maker whose Executor watches its key", () => {
         const offer = await createOffer(wallet, {
             wantAmount: 50_000n,
             wantAsset: testAsset,
-            emulatorPubkey,
+            ...directed,
         });
 
         expect(decodeOffer(hex.decode(offer.offerHex)).makerPkScript).toEqual(twin.pkScript);
@@ -126,7 +132,7 @@ describe("a maker whose Executor watches its key", () => {
         const offer = await createOffer(wallet, {
             wantAmount: 50_000n,
             wantAsset: testAsset,
-            emulatorPubkey,
+            ...directed,
         });
 
         expect(decodeOffer(hex.decode(offer.offerHex)).makerPkScript).toEqual(

@@ -121,6 +121,14 @@ const makeOffer = (wantAmount = BigInt(50_000)): Offer => {
     return { ...binding, swapPkScript: offerContract(binding, SERVER_KEY).pkScript };
 };
 
+/** `makeOffer` quoted to one taker, under asset-swap-directed-nonce-v2. */
+const directedOffer = (wantAmount = BigInt(50_000)): Offer => {
+    const { swapPkScript: _, ...terms } = makeOffer(wantAmount);
+    const directed = { ...terms, taker: EMULATOR_KEY, nonce: assetRfqNonce("ab".repeat(32)) };
+    const script = offerContract(directed, SERVER_KEY, ASSET_SWAP_DIRECTED_NONCE_V2);
+    return { ...directed, swapPkScript: script.pkScript };
+};
+
 /** A record exactly as `restoreAssetSwaps` writes one: `swapAddress: ""`. */
 const restored = (offer: Offer, overrides: Partial<AssetSwap> = {}): AssetSwap => ({
     id: FUNDING_TXID,
@@ -149,7 +157,7 @@ beforeEach(() => {
 
 describe("restoreOfferCoverage", () => {
     it("registers the covenant behind a record the scan rebuilt", async () => {
-        const offer = makeOffer();
+        const offer = directedOffer();
         const record = restored(offer);
 
         await restoreOfferCoverage(wallet, [record]);
@@ -163,14 +171,7 @@ describe("restoreOfferCoverage", () => {
     });
 
     const directedRecord = () => {
-        const { swapPkScript: _, ...terms } = makeOffer();
-        const directed = { ...terms, taker: EMULATOR_KEY, nonce: assetRfqNonce("ab".repeat(32)) };
-        const swapPkScript = offerContract(
-            directed,
-            SERVER_KEY,
-            ASSET_SWAP_DIRECTED_NONCE_V2,
-        ).pkScript;
-        const offer = { ...directed, swapPkScript };
+        const offer = directedOffer();
         const binding = recordOfferBinding(bindingFromOffer(offer, SERVER_KEY));
         return restored(offer, { offerHex: undefined, binding });
     };
@@ -196,7 +197,7 @@ describe("restoreOfferCoverage", () => {
                 swapPkScript: "51" + "ee".repeat(33),
                 binding: { ...current.binding!, version: version as never },
             };
-            const good = makeOffer();
+            const good = directedOffer();
 
             await restoreOfferCoverage(wallet, [legacy, restored(good)]);
 
@@ -207,14 +208,14 @@ describe("restoreOfferCoverage", () => {
     );
 
     it("puts the restored script back in the watched set", async () => {
-        const offer = makeOffer();
+        const offer = directedOffer();
         await restoreOfferCoverage(wallet, [restored(offer)]);
         expect(state.watched).toEqual([[hex.encode(offer.swapPkScript), "watched"]]);
     });
 
     it("costs the same /v1/info whether it covers one script or many", async () => {
         const many = [50_000, 60_000, 70_000, 80_000].map((n, i) =>
-            restored(makeOffer(BigInt(n)), {
+            restored(directedOffer(BigInt(n)), {
                 id: `0${i}`.repeat(32),
                 fundingTxid: `0${i}`.repeat(32),
             }),
@@ -239,14 +240,14 @@ describe("restoreOfferCoverage", () => {
         for (const status of ["fulfilled", "cancelled"] as AssetSwapStatus[]) {
             state.created = [];
             state.watched = [];
-            await restoreOfferCoverage(wallet, [restored(makeOffer(), { status })]);
+            await restoreOfferCoverage(wallet, [restored(directedOffer(), { status })]);
             expect(state.created).toEqual([]);
             expect(state.watched).toEqual([]);
         }
     });
 
     it("promotes a script a live record holds once, settled sibling or not", async () => {
-        const offer = makeOffer();
+        const offer = directedOffer();
         await restoreOfferCoverage(wallet, [
             restored(offer, { status: "fulfilled" }),
             restored(offer, { id: "ee".repeat(32), fundingTxid: "ee".repeat(32) }),
@@ -258,7 +259,7 @@ describe("restoreOfferCoverage", () => {
 
     it("still lets the restored script retire once its record settles", async () => {
         // a mark dated later than every record at the script blocks the retire
-        const offer = makeOffer();
+        const offer = directedOffer();
         const script = hex.encode(offer.swapPkScript);
         const record = restored(offer);
 
@@ -274,8 +275,8 @@ describe("restoreOfferCoverage", () => {
     it("skips a record whose covenant no longer derives, and keeps going", async () => {
         // a server key rotated since funding: the rebuilt script is not this one
         const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-        const good = makeOffer();
-        const stale = restored(makeOffer(BigInt(77)), { swapPkScript: "51" + "00".repeat(32) });
+        const good = directedOffer();
+        const stale = restored(directedOffer(BigInt(77)), { swapPkScript: "51" + "00".repeat(32) });
 
         await restoreOfferCoverage(wallet, [stale, restored(good)]);
 
@@ -285,7 +286,7 @@ describe("restoreOfferCoverage", () => {
     });
 
     it("rebuilds with the operator key the stored row was funded under", async () => {
-        const offer = makeOffer();
+        const offer = directedOffer();
         const script = hex.encode(offer.swapPkScript);
         state.signer = ROTATED_KEY;
         // compressed on purpose: the stored key is normalized like the live one
@@ -306,7 +307,7 @@ describe("restoreOfferCoverage", () => {
         const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
         state.signer = ROTATED_KEY;
 
-        await restoreOfferCoverage(wallet, [restored(makeOffer())]);
+        await restoreOfferCoverage(wallet, [restored(directedOffer())]);
 
         // funded under the old key, so the current one cannot rebuild it
         expect(state.created).toEqual([]);

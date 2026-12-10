@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { hex } from "@scure/base";
+import { schnorr } from "@noble/curves/secp256k1.js";
 import { ArkAddress, arkade, asset, type RelativeTimelock } from "@arkade-os/sdk";
 import {
     decodeOffer,
@@ -9,6 +10,7 @@ import {
     swapPrograms,
     Offer,
 } from "../src/offer";
+import { ASSET_SWAP_DIRECTED_NONCE_V2, assetRfqNonce } from "../src/program";
 
 // deterministic keys -> the derived swap addresses must never drift (any
 // change to the program JSONs or the arg binding changes them); goldens from
@@ -25,6 +27,10 @@ const keys = {
 };
 const testAsset = asset.AssetId.fromString("aa".repeat(32) + "0000");
 const EXIT_BLOCKS: RelativeTimelock = { type: "blocks", value: BigInt(144) };
+const directed = {
+    taker: schnorr.getPublicKey(new Uint8Array(32).fill(3)),
+    nonce: assetRfqNonce("cd".repeat(32)),
+};
 
 // hand-built TLV records: encodeOffer now rejects malformed offers, so the
 // decode-side coverage below assembles its foreign payloads from raw records
@@ -186,13 +192,16 @@ describe("swap offer", () => {
     });
 
     it("binds the asset group index into the covenant", () => {
+        const addressFor = (wantAsset: asset.AssetId) => {
+            const contract = offerContract(
+                { wantAmount: BigInt(50_000), wantAsset, ...keys, ...directed },
+                operatorPubkey,
+                ASSET_SWAP_DIRECTED_NONCE_V2,
+            );
+            return new ArkAddress(operatorPubkey, contract.tweakedPublicKey, "tark").encode();
+        };
         const indexed = asset.AssetId.create("aa".repeat(32), 1);
-        const contract = offerContract(
-            { wantAmount: BigInt(50_000), wantAsset: indexed, ...keys },
-            operatorPubkey,
-        );
-        const address = new ArkAddress(operatorPubkey, contract.tweakedPublicKey, "tark").encode();
-        expect(address).not.toBe(goldens[0][1]);
+        expect(addressFor(indexed)).not.toBe(addressFor(testAsset));
     });
 
     // Both asset forms live in offer.ts: the TLV carries the identity, the
@@ -225,8 +234,17 @@ describe("swap offer", () => {
                     ["wantAsset", 0x03],
                     ["offerAsset", 0x0b],
                 ] as const) {
-                    const offer = { wantAmount: BigInt(50_000), [field]: assetId, ...keys };
-                    const contract = offerContract(offer, operatorPubkey);
+                    const offer = {
+                        wantAmount: BigInt(50_000),
+                        [field]: assetId,
+                        ...keys,
+                        ...directed,
+                    };
+                    const contract = offerContract(
+                        offer,
+                        operatorPubkey,
+                        ASSET_SWAP_DIRECTED_NONCE_V2,
+                    );
                     const wire = hex.encode(
                         encodeOffer({ ...offer, swapPkScript: contract.pkScript }),
                     );
@@ -238,26 +256,27 @@ describe("swap offer", () => {
 
             it(`program args carry the reversed txid and the index -- ${v.label}`, () => {
                 const { args } = swapProgramBinding(
-                    { wantAmount: BigInt(50_000), wantAsset: assetId, ...keys },
+                    { wantAmount: BigInt(50_000), wantAsset: assetId, ...keys, ...directed },
                     operatorPubkey,
+                    ASSET_SWAP_DIRECTED_NONCE_V2,
                 );
 
                 // Serialization order in the covenant, display order in the id.
                 // Getting this backwards makes the lookup report the asset
                 // absent, which the VERIFY turns into an unspendable contract.
-                expect(hex.encode(args.wantAssetTxid as Uint8Array), drift(v.label)).toBe(
+                expect(hex.encode(args.assetTxid as Uint8Array), drift(v.label)).toBe(
                     V.script_txid_hex,
                 );
-                expect(hex.encode(args.wantAssetTxid as Uint8Array), drift(v.label)).not.toBe(
+                expect(hex.encode(args.assetTxid as Uint8Array), drift(v.label)).not.toBe(
                     V.txid_hex,
                 );
 
                 // ...and the index travels as a number, so ArkadeScript encodes
                 // it as a script number -- not as the 2-byte wire blob, which
                 // coincides only at group 258 and reads as -32767 at 65535.
-                expect(args.wantAssetGroupIndex, drift(v.label)).toBe(v.group_index);
+                expect(args.assetGroupIndex, drift(v.label)).toBe(v.group_index);
                 expect(
-                    hex.encode(arkade.ArkadeScript.encode([args.wantAssetGroupIndex as number])),
+                    hex.encode(arkade.ArkadeScript.encode([args.assetGroupIndex as number])),
                     drift(v.label),
                 ).toBe(framed(v.script_group_index_item_hex));
             });
