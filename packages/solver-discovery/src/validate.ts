@@ -23,6 +23,7 @@ import {
     isNetwork,
     isRfqMarket,
     isSameAssetMarket,
+    legacyAssetId,
     legacyMarketCorridor,
     marketCorridor,
     pairSideLabel,
@@ -257,6 +258,14 @@ function checkAsset(
             LEGACY_ASSET_ID,
             'must be "btc" or 68 lowercase hex chars',
         );
+        // A v0 client trades `id` and this one `caip19_id`, so they must name one asset.
+        if (
+            typeof v.caip19_id === "string" &&
+            LEGACY_ASSET_ID.test(String(v.id)) &&
+            v.id !== legacyAssetId(v.caip19_id)
+        ) {
+            add(errors, `${path}/id`, "must be the v0 projection of caip19_id");
+        }
     } else if (!strict) {
         if (typeof v.id !== "string" || (!LEGACY_ASSET_ID.test(v.id) && !ASSET_ID.test(v.id))) {
             add(

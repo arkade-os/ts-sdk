@@ -732,6 +732,22 @@ test("validateIndex: rejects a bad commit and a market missing solver", () => {
     assert.match(r.errors.join("\n"), /solver/);
 });
 
+test("validateIndex: rejects a v0 id that names another asset than its caip19_id", () => {
+    const idx = validIndex();
+    const { base_asset, quote_asset } = idx.markets[0];
+    idx.markets[0] = {
+        ...idx.markets[0],
+        base_asset: { ...base_asset, id: "btc", caip19_id: base_asset.id },
+        quote_asset: { ...quote_asset, id: "a".repeat(68), caip19_id: quote_asset.id },
+        pair: "BTC/USDT",
+    };
+    assert.equal(validateIndex(idx, "bitcoin").ok, true, validateIndex(idx).errors.join("\n"));
+    idx.markets[0].base_asset.id = "c".repeat(68);
+    assert.deepEqual(validateIndex(idx, "bitcoin").errors, [
+        "/markets/0/base_asset/id must be the v0 projection of caip19_id",
+    ]);
+});
+
 // Cards and index entries part ways here, and the difference is deliberate.
 // `validateCard` is strict, so a card carrying emulator_pubkey is rejected;
 // index entries are checked non-strictly, so a registry still publishing the
