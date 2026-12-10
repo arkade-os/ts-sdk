@@ -163,6 +163,10 @@ jobs:
       - name: Build sdk
         run: pnpm -C packages/sdk build
 
+      - name: Build swap
+        if: startsWith(matrix.package, 'swap')
+        run: pnpm -C packages/swap build
+
       - name: Make regtest controller executable
         run: chmod +x scripts/regtest.sh
 

@@ -48,6 +48,8 @@ import { collectSwapRecords } from "../../src/repository";
 import { spendTxidsOf } from "../../src/restore";
 import type { AttestingRfqTransport } from "../../src/client/transport";
 import type { RfqQuote } from "../../src/protocol";
+import { exportLegacy } from "../../scripts/recover-legacy-plan";
+import { recover } from "../../scripts/recover-legacy-swaps";
 
 // Defaults are CI's swap-rfq stack; the overrides let it run against a namespaced one.
 const OPERATOR_URL = process.env.OPERATOR_URL ?? "http://localhost:7070";
@@ -302,6 +304,59 @@ describe("directed swap, once", () => {
         );
         await waitFor(async () => (await outcomeOf(deposit)) === "filled");
     }, 300_000);
+
+    it("R8: the recovery script cancels a stuck deposit from an export of its stores", async () => {
+        const key = crypto.getRandomValues(new Uint8Array(32));
+        const owner = await walletOf(key);
+        await faucet(owner);
+        const ownerPkScript = ArkAddress.decode(await owner.getAddress()).pkScript;
+        const store = new InMemoryAssetSwapRepository();
+        const stuck = clientOn(owner, store);
+        let deposit: Deposit;
+        try {
+            const quote = await stuck.quote({
+                give: "BTC",
+                take: TICKER,
+                amount: 5_500n,
+                amountOn: "give",
+            });
+            const binding = lastQuoted!;
+            const swap = await stuck.accept(quote);
+            const record = (await store.getSwapRecord(quoteIdOfSwapId(swap.id))) as OfferSwapRecord;
+            deposit = { swapId: swap.id, record, binding, txid: swap.fundingTxid!, vout: -1 };
+        } finally {
+            await stuck[Symbol.asyncDispose]();
+        }
+        await waitFor(async () => {
+            const funded = (await vtxosAt(deposit.record.swapPkScript)).find(
+                (v) => v.txid === deposit.txid,
+            );
+            deposit.vout = funded?.vout ?? -1;
+            return funded !== undefined;
+        });
+        const exported = await exportLegacy(store, owner.contractRepository);
+        await owner.dispose();
+
+        const lines = await recover({
+            identity: SingleKey.fromPrivateKey(key),
+            exported,
+            arkUrl: OPERATOR_URL,
+            esploraUrl: ESPLORA_API_URL,
+            timeoutMs: 180_000,
+            pollMs: 2_000,
+        });
+
+        expect(lines.find((line) => line.id === deposit.record.id)).toMatchObject({
+            outcome: "cancelled",
+        });
+        const { checkpoint, ark } = await spendOf(deposit);
+        expect(leafOf(checkpoint)).toBe(leafHex(deposit.binding, "cancel"));
+        const funded = (await vtxosAt(deposit.record.swapPkScript)).find(
+            (v) => v.txid === deposit.txid,
+        )!;
+        expect(hex.encode(ark.getOutput(0).script!)).toBe(hex.encode(ownerPkScript));
+        expect(ark.getOutput(0).amount).toBe(BigInt(funded.value));
+    }, 420_000);
 });
 
 // ── helpers ──────────────────────────────────────────────────────────────────
