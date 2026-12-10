@@ -93,6 +93,14 @@ describe("aezeed", () => {
         expect(isAezeedMnemonic(`${"abandon ".repeat(23)}art`)).toBe(false);
         expect(isAezeedMnemonic(`${"abandon ".repeat(11)}about`)).toBe(false);
     });
+
+    it("rejects an unknown cipher version and names it on decode", async () => {
+        // LND_VECTORS[0] with cipher version byte 1 and the checksum recomputed.
+        const words =
+            "account judge emerge veteran reform crunch system all snap please shoulder vault hurt city quarter cover enlist swear success suggest drink misery category labor";
+        expect(isAezeedMnemonic(words)).toBe(false);
+        await expect(decodeAezeed(words)).rejects.toThrow("Unsupported aezeed cipher version 1");
+    });
 });
 
 describe("AezeedIdentity", () => {

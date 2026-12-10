@@ -2,7 +2,7 @@ import { hex } from "@scure/base";
 import { ScriptNum } from "@scure/btc-signer";
 import { hash160 } from "@scure/btc-signer/utils.js";
 import { type CompilerArtifact, programFromArtifact } from "../../arkade/artifact";
-import { ArkadeProgramScript } from "../../arkade/program";
+import { ArkadeProgramScript, type Program } from "../../arkade/program";
 import unifiedHtlc from "../contracts/unified-htlc.json";
 import boardDocument from "./board.json";
 import delegatedBoarding from "./delegated_boarding.json";
@@ -66,6 +66,16 @@ const EXECUTOR_ARTIFACTS: Record<string, CompilerArtifact> = {
     f132858ec8e3307b3eee8adef29a18ad32f38aac24df32012187bc1308685762:
         unifiedHtlc as CompilerArtifact,
 };
+
+/** The raw artifact behind {@link DELEGATED_BOARDING_PROGRAM}, including its `codeHash`. */
+export const DELEGATED_BOARDING_ARTIFACT: Readonly<CompilerArtifact> = structuredClone(
+    delegatedBoarding as CompilerArtifact,
+);
+
+/** A boarding program whose `board()` leaf arkd can sign without an owner signature. */
+export const DELEGATED_BOARDING_PROGRAM: Program = programFromArtifact(delegatedBoarding, {
+    singleOperatorKey: true,
+});
 
 /** The ids the service computes for the bundled documents; they change with the bundle. */
 export const DEFAULT_TEMPLATE_IDS: Readonly<Record<ExecutorDefault, string>> = {

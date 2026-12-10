@@ -95,8 +95,8 @@ export interface ProgramFromArtifactOptions {
      * Read `<OPERATOR_KEY:f>` as the operator key tweaked by `f` alone, arkd's single co-signer. A leaf
      * that also names the plain `<OPERATOR_KEY>` keeps both where they stand, unlike
      * `Arkade.contract()`'s rewrite of the default read, which merges them into one signer.
-     * Omission uses `false`. Operator-signed spends need arkd 0.9.27 or later. Switching modes
-     * can change the derived Taproot address, so keep the original mode for issued addresses.
+     * Omission uses `false`. Switching modes can change the derived Taproot address, so keep the
+     * original mode for issued addresses.
      */
     singleOperatorKey?: boolean;
 }
@@ -773,7 +773,7 @@ function parseLeaf(
  * `OPERATOR_EXIT_DELAY` param. Programs built by SDK 0.5.15 and earlier name them `server` and
  * `SERVER_EXIT_DELAY`, and args may pass either name. `<OPERATOR_KEY:f>` reads as the operator
  * key followed by the emulator key tweaked by `f`'s Arkade Script, or the tweaked emulator key
- * alone in a function with a CSV, unless `singleOperatorKey` is set.
+ * alone in a function with a CSV, when `singleOperatorKey` is `false`.
  */
 export function programFromArtifact(
     artifact: CompilerArtifact,

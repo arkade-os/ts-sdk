@@ -8,7 +8,10 @@
  * import { DIA } from "@arkade-os/spellbook";
  *
  * // Your source writes `import { DIA } from "@arkade-os/spellbook/lib/dia.ark";`
- * await compile({ entry: "contracts/mine.ark", files: { "contracts/mine.ark": src, ...DIA.files } });
+ * await compile(
+ *     { entry: "contracts/mine.ark", files: { "contracts/mine.ark": src, ...DIA.files } },
+ *     { singleOperatorKey: true },
+ * );
  * ```
  *
  * @module spellbook

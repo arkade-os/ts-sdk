@@ -495,7 +495,11 @@ export class AezeedIdentity extends SeedIdentity {
         return new AezeedIdentity(await decodeAezeed(phrase, opts.passphrase), opts);
     }
 
-    /** Mints a new phrase dated today; `mnemonic` is the user's backup. */
+    /**
+     * Mints a new phrase dated today by the device clock; `mnemonic` is the user's backup. A clock
+     * over 30 days fast can make restore skip a retired signer the wallet used, until
+     * `restore({ ignoreBirthday: true })`.
+     */
     static async generate(
         opts: AezeedOptions = {},
     ): Promise<{ identity: AezeedIdentity; mnemonic: string }> {

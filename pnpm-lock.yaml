@@ -137,6 +137,31 @@ importers:
         specifier: 5.9.2
         version: 5.9.2
 
+  packages/solver-discovery:
+    dependencies:
+      '@noble/curves':
+        specifier: ^2.4.0
+        version: 2.4.0
+      '@noble/hashes':
+        specifier: ^2.4.0
+        version: 2.4.0
+      nostr-tools:
+        specifier: 2.24.1
+        version: 2.24.1(typescript@5.9.2)
+      react:
+        specifier: '>=16.8.0'
+        version: 19.2.4
+      ws:
+        specifier: '>=8.23.0 <9.0.0'
+        version: 8.23.1
+    devDependencies:
+      '@types/ws':
+        specifier: ^8.18.2
+        version: 8.18.2
+      typescript:
+        specifier: 5.9.2
+        version: 5.9.2
+
   packages/spellbook:
     devDependencies:
       '@arkade-os/compiler':
@@ -152,8 +177,8 @@ importers:
         specifier: workspace:*
         version: link:../sdk
       '@arkade-os/solver-discovery':
-        specifier: file:../../vendor/arkade-os-solver-discovery-0.4.0-nostr-dccb5f2b.tgz
-        version: file:vendor/arkade-os-solver-discovery-0.4.0-nostr-dccb5f2b.tgz(typescript@5.9.2)
+        specifier: 0.5.0
+        version: 0.5.0(typescript@5.9.2)
       '@noble/ciphers':
         specifier: 2.1.1
         version: 2.1.1
@@ -190,9 +215,8 @@ packages:
     resolution: {integrity: sha512-gWvGNC6KLWYQ4KWXX7gFD1E9jFqUt/GLrLfC4C4sonAskOBeLAEGF5yMOZ7kuXL2jZiOP0Op8WNlaB9ZWLB7rg==}
     engines: {node: '>=22.12.0'}
 
-  '@arkade-os/solver-discovery@file:vendor/arkade-os-solver-discovery-0.4.0-nostr-dccb5f2b.tgz':
-    resolution: {integrity: sha512-sVfhG5oR7JqsHpCP3ywuGcmLmJaUsyy2/CDxJUpnKGgf859Nscm2J+wwCcCkAw+cswJxa1t87n92+Tu2joiCpw==, tarball: file:vendor/arkade-os-solver-discovery-0.4.0-nostr-dccb5f2b.tgz}
-    version: 0.4.0
+  '@arkade-os/solver-discovery@0.5.0':
+    resolution: {integrity: sha512-yeLbevIUMXsCYI61EeFrjN39I4HPUPe9MdEml1FPw6qn2phm8unQewcyg50U75E8SJsyP0b/XTBeH0KdvT1qEA==}
     engines: {node: '>=20.19'}
 
   '@babel/code-frame@7.10.4':
@@ -1593,6 +1617,9 @@ packages:
 
   '@types/unist@3.0.3':
     resolution: {integrity: sha512-ko/gIFJRv177XgZsZcBwnqJN5x/Gien8qNOn0D5bQU/zAzVf9Zt3BlcUiLqhV9y4ARk0GbT3tnUiPNgnTXzc/Q==}
+
+  '@types/ws@8.18.2':
+    resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
 
   '@types/yargs-parser@21.0.3':
     resolution: {integrity: sha512-I4q9QU9MQv4oEOz4tAHJtNz1cwuLxn2F3xcc2iV5WdqLPpUnj30aUuxt1mAxYTG+oe8CZMV/+6rU4S4gRDzqtQ==}
@@ -3642,7 +3669,7 @@ snapshots:
 
   '@arkade-os/compiler@0.2.0': {}
 
-  '@arkade-os/solver-discovery@file:vendor/arkade-os-solver-discovery-0.4.0-nostr-dccb5f2b.tgz(typescript@5.9.2)':
+  '@arkade-os/solver-discovery@0.5.0(typescript@5.9.2)':
     dependencies:
       '@noble/curves': 2.4.0
       '@noble/hashes': 2.4.0
@@ -5355,6 +5382,10 @@ snapshots:
   '@types/stack-utils@2.0.3': {}
 
   '@types/unist@3.0.3': {}
+
+  '@types/ws@8.18.2':
+    dependencies:
+      '@types/node': 24.3.1
 
   '@types/yargs-parser@21.0.3': {}
 

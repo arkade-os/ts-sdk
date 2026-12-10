@@ -37,10 +37,13 @@ describe("spellbook", () => {
     });
 
     it("compiles a contract that verifies DIA intents", async () => {
-        const { program, diagnostics } = await compile({
-            entry: "contracts/price-floor.ark",
-            files: { "contracts/price-floor.ark": priceFloor, ...DIA.files },
-        });
+        const { program, diagnostics } = await compile(
+            {
+                entry: "contracts/price-floor.ark",
+                files: { "contracts/price-floor.ark": priceFloor, ...DIA.files },
+            },
+            { singleOperatorKey: false },
+        );
         expect(diagnostics).toEqual([]);
         expect(Object.keys(program.functions)).toEqual(expect.arrayContaining(["spend", "exit"]));
     });

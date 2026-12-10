@@ -33,6 +33,15 @@ const PACKAGES = [
         dependsOnSdk: true,
         bumpFlag: "--swap-bump",
     },
+    {
+        key: "solver-discovery",
+        name: "@arkade-os/solver-discovery",
+        dir: path.join(ROOT_DIR, "packages/solver-discovery"),
+        pkgJson: path.join(ROOT_DIR, "packages/solver-discovery/package.json"),
+        tagPrefix: "@arkade-os/solver-discovery/",
+        order: 3,
+        excludeFromAll: true,
+    },
 ];
 
 const PACKAGE_BY_KEY = Object.fromEntries(PACKAGES.map((p) => [p.key, p]));
@@ -245,7 +254,8 @@ ${DEPENDENT_PACKAGES.map(
 
 Releasing SDK implies a dependent release of ${DEPENDENT_PACKAGES.map((p) => p.name).join(" and ")}
 because they depend on SDK via workspace:* (pnpm rewrites this to an exact
-version on pack/publish).
+version on pack/publish). The solver-discovery target releases independently.
+The all target releases the SDK and Swap.
 
 Stable releases (patch/minor/major or a literal non-prerelease version) must
 be run from master, unless --allow-any-branch is passed. Prerelease releases
@@ -336,7 +346,8 @@ function primarySelection(target) {
     // Releasing the SDK drags its dependents along, because each would otherwise
     // stay published against the previous SDK version — except those opted out,
     // which are deliberately left pinned to the SDK they last shipped with.
-    if (target === "sdk") return ALL_KEYS.filter((k) => !PACKAGE_BY_KEY[k].excludeFromAll);
+    if (target === "sdk")
+        return ["sdk", ...DEPENDENT_PACKAGES.filter((p) => !p.excludeFromAll).map((p) => p.key)];
     // `all` is a bulk convenience, not an implication of the SDK bump; packages
     // marked `excludeFromAll` opt out of it but remain releasable directly.
     if (target === "all") return ALL_KEYS.filter((k) => !PACKAGE_BY_KEY[k].excludeFromAll);
@@ -674,13 +685,6 @@ function dryRun(args) {
 
 function release(args) {
     const plan = computeTargetVersions(args);
-    const selectedKeys = selectedInDependencyOrder(plan);
-    if (selectedKeys.includes("swap")) {
-        const manifest = JSON.parse(fs.readFileSync(PACKAGE_BY_KEY.swap.pkgJson, "utf8"));
-        if (manifest.dependencies["@arkade-os/solver-discovery"].startsWith("file:")) {
-            die("Pin a published @arkade-os/solver-discovery version before releasing swap.");
-        }
-    }
     assertReleaseBranch(plan, args.allowAnyBranch);
     summarizePlan({ ...args, plan });
 
@@ -691,6 +695,7 @@ function release(args) {
     console.log("Running unit tests...");
     run("pnpm", ["run", "test:unit"]);
 
+    const selectedKeys = selectedInDependencyOrder(plan);
     const state = {
         selected: selectedKeys,
         originalVersions: Object.fromEntries(selectedKeys.map((k) => [k, plan.get(k).current])),
@@ -711,7 +716,10 @@ function release(args) {
             console.log(`Set ${pkg.name} to ${plan.get(key).next}`);
         }
 
-        if (!selectedKeys.includes("sdk")) {
+        if (
+            !selectedKeys.includes("sdk") &&
+            selectedKeys.some((key) => PACKAGE_BY_KEY[key].dependsOnSdk)
+        ) {
             // Dependents resolve @arkade-os/sdk to its built dist via the workspace
             // link, so it must be fresh even when SDK isn't part of this release.
             // When SDK *is* selected, its own publish below builds it (via `prepack`)

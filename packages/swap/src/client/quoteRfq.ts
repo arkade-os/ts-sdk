@@ -81,7 +81,13 @@ import type { OnchainCorridorDeps } from "./corridors/deps";
 import type { CorridorSet } from "./corridors/registry";
 import { AmountEncodingUnsupported, QuoteVerificationFailed, UnsupportedRoute } from "./errors";
 import { SolverResponseInvalid } from "../transportErrors";
-import { feedSpread, quoteAdvertisedPlan, verifyPlanLegs, type FeedFetch } from "./quoteOffer";
+import {
+    chargesCarrier,
+    feedSpread,
+    quoteAdvertisedPlan,
+    verifyPlanLegs,
+    type FeedFetch,
+} from "./quoteOffer";
 import type { CardMarketRef, PinnedAmount, Quote, QuoteId, ResolvedEndpoint } from "./quote";
 import type { MarketCandidate } from "./market";
 import type { SwapPolicy } from "./policy";
@@ -460,8 +466,7 @@ const quoteArkadeAsset = async (
         };
     }
     if (assetPayment !== undefined) deepFreeze(assetPayment);
-    // The solver's carrier for an asset deposit, parsed before anything is derived. A BTC
-    // deposit funds none, so its wire `carrier_sats` is deliberately not read.
+    // The solver's carrier for an asset deposit, parsed before anything is derived.
     const carrierSats =
         sides.offerAsset === undefined
             ? undefined
@@ -470,6 +475,13 @@ const quoteArkadeAsset = async (
                   input.info.dust,
                   twoAssetSwap ? (input.info.vtxoMinAmount ?? 0n) : undefined,
               );
+    // A BTC deposit funds no carrier; the solver may charge it for the one delivered with the asset.
+    // Absent or zero means none, so the zero stays out of `verifiedCarrierSats`' dust fallback.
+    let publishedCharge = 0n;
+    if (sides.offerAsset === undefined && wire.carrier_sats !== undefined) {
+        verifiedCarrierSats(wire, input.info.dust);
+        publishedCharge = BigInt(wire.carrier_sats);
+    }
     // The RFQ already disclosed amount, pair and maker script/key; feed failure may try another
     // solver before any covenant is derived or accepted. This asset path sends no invoice.
     const reference = await quoteAdvertisedPlan(
@@ -531,6 +543,7 @@ const quoteArkadeAsset = async (
                     reference,
                     parsed.take,
                     sides.wantAsset === undefined ? carrierSats : undefined,
+                    chargesCarrier(reference) ? publishedCharge : 0n,
                 ),
                 asset: input.endpoints.take.asset,
             },

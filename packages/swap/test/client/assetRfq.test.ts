@@ -573,6 +573,40 @@ describe("quote() on a negotiated asset market", () => {
         expect(transport.sent[0]).toMatchObject({ pair: ASSET_BUY_PAIR });
     });
 
+    it("counts none of a BTC deposit's carrier charge as fee", async () => {
+        // The solver takes its 330-sat carrier out of the deposit and converts the rest: 9_670 sats
+        // buy 967 cents, less 30bps.
+        const { client } = await setup({
+            snapshot: [carrierChargingCard],
+            answer: (payload) =>
+                arkadeAssetAnswer(payload, CLOCK, {
+                    toAmount: 964n,
+                    quote: { carrier_sats: "330" },
+                }),
+        });
+        const quote = await client.quote(buy());
+
+        expect(quote.fee).toEqual({ amount: 3n, asset: USD });
+        expect(quote.depositCarrierSats).toBeUndefined();
+    });
+
+    it.each([
+        ["a card that does not charge it", canonicalAssetCard, "330"],
+        ["a published zero", carrierChargingCard, "0"],
+    ])("measures a BTC deposit's fee in full on %s", async (_, card, carrier_sats) => {
+        const { client } = await setup({
+            snapshot: [card],
+            answer: (payload) =>
+                arkadeAssetAnswer(payload, CLOCK, {
+                    toAmount: CARD_PAYOUT,
+                    quote: { carrier_sats },
+                }),
+        });
+        const quote = await client.quote(buy());
+
+        expect(quote.fee).toEqual({ amount: 3n, asset: USD });
+    });
+
     it("quotes a BTC deposit the same with the carrier charge absent", async () => {
         const charging = await setup({ snapshot: [carrierChargingCard] });
         const absent = await setup({ snapshot: [canonicalAssetCard] });
@@ -665,12 +699,15 @@ describe("quote() verification, one case per check", () => {
         await expect(client.quote(buy())).rejects.toMatchObject({ check: "pair" });
     });
 
-    it("refuses a carrier that is not a decimal integer", async () => {
+    it.each([
+        ["asset to BTC", sell()],
+        ["BTC to asset", buy()],
+    ])("refuses a carrier that is not a decimal integer, %s", async (_, input) => {
         for (const carrier_sats of ["1e3", "", "0x1", "-1", 1.5]) {
             const { client } = await failing((payload) =>
                 arkadeAssetAnswer(payload, CLOCK, { quote: { carrier_sats } }),
             );
-            await expect(client.quote(sell())).rejects.toMatchObject({ check: "pair" });
+            await expect(client.quote(input)).rejects.toMatchObject({ check: "pair" });
         }
     });
 
