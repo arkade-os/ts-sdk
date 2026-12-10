@@ -72,10 +72,10 @@
             ]
         },
         {
-            "name": "forfeit",
+            "name": "collabSpend",
             "leaves": [
                 {
-                    "name": "forfeit",
+                    "name": "collabSpend",
                     "witness": [
                         {
                             "name": "ownerSig",
@@ -116,20 +116,20 @@
             ]
         }
     ],
-    "codeHash": "sha256:0e8c188022c313782c99a16b24ea6bafa119077aac735019faf4a5ebb3d3a43f",
+    "codeHash": "sha256:d7d52c458825c3d7578c57ad6dd217059f2348d20436d3aa57f1542f39d1ee13",
     "source": {
         "entry": "delegated_vtxo.ark",
         "files": {
-            "delegated_vtxo.ark": "pragma arkade ^0.1.1;\n\ncontract DelegatedVtxo(\n  pubkey owner,\n  int exitDelay,\n  int renewalWindow,\n  int maxFee\n) {\n  @allow(unsigned-spend-path, \"the owner delegates renewal, the output keeps its script and assets\")\n  function renew() {\n    require(checkTime(this.expiry - renewalWindow));\n    require(tx.proof.field(\"type\") == \"register\");\n    require(tx.proof.field(\"onchain_output_indexes\") == \"[]\");\n    let renewed = this.activeInputIndex - 1;\n    require(tx.outputs[renewed].value + maxFee >= tx.input.current.value);\n    require(this.tunnel(renewed, {script: true, value: false, assets: true}));\n  }\n\n  function forfeit(signature ownerSig, signature operatorSig) tapscript {\n    require(checkMultisig([owner, operator], [ownerSig, operatorSig]));\n  }\n\n  function exit(signature ownerSig) tapscript {\n    require(older(exitDelay));\n    require(checkSig(ownerSig, owner));\n  }\n}\n"
+            "delegated_vtxo.ark": "pragma arkade ^0.2.0;\n\ncontract DelegatedVtxo(\n  pubkey owner,\n  int exitDelay,\n  int renewalWindow,\n  int maxFee\n) {\n  @allow(unsigned-spend-path, \"the owner delegates renewal, the output keeps its script and assets\")\n  function renew() {\n    require(checkTime(this.expiry - renewalWindow));\n    require(tx.proof.field(\"type\") == \"register\");\n    require(tx.proof.field(\"onchain_output_indexes\") == \"[]\");\n    let renewed = this.activeInputIndex - 1;\n    require(tx.outputs[renewed].value + maxFee >= tx.input.current.value);\n    require(this.tunnel(renewed, {script: true, value: false, assets: true}));\n  }\n\n  function collabSpend(signature ownerSig, signature operatorSig) tapscript {\n    require(checkMultisig([owner, operator], [ownerSig, operatorSig]));\n  }\n\n  function exit(signature ownerSig) tapscript {\n    require(older(exitDelay));\n    require(checkSig(ownerSig, owner));\n  }\n}\n"
         }
     },
     "compiler": {
         "name": "arkadec",
-        "version": "0.1.1",
+        "version": "0.2.0",
         "options": {
             "optimize": true
         }
     },
-    "updatedAt": "2026-12-01T19:45:57.978938+00:00",
-    "fingerprint": "sha256:6f15eb402365e0d0d1228e477b5c6b60e49505b54f8f73c8dfedf6c7da6de8b1"
+    "updatedAt": "2026-12-09T19:00:00.333+00:00",
+    "fingerprint": "sha256:d37bd357d97ab5bc9364542cb3cb22745e565751bb1c73af9eb4d15d3f52ae1e"
 }
