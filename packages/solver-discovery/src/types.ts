@@ -123,16 +123,41 @@ export function isAmount(v: unknown): v is string {
  * same market regardless of object reference.
  */
 export function stableStringify(value: unknown): string {
-    if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
-    if (value !== null && typeof value === "object") {
-        const obj = value as Record<string, unknown>;
-        const body = Object.keys(obj)
-            .sort()
-            .map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`)
-            .join(",");
-        return `{${body}}`;
+    // A work stack, not recursion: fetched JSON chooses the nesting depth.
+    let out = "";
+    const work: unknown[] = [value];
+    while (work.length > 0) {
+        const item = work.pop();
+        if (item instanceof Raw) {
+            out += item.text;
+        } else if (Array.isArray(item)) {
+            work.push(new Raw("]"));
+            for (let i = item.length - 1; i >= 0; i--) {
+                work.push(item[i]);
+                if (i > 0) work.push(new Raw(","));
+            }
+            work.push(new Raw("["));
+        } else if (item !== null && typeof item === "object") {
+            const obj = item as Record<string, unknown>;
+            const keys = Object.keys(obj).sort();
+            work.push(new Raw("}"));
+            for (let i = keys.length - 1; i >= 0; i--) {
+                work.push(obj[keys[i]]);
+                work.push(new Raw(`${i > 0 ? "," : ""}${JSON.stringify(keys[i])}:`));
+            }
+            work.push(new Raw("{"));
+        } else {
+            out += JSON.stringify(item) ?? "undefined";
+        }
     }
-    return JSON.stringify(value);
+    return out;
+}
+
+class Raw {
+    readonly text: string;
+    constructor(text: string) {
+        this.text = text;
+    }
 }
 
 /** The per-side limit field names — the single side -> field mapping. */

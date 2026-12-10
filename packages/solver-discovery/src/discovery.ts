@@ -19,10 +19,11 @@ import {
     type Side,
 } from "./types.ts";
 import { marketNetworkErrors, validateCard, validateIndex } from "./validate.ts";
-import { indexMarketFromCard } from "./project.ts";
 import type { CardTransport, TransportCardFetcher } from "./cardTransports.ts";
 import {
     discoverTransportCards,
+    fetchError,
+    pinnedIndexMarket,
     projectOpenCards,
     resolveTransportCards,
     type Listing,
@@ -104,7 +105,7 @@ export async function fetchIndex(
     try {
         text = await fetchText(url, opts);
     } catch (e) {
-        return { url, ok: false, error: `fetch failed: ${(e as Error).message}`, warnings };
+        return { url, ok: false, error: `fetch failed: ${fetchError(e)}`, warnings };
     }
 
     let parsed: unknown;
@@ -302,16 +303,7 @@ export async function discover(opts: DiscoverOptions): Promise<DiscoverResult> {
                 warnings.push(...errors);
                 continue;
             }
-            const projected = indexMarketFromCard(card, market);
-            if (projected.ok) {
-                markets.push(projected.market);
-            } else {
-                // Pinned cards can expose canonical-only markets, including EVM markets.
-                const entry: IndexMarket = { ...market, solver: card.name };
-                if (card.discovery_pubkey) entry.discovery_pubkey = card.discovery_pubkey;
-                if (card.transports) entry.transports = card.transports;
-                markets.push(entry);
-            }
+            markets.push(pinnedIndexMarket(card, market));
         }
         const solvers: IndexSolver[] =
             card.discovery_pubkey && card.transports?.nostr

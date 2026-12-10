@@ -23,6 +23,7 @@ import {
     isNetwork,
     isRfqMarket,
     isSameAssetMarket,
+    legacyAssetId,
     legacyMarketCorridor,
     marketCorridor,
     pairSideLabel,
@@ -257,6 +258,15 @@ function checkAsset(
             LEGACY_ASSET_ID,
             'must be "btc" or 68 lowercase hex chars',
         );
+        // A v0 client trades `id` and this one `caip19_id`, so they must name one asset.
+        if (
+            typeof v.caip19_id === "string" &&
+            typeof v.id === "string" &&
+            LEGACY_ASSET_ID.test(v.id) &&
+            v.id !== legacyAssetId(v.caip19_id)
+        ) {
+            add(errors, `${path}/id`, "must be the v0 projection of caip19_id");
+        }
     } else if (!strict) {
         if (typeof v.id !== "string" || (!LEGACY_ASSET_ID.test(v.id) && !ASSET_ID.test(v.id))) {
             add(
@@ -477,7 +487,7 @@ export function marketCorridorErrors(
 export function marketNetworkErrors(
     market: { base_asset?: unknown; quote_asset?: unknown },
     network: string,
-    scope: "directory" | "local" = "directory",
+    scope: "directory" | "local" | "index" = "directory",
 ): string[] {
     const errors: string[] = [];
     for (const side of ["base", "quote"] as const) {
@@ -487,9 +497,9 @@ export function marketNetworkErrors(
         const reference = chainReferenceOf(assetIdOf(asset));
         if (reference !== undefined && reference !== network) {
             errors.push(
-                scope === "local"
-                    ? `${side}_asset/id names network "${reference}", expected "${network}" for this pin`
-                    : `${side}_asset/id names network "${reference}" but this card lives under the "${network}" directory`,
+                scope === "directory"
+                    ? `${side}_asset/id names network "${reference}" but this card lives under the "${network}" directory`
+                    : `${side}_asset/id names network "${reference}", expected "${network}" for this ${scope === "local" ? "pin" : "index"}`,
             );
         }
     }
@@ -737,9 +747,11 @@ function checkTransports(errors: string[], path: string, v: unknown): void {
 }
 
 /** An index entry is a market plus reducer-added provenance (`solver`, optional pubkey/transports). */
-function checkIndexMarket(errors: string[], path: string, v: unknown): void {
+function checkIndexMarket(errors: string[], path: string, v: unknown, network?: Network): void {
     checkMarket(errors, path, v, false);
     if (!isObject(v)) return;
+    if (network)
+        for (const message of marketNetworkErrors(v, network, "index")) add(errors, path, message);
     checkPattern(errors, `${path}/solver`, v.solver, NAME, 'must match "^[a-z0-9-]+$"');
     if (v.discovery_pubkey !== undefined) {
         checkPattern(
@@ -872,11 +884,22 @@ export function validateIndex(
     if (!Array.isArray(input.markets)) {
         add(errors, "/markets", "must be an array");
     } else {
-        input.markets.forEach((m, i) => checkIndexMarket(errors, `/markets/${i}`, m));
+        const network = isNetwork(input.network) ? input.network : undefined;
+        input.markets.forEach((m, i) => checkIndexMarket(errors, `/markets/${i}`, m, network));
     }
     if (input.solvers !== undefined) {
         if (!Array.isArray(input.solvers)) add(errors, "/solvers", "must be an array");
-        else input.solvers.forEach((s, i) => checkIndexSolver(errors, `/solvers/${i}`, s));
+        else {
+            // Transport refresh replaces a listing's markets by solver name.
+            const names = new Set<unknown>();
+            input.solvers.forEach((s, i) => {
+                checkIndexSolver(errors, `/solvers/${i}`, s);
+                if (!isObject(s)) return;
+                if (names.has(s.name))
+                    add(errors, `/solvers/${i}/name`, "duplicates an earlier entry");
+                names.add(s.name);
+            });
+        }
     }
 
     return errors.length === 0

@@ -14,7 +14,7 @@ import { nostrCardTransport, type CardTransport } from "../src/index.ts";
 import { quoteOffer } from "../src/offer.ts";
 import { quotesOverRfq } from "../src/index.ts";
 import { registryIndexUrl } from "../src/registries.ts";
-import { isRfqMarket, NETWORKS, type IndexSolver } from "../src/types.ts";
+import { isRfqMarket, NETWORKS, stableStringify, type IndexSolver } from "../src/types.ts";
 import type { FetchLike } from "../src/feed.ts";
 import {
     BTC,
@@ -93,6 +93,74 @@ test("fetchIndex: flags a stale index", async () => {
     assert.match(r.warnings.join(" "), /stale/);
 });
 
+test("fetchIndex: a fetch that rejects with a non-Error still fails just that registry", async () => {
+    for (const [rejection, error] of [
+        [null, "fetch failed: null"],
+        [Object.create(null), "fetch failed: unprintable error"],
+    ]) {
+        const fetchImpl: FetchLike = async (url, init) => {
+            if (url === REG_BAD) throw rejection;
+            return mockFetch(routes)(url, init);
+        };
+        assert.deepEqual(await fetchIndex(REG_BAD, { fetchImpl, now: NOW }), {
+            url: REG_BAD,
+            ok: false,
+            error,
+            warnings: [],
+        });
+        const { markets } = await discover({ registries: [REG_A, REG_BAD], fetchImpl, now: NOW });
+        assert.deepEqual(
+            markets.map((m) => m.solver),
+            ["bob", "alice"],
+        );
+    }
+});
+
+test("discover: nesting too deep to recurse over does not sink the other registries", async () => {
+    const deep = "[".repeat(10_000) + "]".repeat(10_000);
+    const doc = (fields: object) =>
+        JSON.stringify({
+            version: 0,
+            network: "bitcoin",
+            generated_at: GENERATED_AT,
+            commit: "d".repeat(40),
+            markets: [],
+            ...fields,
+        }).replace('"DEEP"', deep);
+    const relays = { nostr: { relays: ["wss://relay.example.com"] } };
+    const bodies = [
+        doc({ markets: [{ ...idxMarket("mallory", 5), future: "DEEP" }] }),
+        doc({
+            solvers: [
+                {
+                    name: "mallory",
+                    discovery_pubkey: KEYS[0].pk,
+                    transports: relays,
+                    future: "DEEP",
+                },
+            ],
+        }),
+    ];
+    for (const body of bodies) {
+        const { markets } = await discover({
+            registries: [REG_A, REG_BAD],
+            fetchImpl: mockFetch({ ...routes, [REG_BAD]: { body } }),
+            now: NOW,
+            transportCards: { fetch: async () => [] },
+        });
+        assert.ok(markets.some((m) => m.solver === "bob"));
+    }
+});
+
+test("stableStringify: sorts keys at every depth, and nesting depth cannot overflow it", () => {
+    assert.equal(
+        stableStringify({ b: [1, { d: null, c: "x" }], a: true }),
+        '{"a":true,"b":[1,{"c":"x","d":null}]}',
+    );
+    const deep = "[".repeat(100_000) + "]".repeat(100_000);
+    assert.equal(stableStringify(JSON.parse(deep)), deep);
+});
+
 test("discover: merges registries + local card, dedupes, ranks; isolates failures", async () => {
     const res = await discover({
         registries: [REG_A, REG_BAD, REG_B],
@@ -123,11 +191,16 @@ test("discover: merges registries + local card, dedupes, ranks; isolates failure
 test("discover: with registries omitted, follows each network's published index and tags it as the default", async () => {
     for (const network of NETWORKS) {
         const url = registryIndexUrl(network);
+        const onNetwork = (id: string) =>
+            network === "bitcoin"
+                ? id
+                : id.replace(":bitcoin/", `:${network}/`).replace("/slip44:0", "/slip44:1");
+        const alice = idxMarket("alice", 30);
+        alice.base_asset = { ...alice.base_asset, id: onNetwork(alice.base_asset.id) };
+        alice.quote_asset = { ...alice.quote_asset, id: onNetwork(alice.quote_asset.id) };
         const res = await discover({
             network,
-            fetchImpl: mockFetch({
-                [url]: { body: index("c".repeat(40), [idxMarket("alice", 30)], network) },
-            }),
+            fetchImpl: mockFetch({ [url]: { body: index("c".repeat(40), [alice], network) } }),
             now: NOW,
         });
         assert.deepEqual(
@@ -697,6 +770,26 @@ test("transport cards: a market with no v0 asset id is held out with a warning, 
         res.warnings.join("\n"),
         /transport card for carol: held out, no v0 asset id: carol: arkade:bitcoin\/slip44:0 -> eip155:1\//,
     );
+});
+
+test("transport cards: refreshing a pin keeps the canonical-only markets the pin lists", async () => {
+    const usdc = {
+        id: `eip155:1/erc20:0x${"b".repeat(40)}`,
+        name: "USD Coin",
+        ticker: "USDC",
+        decimals: 6,
+    };
+    const card = signed({
+        ...liveCard("carol", 5),
+        version: 1,
+        markets: [makeMarket({ fee_bps: 5 }), makeMarket({ fee_bps: 6, quote_asset: usdc })],
+    });
+    const pinned = (transportCards?: TransportCardFetcher) =>
+        discover({ registries: [], localCards: [{ card }], now: NOW, transportCards });
+    const fees = (res: Awaited<ReturnType<typeof discover>>) => res.markets.map((m) => m.fee_bps);
+    assert.deepEqual(fees(await pinned()), [5, 6]);
+    const refreshed = await pinned(stub([delivered(card)]).fetcher);
+    assert.deepEqual(fees(refreshed), [5, 6], refreshed.warnings.join("\n"));
 });
 
 test("transport cards: a card from a key no followed source lists is ignored", async () => {

@@ -148,6 +148,9 @@ importers:
       nostr-tools:
         specifier: 2.24.1
         version: 2.24.1(typescript@5.9.2)
+      react:
+        specifier: '>=16.8.0'
+        version: 19.2.4
       ws:
         specifier: '>=8.23.0 <9.0.0'
         version: 8.23.1
