@@ -212,6 +212,15 @@ test("the reducer admits exactly the relay and price_feed strings the card schem
     assert.ok(verdicts.includes(true) && verdicts.includes(false));
 });
 
+test("a card with malformed relays or price_feed is reported, not thrown on", () => {
+    const broken = card("valid/solvers/bitcoin/alice.json");
+    broken.discovery_pubkey = "d".repeat(64);
+    broken.transports = { nostr: { relays: "wss://relay.example.com" } };
+    broken.markets[0].price_feed = 5;
+    const files = [{ file: "alice.json", raw: JSON.stringify(broken) }];
+    assert.equal(reduceNetwork(files, "bitcoin", FIXED_META).ok, false);
+});
+
 test("reduction fails rather than publish an index its readers refuse", () => {
     const reduce = (c: unknown, meta = FIXED_META) => {
         const files = [{ file: "alice.json", raw: JSON.stringify(c) }];
