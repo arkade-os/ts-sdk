@@ -7,7 +7,7 @@
  *
  * - send (`arkade:BTC -> lightning|onchain:BTC`): the user funds its own locally derived lockup
  *   ({@link deriveLightningSend}). A failed swap refunds by the user's `sender` key, or, if that
- *   key is lost, via the `nonInteractiveRefund` leaf the emulator co-signs under a covenant paying
+ *   key is lost, via the `nonInteractiveRefund` leaf the operator co-signs under a covenant paying
  *   only the user's pre-committed address.
  * - receive (`lightning:BTC -> arkade:BTC`): the user generates `P`, pays the hold invoice; the
  *   solver funds a lockup pinned to the user's payout ({@link deriveLightningReceive}), and the
@@ -18,7 +18,7 @@
  * Trust model: from a quote the user uses only the binding fields (`solver_pubkey`,
  * `refund_locktime`, `valid_until`, the amounts, and `profile.refund_without_receiver_delay` on
  * sends and unified receives). The remaining inputs come from the user or a trusted source
- * (the emulator key defaults to the operator's signer key). The solver's quoted address
+ * (the covenant co-signer is the operator's signer key). The solver's quoted address
  * must match the one derived locally.
  *
  * @deprecated Internal to `client.quote()` and `client.accept()`. Moved off the package root to `@arkade-os/swap/protocol`.
@@ -328,7 +328,6 @@ export const lightningSendRequest = (input: {
     invoice: string;
     refundAddress: string;
     senderPubkey: Uint8Array;
-    emulatorPubkey?: Uint8Array;
 }): Record<string, unknown> => ({
     v: 1,
     type: "rfq_request",
@@ -339,7 +338,6 @@ export const lightningSendRequest = (input: {
         invoice: input.invoice,
         refund_address: input.refundAddress,
         client_refund_pubkey: hex.encode(input.senderPubkey),
-        ...namedEmulatorKey(input.emulatorPubkey),
     },
 });
 
@@ -1541,7 +1539,6 @@ export const onchainSendRequest = (input: {
     senderPubkey: Uint8Array;
     amount: number;
     amountSide: "from" | "to";
-    emulatorPubkey?: Uint8Array;
     l1Covenant?: { payoutPkScript: Uint8Array; maxNetworkFee: bigint };
 }): Record<string, unknown> => ({
     v: 1,
@@ -1561,7 +1558,6 @@ export const onchainSendRequest = (input: {
                   max_network_fee: input.l1Covenant.maxNetworkFee.toString(),
               }
             : {}),
-        ...namedEmulatorKey(input.emulatorPubkey),
     },
 });
 
@@ -1576,7 +1572,6 @@ export const lightningReceiveRequest = (input: {
     payoutPubkey: Uint8Array;
     amount: number;
     amountSide: "from" | "to";
-    emulatorPubkey?: Uint8Array;
 }): Record<string, unknown> => ({
     v: 1,
     type: "rfq_request",
@@ -1588,7 +1583,6 @@ export const lightningReceiveRequest = (input: {
         payment_hash: input.paymentHash,
         payout_address: input.payoutAddress,
         payout_pubkey: hex.encode(input.payoutPubkey),
-        ...namedEmulatorKey(input.emulatorPubkey),
     },
 });
 

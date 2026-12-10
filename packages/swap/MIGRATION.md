@@ -47,6 +47,9 @@ never-merged recovery branch ([#1358](https://github.com/arkade-os/ts-sdk/pull/1
 
 `corridors.lightning.covclaimd` is removed too; it was already ignored.
 
+`lightningSendRequest`, `lightningReceiveRequest` and `onchainSendRequest` (`/protocol`) no longer
+take `emulatorPubkey`. A solver refuses a `unified-htlc-v1` request that names one.
+
 ## `@arkade-os/boltz-swap` (any version) → `@arkade-os/swap` — the package is gone
 
 `@arkade-os/boltz-swap` is removed on this release line and will not be published again. Its
