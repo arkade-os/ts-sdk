@@ -174,7 +174,7 @@ interface OfferSwapRecordFields extends SwapRecordCommon {
 }
 
 /**
- * The three corridor routes: a VHTLC lockup, its clocks and its secrets.
+ * The three corridor routes: a unified HTLC lockup, its clocks and its secrets.
  *
  * **No covenant tree here.** `accept()` registers a contract row before the lockup can be funded,
  * keyed by the script its params derive (`createContract` refuses params that don't reproduce it);

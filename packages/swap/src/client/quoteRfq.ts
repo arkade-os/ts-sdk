@@ -1,8 +1,8 @@
 /**
  * The RFQ backend: one addressed request per route, verified before it is returned and persisted by
- * nobody. Four routes cross a corridor and lock a VHTLC; the fifth (arkade->arkade) derives an
- * offer covenant instead. No contract registration, record or funding here — `accept()` does that,
- * reusing the covenant derived here via {@link RfqPreparation}.
+ * nobody. Four routes cross a corridor and lock a unified HTLC; the fifth (arkade->arkade) derives
+ * an offer covenant instead. No contract registration, record or funding here — `accept()` does
+ * that, reusing the covenant derived here via {@link RfqPreparation}.
  *
  * The responder check runs BEFORE the request: what it prevents is disclosing an invoice and an
  * amount to a transport that cannot say who is listening.
@@ -147,7 +147,7 @@ export type RfqPreparation = CorridorRfqPreparation | AssetRfqPreparation;
  * What `accept()` inherits from a negotiated asset quote.
  *
  * No `lockup`: this route settles through an offer covenant rather than a
- * VHTLC, so what travels is the whole derivation — the encoded offer, the
+ * unified HTLC, so what travels is the whole derivation — the encoded offer, the
  * address the deposit goes to, and the covenant parameters the registration
  * needs. Derived at quote time because that is what the solver's
  * `offer_address` was compared against, and registered at accept from THIS
