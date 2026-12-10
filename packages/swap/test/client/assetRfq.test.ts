@@ -36,12 +36,8 @@ import {
     offerContract,
     recordOfferBinding,
 } from "../../src/offer";
-import { ASSET_SWAP_V2, ASSET_SWAP_DIRECTED } from "../../src/program";
-import {
-    ASSET_SWAP_DIRECTED_NONCE,
-    ASSET_SWAP_DIRECTED_NONCE_V2,
-    assetRfqNonce,
-} from "../../src/protocol";
+import { ASSET_SWAP_V2 } from "../../src/program";
+import { ASSET_SWAP_DIRECTED_NONCE_V2, assetRfqNonce } from "../../src/protocol";
 import { verifyTaker } from "../../src/client/verify";
 import { SwapRefusal } from "../../src/rfq";
 import type { QuoteInput } from "../../src/client/quote";
@@ -106,6 +102,7 @@ const setup = async (
         repository?: AssetSwapRepository;
         wallet?: AcceptWallet;
         fetchImpl?: typeof fetch;
+        emulatorPubkey?: string;
     } = {},
 ) => {
     const wallet = over.wallet?.wallet ?? (await hdWallet());
@@ -119,7 +116,7 @@ const setup = async (
         wallet,
         repository,
         discovery: { snapshot: over.snapshot ?? [assetCard] },
-        emulatorPubkey: EMULATOR_PUBKEY_HEX,
+        ...(over.emulatorPubkey === undefined ? {} : { emulatorPubkey: over.emulatorPubkey }),
         transportFor: () => transport,
         fetchImpl: over.fetchImpl ?? feed.fetch,
     });
@@ -155,9 +152,7 @@ describe("quote() on a negotiated asset market", () => {
         ["BTC to asset", buy()],
         ["asset to BTC", sell()],
     ])("derives distinct deposits for repeat %s swaps with identical terms", async (_, input) => {
-        const { client, transport } = await setup({
-            answer: (payload) => arkadeAssetAnswer(payload, CLOCK, { supportsNonce: true }),
-        });
+        const { client, transport } = await setup();
         const first = await client.quote(input);
         const second = await client.quote(input);
 
@@ -169,7 +164,7 @@ describe("quote() on a negotiated asset market", () => {
             if (!preparation || !("offer" in preparation)) {
                 throw new Error("missing offer preparation");
             }
-            expect(preparation.offer.offerBinding.version).toBe(ASSET_SWAP_DIRECTED_NONCE);
+            expect(preparation.offer.offerBinding.version).toBe(ASSET_SWAP_DIRECTED_NONCE_V2);
             return hex.encode(preparation.offer.swapPkScript);
         };
         expect(scriptFor(first.id)).not.toBe(scriptFor(second.id));
@@ -206,17 +201,18 @@ describe("quote() on a negotiated asset market", () => {
             // one.
             amount_side: "from",
             amount: "10000",
-            contract_versions: [
-                ASSET_SWAP_DIRECTED_NONCE,
-                ASSET_SWAP_DIRECTED,
-                ASSET_SWAP_DIRECTED_NONCE_V2,
-            ],
+            contract_versions: [ASSET_SWAP_DIRECTED_NONCE_V2],
             profile: {
                 maker_pk_script: expect.stringMatching(/^5120[0-9a-f]{64}$/),
                 maker_public_key: expect.stringMatching(/^[0-9a-f]{64}$/),
-                emulator_pubkey: EMULATOR_PUBKEY_HEX.slice(2),
             },
         });
+    });
+
+    it("refuses a co-signer other than the operator before disclosing anything", async () => {
+        const { client, transport } = await setup({ emulatorPubkey: EMULATOR_PUBKEY_HEX });
+        await expect(client.quote(buy())).rejects.toThrow("co-signed by the operator alone");
+        expect(transport.sent).toHaveLength(0);
     });
 
     it("denominates the fee on the take leg, against the card's own price", async () => {
@@ -306,7 +302,6 @@ describe("quote() on a negotiated asset market", () => {
             fetchImpl: feedServing(0.9).fetch,
             answer: (payload) =>
                 arkadeAssetAnswer(payload, CLOCK, {
-                    supportsNonce: true,
                     toAmount: 885n,
                     quote: { from_amount: "1000", carrier_sats: "546" },
                 }),
@@ -325,7 +320,7 @@ describe("quote() on a negotiated asset market", () => {
         expect(transport.sent[0]).toMatchObject({
             pair: `arkade:${USD_ASSET_ID}->arkade:${EUR_ASSET_ID}`,
             amount_side: "to",
-            contract_versions: [ASSET_SWAP_DIRECTED_NONCE, ASSET_SWAP_DIRECTED_NONCE_V2],
+            contract_versions: [ASSET_SWAP_DIRECTED_NONCE_V2],
             profile: {
                 maker_pk_script: receiverPkScript,
                 maker_public_key: hex.encode(await wallet.wallet.identity.xOnlyPublicKey()),
@@ -348,7 +343,7 @@ describe("quote() on a negotiated asset market", () => {
         const stored = await repository.getSwapRecord(quote.id);
         expect(stored).toMatchObject({
             binding: {
-                version: ASSET_SWAP_DIRECTED_NONCE,
+                version: ASSET_SWAP_DIRECTED_NONCE_V2,
                 wantAsset: EUR_ASSET_ID,
                 receiverPkScript,
             },
@@ -395,19 +390,26 @@ describe("quote() on a negotiated asset market", () => {
         expect(transport.sent).toHaveLength(0);
     });
 
-    it("refuses a cross-asset solver choosing an unadvertised legacy contract", async () => {
-        const { client } = await setup({
-            snapshot: [assetPairCard],
-            answer: (payload) =>
-                arkadeAssetAnswer(payload, CLOCK, {
-                    toAmount: 885n,
-                    quote: { contract_version: ASSET_SWAP_DIRECTED },
-                }),
-        });
-        await expect(
-            client.quote({ give: USD, take: EUR, amount: 1_000n, amountOn: "give" }),
-        ).rejects.toThrow(`solver chose contract version ${ASSET_SWAP_DIRECTED}`);
-    });
+    it.each(["asset-swap-directed", "asset-swap-directed-nonce"])(
+        "refuses a cross-asset solver choosing the removed %s, before deriving",
+        async (version) => {
+            const { client } = await setup({
+                snapshot: [assetPairCard],
+                answer: (payload) =>
+                    arkadeAssetAnswer(payload, CLOCK, {
+                        toAmount: 885n,
+                        quote: { contract_version: version },
+                    }),
+            });
+            vi.mocked(deriveOffer).mockClear();
+            await expect(
+                client.quote({ give: USD, take: EUR, amount: 1_000n, amountOn: "give" }),
+            ).rejects.toThrow(
+                `solver chose contract version ${version}, not one of ${ASSET_SWAP_DIRECTED_NONCE_V2}`,
+            );
+            expect(deriveOffer).not.toHaveBeenCalled();
+        },
+    );
 
     it("rejects a mismatched exact BTC payout", async () => {
         const { client } = await setup({
@@ -459,7 +461,7 @@ describe("quote() on a negotiated asset market", () => {
             });
             vi.mocked(deriveOffer).mockClear();
             await expect(client.quote(buy())).rejects.toThrow(
-                `solver chose contract version ${version}, not one of ${ASSET_SWAP_DIRECTED_NONCE}, ${ASSET_SWAP_DIRECTED}, ${ASSET_SWAP_DIRECTED_NONCE_V2}`,
+                `solver chose contract version ${version}, not one of ${ASSET_SWAP_DIRECTED_NONCE_V2}`,
             );
             expect(deriveOffer).not.toHaveBeenCalled();
         });
@@ -751,7 +753,7 @@ describe("quote() verification, one case per check", () => {
     });
 });
 
-describe("a directed quote (asset-swap-directed)", () => {
+describe("a directed quote", () => {
     const TAKER_KEY = hex.decode(SOLVER_DISCOVERY_KEY);
     const directed = (taker: Uint8Array): SolverAnswer => {
         const base = solverFor(CLOCK);
@@ -760,19 +762,6 @@ describe("a directed quote (asset-swap-directed)", () => {
                 ? arkadeAssetAnswer(payload, CLOCK, { taker })
                 : base(payload);
     };
-
-    it("prefers the nonce contract but still accepts a legacy directed solver", async () => {
-        const { client, transport } = await setup({ answer: directed(TAKER_KEY) });
-        const quote = await client.quote(buy());
-        expect(transport.sent[0]?.contract_versions).toEqual([
-            ASSET_SWAP_DIRECTED_NONCE,
-            ASSET_SWAP_DIRECTED,
-            ASSET_SWAP_DIRECTED_NONCE_V2,
-        ]);
-        expect(client.preparationOf(quote.id)).toMatchObject({
-            offer: { offerBinding: { version: ASSET_SWAP_DIRECTED } },
-        });
-    });
 
     it("derives under the key that answered, and records the covenant as a binding", async () => {
         const wallet = await acceptWallet();
@@ -784,7 +773,7 @@ describe("a directed quote (asset-swap-directed)", () => {
         const stored = (await repository.getSwapRecord(quote.id)) as OfferSwapRecord;
         expect(stored.offerHex).toBeUndefined();
         expect(stored.binding).toMatchObject({
-            version: ASSET_SWAP_DIRECTED,
+            version: ASSET_SWAP_DIRECTED_NONCE_V2,
             taker: SOLVER_DISCOVERY_KEY,
         });
         const packet = decodeOffer(wallet.sent[0]?.extensions?.[0]?.payload as Uint8Array);
@@ -880,29 +869,22 @@ describe("accept() on a negotiated asset market", () => {
         expect(wallet.sent).toHaveLength(0);
     });
 
-    it.each([ASSET_SWAP_DIRECTED, ASSET_SWAP_DIRECTED_NONCE, ASSET_SWAP_DIRECTED_NONCE_V2])(
-        "keeps a %s record as its binding and funds the packet rebuilt from it",
-        async (version) => {
-            const { client, repository, transport, wallet } = await harness({}, (payload) =>
-                arkadeAssetAnswer(payload, CLOCK, { serves: [version] }),
-            );
-            const quote = await client.quote(buy());
-            await client.accept(quote);
-            const stored = (await repository.getSwapRecord(quote.id)) as OfferSwapRecord;
-            expect(stored.offerHex).toBeUndefined();
-            expect(stored.binding?.version).toBe(version);
-            const rfqId = transport.sent[0]?.rfq_id as string;
-            expect(stored.binding?.nonce).toEqual(
-                version === ASSET_SWAP_DIRECTED ? undefined : hex.encode(assetRfqNonce(rfqId)),
-            );
+    it("keeps a nonce-v2 record as its binding and funds the packet rebuilt from it", async () => {
+        const { client, repository, transport, wallet } = await harness();
+        const quote = await client.quote(buy());
+        await client.accept(quote);
+        const stored = (await repository.getSwapRecord(quote.id)) as OfferSwapRecord;
+        expect(stored.offerHex).toBeUndefined();
+        expect(stored.binding?.version).toBe(ASSET_SWAP_DIRECTED_NONCE_V2);
+        const rfqId = transport.sent[0]?.rfq_id as string;
+        expect(stored.binding?.nonce).toEqual(hex.encode(assetRfqNonce(rfqId)));
 
-            const [extension] = wallet.sent[0]?.extensions ?? [];
-            expect(extension?.type).toBe(OFFER_PACKET_TYPE);
-            expect(hex.encode(extension!.payload)).not.toContain(rfqId);
-            const sent = bindingFromOffer(decodeOffer(extension!.payload), OPERATOR_PUBKEY);
-            expect(recordOfferBinding(sent)).toEqual(stored.binding);
-        },
-    );
+        const [extension] = wallet.sent[0]?.extensions ?? [];
+        expect(extension?.type).toBe(OFFER_PACKET_TYPE);
+        expect(hex.encode(extension!.payload)).not.toContain(rfqId);
+        const sent = bindingFromOffer(decodeOffer(extension!.payload), OPERATOR_PUBKEY);
+        expect(recordOfferBinding(sent)).toEqual(stored.binding);
+    });
 
     it("leaves nothing durable when registration fails", async () => {
         const { client, repository, wallet } = await harness({
@@ -1169,10 +1151,10 @@ describe("accept() on a negotiated asset market", () => {
         const derived = preparation && "offer" in preparation ? preparation.offer : undefined;
         expect(stored.swapAddress).toBe(derived?.address);
         expect(stored.binding).toEqual(derived && recordOfferBinding(derived.offerBinding));
-        // the fixture solver negotiates asset-swap-directed, so accept must keep that tree
+        // the fixture solver negotiates nonce-v2, so accept must keep that tree
         expect(derived?.swapPkScript).toEqual(
             derived &&
-                offerContract(derived.binding, derived.operatorPubkey, ASSET_SWAP_DIRECTED)
+                offerContract(derived.binding, derived.operatorPubkey, ASSET_SWAP_DIRECTED_NONCE_V2)
                     .pkScript,
         );
         expect(wallet.contracts[0]?.script).toBe(

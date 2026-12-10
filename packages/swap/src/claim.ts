@@ -92,7 +92,7 @@ const assertFiniteAmount = (value: number, reason: string, label: string): void 
 export async function pushClaim(
     operator: SwapOperator,
     input: {
-        /** The receive-direction covenant (see `lightningReceiveContract`). */
+        /** The receive-direction covenant (see `deriveLightningReceive`). */
         contract: SwapLockupScript;
         /** The trader's `receiver` signer, built from the swap's `secrets` with `contractSigner`. */
         receiver: Identity;

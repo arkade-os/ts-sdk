@@ -1,8 +1,8 @@
 /**
  * The RFQ backend: one addressed request per route, verified before it is returned and persisted by
- * nobody. Four routes cross a corridor and lock a VHTLC; the fifth (arkade->arkade) derives an
- * offer covenant instead. No contract registration, record or funding here — `accept()` does that,
- * reusing the covenant derived here via {@link RfqPreparation}.
+ * nobody. Four routes cross a corridor and lock a unified HTLC; the fifth (arkade->arkade) derives
+ * an offer covenant instead. No contract registration, record or funding here — `accept()` does
+ * that, reusing the covenant derived here via {@link RfqPreparation}.
  *
  * The responder check runs BEFORE the request: what it prevents is disclosing an invoice and an
  * amount to a transport that cannot say who is listening.
@@ -27,18 +27,17 @@ import type { SwapLockupScript } from "../lockupContract";
 import { QUOTE_OPTIONS } from "../markets";
 import {
     ASSET_CARRIER_SATS,
+    assertOperatorCosigner,
     deriveOffer,
-    emulatorPubkeyFor,
     resolveReceivePkScript,
     type DerivedOffer,
 } from "../offer";
-import { assetRfqNonce, assetSwapContractVersionsFor, bindsNonce } from "../program";
+import { ASSET_SWAP_CONTRACT_VERSIONS, assetRfqNonce } from "../program";
 import { BTC_ASSET_ID } from "../store";
 import { l1ScriptForAddress, taprootProgram } from "../onchainHtlc";
 import {
     ONCHAIN_DUST_SATS,
     type ChainSource,
-    type OnchainHtlc,
     type OnchainHtlcParams,
     type OnchainNetwork,
 } from "../onchainHtlc";
@@ -51,7 +50,6 @@ import {
     type OnchainHtlcTerms,
 } from "../unifiedOnchainHtlc";
 import { claimFeeSats } from "../payment/onchainSwap";
-import { ASSET_SWAP_DIRECTED } from "../rfq-contract";
 import {
     AddressMismatch,
     arkadeSwapRequest,
@@ -149,7 +147,7 @@ export type RfqPreparation = CorridorRfqPreparation | AssetRfqPreparation;
  * What `accept()` inherits from a negotiated asset quote.
  *
  * No `lockup`: this route settles through an offer covenant rather than a
- * VHTLC, so what travels is the whole derivation — the encoded offer, the
+ * unified HTLC, so what travels is the whole derivation — the encoded offer, the
  * address the deposit goes to, and the covenant parameters the registration
  * needs. Derived at quote time because that is what the solver's
  * `offer_address` was compared against, and registered at accept from THIS
@@ -200,9 +198,9 @@ export type CorridorRfqPreparation =
           /** Where the claim PAYS — the take endpoint's address, encoded. Distinct from
            * {@link payoutKey}, which only AUTHORISES the claim. */
           readonly payoutPkScript: Uint8Array;
-          readonly htlc: OnchainHtlc | CovenantOnchainHtlc;
+          readonly htlc: CovenantOnchainHtlc;
           readonly htlcParams: OnchainHtlcParams;
-          readonly onchainHtlc?: OnchainHtlcTerms;
+          readonly onchainHtlc: OnchainHtlcTerms;
           readonly l1Network: OnchainNetwork;
           readonly minConfirmations: number;
       });
@@ -247,7 +245,6 @@ export interface RfqQuoteInput {
 /** Everything the covenant derivations read off the trader's own connection. */
 interface CovenantInputs {
     readonly operatorPubkey: Uint8Array;
-    readonly emulatorPubkey: Uint8Array;
     readonly claimDelay: number;
     readonly hrp: string;
 }
@@ -264,10 +261,8 @@ const lockupOf = (derived: {
 
 const covenantInputs = (input: RfqQuoteInput): CovenantInputs => {
     const network = networkFromOperatorInfo(input.info);
-    const arkade = input.corridors.get("arkade").deps;
     return {
         operatorPubkey: toXOnly(hex.decode(input.info.signerPubkey), "operator signer key"),
-        emulatorPubkey: emulatorPubkeyFor(input.info, arkade.emulatorPubkey),
         claimDelay: unilateralClaimDelay(Number(input.info.unilateralExitDelay)),
         hrp: network.hrp,
     };
@@ -349,15 +344,7 @@ const quoteArkadeAsset = async (
     if (payment !== undefined && sides.wantAsset === undefined)
         throw new Error("assetPayment requires an Arkade asset payout");
     const twoAssetSwap = sides.offerAsset !== undefined && sides.wantAsset !== undefined;
-    const emulatorPubkey = emulatorPubkeyFor(
-        input.info,
-        input.corridors.get("arkade").deps.emulatorPubkey,
-    );
-    const contractVersions = assetSwapContractVersionsFor(
-        twoAssetSwap,
-        emulatorPubkey,
-        toXOnly(hex.decode(input.info.signerPubkey), "ark signer key"),
-    );
+    assertOperatorCosigner(input.info, input.corridors.get("arkade").deps.emulatorPubkey);
     // The fee is measured against the card's own feed, so a card without one is refused before the
     // request discloses anything, not after the solver has already answered.
     if (input.candidate.card.price_feed === undefined) {
@@ -404,8 +391,7 @@ const quoteArkadeAsset = async (
         amountSide: toRfqAmountSide(pinned.on),
         makerPkScript: receivePkScript,
         makerPublicKey: maker.publicKey,
-        contractVersions,
-        emulatorPubkey,
+        contractVersions: ASSET_SWAP_CONTRACT_VERSIONS,
     });
     const {
         quote: wire,
@@ -422,17 +408,14 @@ const quoteArkadeAsset = async (
                     : { carrier: encodeCarrierRequest(carrierRequest) }),
             },
         },
-        contractVersions,
+        ASSET_SWAP_CONTRACT_VERSIONS,
     );
     verifyPair(wire.pair, pair);
     const parsed = parseRfqQuote(wire, input.policy);
-    const taker =
-        contractVersion === ASSET_SWAP_DIRECTED || bindsNonce(contractVersion)
-            ? verifyTaker({
-                  attested: input.transport.attestedResponder,
-                  solverPubkey: parsed.solver,
-              })
-            : undefined;
+    const taker = verifyTaker({
+        attested: input.transport.attestedResponder,
+        solverPubkey: parsed.solver,
+    });
     verifyCrossAssetAmount({ pair, pinned, give: parsed.give, take: parsed.take });
     verifyQuoteTtl({
         quoteId: input.quoteId,
@@ -523,13 +506,12 @@ const quoteArkadeAsset = async (
         wantAmount: terms.wantAmount,
         ...(terms.wantAsset === undefined ? {} : { wantAsset: terms.wantAsset }),
         ...(terms.offerAsset === undefined ? {} : { offerAsset: terms.offerAsset }),
-        emulatorPubkey: input.corridors.get("arkade").deps.emulatorPubkey,
         maker,
         ...(receiveAddress === undefined ? {} : { receiveAddress }),
         info: input.info,
         contractVersion,
-        ...(taker === undefined ? {} : { taker }),
-        ...(bindsNonce(contractVersion) ? { nonce: assetRfqNonce(rfqId) } : {}),
+        taker,
+        nonce: assetRfqNonce(rfqId),
     });
     // Compare-only, and never the other way round: the address the trader funds
     // is the one the trader derived, and a solver naming another one is refused

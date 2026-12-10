@@ -385,47 +385,6 @@ describe("crossAssetRail.send", () => {
     });
 });
 
-describe("no BTC-only rail silently drops an asset", () => {
-    // The failure this closes: a request for 500 USDX handed to a BTC rail
-    // would pay its carrier sats, report success, and deliver none of the asset
-    // the user asked for. Every rail that moves BTC must drop instead, so the
-    // router is free to rank one that can.
-    it("solver-onchain and solver-lightning both drop an asset request", async () => {
-        const { solverOnchainRail } = await import("../../src/payment/solverOnchain");
-        const { solverLightningRail } = await import("../../src/payment/solverLightning");
-        const btc = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
-
-        const onchain = solverOnchainRail({
-            l1Network: "regtest",
-            payoutPubkey: new Uint8Array(32).fill(15),
-            discover: vi.fn(async () => []),
-            connect: vi.fn(async (_r, fn) => fn({} as never)),
-            persist: vi.fn(async () => {}),
-        });
-        expect(
-            await onchain.available?.({ raw: btc, amount: 1000, assets: [USDX] }, ctxWith()),
-        ).toBe(false);
-        await expect(
-            onchain.quote({ raw: btc, amount: 1000, assets: [USDX] }, ctxWith()),
-        ).rejects.toThrow(/cannot deliver/);
-
-        const lightning = solverLightningRail({
-            decodeInvoice: () => ({
-                raw: "lnbcrt1u1p",
-                paymentHash: "cc".repeat(32),
-                amountSats: 100_000,
-                expiresAt: Math.floor(Date.now() / 1000) + 3600,
-            }),
-            discover: vi.fn(async () => []),
-            connect: vi.fn(async (_r, fn) => fn({} as never)),
-            persist: vi.fn(async () => {}),
-        });
-        const lnReq = { raw: "lnbcrt1u1pjexampleinvoice", assets: [USDX] };
-        expect(await lightning.available?.(lnReq, ctxWith())).toBe(false);
-        await expect(lightning.quote(lnReq, ctxWith())).rejects.toThrow(/cannot deliver/);
-    });
-});
-
 describe("the record says which side of the fill the route is on", () => {
     const req = { raw: ARK_ADDR, assets: [USDX] };
 

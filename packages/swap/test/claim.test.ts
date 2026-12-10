@@ -25,7 +25,7 @@ import {
     type OperatorProvider,
 } from "@arkade-os/sdk";
 
-import { lightningReceiveContract } from "../src/rfq";
+import { unifiedLightningReceive } from "./e2e/unifiedLightningLockup";
 import {
     LockupAmountMismatchError,
     finalizePendingClaim,
@@ -52,20 +52,23 @@ const RECEIVER = SingleKey.fromPrivateKey(priv(13));
 const DESTINATION_PK_SCRIPT = p2tr(key(21));
 
 /** The same role-inverted participant set rfqReceive.test.ts pins against the
- * reference solver: solver = key(1) (VHTLC sender), trader = key(13)
- * (receiver), server = key(3), emulator = key(9). */
+ * reference solver: solver = key(1) (sender), trader = key(13)
+ * (receiver), server = key(3). */
 const swapScript = () =>
-    lightningReceiveContract({
-        solverPubkey: key(1),
-        refundLocktime: REFUND_LOCKTIME,
-        operatorPubkey: key(3),
-        paymentHash: hex.encode(sha256(PREIMAGE)),
-        claimDelay: 4096,
-        emulatorPubkey: key(9),
-        solverRefundPkScript: p2tr(key(8)),
-        payoutPubkey: key(13),
-        payoutPkScript: p2tr(key(5)),
-    });
+    unifiedLightningReceive(
+        {
+            solverPubkey: key(1),
+            refundLocktime: REFUND_LOCKTIME,
+            operatorPubkey: key(3),
+            paymentHash: hex.encode(sha256(PREIMAGE)),
+            claimDelay: 4096,
+            solverRefundPkScript: p2tr(key(8)),
+            payoutPubkey: key(13),
+            payoutPkScript: p2tr(key(5)),
+            refundWithoutReceiverDelay: 8192,
+        },
+        EXPECTED_AMOUNT,
+    );
 
 const checkpointTapscriptOf = (
     timelock: { type: "blocks" | "seconds"; value: bigint },
@@ -198,7 +201,9 @@ describe("pushClaim", () => {
         expect(operator.submitted).toHaveLength(1);
         // The exact leaf bytes, control block stripped — the claim leaf and no
         // other.
-        expect(spentLeafOf(operator.submitted[0]!.tx)).toBe(contract.claimScript);
+        expect(spentLeafOf(operator.submitted[0]!.tx)).toBe(
+            hex.encode(contract.functionByName("claim")!.leafScript),
+        );
         // One aggregate output to the trader's destination, for the full amount.
         const tx = Transaction.fromPSBT(base64.decode(operator.submitted[0]!.tx));
         expect(tx.outputsLength).toBeGreaterThan(0);

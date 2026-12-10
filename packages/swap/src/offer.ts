@@ -30,9 +30,7 @@ import {
 import {
     ASSET_SWAP_BASELINE,
     ASSET_SWAP_CONTRACTS,
-    ASSET_SWAP_DERIVABLE_VERSIONS,
-    ASSET_SWAP_DIRECTED,
-    ASSET_SWAP_DIRECTED_NONCE,
+    ASSET_SWAP_DIRECTED_NONCE_V2,
     type AssetSwapContractVersion,
     assetSwapContractVersion,
     bindsNonce,
@@ -132,8 +130,6 @@ export function withExitClosure(
     };
 }
 
-const NONCE_SHAPES = ASSET_SWAP_DERIVABLE_VERSIONS.filter(bindsNonce);
-
 /** Exported for the asset-id vector tests (the args are the only place both asset-id forms are
  * visible). Deliberately absent from the package index -- not public API.
  * A carried `swapPkScript` selects the version that compiles to it; without one,
@@ -149,29 +145,20 @@ export function swapProgramBinding(
     if (offer.makerPkScript.length !== FIELDS.makerPkScript.width) {
         throw new Error("makerPkScript is not a 34-byte taproot scriptPubKey");
     }
-    const directed = offer.taker !== undefined;
-    const candidate: AssetSwapContractVersion =
-        offer.nonce !== undefined
-            ? ASSET_SWAP_DIRECTED_NONCE
-            : directed
-              ? ASSET_SWAP_DIRECTED
-              : ASSET_SWAP_BASELINE;
+    const nonced = offer.nonce !== undefined;
+    if (contractVersion === undefined && !nonced && offer.taker !== undefined) {
+        throw new Error("an offer with a taker and no nonce uses the removed asset-swap-directed");
+    }
+    const candidate: AssetSwapContractVersion = nonced
+        ? ASSET_SWAP_DIRECTED_NONCE_V2
+        : ASSET_SWAP_BASELINE;
     const version = contractVersion ?? candidate;
     const expected = offer.swapPkScript;
     if (!expected?.length) return bindSwapProgram(offer, operatorPubkey, version);
-    const nonced = offer.nonce !== undefined;
-    // the nonce versions carry the same fields, so only the script they compile to tells them apart
-    for (const shape of nonced ? NONCE_SHAPES : [candidate]) {
-        try {
-            const binding = bindSwapProgram(offer, operatorPubkey, shape);
-            if (pkOf(binding) === hex.encode(expected)) return binding;
-        } catch {
-            // a key only one shape uses (v1 tweaks `emulatorPubkey`) must not end the probe
-        }
-    }
+    const binding = bindSwapProgram(offer, operatorPubkey, candidate);
     // No match (usually a rotated operator key): callers throw with that diagnosis.
-    const keepsVersion = nonced ? bindsNonce(version) : !directed;
-    return bindSwapProgram(offer, operatorPubkey, keepsVersion ? version : candidate);
+    if (pkOf(binding) === hex.encode(expected) || (nonced && !bindsNonce(version))) return binding;
+    return bindSwapProgram(offer, operatorPubkey, version);
 }
 
 function bindSwapProgram(
@@ -968,6 +955,21 @@ export function emulatorPubkeyFor(
             override === undefined ? info.signerPubkey : arkade.validateEmulatorPubkey(override),
         ),
     );
+}
+
+/** An RFQ asset swap settles under {@link ASSET_SWAP_DIRECTED_NONCE_V2}, which the operator co-signs
+ * alone, so a co-signer the caller named would otherwise be dropped without a word. */
+export function assertOperatorCosigner(
+    info: Pick<OperatorInfo, "signerPubkey">,
+    override: string | undefined,
+): void {
+    if (override === undefined) return;
+    const named = hex.encode(emulatorPubkeyFor(info, override));
+    if (named !== hex.encode(emulatorPubkeyFor(info))) {
+        throw new Error(
+            `${ASSET_SWAP_DIRECTED_NONCE_V2} is co-signed by the operator alone, not by ${named}`,
+        );
+    }
 }
 
 /** Derive and encode an offer. Writes nothing, locally or remotely. */

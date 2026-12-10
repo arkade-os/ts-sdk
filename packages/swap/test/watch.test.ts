@@ -10,6 +10,7 @@ import {
     recordOfferBinding,
     type Offer,
 } from "../src/offer";
+import { assetRfqNonce } from "../src/program";
 import { InMemoryAssetSwapRepository } from "../src/repository";
 import { addAssetSwap, getAssetSwaps, type AssetSwap } from "../src/store";
 import { retireSettledOfferContracts } from "../src/coverage";
@@ -161,11 +162,10 @@ describe("watchOfferSwaps", () => {
 
     it("classifies a directed swap that carries only its binding", async () => {
         const { swapPkScript: _, ...terms } = makeOffer();
-        const taker = key("77");
+        const bound = { ...terms, taker: key("77"), nonce: assetRfqNonce("cd".repeat(32)) };
         const directed: Offer = {
-            ...terms,
-            taker,
-            swapPkScript: offerContract({ ...terms, taker }, OPERATOR_KEY).pkScript,
+            ...bound,
+            swapPkScript: offerContract(bound, OPERATOR_KEY).pkScript,
         };
         const fill = spendPsbt(directed, "fulfill");
         const repository = new InMemoryAssetSwapRepository();

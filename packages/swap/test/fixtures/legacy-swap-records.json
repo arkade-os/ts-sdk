@@ -1,0 +1,792 @@
+{
+    "records": [
+        {
+            "id": "lightning_send-pending",
+            "family": "rfq",
+            "route": {
+                "give": {
+                    "corridor": "arkade",
+                    "asset": "arkade:btc",
+                    "instrument": {
+                        "kind": "wallet"
+                    }
+                },
+                "take": {
+                    "corridor": "lightning",
+                    "asset": "lightning:btc",
+                    "instrument": {
+                        "kind": "invoice",
+                        "bolt11": "lnbcrt1",
+                        "paymentHash": "4bb06f8e4e3a7715d201d573d0aa423762e55dabd61a2c02278fa56cc6d294e0",
+                        "expiresAt": 1800000000
+                    }
+                }
+            },
+            "give": {
+                "asset": "arkade:btc",
+                "amount": "100000"
+            },
+            "take": {
+                "asset": "lightning:btc",
+                "amount": "99000"
+            },
+            "fee": {
+                "asset": "arkade:btc",
+                "amount": "1000"
+            },
+            "market": {
+                "kind": "card",
+                "key": "arkade:btc/lightning:btc",
+                "backend": "rfq",
+                "source": "https://registry.example/regtest.json",
+                "sourceType": "registry",
+                "solver": "frenchman",
+                "pair": "BTC/lightning:BTC",
+                "snapshot": {
+                    "fetchedAt": 1700000000000,
+                    "live": true,
+                    "source": "live"
+                }
+            },
+            "solver": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+            "expiresAt": 1800000000,
+            "state": "pending",
+            "kind": "lightning_send",
+            "rfqId": "rfq-lightning_send-pending",
+            "lockupAddress": "tark1qpf3lesxsy69q0f8yvfnyf7gv7kglfkg83fhaxjyc0zmm0wtrl3n0aghqa4zj38qm6fsqwtggwx5fpjd6f76h8hpd52jv2m5swxkfk9adxm4vz",
+            "lockupPkScript": "5120f517076a2944e0de93003968438d44864dd27dab9ee16d15262b74838d64d8bd",
+            "lock": {
+                "hash": "4bb06f8e4e3a7715d201d573d0aa423762e55dabd61a2c02278fa56cc6d294e0"
+            },
+            "refundLocktime": 1800000000,
+            "profile": {
+                "signer": {
+                    "signingDescriptor": "tr(deadbeef)"
+                },
+                "hashlock": {
+                    "preimageHex": "0707070707070707070707070707070707070707070707070707070707070707",
+                    "paymentHash": "4bb06f8e4e3a7715d201d573d0aa423762e55dabd61a2c02278fa56cc6d294e0"
+                }
+            },
+            "createdAt": 1000,
+            "updatedAt": 1000
+        },
+        {
+            "id": "lightning_send-settled",
+            "family": "rfq",
+            "route": {
+                "give": {
+                    "corridor": "arkade",
+                    "asset": "arkade:btc",
+                    "instrument": {
+                        "kind": "wallet"
+                    }
+                },
+                "take": {
+                    "corridor": "lightning",
+                    "asset": "lightning:btc",
+                    "instrument": {
+                        "kind": "invoice",
+                        "bolt11": "lnbcrt1",
+                        "paymentHash": "4bb06f8e4e3a7715d201d573d0aa423762e55dabd61a2c02278fa56cc6d294e0",
+                        "expiresAt": 1800000000
+                    }
+                }
+            },
+            "give": {
+                "asset": "arkade:btc",
+                "amount": "100000"
+            },
+            "take": {
+                "asset": "lightning:btc",
+                "amount": "99000"
+            },
+            "fee": {
+                "asset": "arkade:btc",
+                "amount": "1000"
+            },
+            "market": {
+                "kind": "card",
+                "key": "arkade:btc/lightning:btc",
+                "backend": "rfq",
+                "source": "https://registry.example/regtest.json",
+                "sourceType": "registry",
+                "solver": "frenchman",
+                "pair": "BTC/lightning:BTC",
+                "snapshot": {
+                    "fetchedAt": 1700000000000,
+                    "live": true,
+                    "source": "live"
+                }
+            },
+            "solver": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+            "expiresAt": 1800000000,
+            "state": "settled",
+            "kind": "lightning_send",
+            "rfqId": "rfq-lightning_send-settled",
+            "lockupAddress": "tark1qpf3lesxsy69q0f8yvfnyf7gv7kglfkg83fhaxjyc0zmm0wtrl3n0aghqa4zj38qm6fsqwtggwx5fpjd6f76h8hpd52jv2m5swxkfk9adxm4vz",
+            "lockupPkScript": "5120f517076a2944e0de93003968438d44864dd27dab9ee16d15262b74838d64d8bd",
+            "lock": {
+                "hash": "4bb06f8e4e3a7715d201d573d0aa423762e55dabd61a2c02278fa56cc6d294e0"
+            },
+            "refundLocktime": 1800000000,
+            "profile": {
+                "signer": {
+                    "signingDescriptor": "tr(deadbeef)"
+                },
+                "hashlock": {
+                    "preimageHex": "0707070707070707070707070707070707070707070707070707070707070707",
+                    "paymentHash": "4bb06f8e4e3a7715d201d573d0aa423762e55dabd61a2c02278fa56cc6d294e0"
+                }
+            },
+            "createdAt": 1000,
+            "updatedAt": 1000
+        },
+        {
+            "id": "lightning_receive-pending",
+            "family": "rfq",
+            "route": {
+                "give": {
+                    "corridor": "lightning",
+                    "asset": "lightning:btc",
+                    "instrument": {
+                        "kind": "invoice",
+                        "bolt11": "lnbcrt1",
+                        "paymentHash": "4bb06f8e4e3a7715d201d573d0aa423762e55dabd61a2c02278fa56cc6d294e0",
+                        "expiresAt": 1800000000
+                    }
+                },
+                "take": {
+                    "corridor": "arkade",
+                    "asset": "arkade:btc",
+                    "instrument": {
+                        "kind": "wallet"
+                    }
+                }
+            },
+            "give": {
+                "asset": "arkade:btc",
+                "amount": "100000"
+            },
+            "take": {
+                "asset": "lightning:btc",
+                "amount": "99000"
+            },
+            "fee": {
+                "asset": "arkade:btc",
+                "amount": "1000"
+            },
+            "market": {
+                "kind": "card",
+                "key": "arkade:btc/lightning:btc",
+                "backend": "rfq",
+                "source": "https://registry.example/regtest.json",
+                "sourceType": "registry",
+                "solver": "frenchman",
+                "pair": "BTC/lightning:BTC",
+                "snapshot": {
+                    "fetchedAt": 1700000000000,
+                    "live": true,
+                    "source": "live"
+                }
+            },
+            "solver": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+            "expiresAt": 1800000000,
+            "state": "pending",
+            "kind": "lightning_receive",
+            "rfqId": "rfq-lightning_receive-pending",
+            "lockupAddress": "tark1qpf3lesxsy69q0f8yvfnyf7gv7kglfkg83fhaxjyc0zmm0wtrl3n0avg2x970jpgcc6lg86zxxl7t8ywr4mzs6ujeg5u3nlc7fs5fl2khx9ya7",
+            "lockupPkScript": "5120f588518be7c828c635f41f4231bfe59c8e1d76286b92ca29c8cff8f26144fd56",
+            "lock": {
+                "hash": "4bb06f8e4e3a7715d201d573d0aa423762e55dabd61a2c02278fa56cc6d294e0"
+            },
+            "refundLocktime": 1800000000,
+            "profile": {
+                "signer": {
+                    "signingDescriptor": "tr(deadbeef)"
+                },
+                "hashlock": {
+                    "preimageHex": "0707070707070707070707070707070707070707070707070707070707070707",
+                    "paymentHash": "4bb06f8e4e3a7715d201d573d0aa423762e55dabd61a2c02278fa56cc6d294e0"
+                },
+                "expectedAmount": 99000,
+                "payoutAddress": "tark1qpf3lesxsy69q0f8yvfnyf7gv7kglfkg83fhaxjyc0zmm0wtrl3n04unvvd002swwz2rnh28lsqp4ngtqunkwzmxwr499zkg8jcpyl6207w25m"
+            },
+            "createdAt": 1000,
+            "updatedAt": 1000
+        },
+        {
+            "id": "lightning_receive-settled",
+            "family": "rfq",
+            "route": {
+                "give": {
+                    "corridor": "lightning",
+                    "asset": "lightning:btc",
+                    "instrument": {
+                        "kind": "invoice",
+                        "bolt11": "lnbcrt1",
+                        "paymentHash": "4bb06f8e4e3a7715d201d573d0aa423762e55dabd61a2c02278fa56cc6d294e0",
+                        "expiresAt": 1800000000
+                    }
+                },
+                "take": {
+                    "corridor": "arkade",
+                    "asset": "arkade:btc",
+                    "instrument": {
+                        "kind": "wallet"
+                    }
+                }
+            },
+            "give": {
+                "asset": "arkade:btc",
+                "amount": "100000"
+            },
+            "take": {
+                "asset": "lightning:btc",
+                "amount": "99000"
+            },
+            "fee": {
+                "asset": "arkade:btc",
+                "amount": "1000"
+            },
+            "market": {
+                "kind": "card",
+                "key": "arkade:btc/lightning:btc",
+                "backend": "rfq",
+                "source": "https://registry.example/regtest.json",
+                "sourceType": "registry",
+                "solver": "frenchman",
+                "pair": "BTC/lightning:BTC",
+                "snapshot": {
+                    "fetchedAt": 1700000000000,
+                    "live": true,
+                    "source": "live"
+                }
+            },
+            "solver": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+            "expiresAt": 1800000000,
+            "state": "settled",
+            "kind": "lightning_receive",
+            "rfqId": "rfq-lightning_receive-settled",
+            "lockupAddress": "tark1qpf3lesxsy69q0f8yvfnyf7gv7kglfkg83fhaxjyc0zmm0wtrl3n0avg2x970jpgcc6lg86zxxl7t8ywr4mzs6ujeg5u3nlc7fs5fl2khx9ya7",
+            "lockupPkScript": "5120f588518be7c828c635f41f4231bfe59c8e1d76286b92ca29c8cff8f26144fd56",
+            "lock": {
+                "hash": "4bb06f8e4e3a7715d201d573d0aa423762e55dabd61a2c02278fa56cc6d294e0"
+            },
+            "refundLocktime": 1800000000,
+            "profile": {
+                "signer": {
+                    "signingDescriptor": "tr(deadbeef)"
+                },
+                "hashlock": {
+                    "preimageHex": "0707070707070707070707070707070707070707070707070707070707070707",
+                    "paymentHash": "4bb06f8e4e3a7715d201d573d0aa423762e55dabd61a2c02278fa56cc6d294e0"
+                },
+                "expectedAmount": 99000,
+                "payoutAddress": "tark1qpf3lesxsy69q0f8yvfnyf7gv7kglfkg83fhaxjyc0zmm0wtrl3n04unvvd002swwz2rnh28lsqp4ngtqunkwzmxwr499zkg8jcpyl6207w25m"
+            },
+            "createdAt": 1000,
+            "updatedAt": 1000
+        },
+        {
+            "id": "onchain_send-pending",
+            "family": "rfq",
+            "route": {
+                "give": {
+                    "corridor": "arkade",
+                    "asset": "arkade:btc",
+                    "instrument": {
+                        "kind": "wallet"
+                    }
+                },
+                "take": {
+                    "corridor": "lightning",
+                    "asset": "lightning:btc",
+                    "instrument": {
+                        "kind": "invoice",
+                        "bolt11": "lnbcrt1",
+                        "paymentHash": "4bb06f8e4e3a7715d201d573d0aa423762e55dabd61a2c02278fa56cc6d294e0",
+                        "expiresAt": 1800000000
+                    }
+                }
+            },
+            "give": {
+                "asset": "arkade:btc",
+                "amount": "100000"
+            },
+            "take": {
+                "asset": "lightning:btc",
+                "amount": "99000"
+            },
+            "fee": {
+                "asset": "arkade:btc",
+                "amount": "1000"
+            },
+            "market": {
+                "kind": "card",
+                "key": "arkade:btc/lightning:btc",
+                "backend": "rfq",
+                "source": "https://registry.example/regtest.json",
+                "sourceType": "registry",
+                "solver": "frenchman",
+                "pair": "BTC/lightning:BTC",
+                "snapshot": {
+                    "fetchedAt": 1700000000000,
+                    "live": true,
+                    "source": "live"
+                }
+            },
+            "solver": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+            "expiresAt": 1800000000,
+            "state": "pending",
+            "kind": "onchain_send",
+            "rfqId": "rfq-onchain_send-pending",
+            "lockupAddress": "tark1qpf3lesxsy69q0f8yvfnyf7gv7kglfkg83fhaxjyc0zmm0wtrl3n0aghqa4zj38qm6fsqwtggwx5fpjd6f76h8hpd52jv2m5swxkfk9adxm4vz",
+            "lockupPkScript": "5120f517076a2944e0de93003968438d44864dd27dab9ee16d15262b74838d64d8bd",
+            "lock": {
+                "hash": "4bb06f8e4e3a7715d201d573d0aa423762e55dabd61a2c02278fa56cc6d294e0"
+            },
+            "refundLocktime": 1800000000,
+            "profile": {
+                "signer": {
+                    "signingDescriptor": "tr(deadbeef)"
+                },
+                "hashlock": {
+                    "preimageHex": "0707070707070707070707070707070707070707070707070707070707070707",
+                    "paymentHash": "4bb06f8e4e3a7715d201d573d0aa423762e55dabd61a2c02278fa56cc6d294e0"
+                },
+                "claimKey": "021111111111111111111111111111111111111111111111111111111111111111",
+                "refundKey": "032222222222222222222222222222222222222222222222222222222222222222",
+                "htlcLocktime": 900,
+                "htlcAddress": "bcrt1pqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsxxxxx",
+                "network": "regtest",
+                "minConfirmations": 1,
+                "expectedAmount": 99000
+            },
+            "createdAt": 1000,
+            "updatedAt": 1000
+        },
+        {
+            "id": "onchain_send-settled",
+            "family": "rfq",
+            "route": {
+                "give": {
+                    "corridor": "arkade",
+                    "asset": "arkade:btc",
+                    "instrument": {
+                        "kind": "wallet"
+                    }
+                },
+                "take": {
+                    "corridor": "lightning",
+                    "asset": "lightning:btc",
+                    "instrument": {
+                        "kind": "invoice",
+                        "bolt11": "lnbcrt1",
+                        "paymentHash": "4bb06f8e4e3a7715d201d573d0aa423762e55dabd61a2c02278fa56cc6d294e0",
+                        "expiresAt": 1800000000
+                    }
+                }
+            },
+            "give": {
+                "asset": "arkade:btc",
+                "amount": "100000"
+            },
+            "take": {
+                "asset": "lightning:btc",
+                "amount": "99000"
+            },
+            "fee": {
+                "asset": "arkade:btc",
+                "amount": "1000"
+            },
+            "market": {
+                "kind": "card",
+                "key": "arkade:btc/lightning:btc",
+                "backend": "rfq",
+                "source": "https://registry.example/regtest.json",
+                "sourceType": "registry",
+                "solver": "frenchman",
+                "pair": "BTC/lightning:BTC",
+                "snapshot": {
+                    "fetchedAt": 1700000000000,
+                    "live": true,
+                    "source": "live"
+                }
+            },
+            "solver": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+            "expiresAt": 1800000000,
+            "state": "settled",
+            "kind": "onchain_send",
+            "rfqId": "rfq-onchain_send-settled",
+            "lockupAddress": "tark1qpf3lesxsy69q0f8yvfnyf7gv7kglfkg83fhaxjyc0zmm0wtrl3n0aghqa4zj38qm6fsqwtggwx5fpjd6f76h8hpd52jv2m5swxkfk9adxm4vz",
+            "lockupPkScript": "5120f517076a2944e0de93003968438d44864dd27dab9ee16d15262b74838d64d8bd",
+            "lock": {
+                "hash": "4bb06f8e4e3a7715d201d573d0aa423762e55dabd61a2c02278fa56cc6d294e0"
+            },
+            "refundLocktime": 1800000000,
+            "profile": {
+                "signer": {
+                    "signingDescriptor": "tr(deadbeef)"
+                },
+                "hashlock": {
+                    "preimageHex": "0707070707070707070707070707070707070707070707070707070707070707",
+                    "paymentHash": "4bb06f8e4e3a7715d201d573d0aa423762e55dabd61a2c02278fa56cc6d294e0"
+                },
+                "claimKey": "021111111111111111111111111111111111111111111111111111111111111111",
+                "refundKey": "032222222222222222222222222222222222222222222222222222222222222222",
+                "htlcLocktime": 900,
+                "htlcAddress": "bcrt1pqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsxxxxx",
+                "network": "regtest",
+                "minConfirmations": 1,
+                "expectedAmount": 99000
+            },
+            "createdAt": 1000,
+            "updatedAt": 1000
+        },
+        {
+            "id": "asset-swap-directed-pending",
+            "family": "offer",
+            "route": {
+                "give": {
+                    "corridor": "arkade",
+                    "asset": "arkade:btc",
+                    "instrument": {
+                        "kind": "wallet"
+                    }
+                },
+                "take": {
+                    "corridor": "arkade",
+                    "asset": "arkade:usd",
+                    "instrument": {
+                        "kind": "wallet"
+                    }
+                }
+            },
+            "give": {
+                "asset": "arkade:btc",
+                "amount": "100000"
+            },
+            "take": {
+                "asset": "arkade:usd",
+                "amount": "5000"
+            },
+            "fee": {
+                "asset": "arkade:btc",
+                "amount": "1000"
+            },
+            "market": {
+                "kind": "card",
+                "key": "arkade:btc/lightning:btc",
+                "backend": "feed",
+                "source": "https://registry.example/regtest.json",
+                "sourceType": "registry",
+                "solver": "frenchman",
+                "pair": "BTC/lightning:BTC",
+                "snapshot": {
+                    "fetchedAt": 1700000000000,
+                    "live": true,
+                    "source": "live"
+                }
+            },
+            "expiresAt": 1800000000,
+            "status": "pending",
+            "offerHex": "00",
+            "swapAddress": "tark1qpf3lesxsy69q0f8yvfnyf7gv7kglfkg83fhaxjyc0zmm0wtrl3n04unvvd002swwz2rnh28lsqp4ngtqunkwzmxwr499zkg8jcpyl6207w25m",
+            "swapPkScript": "5120005eb89333ee72a69471ab9d06cee509be8b898c7d4e74e0b5409c31e3157b00",
+            "createdAt": 1000,
+            "updatedAt": 1000,
+            "binding": {
+                "version": "asset-swap-directed",
+                "receiverPkScript": "51205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+                "amount": "5000",
+                "wantAsset": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+                "userPublicKey": "1616161616161616161616161616161616161616161616161616161616161616",
+                "serverPublicKey": "0303030303030303030303030303030303030303030303030303030303030303",
+                "emulatorPublicKey": "0909090909090909090909090909090909090909090909090909090909090909",
+                "taker": "0101010101010101010101010101010101010101010101010101010101010101"
+            }
+        },
+        {
+            "id": "asset-swap-directed-fulfilled",
+            "family": "offer",
+            "route": {
+                "give": {
+                    "corridor": "arkade",
+                    "asset": "arkade:btc",
+                    "instrument": {
+                        "kind": "wallet"
+                    }
+                },
+                "take": {
+                    "corridor": "arkade",
+                    "asset": "arkade:usd",
+                    "instrument": {
+                        "kind": "wallet"
+                    }
+                }
+            },
+            "give": {
+                "asset": "arkade:btc",
+                "amount": "100000"
+            },
+            "take": {
+                "asset": "arkade:usd",
+                "amount": "5000"
+            },
+            "fee": {
+                "asset": "arkade:btc",
+                "amount": "1000"
+            },
+            "market": {
+                "kind": "card",
+                "key": "arkade:btc/lightning:btc",
+                "backend": "feed",
+                "source": "https://registry.example/regtest.json",
+                "sourceType": "registry",
+                "solver": "frenchman",
+                "pair": "BTC/lightning:BTC",
+                "snapshot": {
+                    "fetchedAt": 1700000000000,
+                    "live": true,
+                    "source": "live"
+                }
+            },
+            "expiresAt": 1800000000,
+            "status": "fulfilled",
+            "offerHex": "00",
+            "swapAddress": "tark1qpf3lesxsy69q0f8yvfnyf7gv7kglfkg83fhaxjyc0zmm0wtrl3n04unvvd002swwz2rnh28lsqp4ngtqunkwzmxwr499zkg8jcpyl6207w25m",
+            "swapPkScript": "5120005eb89333ee72a69471ab9d06cee509be8b898c7d4e74e0b5409c31e3157b00",
+            "createdAt": 1000,
+            "updatedAt": 1000,
+            "binding": {
+                "version": "asset-swap-directed",
+                "receiverPkScript": "51205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+                "amount": "5000",
+                "wantAsset": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+                "userPublicKey": "1616161616161616161616161616161616161616161616161616161616161616",
+                "serverPublicKey": "0303030303030303030303030303030303030303030303030303030303030303",
+                "emulatorPublicKey": "0909090909090909090909090909090909090909090909090909090909090909",
+                "taker": "0101010101010101010101010101010101010101010101010101010101010101"
+            }
+        },
+        {
+            "id": "asset-swap-directed-nonce-pending",
+            "family": "offer",
+            "route": {
+                "give": {
+                    "corridor": "arkade",
+                    "asset": "arkade:btc",
+                    "instrument": {
+                        "kind": "wallet"
+                    }
+                },
+                "take": {
+                    "corridor": "arkade",
+                    "asset": "arkade:usd",
+                    "instrument": {
+                        "kind": "wallet"
+                    }
+                }
+            },
+            "give": {
+                "asset": "arkade:btc",
+                "amount": "100000"
+            },
+            "take": {
+                "asset": "arkade:usd",
+                "amount": "5000"
+            },
+            "fee": {
+                "asset": "arkade:btc",
+                "amount": "1000"
+            },
+            "market": {
+                "kind": "card",
+                "key": "arkade:btc/lightning:btc",
+                "backend": "feed",
+                "source": "https://registry.example/regtest.json",
+                "sourceType": "registry",
+                "solver": "frenchman",
+                "pair": "BTC/lightning:BTC",
+                "snapshot": {
+                    "fetchedAt": 1700000000000,
+                    "live": true,
+                    "source": "live"
+                }
+            },
+            "expiresAt": 1800000000,
+            "status": "pending",
+            "offerHex": "00",
+            "swapAddress": "tark1qpf3lesxsy69q0f8yvfnyf7gv7kglfkg83fhaxjyc0zmm0wtrl3n04unvvd002swwz2rnh28lsqp4ngtqunkwzmxwr499zkg8jcpyl6207w25m",
+            "swapPkScript": "5120005eb89333ee72a69471ab9d06cee509be8b898c7d4e74e0b5409c31e3157b00",
+            "createdAt": 1000,
+            "updatedAt": 1000,
+            "binding": {
+                "version": "asset-swap-directed-nonce",
+                "receiverPkScript": "51205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+                "amount": "5000",
+                "wantAsset": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+                "userPublicKey": "1616161616161616161616161616161616161616161616161616161616161616",
+                "serverPublicKey": "0303030303030303030303030303030303030303030303030303030303030303",
+                "emulatorPublicKey": "0909090909090909090909090909090909090909090909090909090909090909",
+                "taker": "0101010101010101010101010101010101010101010101010101010101010101",
+                "nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+        },
+        {
+            "id": "asset-swap-directed-nonce-fulfilled",
+            "family": "offer",
+            "route": {
+                "give": {
+                    "corridor": "arkade",
+                    "asset": "arkade:btc",
+                    "instrument": {
+                        "kind": "wallet"
+                    }
+                },
+                "take": {
+                    "corridor": "arkade",
+                    "asset": "arkade:usd",
+                    "instrument": {
+                        "kind": "wallet"
+                    }
+                }
+            },
+            "give": {
+                "asset": "arkade:btc",
+                "amount": "100000"
+            },
+            "take": {
+                "asset": "arkade:usd",
+                "amount": "5000"
+            },
+            "fee": {
+                "asset": "arkade:btc",
+                "amount": "1000"
+            },
+            "market": {
+                "kind": "card",
+                "key": "arkade:btc/lightning:btc",
+                "backend": "feed",
+                "source": "https://registry.example/regtest.json",
+                "sourceType": "registry",
+                "solver": "frenchman",
+                "pair": "BTC/lightning:BTC",
+                "snapshot": {
+                    "fetchedAt": 1700000000000,
+                    "live": true,
+                    "source": "live"
+                }
+            },
+            "expiresAt": 1800000000,
+            "status": "fulfilled",
+            "offerHex": "00",
+            "swapAddress": "tark1qpf3lesxsy69q0f8yvfnyf7gv7kglfkg83fhaxjyc0zmm0wtrl3n04unvvd002swwz2rnh28lsqp4ngtqunkwzmxwr499zkg8jcpyl6207w25m",
+            "swapPkScript": "5120005eb89333ee72a69471ab9d06cee509be8b898c7d4e74e0b5409c31e3157b00",
+            "createdAt": 1000,
+            "updatedAt": 1000,
+            "binding": {
+                "version": "asset-swap-directed-nonce",
+                "receiverPkScript": "51205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+                "amount": "5000",
+                "wantAsset": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+                "userPublicKey": "1616161616161616161616161616161616161616161616161616161616161616",
+                "serverPublicKey": "0303030303030303030303030303030303030303030303030303030303030303",
+                "emulatorPublicKey": "0909090909090909090909090909090909090909090909090909090909090909",
+                "taker": "0101010101010101010101010101010101010101010101010101010101010101",
+                "nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+        }
+    ],
+    "v1": [
+        {
+            "kind": "lightning_send",
+            "lockupAddress": "tark1qpf3lesxsy69q0f8yvfnyf7gv7kglfkg83fhaxjyc0zmm0wtrl3n0aghqa4zj38qm6fsqwtggwx5fpjd6f76h8hpd52jv2m5swxkfk9adxm4vz",
+            "profile": {
+                "signer": {
+                    "signingDescriptor": "tr(deadbeef)"
+                },
+                "hashlock": {
+                    "preimageHex": "0707070707070707070707070707070707070707070707070707070707070707",
+                    "paymentHash": "4bb06f8e4e3a7715d201d573d0aa423762e55dabd61a2c02278fa56cc6d294e0"
+                }
+            },
+            "rfqId": "rfq-v1-0",
+            "state": "pending",
+            "createdAt": 1000,
+            "updatedAt": 1000,
+            "fundingTxid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+            "kind": "lightning_send",
+            "lockupAddress": "tark1qpf3lesxsy69q0f8yvfnyf7gv7kglfkg83fhaxjyc0zmm0wtrl3n0aghqa4zj38qm6fsqwtggwx5fpjd6f76h8hpd52jv2m5swxkfk9adxm4vz",
+            "profile": {
+                "signer": {
+                    "signingDescriptor": "tr(deadbeef)"
+                },
+                "hashlock": {
+                    "preimageHex": "0707070707070707070707070707070707070707070707070707070707070707",
+                    "paymentHash": "4bb06f8e4e3a7715d201d573d0aa423762e55dabd61a2c02278fa56cc6d294e0"
+                }
+            },
+            "rfqId": "rfq-v1-1",
+            "state": "settled",
+            "createdAt": 1000,
+            "updatedAt": 1000,
+            "fundingTxid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+    ],
+    "contracts": [
+        {
+            "type": "vhtlc-v2",
+            "params": {
+                "sender": "2f1b310f4c065331bc0d79ba4661bb9822d67d7c4a1b0a1892e1fd0cd23aa68d",
+                "receiver": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+                "server": "531fe6068134503d2723133227c867ac8fa6c83c537e9a44c3c5bdbdcb1fe337",
+                "hash": "b566a3eecce809896361988823cd2f423fe800e7",
+                "refundLocktime": "1800000000",
+                "claimDelay": "4194312",
+                "refundDelay": "4194312",
+                "refundNoReceiverDelay": "4194320",
+                "nonInteractiveClaimReceiverPkScript": "51201b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+                "nonInteractiveClaimEmulatorPubkey": "56b328b30c8bf5839e24058747879408bdb36241dc9c2e7c619faa12b2920967",
+                "nonInteractiveRefundSenderPkScript": "512062c0a046dacce86ddd0343c6d3c7c79c2208ba0d9c9cf24a6d046d21d21f90f7",
+                "nonInteractiveRefundEmulatorPubkey": "56b328b30c8bf5839e24058747879408bdb36241dc9c2e7c619faa12b2920967",
+                "nonInteractiveRefundWithoutReceiver": "1"
+            },
+            "script": "5120f517076a2944e0de93003968438d44864dd27dab9ee16d15262b74838d64d8bd",
+            "address": "tark1qpf3lesxsy69q0f8yvfnyf7gv7kglfkg83fhaxjyc0zmm0wtrl3n0aghqa4zj38qm6fsqwtggwx5fpjd6f76h8hpd52jv2m5swxkfk9adxm4vz",
+            "label": "Arkade RFQ swap lockup",
+            "metadata": {
+                "genericallySpendable": false,
+                "kind": "rfq-swap-lockup"
+            }
+        },
+        {
+            "type": "vhtlc-v2",
+            "params": {
+                "sender": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+                "receiver": "2f1b310f4c065331bc0d79ba4661bb9822d67d7c4a1b0a1892e1fd0cd23aa68d",
+                "server": "531fe6068134503d2723133227c867ac8fa6c83c537e9a44c3c5bdbdcb1fe337",
+                "hash": "b566a3eecce809896361988823cd2f423fe800e7",
+                "refundLocktime": "1800000000",
+                "claimDelay": "4194312",
+                "refundDelay": "4194312",
+                "refundNoReceiverDelay": "4194320",
+                "nonInteractiveClaimReceiverPkScript": "512062c0a046dacce86ddd0343c6d3c7c79c2208ba0d9c9cf24a6d046d21d21f90f7",
+                "nonInteractiveClaimEmulatorPubkey": "56b328b30c8bf5839e24058747879408bdb36241dc9c2e7c619faa12b2920967",
+                "nonInteractiveRefundSenderPkScript": "51201b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+                "nonInteractiveRefundEmulatorPubkey": "56b328b30c8bf5839e24058747879408bdb36241dc9c2e7c619faa12b2920967",
+                "nonInteractiveRefundWithoutReceiver": "1"
+            },
+            "script": "5120f588518be7c828c635f41f4231bfe59c8e1d76286b92ca29c8cff8f26144fd56",
+            "address": "tark1qpf3lesxsy69q0f8yvfnyf7gv7kglfkg83fhaxjyc0zmm0wtrl3n0avg2x970jpgcc6lg86zxxl7t8ywr4mzs6ujeg5u3nlc7fs5fl2khx9ya7",
+            "label": "Arkade RFQ swap lockup",
+            "metadata": {
+                "genericallySpendable": false,
+                "kind": "rfq-swap-lockup"
+            }
+        }
+    ]
+}

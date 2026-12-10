@@ -13,7 +13,6 @@ import {
     UnannotatableInputError,
     ProviderUnavailableError,
     ReadonlyWallet,
-    VHTLCContractHandler,
     Wallet,
     type OperatorProvider,
     type Contract,
@@ -254,25 +253,6 @@ describe("ContractHandler.isGenericallySpendable", () => {
         expect(BoardingContractHandler.isGenericallySpendable?.(row)).toBe(true);
     });
 
-    /**
-     * This assertion used to read `true`, pinned as "today's behaviour
-     * verbatim" and deferred on the grounds that narrowing it would stop
-     * in-flight swaps from being selected.
-     *
-     * That premise did not hold. The `vhtlc` handler had no `deriveTapscripts`
-     * and no VHTLC script defines `forfeit()`, so `deriveContractTapscripts`
-     * threw for every `vhtlc` row, `annotatableIn` dropped its VTXOs, and they
-     * never reached this gate — there was no selection to preserve. The
-     * handler now derives its annotation leaf, so those VTXOs DO arrive here,
-     * and a VHTLC is escrow rather than wallet-owned money: it must not be
-     * credited to `available`, nor swept by an unprompted renewal.
-     */
-    it("answers false for vhtlc — escrow, not wallet-owned money", () => {
-        const row = contract("s", "vhtlc");
-        expect(VHTLCContractHandler.isGenericallySpendable?.(row)).toBe(false);
-        expect(isContractGenericallySpendable(row)).toBe(false);
-    });
-
     it("makes arkade opt-in, never opt-out", () => {
         const answer = (metadata?: Record<string, unknown>) =>
             ArkadeContractHandler.isGenericallySpendable?.(contract("s", "arkade", metadata));
@@ -507,6 +487,11 @@ describe("getSpendableVtxos", () => {
         // Its already-persisted funds stay owned and reported — only the
         // refresh of them is skipped.
         expect(scriptsOf(await wallet.getVtxos())).toContain(UNKNOWN_SCRIPT);
+        const manager = await wallet.getContractManager();
+        expect(manager.getSyncState().mode).toBe("online");
+        expect((await manager.getUnsupportedContracts()).map((c) => c.script)).toEqual([
+            UNKNOWN_SCRIPT,
+        ]);
     });
 
     it("takes exactly one contract snapshot per call", async () => {
@@ -925,11 +910,11 @@ describe("gateExclusion", () => {
     const GATED_SCRIPT = "51200000000000000000000000000000000000000000000000000000000000000006";
 
     it("names the ordinary refusal for a type this build has a handler for", () => {
-        // vhtlc-v2 is a real registered handler (see handlers/index.ts) that
-        // simply declines: the gate is working as designed here.
-        const exclusion = gateExclusion(new Map([[GATED_SCRIPT, "vhtlc-v2"]]));
+        // arkade is a real registered handler that declines unless the row opts
+        // in: the gate is working as designed here.
+        const exclusion = gateExclusion(new Map([[GATED_SCRIPT, "arkade"]]));
         expect(exclusion({ txid: "a", vout: 0, script: GATED_SCRIPT })).toBe(
-            `at ${GATED_SCRIPT} (contract type 'vhtlc-v2') is not generically spendable`,
+            `at ${GATED_SCRIPT} (contract type 'arkade') is not generically spendable`,
         );
     });
 
@@ -941,7 +926,7 @@ describe("gateExclusion", () => {
     });
 
     it("returns undefined for a vtxo the gate does not cover", () => {
-        const exclusion = gateExclusion(new Map([[GATED_SCRIPT, "vhtlc-v2"]]));
+        const exclusion = gateExclusion(new Map([[GATED_SCRIPT, "arkade"]]));
         expect(exclusion({ txid: "a", vout: 0, script: "not-gated" })).toBeUndefined();
         expect(exclusion({ txid: "a", vout: 0 })).toBeUndefined();
     });

@@ -1251,7 +1251,7 @@ another party — is dropped from the package rather than left half-exited oncha
 Key properties:
 
 - **Contract-aware**: exit paths are resolved through the contract handler registry, so
-  contract VTXOs (e.g. a VHTLC whose preimage is in the contract params) are pre-signable
+  contract VTXOs are pre-signable
   too — paths needing other parties' signatures are skipped with a reason.
 - **Shared ancestors are paid once**: VTXOs under the same commitment share tree
   transactions; the package contains one step (and one fee) per unique transaction.
@@ -1260,7 +1260,7 @@ Key properties:
 - **Per-VTXO isolation**: one sweep per VTXO plus fan-out fee funding means one failed
   branch never blocks the others.
 - **Confidentiality**: packages contain no key material, but sweeps of condition paths embed
-  the condition witness (e.g. a VHTLC preimage) — treat the file as confidential until
+  the condition witness — treat the file as confidential until
   broadcast.
 - `validUntil` carries the earliest batch expiry: execute before it, or the operator may
   sweep the expired batch first.
@@ -1811,19 +1811,10 @@ For advanced use cases, you can access the ContractManager directly to register 
 // Get the contract manager (wallet's default address is already registered)
 const manager = await wallet.getContractManager()
 
-// Register a VHTLC contract (e.g., for a Lightning swap)
+// Register an external contract (e.g., a swap's Arkade program)
 const contract = await manager.createContract({
-  type: 'vhtlc',
-  params: {
-    sender: alicePubKey,
-    receiver: bobPubKey,
-    server: serverPubKey,
-    hash: paymentHash,
-    refundLocktime: '800000',
-    claimDelay: '100',
-    refundDelay: '102',
-    refundNoReceiverDelay: '103',
-  },
+  type: 'arkade',
+  params: ArkadeContractHandler.serializeParams(programParams),
   script: swapScript,
   address: swapAddress,
 })
@@ -1839,9 +1830,6 @@ const unsubscribe = manager.onContractEvent((event) => {
       break
   }
 })
-
-// Update contract data (e.g., set preimage when revealed)
-await manager.updateContractParams(contract.script, { preimage: revealedPreimage })
 
 // Check spendable paths (requires a specific virtual output)
 const [withVtxos] = await manager.getContractsWithVtxos({ script: contract.script })
@@ -1910,8 +1898,8 @@ const vtxos = await collectVtxos(wallet.walletRepository, addr)
 const utxos = await collectUtxos(wallet.walletRepository, addr)
 const history = await collectTransactionHistory(wallet.walletRepository, addr)
 
-// Contract repository — script-keyed contracts (default address, VHTLCs, etc.)
-const contracts = await collectContracts(wallet.contractRepository, { type: 'vhtlc' })
+// Contract repository — script-keyed contracts (default address, Arkade programs, etc.)
+const contracts = await collectContracts(wallet.contractRepository, { type: 'arkade' })
 await wallet.contractRepository.saveContract(myContract)
 await wallet.contractRepository.deleteContract(myContract.script)
 ```

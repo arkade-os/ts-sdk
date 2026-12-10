@@ -1,20 +1,11 @@
 /**
- * The RFQ lockup against the real regtest stack: quote, derive, register,
+ * The RFQ lockup against the real regtest stack: derive, register,
  * fund — and check the wallet then treats the lockup as owned-but-escrowed.
  *
  * This is `swap.test.ts`'s escrow test for the other corridor, and the reason
- * it needs its own stack: `lightningSendContract` emits SECONDS-typed
+ * it needs its own stack: the unified HTLC emits SECONDS-typed
  * timelocks on all three unilateral tiers, and `unilateralClaimDelay` refuses a
- * server exit delay below 512s — so on the offer suite's block-typed arkd
- * (`ARKD_UNILATERAL_EXIT_DELAY=20`) `requestLightningSend` throws before it
- * reaches a quote at all. See `packages/swap/.env.regtest.rfq`.
- *
- * The solver is a local stub, not the `solver` container: it quotes back the
- * maker's OWN derivation, which is all the trust model lets a maker use from a
- * quote anyway. Nothing here fills the swap — a fill needs a solver that pays
- * the invoice, which is a separate scope. What is real is everything the maker
- * side does: arkd's parameters, the covenant, the contract row, the funding
- * transaction, the indexer sync and the spendability gate.
+ * server exit delay below 512s. See `packages/swap/.env.regtest.rfq`.
  */
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { execSync } from "child_process";
@@ -22,6 +13,7 @@ import { hex } from "@scure/base";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import {
     ArkAddress,
+    ArkadeContractHandler,
     EsploraProvider,
     InMemoryContractRepository,
     InMemoryWalletRepository,
@@ -31,17 +23,13 @@ import {
     Wallet,
 } from "@arkade-os/sdk";
 import {
-    LIGHTNING_SEND_PAIR,
     SWAP_LOCKUP_CONTRACT_KIND,
     SWAP_LOCKUP_CONTRACT_LABEL,
-    SWAP_LOCKUP_CONTRACT_TYPE,
-    lightningSendContract,
     registerLockupContract,
-    requestLightningSend,
     unilateralClaimDelay,
-    type RfqQuote,
-    type RfqTransport,
 } from "../../src/protocol";
+import { UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
+import { unifiedLightningSend } from "./unifiedLightningLockup";
 
 const OPERATOR_URL = process.env.OPERATOR_URL ?? "http://localhost:7070";
 const ESPLORA_API_URL = process.env.ESPLORA_URL ?? "http://localhost:3000/api";
@@ -99,7 +87,6 @@ const waitFor = (fn: () => Promise<boolean>, timeout = 30_000): Promise<void> =>
 
 const indexer = new RestIndexerProvider(OPERATOR_URL);
 let wallet: Wallet;
-let emulatorPubkey: Uint8Array;
 let operatorPubkey: Uint8Array;
 let claimDelay: number;
 let hrp: string;
@@ -109,52 +96,6 @@ const NOW = () => Math.floor(Date.now() / 1000);
 const SOLVER = schnorr.getPublicKey(new Uint8Array(32).fill(7));
 const RECEIVER_PK_SCRIPT = Uint8Array.from([0x51, 0x20, ...SOLVER]);
 const PAYMENT_HASH = "ab".repeat(32);
-
-/**
- * A solver that quotes back the maker's own derivation. Everything binding in
- * the quote is echoed from the request or fixed here, so `verifyLockupAddress`
- * compares the maker's address against one built from the same inputs — the
- * check still runs for real, it just cannot fail for solver reasons.
- */
-const stubTransport = (): RfqTransport => ({
-    async requestQuote(payload) {
-        const profile = (payload as { profile: Record<string, unknown> }).profile;
-        const refundLocktime = NOW() + 24 * 3600;
-        const refundWithoutReceiverDelay = Math.ceil((24 * 3600) / 512) * 512;
-        const contract = lightningSendContract({
-            solverPubkey: SOLVER,
-            refundLocktime,
-            operatorPubkey,
-            paymentHash: PAYMENT_HASH,
-            claimDelay,
-            refundWithoutReceiverDelay,
-            emulatorPubkey,
-            senderPubkey: hex.decode(profile.client_refund_pubkey as string),
-            receiverPkScript: RECEIVER_PK_SCRIPT,
-            refundPkScript: ArkAddress.decode(profile.refund_address as string).pkScript,
-        });
-        return {
-            v: 1,
-            type: "rfq_quote",
-            rfq_id: payload.rfq_id as string,
-            pair: LIGHTNING_SEND_PAIR,
-            from_amount: LOCKUP_SATS,
-            to_amount: LOCKUP_SATS,
-            solver_pubkey: hex.encode(SOLVER),
-            valid_until: NOW() + 3600,
-            refund_locktime: refundLocktime,
-            profile: {
-                receiver_pk_script: hex.encode(RECEIVER_PK_SCRIPT),
-                lockup_address: contract.address(hrp, operatorPubkey).encode(),
-                refund_without_receiver_delay: refundWithoutReceiverDelay,
-            },
-        } satisfies RfqQuote;
-    },
-    async status() {
-        return null;
-    },
-    async close() {},
-});
 
 beforeAll(async () => {
     wallet = await Wallet.create({
@@ -177,50 +118,55 @@ beforeAll(async () => {
     execCommand(`${arkdExec} ark send --to ${address} --amount ${FAUCET_SATS} --password secret`);
     await waitFor(async () => (await wallet.getVtxos()).length > 0);
 
-    // The stub solver has to derive the same script the maker will, so it reads
-    // the server through the same seam `requestLightningSend` now uses — a
-    // second provider built from a URL would only agree by coincidence.
     const info = await wallet.getOperatorInfo();
     operatorPubkey = xOnly(hex.decode(info.signerPubkey));
     claimDelay = unilateralClaimDelay(Number(info.unilateralExitDelay));
     hrp = ArkAddress.decode(address).hrp;
-    emulatorPubkey = operatorPubkey;
 }, 120_000);
 
 describe("RFQ lockup registration (regtest)", () => {
-    let swap: Awaited<ReturnType<typeof requestLightningSend>>;
+    let swap: { script: ReturnType<typeof unifiedLightningSend>; address: string };
     let lockupScript: string;
 
     it("registers the lockup before the maker can fund it", async () => {
-        swap = await requestLightningSend(wallet, stubTransport(), {
-            invoice: {
-                raw: "lnbcrt10u1p",
+        const script = unifiedLightningSend(
+            {
+                solverPubkey: SOLVER,
+                refundLocktime: NOW() + 24 * 3600,
+                operatorPubkey,
                 paymentHash: PAYMENT_HASH,
-                amountSats: LOCKUP_SATS,
-                expiresAt: NOW() + 2 * 3600,
+                claimDelay,
+                refundWithoutReceiverDelay: Math.ceil((24 * 3600) / 512) * 512,
+                senderPubkey: await wallet.identity.xOnlyPublicKey(),
+                receiverPkScript: RECEIVER_PK_SCRIPT,
+                refundPkScript: ArkAddress.decode(await wallet.getAddress()).pkScript,
             },
-        });
-        lockupScript = hex.encode(swap.swapPkScript);
+            LOCKUP_SATS,
+        );
+        swap = { script, address: script.address(hrp, operatorPubkey).encode() };
+        lockupScript = hex.encode(script.pkScript);
+        const manager = await wallet.getContractManager();
+        await registerLockupContract(manager, swap.script, swap.address);
 
         // Nothing has been funded at this point in the test, which is the whole
         // property: the row exists first, so a persistence failure would have
         // thrown while the maker still held its coins.
-        const manager = await wallet.getContractManager();
         const [row] = await manager.getContracts({ script: lockupScript });
         expect(row).toBeDefined();
-        expect(row?.type).toBe(SWAP_LOCKUP_CONTRACT_TYPE);
+        expect(row?.type).toBe(ArkadeContractHandler.type);
         expect(row?.address).toBe(swap.address);
         expect(row?.label).toBe(SWAP_LOCKUP_CONTRACT_LABEL);
         expect(row?.metadata).toEqual({
             genericallySpendable: false,
             kind: SWAP_LOCKUP_CONTRACT_KIND,
+            contractVersion: UNIFIED_HTLC_V1,
         });
     }, 120_000);
 
     it("escrows the funded lockup: owned and watched, never generically spendable", async () => {
         const fundingTxid = await wallet.send({
             address: swap.address,
-            amount: swap.fundAmount,
+            amount: LOCKUP_SATS,
         });
 
         await waitFor(async () => {
@@ -249,8 +195,6 @@ describe("RFQ lockup registration (regtest)", () => {
         const manager = await wallet.getContractManager();
         const [before] = await manager.getContracts({ script: lockupScript });
 
-        // `swap.script` is exactly what a caller hands the manager as the
-        // record's `lockup.script`, so this is the backstop's real input.
         await registerLockupContract(manager, swap.script, swap.address);
         const [after] = await manager.getContracts({ script: lockupScript });
         expect(after).toEqual(before);

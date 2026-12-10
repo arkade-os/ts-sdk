@@ -1259,11 +1259,10 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
     // ========== Recovery Methods ==========
 
     /**
-     * Outpoints recovery must not name yet, with each refusal reason; empty when the contract
-     * manager offers no opinion (only VHTLC answers). Reaches only lockups whose `sender` is this
-     * wallet's own key — a descriptor-derived sender (every RFQ lockup) isn't matched and still
-     * fails its batch at submit. The key is a thunk so ordinary recovery never touches the
-     * identity; full coins carry the confirmation a relative timelock counts from.
+     * Outpoints recovery must not name yet, with each refusal reason: a coin whose contract has
+     * no handler, or whose handler's `assertSpendableNow` refuses. The key is a thunk so ordinary
+     * recovery never touches the identity; full coins carry the confirmation a relative timelock
+     * counts from.
      */
     /** Recovery inputs to skip: refused by their contract right now, or held by `reserveVtxos`. */
     private async unspendableNow(
@@ -1287,7 +1286,7 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
      *
      * Includes preconfirmed subdust when the total reaches the dust threshold; settled outputs
      * with a long expiry are NOT recovered, to avoid locking liquidity. Inputs whose contract
-     * refuses a spend right now (an immature VHTLC refund path), or that `reserveVtxos` holds, are
+     * refuses a spend right now (an immature refund path), or that `reserveVtxos` holds, are
      * skipped rather than failing the batch, matching {@link getRecoverableBalance}.
      *
      * @param eventCallback - Optional callback to receive settlement events

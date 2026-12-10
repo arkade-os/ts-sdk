@@ -5,13 +5,12 @@
  * funds, and the solver fills by observing that funding. There is deliberately NO accept message:
  * acceptance is funding, and every corridor ends in a fill or the value back.
  *
- * - send (`arkade:BTC -> lightning|onchain:BTC`): the user funds its own locally derived VHTLC
- *   ({@link lightningSendContract}). A failed swap refunds by the user's `sender` key, or, if that
- *   key is lost, via the `nonInteractiveRefund` leaf the emulator co-signs under a covenant paying
+ * - send (`arkade:BTC -> lightning|onchain:BTC`): the user funds its own locally derived lockup
+ *   ({@link deriveLightningSend}). A failed swap refunds by the user's `sender` key, or, if that
+ *   key is lost, via the `nonInteractiveRefund` leaf the operator co-signs under a covenant paying
  *   only the user's pre-committed address.
- * - receive (`lightning:BTC -> arkade:BTC`): the user generates `P`, pays the hold invoice,
- *   and may go offline once a request has sealed `P` to covclaimd; the
- *   solver funds a lockup pinned to the user's payout ({@link lightningReceiveContract}), and the
+ * - receive (`lightning:BTC -> arkade:BTC`): the user generates `P`, pays the hold invoice; the
+ *   solver funds a lockup pinned to the user's payout ({@link deriveLightningReceive}), and the
  *   claim reveals `P`, settling the user's side.
  * - `arkade -> arkade`: the user funds an Intents **offer** (`createOffer`) bound to the quote; only
  *   the quoting solver can fill it, or the user cancels cooperatively.
@@ -19,7 +18,7 @@
  * Trust model: from a quote the user uses only the binding fields (`solver_pubkey`,
  * `refund_locktime`, `valid_until`, the amounts, and `profile.refund_without_receiver_delay` on
  * sends and unified receives). The remaining inputs come from the user or a trusted source
- * (the emulator key defaults to the operator's signer key). The solver's quoted address
+ * (the covenant co-signer is the operator's signer key). The solver's quoted address
  * must match the one derived locally.
  *
  * @deprecated Internal to `client.quote()` and `client.accept()`. Moved off the package root to `@arkade-os/swap/protocol`.
@@ -32,11 +31,9 @@ import {
     ArkAddress,
     UnifiedHTLC,
     assertTimerMs,
-    VHTLC,
     asset,
     networkFromOperatorInfo,
     toXOnly,
-    type OperatorInfo,
     type IWallet,
 } from "@arkade-os/sdk";
 
@@ -47,11 +44,8 @@ import {
     ONCHAIN_ORDER_MARGIN_SECONDS,
     ONCHAIN_SECONDS_PER_BLOCK,
     gateError,
-    onchainHtlcScript,
     taprootProgram,
     paymentHashOf,
-    type OnchainHtlc,
-    type OnchainHtlcParams,
     type OnchainNetwork,
 } from "./onchainHtlc";
 
@@ -61,33 +55,23 @@ export {
     ONCHAIN_ORDER_MARGIN_SECONDS,
 } from "./onchainHtlc";
 
-import {
-    provisionClaimSecret,
-    provisionRefundKey,
-    type ProvisionedClaimSecret,
-    type ProvisionedKey,
-} from "@arkade-os/sdk";
-import { bindsClaimAmount } from "./claimAmountGate";
-import { sealClaimPacket } from "./claimPacket";
-import { registerLockupContract, type SwapLockupScript } from "./lockupContract";
+import { type SwapLockupScript } from "./lockupContract";
 // Type-only: `evmRfq.ts` imports from here, so a value import would be a runtime cycle.
 import type { EvmRfqQuote } from "./evmRfq";
 import {
     ASSET_CARRIER_SATS,
+    assertOperatorCosigner,
     createOffer,
-    emulatorPubkeyFor,
     resolveReceivePkScript,
 } from "./offer";
 import {
-    assetSwapContractVersionsFor,
+    ASSET_SWAP_CONTRACT_VERSIONS,
     type AssetSwapContractVersion,
     assetRfqNonce,
     assetSwapContractVersion,
-    bindsNonce,
 } from "./program";
 import {
     ASSET_SWAP_BASELINE,
-    ASSET_SWAP_DIRECTED,
     RFQ_CONTRACT_VERSION_KEY,
     RFQ_CONTRACT_VERSION_UNSUPPORTED,
     RFQ_CONTRACT_VERSIONS_KEY,
@@ -119,15 +103,6 @@ const quoteAmountSats = (value: number | string, field: string): bigint => {
     if (typeof value === "string" && isAmount(value)) return BigInt(value);
     if (typeof value === "number" && Number.isSafeInteger(value)) return BigInt(value);
     throw new Error(`HTLC quote carries an unreadable ${field}: ${String(value)}`);
-};
-
-/** The claim gate's `expectedAmount`: positive, and a safe integer. */
-const quoteExpectedSats = (value: number | string, field: string): number => {
-    const sats = quoteAmountSats(value, field);
-    if (sats <= 0n || sats > BigInt(Number.MAX_SAFE_INTEGER)) {
-        throw new Error(`HTLC quote carries an unusable ${field}: ${String(value)}`);
-    }
-    return Number(sats);
 };
 
 // ── Pairs ────────────────────────────────────────────────────────────────────
@@ -343,8 +318,8 @@ const namedEmulatorKey = (key: Uint8Array | undefined) =>
     key === undefined ? {} : { emulator_pubkey: hex.encode(key) };
 
 /** The rfq_request for the lightning send profile. BOLT11 is exact-out: the invoice fixes the
- * amount. `senderPubkey` is the trader's key for the VHTLC's sender-side leaves (see
- * {@link lightningSendContract}), sent as `client_refund_pubkey`; the solver's schema
+ * amount. `senderPubkey` is the trader's key for the lockup's sender-side leaves (see
+ * {@link deriveLightningSend}), sent as `client_refund_pubkey`; the solver's schema
  * (https://docs.arkadeos.com/intents/reference/rfq) is `.strict()`, so a wrong or missing name
  * refuses every request.
  */
@@ -353,7 +328,6 @@ export const lightningSendRequest = (input: {
     invoice: string;
     refundAddress: string;
     senderPubkey: Uint8Array;
-    emulatorPubkey?: Uint8Array;
 }): Record<string, unknown> => ({
     v: 1,
     type: "rfq_request",
@@ -364,7 +338,6 @@ export const lightningSendRequest = (input: {
         invoice: input.invoice,
         refund_address: input.refundAddress,
         client_refund_pubkey: hex.encode(input.senderPubkey),
-        ...namedEmulatorKey(input.emulatorPubkey),
     },
 });
 
@@ -543,38 +516,6 @@ export const verifyLockupAddress = (quote: RfqQuote, derivedAddress: string | st
     const matched = candidates.find((address) => address === quoted);
     if (matched === undefined) throw new AddressMismatch(candidates, quoted);
     return matched;
-};
-
-/** The full suite (`undefined`) and the pre-timelocked-refund shape; see
- * {@link verifyLockupAddress}. Newest first, so a full-suite match wins. */
-const LOCKUP_SHAPE_VARIANTS = [undefined, "preTimelockedRefund"] as const;
-
-/**
- * Build a lockup covenant in both {@link LOCKUP_SHAPE_VARIANTS} shapes and keep the one the quote's
- * `lockup_address` matches (else throw). Returns the SCRIPT too: registering the wrong candidate
- * would watch a tree the funded lockup is not in.
- */
-const matchQuotedLockup = (
-    quote: RfqQuote,
-    hrp: string,
-    serverPubkey: Uint8Array,
-    build: (legacy?: "preTimelockedRefund") => InstanceType<typeof VHTLC.ScriptV2>,
-): {
-    script: InstanceType<typeof VHTLC.ScriptV2>;
-    address: string;
-    legacy?: "preTimelockedRefund";
-} => {
-    const candidates = LOCKUP_SHAPE_VARIANTS.map((legacy) => {
-        const script = build(legacy);
-        return { script, address: script.address(hrp, serverPubkey).encode(), legacy };
-    });
-    const matchedAddress = verifyLockupAddress(
-        quote,
-        candidates.map((candidate) => candidate.address),
-    );
-    // `find` cannot miss: verifyLockupAddress only ever returns a candidate
-    // it was given, or throws.
-    return candidates.find((candidate) => candidate.address === matchedAddress)!;
 };
 
 /** The user's gates, checked immediately before funding, never at quote time. Throws with a
@@ -1059,12 +1000,12 @@ export const unilateralClaimDelay = (operatorExitDelaySeconds: number): number =
     );
 };
 
-/** VHTLC's `unilateralRefund` tier: sender + receiver, no operator — LEVEL with
+/** The `unilateralRefund` tier: sender + receiver, no operator — LEVEL with
  * `claimDelay`, not above it. Neither party can spend a two-signature leaf
  * alone, so separating it buys no safety and would only eat into the headroom that matters. */
 export const unilateralRefundDelay = (claimDelay: number): number => claimDelay;
 
-/** VHTLC's `unilateralRefundWithoutReceiver` tier: sender alone, needing
+/** The `unilateralRefundWithoutReceiver` tier: sender alone, needing
  * nobody. The only leaf whose timing can steal — a funder able to refund
  * before the claimant can claim takes money from someone holding the preimage
  * — so it opens last, by {@link SOLO_REFUND_HEADROOM_SECONDS}. */
@@ -1104,34 +1045,14 @@ const baseLockupOptions = (params: LockupTerms, roles: LockupRoles) => ({
     ),
 });
 
-const suiteVhtlc = (
-    params: LockupTerms & { emulatorPubkey: Uint8Array; legacy?: "preTimelockedRefund" },
-    roles: LockupRoles,
-): InstanceType<typeof VHTLC.ScriptV2> =>
-    new VHTLC.ScriptV2({
-        ...baseLockupOptions(params, roles),
-        nonInteractiveParameters: {
-            receiverPkScript: roles.receiverPkScript,
-            senderPkScript: roles.senderPkScript,
-            emulatorPubkey: params.emulatorPubkey,
-            ...(params.legacy !== undefined && { legacy: params.legacy }),
-        },
-    });
-
 function matchVersionedLockup(
     quote: RfqQuote,
     hrp: string,
-    params: LockupTerms & { emulatorPubkey: Uint8Array },
+    params: LockupTerms,
     roles: LockupRoles,
     amountSide: "from_amount" | "to_amount",
-    contractVersion?: string,
+    contractVersion: string | undefined,
 ) {
-    if (contractVersion === undefined) {
-        const quoted = matchQuotedLockup(quote, hrp, params.operatorPubkey, (legacy) =>
-            suiteVhtlc({ ...params, ...(legacy === undefined ? {} : { legacy }) }, roles),
-        );
-        return { ...quoted, options: undefined };
-    }
     if (contractVersion !== UNIFIED_HTLC_V1) {
         throw new Error(`unsupported HTLC contract version ${contractVersion}`);
     }
@@ -1161,21 +1082,11 @@ function matchVersionedLockup(
     const script = UnifiedHTLC.script(options);
     const address = script.address(hrp, params.operatorPubkey).encode();
     verifyLockupAddress(quote, address);
-    return { address, script, legacy: undefined, options };
+    return { address, script, options };
 }
 
-/** Compile the lightning-send VHTLC from the quote's binding fields plus the
- * trader's own data. `paymentHash` is the BOLT11 payment hash (`sha256(P)`,
- * hex); the script's HASH160 commitment is derived from it here, which is why
- * the trader never needs to see `P`.
- *
- * Nine leaves unless `legacy`: VHTLC's six plus the emulator-covenant suite —
- * `nonInteractiveClaim` (operator, pays the solver's `receiverPkScript`),
- * `nonInteractiveRefund` (operator + solver, pays the trader's `refundPkScript`, no
- * timelock or trader signature; see {@link VHTLC.Options.nonInteractiveParameters}), and
- * `nonInteractiveRefundWithoutReceiver` (operator after `refundLocktime`).
- */
-export function lightningSendContract(params: {
+/** Every input the lightning-send lockup builds from. */
+export interface LightningSendContractParams {
     /** Binding field #1: the solver's x-only key, from the quote. */
     solverPubkey: Uint8Array;
     /** Binding field #2: when the trader's refund path opens, from the quote. */
@@ -1187,33 +1098,16 @@ export function lightningSendContract(params: {
     /** From {@link unilateralClaimDelay} over the trader's OWN operator info; all three unilateral
      * tiers derive from it. */
     claimDelay: number;
-    /** Binding quote field. Optional only for rebuilding pre-upgrade scripts. */
     refundWithoutReceiverDelay?: number;
-    /** Emulator x-only key (32 bytes). */
-    emulatorPubkey: Uint8Array;
     /** Where a refund must pay: the trader's P2TR pkScript (34 bytes). Also
      * the refund covenants' destination. */
     refundPkScript: Uint8Array;
-    /** The trader's own key — VHTLC's `sender` role, on every interactive refund-side leaf. */
+    /** The trader's own key, on every interactive refund-side leaf. */
     senderPubkey: Uint8Array;
-    /** The solver's claim destination (`profile.receiver_pk_script`, P2TR), used only to derive
-     * `nonInteractiveClaim`'s covenant key; not otherwise trusted. */
+    /** The solver's claim destination (`profile.receiver_pk_script`, P2TR); not otherwise
+     * trusted. */
     receiverPkScript: Uint8Array;
-    /** LEGACY REBUILD ONLY: re-derive a lockup funded before the timelocked refund leaf shipped
-     * (see {@link VHTLC.Options.nonInteractiveParameters}); set by {@link matchQuotedLockup}. */
-    legacy?: "preTimelockedRefund";
-}): InstanceType<typeof VHTLC.ScriptV2> {
-    return suiteVhtlc(params, {
-        sender: params.senderPubkey,
-        receiver: params.solverPubkey,
-        senderPkScript: params.refundPkScript,
-        receiverPkScript: params.receiverPkScript,
-        refundWithoutReceiverDelay: params.refundWithoutReceiverDelay,
-    });
 }
-
-/** Every input {@link lightningSendContract} builds from. */
-export type LightningSendContractParams = Parameters<typeof lightningSendContract>[0];
 
 /** The BOLT11 facts the trader read from its OWN decode — this module takes
  * the facts, not the decoder, so any wallet's existing decoder serves
@@ -1266,24 +1160,19 @@ const requireSoloRefundDelay = (
 };
 
 /**
- * The pure core of {@link requestLightningSend}: derive the Arkade lockup from
+ * Derive the Arkade lockup from
  * the quote's binding fields plus the trader's own data, and refuse on a
  * mismatch. Binding: `solver_pubkey`, `refund_locktime`,
  * `profile.receiver_pk_script`; `profile.lockup_address` is compare-only.
- *
- * Pure, like its siblings, so the v2 quote path (which registers nothing until `accept()`) shares
- * this one derivation instead of copying it.
  */
 interface DeriveLightningSendInput {
     quote: RfqQuote;
     /** BOLT11 payment hash, hex — from the trader's OWN invoice decode. */
     paymentHash: string;
-    /** The trader's own key for the VHTLC's sender-side leaves. */
     senderPubkey: Uint8Array;
     /** Where a refund must pay: the trader's P2TR pkScript. */
     refundPkScript: Uint8Array;
     operatorPubkey: Uint8Array;
-    emulatorPubkey: Uint8Array;
     claimDelay: number;
     hrp: string;
     /** Unix seconds used to prove the negotiated CSV covers the absolute refund. */
@@ -1301,14 +1190,7 @@ interface DerivedLightningSend {
 }
 export function deriveLightningSend(
     input: DeriveLightningSendInput,
-): DerivedLightningSend & { script: InstanceType<typeof VHTLC.ScriptV2> };
-export function deriveLightningSend(
-    input: DeriveLightningSendInput,
     contractVersion: string | undefined,
-): DerivedLightningSend;
-export function deriveLightningSend(
-    input: DeriveLightningSendInput,
-    contractVersion?: string,
 ): DerivedLightningSend {
     const { quote } = input;
     if (quote.refund_locktime === undefined) {
@@ -1332,12 +1214,10 @@ export function deriveLightningSend(
         paymentHash: input.paymentHash,
         claimDelay: input.claimDelay,
         refundWithoutReceiverDelay,
-        emulatorPubkey: input.emulatorPubkey,
         senderPubkey: input.senderPubkey,
         receiverPkScript: solverHex(receiverPkScriptHex, "profile.receiver_pk_script"),
         refundPkScript: input.refundPkScript,
     };
-    // `contractParams` echoes the MATCHED build: downstream re-derives from it.
     const matched = matchVersionedLockup(
         quote,
         input.hrp,
@@ -1356,137 +1236,8 @@ export function deriveLightningSend(
         address: matched.address,
         swapPkScript: matched.script.pkScript,
         script: matched.script,
-        contractParams: {
-            ...contractParams,
-            ...(matched.legacy !== undefined && { legacy: matched.legacy }),
-        },
-        refundLocktime: quote.refund_locktime,
-    };
-}
-
-/**
- * The lightning-send user flow: quote → derive locally → verify → gate. Funds nothing: the caller
- * funds `address` with `fundAmount` before `quote.valid_until`, then may go OFFLINE. Success
- * reveals the preimage in the solver's claim witness; failure refunds to `refundAddress`.
- *
- * @throws {SwapRefusal} (closed reason), {@link AddressMismatch} (never fund), a gate error with a
- * stable `reason`, or {@link LockupRegistrationFailed} — only the last leaves the quote good for a
- * retry once local storage is.
- *
- * @remarks Registers the lockup with the contract manager before returning the address, so it is
- * watched (and out of coin selection) from the moment it lands, and a persistence failure throws
- * while nothing is funded. Persist `secrets` (a public descriptor) with the record: it is how the
- * refund signer is found again; without it `nonInteractiveRefund` still works but needs the
- * SOLVER's active cooperation.
- */
-export async function requestLightningSend(
-    wallet: IWallet,
-    transport: RfqTransport,
-    params: {
-        invoice: InvoiceFacts;
-        rfqId?: string;
-        emulatorPubkey?: string;
-    },
-): Promise<{
-    rfqId: string;
-    quote: RfqQuote;
-    /** The trader's OWN derivation — the only address to fund. */
-    address: string;
-    /** What the lockup must carry: the quote's `from_amount` (the invoice
-     * amount plus the corridor's fee), in sats. */
-    fundAmount: number;
-    /** The covenant's scriptPubKey, for watching the lockup and its spend. */
-    swapPkScript: Uint8Array;
-    /** The covenant itself. Hand it to `RfqSwapManager` as the record's `lockup` (with
-     * `address`); without it the manager can only poll and cannot retire the row. */
-    script: InstanceType<typeof VHTLC.ScriptV2>;
-    /** Where a failed swap refunds; the address `secrets.pkScript` was decoded from. */
-    refundAddress: string;
-    /** The VHTLC `sender` x-only key, bound into the covenant. Public. */
-    senderPubkey: Uint8Array;
-    /** How the `sender` key is recovered later. Persist it with the record;
-     * it holds nothing secret. */
-    secrets: ProvisionedKey;
-    /**
-     * Every input the covenant was built from, as it was AT REQUEST TIME (half are not on the
-     * quote). All public, and optional to persist: `rebuildRfqSwap` reads the registered contract
-     * row. To rebuild without that store, keep
-     * `VHTLCV2ContractHandler.serializeParams(script.options)` instead.
-     */
-    contractParams: LightningSendContractParams;
-}> {
-    const rfqId = params.rfqId ?? newRfqId();
-    // No preimage: a lightning send's P belongs to the payee.
-    // The refund key and the operator snapshot do not depend on each other. The address
-    // still comes from the key, so a rotating receive address cannot pair refund_address
-    // with a different refund script.
-    const [secrets, info] = await Promise.all([
-        provisionRefundKey(wallet),
-        wallet.getOperatorInfo({ requireLive: true }),
-    ]);
-    const senderPubkey = secrets.pubkey;
-    const refundAddress = secrets.address;
-    const emulatorPubkey = emulatorPubkeyFor(info, params.emulatorPubkey);
-
-    const quote = await transport.requestQuote(
-        lightningSendRequest({
-            rfqId,
-            invoice: params.invoice.raw,
-            refundAddress,
-            senderPubkey,
-            emulatorPubkey,
-        }),
-    );
-    const now = Math.floor(Date.now() / 1000);
-    const claimDelay = unilateralClaimDelay(Number(info.unilateralExitDelay));
-    // Exact-out: `to_amount` must be the invoice verbatim; `from_amount` adds the fee.
-    if (quoteSats(quote.to_amount, "to_amount") !== params.invoice.amountSats) {
-        throw new Error(
-            `quote to_amount ${quote.to_amount} does not match the invoice's ${params.invoice.amountSats}`,
-        );
-    }
-    if (quoteSats(quote.from_amount, "from_amount") < quoteSats(quote.to_amount, "to_amount")) {
-        throw new Error(
-            `quote from_amount ${quote.from_amount} is below the invoice amount — a negative spread is not a quote`,
-        );
-    }
-
-    const operatorPubkey = toXOnly(hex.decode(info.signerPubkey), "operator signer key");
-    const network = networkFromOperatorInfo(info);
-    const derived = deriveLightningSend({
-        quote,
-        paymentHash: params.invoice.paymentHash,
-        senderPubkey,
-        refundPkScript: secrets.pkScript,
-        operatorPubkey,
-        emulatorPubkey,
-        claimDelay,
-        hrp: network.hrp,
-        now,
-    });
-    const { address, script, contractParams } = derived;
-    assertFundable({
-        quote,
-        invoiceExpiresAt: params.invoice.expiresAt,
-        now,
-    });
-
-    // Last, so a refused quote leaves no row, but before the caller holds an address to fund.
-    await registerLockupContract(await wallet.getContractManager(), script, address, {
-        scope: wallet,
-    });
-
-    return {
-        rfqId,
-        quote,
-        address,
-        fundAmount: quoteSats(quote.from_amount, "from_amount"),
-        swapPkScript: derived.swapPkScript,
-        script,
-        refundAddress,
-        senderPubkey,
-        secrets,
         contractParams,
+        refundLocktime: quote.refund_locktime,
     };
 }
 
@@ -1626,7 +1377,7 @@ export async function requestArkadeSwap(
         maxFromAmount?: bigint | number | string;
         minToAmount?: bigint | number | string;
         rfqId?: string;
-        /** Co-signer key override (33-byte compressed hex); see `createOffer`. */
+        /** Only the operator's own key (33-byte compressed hex): nonce-v2 names no other co-signer. */
         emulatorPubkey?: string;
         /** Canonical Arkade payout destination; the maker signing key stays this wallet's. */
         receiveAddress?: string;
@@ -1673,12 +1424,7 @@ export async function requestArkadeSwap(
         params.wantAsset ? arkadeAssetLeg(params.wantAsset) : ARKADE_BTC,
     );
     const twoAssetSwap = params.offerAsset !== undefined && params.wantAsset !== undefined;
-    const emulatorPubkey = emulatorPubkeyFor(info, params.emulatorPubkey);
-    const contractVersions = assetSwapContractVersionsFor(
-        twoAssetSwap,
-        emulatorPubkey,
-        toXOnly(hex.decode(info.signerPubkey), "ark signer key"),
-    );
+    assertOperatorCosigner(info, params.emulatorPubkey);
     const { quote, rfqId, contractVersion } = await requestVersionedQuote(
         transport,
         arkadeSwapRequest({
@@ -1689,22 +1435,18 @@ export async function requestArkadeSwap(
             amountSide,
             makerPkScript,
             makerPublicKey,
-            contractVersions,
-            emulatorPubkey,
+            contractVersions: ASSET_SWAP_CONTRACT_VERSIONS,
         }),
-        contractVersions,
+        ASSET_SWAP_CONTRACT_VERSIONS,
     );
     if (quote.pair !== pair) {
         throw new Error(`solver quoted ${JSON.stringify(quote.pair)}, not the requested ${pair}`);
     }
     // Imported here: client/verify.ts imports this module, and a static cycle breaks the CJS build.
-    const taker =
-        contractVersion === ASSET_SWAP_DIRECTED || bindsNonce(contractVersion)
-            ? (await import("./client/verify")).verifyTaker({
-                  attested: transport.attestedResponder,
-                  solverPubkey: quote.solver_pubkey,
-              })
-            : undefined;
+    const taker = (await import("./client/verify")).verifyTaker({
+        attested: transport.attestedResponder,
+        solverPubkey: quote.solver_pubkey,
+    });
     assertArkadeFundable({ quote, ...(params.now !== undefined ? { now: params.now } : {}) });
     const terms = offerTermsFromQuote(quote, {
         ...(params.offerAsset !== undefined ? { offerAsset: params.offerAsset } : {}),
@@ -1749,10 +1491,9 @@ export async function requestArkadeSwap(
         wantAmount: terms.wantAmount,
         ...(terms.wantAsset !== undefined ? { wantAsset: terms.wantAsset } : {}),
         ...(terms.offerAsset !== undefined ? { offerAsset: terms.offerAsset } : {}),
-        ...(params.emulatorPubkey !== undefined ? { emulatorPubkey: params.emulatorPubkey } : {}),
         contractVersion,
-        ...(taker === undefined ? {} : { taker }),
-        ...(bindsNonce(contractVersion) ? { nonce: assetRfqNonce(rfqId) } : {}),
+        taker,
+        nonce: assetRfqNonce(rfqId),
     });
     verifyOfferAddress(quote, offer);
     const fundAmount = BigInt(quote.from_amount);
@@ -1771,7 +1512,7 @@ export async function requestArkadeSwap(
 
 // ── Onchain corridor: off-board (arkade->onchain) and on-board wire ─────────
 
-/** The onchain send's Arkade lockup is the SAME {@link lightningSendContract}; only the payment
+/** The onchain send's Arkade lockup is the lightning send's; only the payment
  * hash's source differs (user-generated P, not a BOLT11). */
 
 /**
@@ -1783,20 +1524,9 @@ export async function requestArkadeSwap(
 export const l1NetworkFromArk = (network: string): OnchainNetwork =>
     network === "bitcoin" ? "bitcoin" : network === "regtest" ? "regtest" : "testnet";
 
-/** The covenant terms the trader's OWN live operator info supplies. */
-const operatorTerms = (info: OperatorInfo, emulatorPubkey: string | undefined) => {
-    const network = networkFromOperatorInfo(info);
-    return {
-        operatorPubkey: toXOnly(hex.decode(info.signerPubkey), "operator signer key"),
-        emulatorPubkey: emulatorPubkeyFor(info, emulatorPubkey),
-        claimDelay: unilateralClaimDelay(Number(info.unilateralExitDelay)),
-        hrp: network.hrp,
-    };
-};
-
 /** The rfq_request for `arkade:BTC->onchain:BTC`. Exact-out means "this much
  * lands in the L1 HTLC". `senderPubkey` is the user's own key for the
- * VHTLC's sender-side leaves — same role as in {@link lightningSendRequest}.
+ * lockup's sender-side leaves — same role as in {@link lightningSendRequest}.
  * On the wire it's `client_refund_pubkey`, same as there. */
 export const onchainSendRequest = (input: {
     rfqId: string;
@@ -1809,7 +1539,6 @@ export const onchainSendRequest = (input: {
     senderPubkey: Uint8Array;
     amount: number;
     amountSide: "from" | "to";
-    emulatorPubkey?: Uint8Array;
     l1Covenant?: { payoutPkScript: Uint8Array; maxNetworkFee: bigint };
 }): Record<string, unknown> => ({
     v: 1,
@@ -1829,13 +1558,10 @@ export const onchainSendRequest = (input: {
                   max_network_fee: input.l1Covenant.maxNetworkFee.toString(),
               }
             : {}),
-        ...namedEmulatorKey(input.emulatorPubkey),
     },
 });
 
-/** The rfq_request for `lightning:BTC->arkade:BTC`. The trader sends only `H` plus `P` sealed to
- * covclaimd, so the solver never sees `P` before a claim witness. `payoutPubkey` is the covenant's
- * `receiver`, so the trader can claim without covclaimd. */
+/** The rfq_request for `lightning:BTC->arkade:BTC`: the solver never sees `P` before a claim. */
 export const lightningReceiveRequest = (input: {
     rfqId: string;
     /** `H = sha256(P)`, hex — trader-chosen; see {@link paymentHashOf}. */
@@ -1844,12 +1570,8 @@ export const lightningReceiveRequest = (input: {
     payoutAddress: string;
     /** Trader's x-only arkade key — the covenant's `receiver` role. */
     payoutPubkey: Uint8Array;
-    /** `P` sealed to covclaimd, base64 — `sealClaimPacket(...).ciphertext`. Omitted from the wire
-     * when there is no covclaimd: the solver refuses an empty packet. */
-    claimPacket?: string;
     amount: number;
     amountSide: "from" | "to";
-    emulatorPubkey?: Uint8Array;
 }): Record<string, unknown> => ({
     v: 1,
     type: "rfq_request",
@@ -1861,279 +1583,8 @@ export const lightningReceiveRequest = (input: {
         payment_hash: input.paymentHash,
         payout_address: input.payoutAddress,
         payout_pubkey: hex.encode(input.payoutPubkey),
-        ...(input.claimPacket === undefined ? {} : { claim_packet: input.claimPacket }),
-        ...namedEmulatorKey(input.emulatorPubkey),
     },
 });
-
-/**
- * The pure core of {@link requestOnchainSend}: derive BOTH contracts locally
- * from the quote's binding fields plus the user's own data, and refuse on any
- * mismatch. Binding: `solver_pubkey`, `refund_locktime`, `htlc_pubkey`,
- * `htlc_locktime`, `min_confirmations`, `refund_without_receiver_delay` when
- * present; `lockup_address` and `htlc_address` are compare-only.
- */
-export function deriveOnchainSend(input: {
-    quote: RfqQuote;
-    paymentHash: string;
-    payoutPubkey: Uint8Array;
-    operatorPubkey: Uint8Array;
-    emulatorPubkey: Uint8Array;
-    claimDelay: number;
-    hrp: string;
-    l1Network: OnchainNetwork;
-    refundAddress: string;
-    /** The user's own key for the VHTLC's sender-side leaves — same role as
-     * in {@link requestLightningSend}. */
-    senderPubkey: Uint8Array;
-}): {
-    address: string;
-    swapPkScript: Uint8Array;
-    /** The lockup covenant itself — what the contract row is registered from,
-     * so the row can never key on a script other than the derived one. */
-    script: InstanceType<typeof VHTLC.ScriptV2>;
-    htlc: OnchainHtlc;
-    /** The inputs {@link htlc} was built from; nothing else gives them back (L1 has no contract
-     * row, and `OnchainHtlc` exposes only derived values). */
-    htlcParams: OnchainHtlcParams;
-    /** Echoed from the input so the result fully describes the L1 half
-     * ({@link onchainSendProfile} reads it). */
-    l1Network: OnchainNetwork;
-    refundLocktime: number;
-    /** The quote's solo-refund delay; undefined when the lockup uses the base ladder. */
-    refundWithoutReceiverDelay: number | undefined;
-    htlcLocktime: number;
-    minConfirmations: number;
-    expectedAmount: number;
-} {
-    const { quote } = input;
-    if (quote.contract_version === UNIFIED_HTLC_V1) {
-        throw new Error("onchain-send unified HTLC quotes require a covenant Bitcoin HTLC");
-    }
-    const profile = quote.profile ?? {};
-    const refundLocktime = quote.refund_locktime ?? (profile.refund_locktime as number | undefined);
-    const htlcPubkey = profile.htlc_pubkey as string | undefined;
-    const htlcLocktime = profile.htlc_locktime as number | undefined;
-    const htlcAddress = profile.htlc_address as string | undefined;
-    const minConfirmations = profile.min_confirmations as number | undefined;
-    const receiverPkScriptHex = profile.receiver_pk_script as string | undefined;
-    if (
-        refundLocktime === undefined ||
-        htlcPubkey === undefined ||
-        htlcLocktime === undefined ||
-        minConfirmations === undefined ||
-        receiverPkScriptHex === undefined
-    ) {
-        throw new Error("onchain-send quote is missing a binding field");
-    }
-    // Absent from a solver that still builds the base ladder.
-    const refundWithoutReceiverDelay = quotedSoloRefundDelay(
-        quote,
-        input.claimDelay,
-        "onchain-send",
-    );
-
-    const contractParams = {
-        solverPubkey: toXOnly(hex.decode(quote.solver_pubkey), "solver key"),
-        refundLocktime,
-        operatorPubkey: input.operatorPubkey,
-        paymentHash: input.paymentHash,
-        claimDelay: input.claimDelay,
-        refundWithoutReceiverDelay,
-        emulatorPubkey: input.emulatorPubkey,
-        senderPubkey: input.senderPubkey,
-        receiverPkScript: solverHex(receiverPkScriptHex, "profile.receiver_pk_script"),
-        refundPkScript: ArkAddress.decode(input.refundAddress).pkScript,
-    };
-    const { script, address } = matchQuotedLockup(
-        quote,
-        input.hrp,
-        input.operatorPubkey,
-        (legacy) =>
-            lightningSendContract({ ...contractParams, ...(legacy !== undefined && { legacy }) }),
-    );
-
-    const htlcParams = {
-        paymentHash: input.paymentHash,
-        claimKey: input.payoutPubkey,
-        refundKey: toXOnly(hex.decode(htlcPubkey), "solver L1 htlc key"),
-        refundLocktime: htlcLocktime,
-    };
-    const htlc = onchainHtlcScript(htlcParams, input.l1Network);
-    if (htlc.address !== htlcAddress) throw new AddressMismatch(htlc.address, htlcAddress);
-
-    return {
-        address,
-        swapPkScript: script.pkScript,
-        script,
-        htlc,
-        htlcParams,
-        l1Network: input.l1Network,
-        refundLocktime,
-        refundWithoutReceiverDelay,
-        htlcLocktime,
-        minConfirmations,
-        expectedAmount: quoteExpectedSats(quote.to_amount, "to_amount"),
-    };
-}
-
-/**
- * The `arkade:BTC->onchain:BTC` user flow, mirroring `requestLightningSend`:
- * quote → derive BOTH contracts locally → verify → gate. Pure of funding —
- * the caller funds `address` with its own wallet before `quote.valid_until`.
- *
- * Registers the arkade lockup before returning, as {@link requestLightningSend} does (the L1 HTLC
- * has no contract row).
- *
- * Two obligations, both LOUD:
- * - **Persist `secrets` (with the record) BEFORE funding.** On a non-HD wallet it carries raw
- *   secrets; losing them forfeits the L1 claim and every interactive refund path.
- * - **Stay claim-capable.** The user must claim the L1 HTLC (`awaitOnchainFill` →
- *   `claimOnchainFill`) before `htlc.refundLocktime`, or the fill is forfeit and the swap falls
- *   back to the Arkade covenant refund.
- */
-export async function requestOnchainSend(
-    wallet: IWallet,
-    transport: RfqTransport,
-    params: {
-        amount: number;
-        amountSide: "from" | "to";
-        /** User's x-only L1 key that will claim the HTLC. */
-        payoutPubkey: Uint8Array;
-        /** Optional caller-owned P. Persist it with the returned secrets before funding. */
-        preimage?: Uint8Array;
-        rfqId?: string;
-        emulatorPubkey?: string;
-    },
-): Promise<{
-    rfqId: string;
-    quote: RfqQuote;
-    /** The user's OWN arkade lockup derivation — the only address to fund. */
-    address: string;
-    fundAmount: number;
-    /** What the solver's L1 fill must carry — persist it with the record. */
-    expectedAmount: number;
-    swapPkScript: Uint8Array;
-    /** The arkade covenant itself — the record's `lockup` for
-     * `RfqSwapManager`, same role as {@link requestLightningSend}'s. */
-    script: InstanceType<typeof VHTLC.ScriptV2>;
-    refundAddress: string;
-    /** The EXPECTED L1 fill, derived locally — watch and claim against this. */
-    htlc: OnchainHtlc;
-    /** The inputs {@link htlc} was built from — persist these (with `htlc.address`) to rebuild it
-     * after a restart; nothing else gives them back. Prefer `onchainSendProfile(result)` to
-     * mapping them by hand. */
-    htlcParams: OnchainHtlcParams;
-    /** Which bitcoin network the L1 HTLC was derived for. NOT the ark network name: signet,
-     * mutinynet and testnet4 all become `"testnet"`. */
-    l1Network: OnchainNetwork;
-    /** `profile.min_confirmations`; gates when the L1 fill becomes claimable,
-     * and part of what a restored swap needs to drive its own claim. */
-    minConfirmations: number;
-    /** The arkade lockup's refund deadline, as the covenant was built with it. Read this, not
-     * `quote.refund_locktime`: a solver may carry the value in `profile` instead. */
-    refundLocktime: number;
-    /** The VHTLC `sender` x-only key, bound into the covenant. Public. */
-    senderPubkey: Uint8Array;
-    /** How the preimage and the `sender` key are recovered later — map it
-     * through `swapSecretsToRecord` and persist BEFORE funding. Public unless
-     * `mustPersistPreimage` says the wallet could not derive P. */
-    secrets: ProvisionedClaimSecret;
-}> {
-    const rfqId = params.rfqId ?? newRfqId();
-    // Both halves: the lockup's refund key and the HTLC's P. A supplied P is length-checked first:
-    // the L1 claim leaf pins OP_SIZE 32, so any other length funds an unclaimable HTLC.
-    const [secrets, info, refundAddress] = await Promise.all([
-        provisionClaimSecret(wallet, { preimage: params.preimage }),
-        wallet.getOperatorInfo({ requireLive: true }),
-        wallet.getAddress(),
-    ]);
-    if (secrets.mustPersistPreimage) {
-        console.warn(
-            "[swap] this swap's preimage cannot be re-derived from the seed and MUST be persisted with the record before funding",
-        );
-    }
-    const paymentHash = hex.encode(secrets.paymentHash);
-    const senderPubkey = secrets.pubkey;
-    const terms = operatorTerms(info, params.emulatorPubkey);
-
-    const quote = await transport.requestQuote(
-        onchainSendRequest({
-            rfqId,
-            paymentHash,
-            payoutPubkey: params.payoutPubkey,
-            refundAddress,
-            senderPubkey,
-            amount: params.amount,
-            amountSide: params.amountSide,
-            emulatorPubkey: terms.emulatorPubkey,
-        }),
-    );
-    // `fundAmount` below is `quote.from_amount` verbatim, so without this a
-    // quote naming a different amount is funded at the solver's number.
-    assertQuotedAmount(quote, params.amountSide, params.amount);
-
-    const derived = deriveOnchainSend({
-        quote,
-        paymentHash,
-        payoutPubkey: params.payoutPubkey,
-        ...terms,
-        l1Network: l1NetworkFromArk(info.network),
-        refundAddress,
-        senderPubkey,
-    });
-    assertFundable({
-        quote,
-        now: Math.floor(Date.now() / 1000),
-        onchain: {
-            htlcLocktime: derived.htlcLocktime,
-            minConfirmations: derived.minConfirmations,
-        },
-    });
-
-    await registerLockupContract(
-        await wallet.getContractManager(),
-        derived.script,
-        derived.address,
-        { scope: wallet },
-    );
-
-    return {
-        rfqId,
-        quote,
-        address: derived.address,
-        fundAmount: quoteSats(quote.from_amount, "from_amount"),
-        expectedAmount: quoteSats(quote.to_amount, "to_amount"),
-        swapPkScript: derived.swapPkScript,
-        script: derived.script,
-        refundAddress,
-        htlc: derived.htlc,
-        htlcParams: derived.htlcParams,
-        l1Network: derived.l1Network,
-        minConfirmations: derived.minConfirmations,
-        refundLocktime: derived.refundLocktime,
-        senderPubkey,
-        secrets,
-    };
-}
-
-/** The fixed side of the quote must equal the amount the request named; anything else is a quote
- * for a different trade. (`requestLightningSend` compares against the invoice instead.) */
-const assertQuotedAmount = (quote: RfqQuote, amountSide: "from" | "to", amount: number): void => {
-    const quoted =
-        amountSide === "from"
-            ? quoteSats(quote.from_amount, "from_amount")
-            : quoteSats(quote.to_amount, "to_amount");
-    if (quoted !== amount) {
-        throw new Error(
-            `quote ${amountSide === "from" ? "from_amount" : "to_amount"} ${quoted} ` +
-                `does not match the requested ${amount} — not this trade's quote`,
-        );
-    }
-    if (quote.to_amount > quote.from_amount) {
-        throw new Error("quote pays out more than it takes in — not a quote to fund");
-    }
-};
 
 // ── Receive corridors: the solver funds Arkade, the trader pays outside ─────
 
@@ -2255,16 +1706,14 @@ export const assertReceivable = (input: {
     }
 };
 
-/** Compile the RECEIVE-direction VHTLC: the same suite-carrying tree as {@link
- * lightningSendContract} with the roles inverted — the trader is the
+/** Every input the RECEIVE-direction lockup builds from, roles inverted — the trader is the
  * `receiver` (it generated `P` and claims the lockup with it), the solver is
  * the `sender` (it funds the lockup and holds the refund recourse).
  *
  * @deprecated Internal to `client.quote()` and `client.accept()`. Moved off the package root to `@arkade-os/swap/protocol`.
  */
-export function lightningReceiveContract(params: {
-    /** Binding field #1: the solver's x-only key, from the quote — VHTLC's
-     * `sender` role on the receive corridor. */
+export interface LightningReceiveContractParams {
+    /** Binding field #1: the solver's x-only key, from the quote. */
     solverPubkey: Uint8Array;
     /** Binding field #2: the SOLVER's own refund deadline on these legs, from
      * the quote — after it the solver may reclaim an unclaimed lockup. */
@@ -2276,36 +1725,16 @@ export function lightningReceiveContract(params: {
     /** From {@link unilateralClaimDelay} over the trader's OWN operator info. */
     claimDelay: number;
     refundWithoutReceiverDelay?: number;
-    /** Emulator x-only key — see {@link requestLightningSend}'s parameter. */
-    emulatorPubkey: Uint8Array;
     /** The solver's covenant refund destination, from the quote
      * (`profile.solver_refund_pk_script`) — the one tree parameter nothing
      * else on the wire determines. */
     solverRefundPkScript: Uint8Array;
-    /** The trader's own x-only Arkade key — VHTLC's `receiver` role on these
-     * legs, so the trader can claim without covclaimd. */
+    /** The trader's own x-only Arkade key. */
     payoutPubkey: Uint8Array;
     /** The trader's own Arkade payout pkScript (decoded from its payout
      * address) — `nonInteractiveClaim`'s pinned destination. */
     payoutPkScript: Uint8Array;
-    /** LEGACY REBUILD ONLY — see {@link lightningSendVtxoScript}'s `legacy`. */
-    legacy?: "preTimelockedRefund";
-}): InstanceType<typeof VHTLC.ScriptV2> {
-    return suiteVhtlc(params, {
-        sender: params.solverPubkey,
-        receiver: params.payoutPubkey,
-        senderPkScript: params.solverRefundPkScript,
-        receiverPkScript: params.payoutPkScript,
-        refundWithoutReceiverDelay: params.refundWithoutReceiverDelay,
-    });
 }
-
-/** Every input {@link lightningReceiveContract} builds from; see
- * {@link LightningSendContractParams}.
- *
- * @deprecated Internal to `client.quote()` and `client.accept()`. Moved off the package root to `@arkade-os/swap/protocol`.
- */
-export type LightningReceiveContractParams = Parameters<typeof lightningReceiveContract>[0];
 
 /** The receive corridor's covenant: the inputs, and the quoted shape they match. */
 const matchReceiveLockup = (
@@ -2315,14 +1744,13 @@ const matchReceiveLockup = (
         payoutPubkey: Uint8Array;
         payoutAddress: string;
         operatorPubkey: Uint8Array;
-        emulatorPubkey: Uint8Array;
         claimDelay: number;
         hrp: string;
-        refundWithoutReceiverDelay?: number;
+        refundWithoutReceiverDelay: number;
     },
     refundLocktime: number,
     solverRefundPkScriptHex: string,
-    contractVersion?: string,
+    contractVersion: string | undefined,
 ) => {
     const contractParams = {
         solverPubkey: toXOnly(hex.decode(input.quote.solver_pubkey), "solver key"),
@@ -2330,13 +1758,10 @@ const matchReceiveLockup = (
         operatorPubkey: input.operatorPubkey,
         paymentHash: input.paymentHash,
         claimDelay: input.claimDelay,
-        emulatorPubkey: input.emulatorPubkey,
         solverRefundPkScript: solverHex(solverRefundPkScriptHex, "profile.solver_refund_pk_script"),
         payoutPubkey: input.payoutPubkey,
         payoutPkScript: ArkAddress.decode(input.payoutAddress).pkScript,
-        ...(input.refundWithoutReceiverDelay !== undefined && {
-            refundWithoutReceiverDelay: input.refundWithoutReceiverDelay,
-        }),
+        refundWithoutReceiverDelay: input.refundWithoutReceiverDelay,
     };
     const matched = matchVersionedLockup(
         input.quote,
@@ -2356,7 +1781,7 @@ const matchReceiveLockup = (
 };
 
 /**
- * The pure core of {@link requestLightningReceive}: derive the solver-funded
+ * Derive the solver-funded
  * covenant locally from the quote's binding fields plus the trader's own data
  * and refuse on any address mismatch. The trader funds nothing on Arkade here, but this is what
  * makes paying the hold invoice safe: the lockup must be a tree whose claim paths pay the trader.
@@ -2367,9 +1792,9 @@ interface DeriveLightningReceiveInput {
     payoutPubkey: Uint8Array;
     payoutAddress: string;
     operatorPubkey: Uint8Array;
-    emulatorPubkey: Uint8Array;
     claimDelay: number;
     hrp: string;
+    now: number;
 }
 
 interface DerivedLightningReceive {
@@ -2379,22 +1804,13 @@ interface DerivedLightningReceive {
     /** The solver's hold invoice on `H` — what the trader pays to arm the swap. */
     invoice: string;
     refundLocktime: number;
-    /** Every input the covenant was built from; see `requestLightningSend`'s result. */
     contractParams: LightningReceiveContractParams;
     /** The unified lockup's own terms, which an Executor claim is built from. */
     unifiedLockup?: UnifiedHTLC.Options & { rail: "arkade" };
 }
 export function deriveLightningReceive(
     input: DeriveLightningReceiveInput,
-    contractVersion?: undefined,
-): DerivedLightningReceive & { script: InstanceType<typeof VHTLC.ScriptV2> };
-export function deriveLightningReceive(
-    input: DeriveLightningReceiveInput & { now: number },
     contractVersion: string | undefined,
-): DerivedLightningReceive;
-export function deriveLightningReceive(
-    input: DeriveLightningReceiveInput & { now?: number },
-    contractVersion?: string,
 ): DerivedLightningReceive {
     const { quote } = input;
     const profile = quote.profile ?? {};
@@ -2409,24 +1825,23 @@ export function deriveLightningReceive(
         throw new Error("lightning-receive quote is missing a binding field");
     }
 
-    let refundWithoutReceiverDelay: number | undefined;
-    if (contractVersion === UNIFIED_HTLC_V1) {
-        if (refundLocktime < LOCKTIME_THRESHOLD) {
-            throw new Error("unified lightning-receive quote requires a timestamp refund_locktime");
-        }
-        if (input.now === undefined || !Number.isSafeInteger(input.now)) {
-            throw new Error("unified lightning-receive quote requires a Unix seconds clock");
-        }
-        refundWithoutReceiverDelay = requireSoloRefundDelay(
-            quote,
-            input.claimDelay,
-            refundLocktime,
-            input.now,
-            "lightning-receive",
-        );
+    if (contractVersion !== UNIFIED_HTLC_V1) {
+        throw new Error(`unsupported HTLC contract version ${contractVersion}`);
     }
+    if (refundLocktime < LOCKTIME_THRESHOLD) {
+        throw new Error("unified lightning-receive quote requires a timestamp refund_locktime");
+    }
+    if (!Number.isSafeInteger(input.now)) {
+        throw new Error("unified lightning-receive quote requires a Unix seconds clock");
+    }
+    const refundWithoutReceiverDelay = requireSoloRefundDelay(
+        quote,
+        input.claimDelay,
+        refundLocktime,
+        input.now,
+        "lightning-receive",
+    );
 
-    // `contractParams` echoes the MATCHED build, so a persisted record rebuilds the funded lockup.
     const { contractParams, matched } = matchReceiveLockup(
         { ...input, refundWithoutReceiverDelay },
         refundLocktime,
@@ -2439,187 +1854,7 @@ export function deriveLightningReceive(
         script: matched.script,
         invoice,
         refundLocktime,
-        contractParams: {
-            ...contractParams,
-            ...(matched.legacy !== undefined && { legacy: matched.legacy }),
-        },
-        ...(matched.options !== undefined && { unifiedLockup: matched.options }),
-    };
-}
-
-/** The receive flow's setup. */
-const provisionReceive = async (
-    wallet: IWallet,
-    params: { covclaimdPubkey?: Uint8Array; amount: number; amountSide: "from" | "to" },
-) => {
-    const [secrets, info, payoutAddress] = await Promise.all([
-        provisionClaimSecret(wallet),
-        wallet.getOperatorInfo({ requireLive: true }),
-        wallet.getAddress(),
-    ]);
-    if (secrets.mustPersistPreimage) {
-        console.warn(
-            "[swap] this swap's preimage cannot be re-derived from the seed and MUST be persisted with the record before paying",
-        );
-    }
-    const preimage = secrets.preimage;
-    const paymentHash = hex.encode(secrets.paymentHash);
-    const payoutPubkey = secrets.pubkey;
-    // Exact-in leaves the lockup's amount to the quote, and an unbound packet lets covclaimd
-    // claim dust and hand the solver `P`.
-    const binds = bindsClaimAmount();
-    const claimPacket =
-        params.covclaimdPubkey && (!binds || params.amountSide === "to")
-            ? await sealClaimPacket({
-                  preimage,
-                  covclaimdPubkey: params.covclaimdPubkey,
-                  minAmount: binds ? BigInt(params.amount) : undefined,
-              })
-            : undefined;
-    return { secrets, paymentHash, payoutPubkey, info, payoutAddress, claimPacket };
-};
-
-/**
- * {@link provisionReceive}, then the quote. A receive's hash is ours, so `quote_conflict` means the
- * solver already holds it: another wallet on this seed, with its own HD watermark, used this index.
- * One retry on the next index gets past a lagging watermark; more would only burn indices.
- */
-const quoteReceive = async (
-    wallet: IWallet,
-    transport: RfqTransport,
-    params: Parameters<typeof provisionReceive>[1],
-    request: (provisioned: Awaited<ReturnType<typeof provisionReceive>>) => Record<string, unknown>,
-) => {
-    for (let attempt = 0; ; attempt++) {
-        const provisioned = await provisionReceive(wallet, params);
-        try {
-            return { ...provisioned, quote: await transport.requestQuote(request(provisioned)) };
-        } catch (error) {
-            const conflict = error instanceof SwapRefusal && error.reason === "quote_conflict";
-            if (!conflict || attempt >= 1) throw error;
-        }
-    }
-};
-
-/**
- * The `lightning:BTC->arkade:BTC` user flow: quote → derive the covenant locally → verify → gate.
- * Returns the solver's hold invoice (already checked by {@link verifyReceiveInvoice}) for the
- * trader's own Lightning wallet to PAY before `invoiceExpiresAt`. Once the HTLC is held the solver
- * funds the lockup and the trader claims it with its own `P` (`pushClaim`).
- *
- * Three obligations, all before the invoice is handed to a payer:
- *
- * 1. Persist `secrets` and `expectedAmount`; without the latter the claim cannot check the funded
- *    value.
- * 2. Stay online. covclaimd cannot claim this covenant today, so an unclaimed lockup is reclaimed
- *    by the solver at `refund_locktime` and the payer refunded.
- * 3. On {@link LockupRegistrationFailed}, call this again once the store works. The failed attempt
- *    is inert (no invoice was returned); re-registering `error.script` does NOT resume it.
- */
-export async function requestLightningReceive(
-    wallet: IWallet,
-    transport: RfqTransport,
-    params: {
-        amount: number;
-        amountSide: "from" | "to";
-        emulatorPubkey?: string;
-        /** covclaimd's 33-byte compressed pubkey; the claim packet seals `P` to it. Only an
-         * exact-out request (`amountSide: "to"`) is guaranteed one, bound to `amount`; an exact-in
-         * one may carry none, and then claiming before `refund_locktime` is the caller's job.
-         * Never substitute a throwaway key — nobody could open it. */
-        covclaimdPubkey?: Uint8Array;
-        /** The caller's own BOLT11 decoder, applied to the SOLVER's invoice. Required: skipping
-         * this check can lose the whole payment. */
-        decodeInvoice: (bolt11: string) => InvoiceFacts;
-        /** Opt-in ceiling, in sats, on what the payer will be asked for. */
-        maxPayAmount?: number;
-        rfqId?: string;
-    },
-): Promise<{
-    rfqId: string;
-    quote: RfqQuote;
-    /** The solver's hold invoice — what the trader pays, for `payAmount`.
-     * Verified against this swap's `H` and the quote's `from_amount`. */
-    invoice: string;
-    /** What the trader pays: the quote's `from_amount`. */
-    payAmount: number;
-    /** What the solver's lockup must carry: the quote's `to_amount`. Persist it with the record:
-     * `pushClaim` refuses to publish `P` for less. */
-    expectedAmount: number;
-    /** Last moment the invoice can be paid, unix seconds: `min(invoice
-     * expiry, valid_until)`. */
-    invoiceExpiresAt: number;
-    /** The trader's OWN derivation of the lockup the solver must fund. */
-    address: string;
-    swapPkScript: Uint8Array;
-    script: InstanceType<typeof VHTLC.ScriptV2>;
-    payoutAddress: string;
-    /** The trader's covenant `receiver` key, bound into the tree. Public. */
-    payoutPubkey: Uint8Array;
-    /** How the preimage and the payout key are recovered later — map it
-     * through `swapSecretsToRecord` and persist BEFORE paying the invoice.
-     * Public unless `mustPersistPreimage` says the wallet could not derive P. */
-    secrets: ProvisionedClaimSecret;
-    /** Every input the covenant was built from; see the same field on
-     * `requestLightningSend`'s result. */
-    contractParams: LightningReceiveContractParams;
-}> {
-    const rfqId = params.rfqId ?? newRfqId();
-    const { secrets, paymentHash, payoutPubkey, info, payoutAddress, quote } = await quoteReceive(
-        wallet,
-        transport,
-        params,
-        ({ paymentHash, payoutAddress, payoutPubkey, claimPacket, info }) =>
-            lightningReceiveRequest({
-                rfqId,
-                paymentHash,
-                payoutAddress,
-                payoutPubkey,
-                claimPacket: claimPacket?.packet,
-                amount: params.amount,
-                amountSide: params.amountSide,
-                emulatorPubkey: emulatorPubkeyFor(info, params.emulatorPubkey),
-            }),
-    );
-    assertQuotedAmount(quote, params.amountSide, params.amount);
-
-    const derived = deriveLightningReceive({
-        quote,
-        paymentHash,
-        payoutPubkey,
-        payoutAddress,
-        ...operatorTerms(info, params.emulatorPubkey),
-    });
-    const now = Math.floor(Date.now() / 1000);
-    const { payDeadline } = verifyReceiveInvoice({
-        invoice: derived.invoice,
-        decode: params.decodeInvoice,
-        paymentHash,
-        quote,
-    });
-    assertReceivable({ quote, payDeadline, now, maxPayAmount: params.maxPayAmount });
-
-    // Watch the solver-funded lockup from the moment its address exists.
-    await registerLockupContract(
-        await wallet.getContractManager(),
-        derived.script,
-        derived.address,
-        { scope: wallet },
-    );
-
-    return {
-        rfqId,
-        quote,
-        invoice: derived.invoice,
-        payAmount: quoteSats(quote.from_amount, "from_amount"),
-        expectedAmount: quoteSats(quote.to_amount, "to_amount"),
-        invoiceExpiresAt: payDeadline,
-        address: derived.address,
-        swapPkScript: derived.swapPkScript,
-        script: derived.script,
-        payoutAddress,
-        payoutPubkey,
-        secrets,
-        contractParams: derived.contractParams,
+        contractParams,
+        unifiedLockup: matched.options,
     };
 }

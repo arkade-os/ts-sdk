@@ -40,7 +40,6 @@ import {
     readOnchainHtlcSpend,
     type ChainSource,
     type ChainUtxo,
-    type OnchainHtlc,
     type OnchainHtlcPhase,
 } from "./onchainHtlc";
 import {
@@ -167,9 +166,9 @@ export interface LightningSendSwap extends RfqSwapCommon {
 /** `arkade:BTC->onchain:BTC`. Carries the L1 half the trader must claim. */
 export interface OnchainSendSwap extends RfqSwapCommon {
     kind: "onchain_send";
-    /** The locally derived HTLC from `requestOnchainSend` — the manager reads
+    /** The locally derived HTLC — the manager reads
      * `pkScript`, `paymentHash` and `refundLocktime` off it to classify. */
-    htlc: OnchainHtlc | import("./unifiedOnchainHtlc").CovenantOnchainHtlc;
+    htlc: import("./unifiedOnchainHtlc").CovenantOnchainHtlc;
     /** `profile.min_confirmations` from the quote. */
     minConfirmations: number;
     /** The quote's `to_amount`, captured at REQUEST time: read at claim time it
@@ -256,7 +255,7 @@ export type OnchainSendAction =
  * it means the trader's claim was missed and only the Arkade-side refund remains.
  *
  * And `classifyOnchainHtlc` reports `claimable` until MTP reaches `refundLocktime`, while
- * `claimOnchainFill` refuses from {@link ONCHAIN_CLAIM_MARGIN_SECONDS} before it
+ * `claimCovenantOnchainFill` refuses from {@link ONCHAIN_CLAIM_MARGIN_SECONDS} before it
  * (publishing P into the solver's live refund window risks losing the race AND the
  * preimage). This function applies that margin so the drive falls back instead of
  * throwing every poll.
@@ -310,12 +309,12 @@ export type ArkadeRefundResult = {
  * instead of retrying for the whole refund window.
  */
 export interface RfqSwapManagerCallbacks {
-    /** Build and broadcast the L1 claim (see `claimOnchainFill`). Called again while a
+    /** Build and broadcast the L1 claim (see `claimCovenantOnchainFill`). Called again while a
      * claim of ours is unconfirmed: to re-publish one the chain dropped, and with `bump`
      * to REPLACE one that is not confirming — return `feeRateSatVb` so the next bump can
-     * clear BIP125's floor over it, as `nextClaimFeeRate` does.
+     * clear BIP125's floor over it.
      *
-     * For a covenant HTLC, await `beforeSubmit` right before the claim can leave this process:
+     * Await `beforeSubmit` right before the claim can leave this process:
      * it records that `P` may be public, so a claim whose response is lost is retried as a
      * re-publication. It throws when that record cannot be saved; do not submit then. */
     claimOnchain: (
@@ -1708,7 +1707,7 @@ export class RfqSwapManager {
                 this.touch(swap);
             }
             this.setOnchainState(swap, "claimed");
-            await this.bumpOnchainClaim(swap);
+            await this.readClaimConfirmed(swap);
             return "continue";
         }
 
@@ -1798,17 +1797,10 @@ export class RfqSwapManager {
             }
             this.dirty.delete(swap.rfqId);
         };
-        const options = {
-            ...(bump ? { bump } : {}),
-            ...("covenant" in swap.htlc ? { beforeSubmit } : {}),
-        };
+        const options = { ...(bump ? { bump } : {}), beforeSubmit };
         const wasSubmitted = claimMayBeOut(swap);
         try {
-            const { txid, feeRateSatVb } = await callbacks.claimOnchain(
-                swap,
-                utxo,
-                Object.keys(options).length === 0 ? undefined : options,
-            );
+            const { txid, feeRateSatVb } = await callbacks.claimOnchain(swap, utxo, options);
             swap.funding = { txid: fundingTxid, vout, amount };
             swap.claimTxid = txid;
             swap.claimBroadcastAt = this.config.now();
@@ -1830,24 +1822,6 @@ export class RfqSwapManager {
             this.emitFailed(swap, error);
         }
         return "handled";
-    }
-
-    /** Replace a claim that is not confirming, before median-time-past opens the solver's
-     * refund leaf. Needs `getTxStatus`: blind, it would replace claims that already landed. */
-    private async bumpOnchainClaim(swap: OnchainSendSwap): Promise<void> {
-        if ((await this.readClaimConfirmed(swap)) !== false) return;
-        // Arkd refuses to co-sign an input it sees as spent, including in the mempool.
-        if ("covenant" in swap.htlc) return;
-        const funding = swap.funding;
-        if (!funding || funding.amount === undefined || !Number.isSafeInteger(funding.amount))
-            return;
-        if (this.config.now() - (swap.claimBroadcastAt ?? 0) < ONCHAIN_CLAIM_BUMP_SECONDS) return;
-        // Depth is meaningless for an output the replaced claim already spent.
-        await this.pushOnchainClaim(
-            swap,
-            { ...funding, amount: BigInt(funding.amount), confirmations: 0 },
-            true,
-        );
     }
 
     private async driveArkadeRefund(swap: RfqSwap): Promise<void> {

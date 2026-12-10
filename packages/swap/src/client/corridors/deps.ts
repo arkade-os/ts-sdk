@@ -30,7 +30,6 @@ import type { AssetSwapRepository } from "../../repository";
 import type { Corridor } from "../corridor";
 import { MissingCorridorDep, OperatorUnreachable } from "../errors";
 import { offlineClaimExecutor, type OfflineClaimExecutor } from "../offlineClaim";
-import type { Pubkey } from "../primitives";
 import { decodeBolt11 } from "./bolt11";
 import { esploraChainSource } from "./chainSource";
 
@@ -69,10 +68,6 @@ export interface CorridorOverrides {
     lightning?: {
         /** Default: the package's own {@link decodeBolt11}. */
         decode?: ((bolt11: string) => InvoiceFacts) | null;
-        /** @deprecated A key is ignored: unified receives send no claim packet, so covclaimd cannot
-         * claim them. See {@link executor} for claims while the client is offline. `null` still
-         * disables the Lightning corridor. */
-        covclaimd?: { pubkey: Pubkey } | null;
         /**
          * Opt-in: an Executor that claims a receive while this client is offline. Without it a
          * receive is claimed only while the client runs, before `refund_locktime`. The Executor
@@ -195,16 +190,6 @@ const refusedIfMalformed = (value: number | null | undefined, dep: string) => {
     return value;
 };
 
-let covclaimdWarned = false;
-const warnCovclaimdIgnored = (): void => {
-    if (covclaimdWarned) return;
-    covclaimdWarned = true;
-    console.warn(
-        "[swap] corridors.lightning.covclaimd is deprecated and ignored: no claim packet is sent. " +
-            "Configure corridors.lightning.executor to claim a receive while this client is offline",
-    );
-};
-
 /**
  * A corridor's deps, with `undefined` taking the default and `null` refused. Per corridor, never all
  * three at once: resolving an untouched corridor would turn its deliberate `null` into an error.
@@ -243,15 +228,6 @@ export function resolveCorridorDeps(
             const decode =
                 refusedIfNull(overrides?.lightning?.decode, "lightning", "bolt11 decoder") ??
                 decodeBolt11;
-            if (
-                refusedIfNull(
-                    overrides?.lightning?.covclaimd,
-                    "lightning",
-                    "covclaimd deployment key",
-                ) !== undefined
-            ) {
-                warnCovclaimdIgnored();
-            }
             const executor = overrides?.lightning?.executor;
             return {
                 networkName: base.networkName,
