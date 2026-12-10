@@ -892,6 +892,36 @@ test("cost ranking forwards a caller timeout and leaves timed-out feeds last", {
     assert.deepEqual(names(ranked), ["fallback", "pending"]);
 });
 
+test("a timed-out feed still ranks last when its fetch rejects with AbortError on abort", {
+    timeout: 1_000,
+}, async () => {
+    const fetchImpl: typeof fetch = async (url, init) =>
+        String(url).endsWith("fallback")
+            ? new Response('{"price":"1"}')
+            : new Promise((_, reject) =>
+                  init?.signal?.addEventListener("abort", () =>
+                      reject(new DOMException("request aborted", "AbortError")),
+                  ),
+              );
+    const ranked = await rankSolverMarkets(
+        [
+            candidate("pending", makeMarket()),
+            candidate(
+                "fallback",
+                makeMarket({ min_quote_amount: "1", price_feed: "https://feed.example/fallback" }),
+            ),
+        ],
+        {
+            network,
+            preferences: { mode: "cost" },
+            amount: { on: "give", value: 2_000n },
+            fetchImpl,
+            timeoutMs: 5,
+        },
+    );
+    assert.deepEqual(names(ranked), ["fallback", "pending"]);
+});
+
 test("cancellation also rejects while a published feed response body is pending", {
     timeout: 1_000,
 }, async () => {

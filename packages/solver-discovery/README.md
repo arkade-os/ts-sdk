@@ -123,10 +123,11 @@ These are advertised-price estimates, not execution guarantees. No RFQs are
 sent; same-asset corridor estimates use the published fees without a feed.
 Binding amounts still come from the solver's quote. `fetchImpl` can override
 feed transport using the package's `FetchLike` adapter type or global `fetch`.
-`timeoutMs` bounds the wait for response headers, not the response body. Pass
-`signal` for overall ranking cancellation, including a pending response body;
-cancellation rejects instead of returning a fallback. Header timeouts remain
-unavailable estimates; an `AbortError` rejects the ranking.
+`timeoutMs` bounds the wait for response headers, not the response body. A
+timeout or cancellation also aborts the request through the `signal` passed to
+`fetchImpl`. Pass `signal` for overall ranking cancellation, including a pending
+response body; cancellation rejects instead of returning a fallback. Header
+timeouts remain unavailable estimates; an `AbortError` rejects the ranking.
 
 ## Corridor markets
 
@@ -208,6 +209,13 @@ Every market declares both the feed URL and how to read its response:
 `price_path` is an RFC 6901 JSON Pointer to a JSON number or numeric string.
 Common examples: Binance ticker price uses `/price`; a bare JSON number uses the
 empty pointer `""`. The client does not scan unknown response shapes.
+
+The card's author chooses `price_feed`, and `quoteOffer`, `rankSolverMarkets`
+and `useOfferQuote` request it. Validation only requires an `http(s)` URL with
+a host, since a host name cannot show where DNS or a redirect sends the
+request. A server-side caller should pass a `fetchImpl` that enforces its
+outbound policy, for example by refusing private, loopback and link-local
+addresses.
 
 ## Pin a local card
 

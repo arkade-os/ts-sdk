@@ -27,35 +27,46 @@ function resolveFetch(fetchImpl?: FetchLike): FetchLike {
     throw new Error("no global fetch available; pass fetchImpl");
 }
 
-/** GET a URL as text with a timeout, honoring an optional caller-supplied abort signal. */
+function abortReason(signal: AbortSignal): Error {
+    return signal.reason instanceof Error ? signal.reason : new Error("aborted");
+}
+
+/**
+ * GET a URL as text. `timeoutMs` bounds the wait for response headers; `signal` cancels
+ * at any point. The request is aborted through the signal passed to `fetchImpl` on exit.
+ */
 export async function fetchText(url: string, opts: FetchTextOptions = {}): Promise<string> {
     const doFetch = resolveFetch(opts.fetchImpl);
     const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const outer = opts.signal;
+    if (outer?.aborted) throw abortReason(outer);
+    const request = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let onAbort: (() => void) | undefined;
     const timeoutPromise = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(`timeout after ${timeoutMs}ms`)), timeoutMs);
     });
-    const abortPromise = outer
-        ? new Promise<never>((_, reject) => {
-              onAbort = () =>
-                  reject(outer.reason instanceof Error ? outer.reason : new Error("aborted"));
-              if (outer.aborted) onAbort();
-              else outer.addEventListener("abort", onAbort, { once: true });
-          })
-        : undefined;
+    const cancelled = outer
+        ? [
+              new Promise<never>((_, reject) => {
+                  onAbort = () => reject(abortReason(outer));
+                  outer.addEventListener("abort", onAbort, { once: true });
+              }),
+          ]
+        : [];
     try {
         const res = await Promise.race([
-            doFetch(url),
+            doFetch(url, { signal: request.signal }),
             timeoutPromise,
-            ...(abortPromise ? [abortPromise] : []),
+            ...cancelled,
         ]);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return await res.text();
+        return await Promise.race([res.text(), ...cancelled]);
     } finally {
         if (timer) clearTimeout(timer);
         if (outer && onAbort) outer.removeEventListener("abort", onAbort);
+        // After the race settles, so a fetch rejecting with AbortError cannot replace a timeout.
+        request.abort();
     }
 }
 
