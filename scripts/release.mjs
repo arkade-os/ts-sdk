@@ -346,7 +346,8 @@ function primarySelection(target) {
     // Releasing the SDK drags its dependents along, because each would otherwise
     // stay published against the previous SDK version — except those opted out,
     // which are deliberately left pinned to the SDK they last shipped with.
-    if (target === "sdk") return ALL_KEYS.filter((k) => !PACKAGE_BY_KEY[k].excludeFromAll);
+    if (target === "sdk")
+        return ["sdk", ...DEPENDENT_PACKAGES.filter((p) => !p.excludeFromAll).map((p) => p.key)];
     // `all` is a bulk convenience, not an implication of the SDK bump; packages
     // marked `excludeFromAll` opt out of it but remain releasable directly.
     if (target === "all") return ALL_KEYS.filter((k) => !PACKAGE_BY_KEY[k].excludeFromAll);
@@ -626,7 +627,7 @@ function cleanup({ target }) {
 
     if (target) {
         validateTarget(target);
-        keys = target === "all" ? primarySelection("all") : [target];
+        keys = target === "all" ? [...ALL_KEYS] : [target];
         state = readState();
     } else {
         const detected = detectCleanupCandidates();
