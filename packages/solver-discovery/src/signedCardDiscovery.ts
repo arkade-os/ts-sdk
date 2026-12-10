@@ -54,7 +54,7 @@ function projectTransportCard(card: Card, label: string, warnings: string[]): In
     return markets;
 }
 
-function fetchError(error: unknown): string {
+export function fetchError(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
 

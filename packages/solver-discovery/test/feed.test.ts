@@ -69,6 +69,13 @@ test("readJsonPointer: reads object fields and array indexes", () => {
     assert.equal(readJsonPointer(body, "/prices/0/value"), "65000");
 });
 
+test("readJsonPointer: an array's length is not an array index", () => {
+    assert.throws(() => readJsonPointer([10, 20], "/length"), /not found/);
+    assert.throws(() => readJsonPointer([10, 20], "/01"), /not found/);
+    assert.equal(readJsonPointer([10, 20], "/1"), 20);
+    assert.equal(readJsonPointer({ length: 7 }, "/length"), 7);
+});
+
 test("extractFeedPrice: reads named price fields by declared path", () => {
     assert.equal(
         extractFeedPrice({ symbol: "BTCUSDT", price: "65000.12" }, PRICE_FIELD),

@@ -23,6 +23,7 @@ import { indexMarketFromCard } from "./project.ts";
 import type { CardTransport, TransportCardFetcher } from "./cardTransports.ts";
 import {
     discoverTransportCards,
+    fetchError,
     projectOpenCards,
     resolveTransportCards,
     type Listing,
@@ -104,7 +105,7 @@ export async function fetchIndex(
     try {
         text = await fetchText(url, opts);
     } catch (e) {
-        return { url, ok: false, error: `fetch failed: ${(e as Error).message}`, warnings };
+        return { url, ok: false, error: `fetch failed: ${fetchError(e)}`, warnings };
     }
 
     let parsed: unknown;

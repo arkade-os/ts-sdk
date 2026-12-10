@@ -3,6 +3,11 @@ import assert from "node:assert/strict";
 import { verifyCardSig } from "../src/canonical.ts";
 import { KEYS, makeMarket, signed } from "./helpers.ts";
 
+test("verifyCardSig: no card at all is false, not a throw", () => {
+    assert.equal(verifyCardSig(null as never), false);
+    assert.equal(verifyCardSig(undefined as never), false);
+});
+
 test("verifyCardSig: the signer's card verifies in any key order; tampered or malformed is false, never a throw", () => {
     const card = signed({
         version: 0,
