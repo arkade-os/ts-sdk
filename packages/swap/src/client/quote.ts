@@ -16,6 +16,7 @@ export type {
  * act on or be able to audit. Nothing internal rides along (no covenant, secret or transport).
  */
 import type { AssetPaymentInput, AssetPaymentTerms } from "./assetPayment";
+import type { SourceType } from "@arkade-os/solver-discovery";
 import type { AssetId } from "./assetId";
 import type { AmountOn } from "./rfqAmount";
 import type { Corridor, CorridorId } from "./corridor";
@@ -63,20 +64,20 @@ export interface SnapshotRef {
     /** Unix ms the markets were read from their sources. */
     readonly fetchedAt: number;
     /**
-     * The cards came from this read or from config, never replayed from local storage, so they
-     * may supply the key an addressed RFQ's responder is checked against.
+     * Every card that can supply the key an addressed RFQ's responder is checked against came
+     * from this read or from config, never from local storage.
      *
      * `false` is marked, not refused: a stale snapshot still prices a feed-priced quote. It cannot
      * pin a responder, because cached cards are only partly revalidated (`isMarketShaped`).
      */
     readonly live: boolean;
     /**
-     * How the markets were obtained: `live` from the registry, `cache` from local storage,
-     * `injected` from `DiscoveryConfig.snapshot`, `local` from pinned cards alone while the
-     * registry was unreachable and nothing was cached.
+     * Which source answered: `live` when a registry answered, `nostr` for direct relay
+     * discovery (joined by cached feed-priced markets while a registry is down), `cache` for
+     * persisted markets, `injected` for a configured snapshot, or `local` for pinned cards alone.
      */
-    readonly source: "live" | "cache" | "injected" | "local";
-    /** The registry URL behind it; `undefined` for an injected or local snapshot. */
+    readonly source: "live" | "nostr" | "cache" | "injected" | "local";
+    /** The registry URL when it supplied the snapshot. */
     readonly registry?: string;
 }
 
@@ -95,9 +96,9 @@ export interface CardMarketRef {
      */
     readonly key: string;
     readonly backend: MarketBackend;
-    /** The registry URL, or the label a locally pinned card was loaded under. */
+    /** Registry URL, pinned card label, or `nostr:<pubkey>`. */
     readonly source: string;
-    readonly sourceType: "registry" | "local";
+    readonly sourceType: SourceType;
     /** The solver's name, as the card publishes it. Display, never identity. */
     readonly solver: string;
     /** The card's signing key. Absent on spot cards, which need no rendezvous. */
@@ -186,7 +187,11 @@ export interface Quote {
      * but its preimage secrets are persisted only by `accept()`. `receive()` does both.
      */
     readonly artifact?: Artifact;
-    /** The spread, plus any deposit carrier the payout does not return, on the leg where it is exact. */
+    /**
+     * The spread, plus any deposit carrier the payout does not return, on the leg where it is exact.
+     * What a BTC give pays for the carrier delivered with an asset take is not fee: the trader
+     * receives that carrier under the asset.
+     */
     readonly fee: { readonly amount: bigint; readonly asset: AssetId };
 }
 

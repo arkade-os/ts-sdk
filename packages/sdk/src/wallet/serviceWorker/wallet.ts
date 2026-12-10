@@ -2349,7 +2349,7 @@ export class ServiceWorkerWallet
      * Mirrors {@link Wallet.restore} but drives the scan inside the service
      * worker — the materialize() callback used by `scanContracts` cannot
      * cross the postMessage boundary, so the entire flow runs worker-side
-     * and only the gapLimit / outcome cross the wire.
+     * and only the options / outcome cross the wire.
      *
      * Uses the streaming send path so the bus deadline does not race a
      * long indexer-bound scan. AggregateError thrown by the worker is

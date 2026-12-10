@@ -75,9 +75,39 @@ await client.accept(quote);
 
 Market discovery needs no configuration either: the client defaults to the reference solver
 registry's index for the wallet's network (`REGISTRY_URL[network]`, exported). Follow your own
-registry instead with `discovery: { registryUrl }`, or opt out of registries entirely with
-`discovery: { registryUrl: null }` — `discovery: { snapshot }` resolves against a fixed market
-list without touching the network.
+registry with `discovery: { registryUrl }`. A configured `discovery: { snapshot }` resolves
+against a fixed market list offline.
+
+## Discover solvers over Nostr
+
+Set `discovery.nostr.relays` to find operators that publish fresh, signed solver cards
+on those relays for your wallet's network. The default registry also participates.
+Add `registryUrl: null` for relay-only discovery. Choose relays whose write policy
+you trust, since open publishing can crowd out cards in the bounded discovery window.
+
+```ts
+const client = createSwapClient({
+    wallet,
+    repository,
+    discovery: { nostr: { relays: ["wss://nostr.arkade.sh"] } },
+});
+const markets = await client.markets();
+const quote = await client.quote({ to: invoice });
+```
+
+Relay-discovered markets carry `sourceType: "transport"` and `source: "nostr:<pubkey>"`.
+Signatures identify the publishing key. The quote is addressed to that key using
+the configured relays that the card also advertises. The default route choice
+prefers live registry and pinned markets. Applications can use `policy.selectMarket`
+to choose among candidates. An existing
+`policy.allowedRegistries` still requires an exact source match. The client keeps
+these cards in memory and rechecks them on refresh.
+
+Arkade asset swaps use a price feed to verify quoted fees. Add the exact feed URLs
+you trust to `discovery.nostr.allowedPriceFeeds` to enable those markets from relay
+discovery. Use the canonical asset ID from `markets()` for a token listed only on
+relays. These feed requests reject redirects. Lightning and Bitcoin corridor markets
+need no price feed.
 
 ## The four routes
 

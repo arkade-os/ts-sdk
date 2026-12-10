@@ -725,6 +725,37 @@ describe("open RFQ selection", () => {
         expect((await client.openRfq(input, options)).bids).toEqual([]);
         await client[Symbol.asyncDispose]();
     });
+    it("keeps scoped transport provenance when a signed bid advertises more relays", async () => {
+        const card = rawCard();
+        card.transports!.nostr.relays.push("wss://backup.example");
+        card.sig = hex.encode(schnorr.sign(digestCard(card), key));
+        const relays = ["wss://relay.example/"];
+        const known = {
+            ...assetCard,
+            discovery_pubkey: pubkey,
+            solver: card.name,
+            source: `nostr:${pubkey}`,
+            sourceType: "transport" as const,
+            transports: { nostr: { relays } },
+            expiresAt: NOW + 120,
+        };
+        const { client } = await setup({ snapshot: [known] });
+        vi.mocked(collectOpenRfqBids).mockImplementation(async (r) => [
+            { ...bid(), openId: r.openId, card },
+        ]);
+
+        const auction = await client.openRfq(input, options);
+        expect(auction.bids).toHaveLength(1);
+        expect(auction.bids[0].market).toMatchObject({
+            source: known.source,
+            sourceType: "transport",
+            transports: { nostr: { relays } },
+            expiresAt: known.expiresAt,
+        });
+        expect(auction.bids[0].signedCard.transports).toEqual(card.transports);
+        expect(Object.isFrozen(relays)).toBe(false);
+        await client[Symbol.asyncDispose]();
+    });
     it("keeps a known authenticated solver paused when updated terms have new provenance", async () => {
         const known = { ...assetCard, solver: "open-solver" };
         const state = { snapshot: [known], disabledSource: "" };
