@@ -58,12 +58,7 @@ export {
 import { type SwapLockupScript } from "./lockupContract";
 // Type-only: `evmRfq.ts` imports from here, so a value import would be a runtime cycle.
 import type { EvmRfqQuote } from "./evmRfq";
-import {
-    ASSET_CARRIER_SATS,
-    assertOperatorCosigner,
-    createOffer,
-    resolveReceivePkScript,
-} from "./offer";
+import { ASSET_CARRIER_SATS, createOffer, resolveReceivePkScript } from "./offer";
 import {
     ASSET_SWAP_CONTRACT_VERSIONS,
     type AssetSwapContractVersion,
@@ -71,7 +66,6 @@ import {
     assetSwapContractVersion,
 } from "./program";
 import {
-    ASSET_SWAP_BASELINE,
     RFQ_CONTRACT_VERSION_KEY,
     RFQ_CONTRACT_VERSION_UNSUPPORTED,
     RFQ_CONTRACT_VERSIONS_KEY,
@@ -314,9 +308,6 @@ export interface RfqStatus {
     [key: string]: unknown;
 }
 
-const namedEmulatorKey = (key: Uint8Array | undefined) =>
-    key === undefined ? {} : { emulator_pubkey: hex.encode(key) };
-
 /** The rfq_request for the lightning send profile. BOLT11 is exact-out: the invoice fixes the
  * amount. `senderPubkey` is the trader's key for the lockup's sender-side leaves (see
  * {@link deriveLightningSend}), sent as `client_refund_pubkey`; the solver's schema
@@ -365,9 +356,8 @@ export const arkadeSwapRequest = (input: {
     /** Trader's own x-only key (32 bytes), as bytes or lowercase hex. The
      * `cancel` path's `user` signer. */
     makerPublicKey: Uint8Array | string;
-    /** Covenants the trader can settle, most preferred first; omit for the baseline. */
+    /** Covenants the trader can settle, most preferred first. */
     contractVersions?: readonly string[];
-    emulatorPubkey?: Uint8Array;
 }): Record<string, unknown> & { rfq_id: string } => {
     if (!input.wantAsset && !input.offerAsset) {
         throw new Error(
@@ -394,7 +384,6 @@ export const arkadeSwapRequest = (input: {
         profile: {
             maker_pk_script: normalizeMakerPkScript(input.makerPkScript),
             maker_public_key: normalizeMakerPublicKey(input.makerPublicKey),
-            ...namedEmulatorKey(input.emulatorPubkey),
         },
     };
 };
@@ -708,9 +697,7 @@ export const expectQuote = (payload: unknown, rfqId: string, requestedPair?: str
 
 /**
  * Ask for an arkade↔arkade quote advertising `contract_versions`, and read the tree to derive.
- * No `contract_version` in the quote means {@link ASSET_SWAP_BASELINE}, refused unless advertised.
- * A pre-negotiation solver's strict schema refuses the list with a bare `unsupported_payload`;
- * only when the baseline was advertised is it asked once more without it, under a fresh rfq_id.
+ * A quote that names no advertised `contract_version` is refused.
  */
 export const requestVersionedQuote = async (
     transport: RfqTransport,
@@ -724,57 +711,22 @@ export const requestVersionedQuote = async (
     if (advertised.length === 0) {
         throw new Error("contractVersions is empty: advertise at least one contract version");
     }
-    const { [RFQ_CONTRACT_VERSIONS_KEY]: _, ...baseline } = request;
-    const { quote, rfqId, usedFallback } = await exchangeVersionedQuote(
-        transport,
-        request,
-        advertised.includes(ASSET_SWAP_BASELINE) && (() => ({ ...baseline, rfq_id: newRfqId() })),
-    );
+    const quote = await transport.requestQuote(request);
     const selected = quote[RFQ_CONTRACT_VERSION_KEY];
     // A version this client cannot take condemns this solver's reply, not the swap: routing tries the next.
-    if (usedFallback && selected !== undefined) {
-        throw new SolverResponseInvalid(
-            `solver chose contract version ${selected}, but none was advertised`,
-        );
-    }
-    const version = selected ?? ASSET_SWAP_BASELINE;
-    if (!advertised.includes(version)) {
+    if (typeof selected !== "string" || !advertised.includes(selected)) {
         throw new SolverResponseInvalid(
             selected === undefined
                 ? `solver negotiated no contract version; advertised ${advertised.join(", ")}`
-                : `solver chose contract version ${version}, not one of ${advertised.join(", ")}`,
+                : `solver chose contract version ${String(selected)}, not one of ${advertised.join(", ")}`,
         );
     }
-    return { quote, rfqId, contractVersion: assetSwapContractVersion(version) };
+    return {
+        quote,
+        rfqId: request.rfq_id,
+        contractVersion: assetSwapContractVersion(selected),
+    };
 };
-
-type VersionedRequest = Record<string, unknown> & { rfq_id: string };
-
-async function exchangeVersionedQuote(
-    transport: RfqTransport,
-    request: VersionedRequest,
-    fallback: false | (() => VersionedRequest | Promise<VersionedRequest>),
-): Promise<{ quote: RfqQuote; rfqId: string; usedFallback: boolean }> {
-    try {
-        return {
-            quote: await transport.requestQuote(request),
-            rfqId: request.rfq_id,
-            usedFallback: false,
-        };
-    } catch (error) {
-        const retryable =
-            error instanceof SwapRefusal &&
-            error.reason === "unsupported_payload" &&
-            error.errorCode === undefined;
-        if (!fallback || !retryable) throw error;
-        const baseline = await fallback();
-        return {
-            quote: await transport.requestQuote(baseline),
-            rfqId: baseline.rfq_id,
-            usedFallback: true,
-        };
-    }
-}
 
 export async function requestUnifiedHtlcQuote(
     transport: RfqTransport,
@@ -1377,8 +1329,6 @@ export async function requestArkadeSwap(
         maxFromAmount?: bigint | number | string;
         minToAmount?: bigint | number | string;
         rfqId?: string;
-        /** Only the operator's own key (33-byte compressed hex): nonce-v2 names no other co-signer. */
-        emulatorPubkey?: string;
         /** Canonical Arkade payout destination; the maker signing key stays this wallet's. */
         receiveAddress?: string;
         now?: number;
@@ -1424,7 +1374,6 @@ export async function requestArkadeSwap(
         params.wantAsset ? arkadeAssetLeg(params.wantAsset) : ARKADE_BTC,
     );
     const twoAssetSwap = params.offerAsset !== undefined && params.wantAsset !== undefined;
-    assertOperatorCosigner(info, params.emulatorPubkey);
     const { quote, rfqId, contractVersion } = await requestVersionedQuote(
         transport,
         arkadeSwapRequest({

@@ -25,7 +25,6 @@ import { DEFAULT_MAX_REFUND_WINDOW_SECONDS } from "../../src/client/policy";
 import type { QuoteInput } from "../../src/client/quote";
 import {
     BITCOIN_PAYOUT_ADDRESS,
-    EMULATOR_PUBKEY_HEX,
     PAYMENT_HASH,
     SOLVER_DISCOVERY_KEY,
     SOLVER_PUBKEY,
@@ -70,7 +69,6 @@ const setup = async (
     const client = createSwapClient({
         wallet,
         discovery: { snapshot: over.snapshot ?? [lightningCard, onchainCard, spotCard] },
-        emulatorPubkey: EMULATOR_PUBKEY_HEX,
         transportFor: () => transport,
         fetchImpl: feed.fetch,
         ...(over.policy === undefined ? {} : { policy: over.policy }),
@@ -260,7 +258,6 @@ describe("a dependency overridden to nothing", () => {
                 wallet,
                 discovery: { snapshot: [lightningCard, onchainCard, spotCard] },
                 corridors: { onchain: { chain: null } },
-                emulatorPubkey: EMULATOR_PUBKEY_HEX,
                 transportFor: () => transport,
                 fetchImpl: feed.fetch,
             }),

@@ -25,7 +25,6 @@ import { covenantOnchainHtlc } from "../../src/unifiedOnchainHtlc";
 import {
     ARK_INFO,
     BITCOIN_PAYOUT_ADDRESS,
-    EMULATOR_PUBKEY_HEX,
     OPERATOR_PUBKEY,
     clockAt,
     feedServing,
@@ -70,7 +69,6 @@ const setup = async (
     const client = createSwapClient({
         wallet,
         discovery: { snapshot: [lightningCard, over.onchain ?? onchainCard, spotCard] },
-        emulatorPubkey: EMULATOR_PUBKEY_HEX,
         transportFor: () => transport,
         fetchImpl: feed.fetch,
         ...(over.corridors === undefined ? {} : { corridors: over.corridors }),

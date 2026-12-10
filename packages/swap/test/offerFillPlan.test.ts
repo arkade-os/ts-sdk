@@ -35,7 +35,7 @@ type FundCoin = {
 const state = vi.hoisted(() => ({
     vtxos: [] as FundCoin[],
     managed: null as unknown,
-    emulatorSubmits: 0,
+    submits: 0,
     arkTx: undefined as string | undefined,
     prevTxs: new Map<string, string>(),
 }));
@@ -52,6 +52,16 @@ vi.mock("@arkade-os/sdk", async (importOriginal) => {
                     network: "regtest",
                 };
             }
+            async submitTx(arkTx: string, checkpointTxs: string[]) {
+                state.submits += 1;
+                state.arkTx = arkTx;
+                return {
+                    arkTxid: mod.Transaction.fromPSBT(base64.decode(arkTx)).id,
+                    finalArkTx: arkTx,
+                    signedCheckpointTxs: checkpointTxs,
+                };
+            }
+            async finalizeTx() {}
         },
         RestIndexerProvider: class {
             async getVtxos() {
@@ -63,14 +73,6 @@ vi.mock("@arkade-os/sdk", async (importOriginal) => {
                         .map((t) => state.prevTxs.get(t))
                         .filter((p): p is string => p !== undefined),
                 };
-            }
-        },
-        RestEmulatorProvider: class {
-            constructor(readonly url: string) {}
-            async submitTx(arkTx: string, checkpointTxs: string[]) {
-                state.emulatorSubmits += 1;
-                state.arkTx = arkTx;
-                return { signedArkTx: arkTx, signedCheckpointTxs: checkpointTxs };
             }
         },
     };
@@ -148,7 +150,7 @@ const deposit = () => ({
 
 const reset = () => {
     state.managed = null;
-    state.emulatorSubmits = 0;
+    state.submits = 0;
     state.arkTx = undefined;
     identity.sign.mockClear();
 };
@@ -183,10 +185,6 @@ describe("buildOfferFillPlan (taxi-sponsored, unsigned)", () => {
             "466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27",
         ),
     };
-    const planScript = offerVtxoScript(planOffer, SERVER_KEY);
-    const planOfferHex = hex.encode(
-        encodeOffer({ ...planOffer, swapPkScript: planScript.pkScript }),
-    );
     /** The plan offer quoted to the filling wallet. */
     const directedPlan = { ...planOffer, taker: takerKey, nonce: assetRfqNonce("cd".repeat(32)) };
     const directedPlanScript = offerVtxoScript(
@@ -301,11 +299,10 @@ describe("buildOfferFillPlan (taxi-sponsored, unsigned)", () => {
                 fund: [solver] as never,
                 payoutScript: SOLVER_PAYOUT,
                 assetCarrierSats: BigInt(330),
-                emulator: "http://emulator.test",
             });
-        await fill(planOfferHex);
+        await fill(directedPlanHex);
         const fromHex = state.arkTx;
-        await fill(bindingFromOffer(decodeOffer(hex.decode(planOfferHex)), SERVER_KEY));
+        await fill(bindingFromOffer(decodeOffer(hex.decode(directedPlanHex)), SERVER_KEY));
         expect(state.arkTx).toBe(fromHex);
     });
 
@@ -314,7 +311,7 @@ describe("buildOfferFillPlan (taxi-sponsored, unsigned)", () => {
         state.vtxos = [satsDeposit()];
         await sponsored(state.vtxos[0], solverCoin(), taxiCoin());
         expect(identity.sign).not.toHaveBeenCalled();
-        expect(state.emulatorSubmits).toBe(0);
+        expect(state.submits).toBe(0);
     });
 
     it("matches the spend fillOffer submits when there is no sponsor", async () => {
@@ -322,16 +319,15 @@ describe("buildOfferFillPlan (taxi-sponsored, unsigned)", () => {
         const deposit = satsDeposit();
         const solver = solverCoin();
         state.vtxos = [deposit];
-        const plan = await buildOfferFillPlan(wallet, "http://ark", planOfferHex, {
+        const plan = await buildOfferFillPlan(wallet, "http://ark", directedPlanHex, {
             fund: [solver] as never,
             payoutScript: SOLVER_PAYOUT,
             assetCarrierSats: BigInt(330),
         });
-        const txid = await fillOffer(wallet, "http://ark", planOfferHex, {
+        const txid = await fillOffer(wallet, "http://ark", directedPlanHex, {
             fund: [solver] as never,
             payoutScript: SOLVER_PAYOUT,
             assetCarrierSats: BigInt(330),
-            emulator: "http://emulator.test",
         });
         const submitted = Transaction.fromPSBT(base64.decode(state.arkTx!));
         const planned = Transaction.fromPSBT(base64.decode(plan.arkTx));

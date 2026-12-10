@@ -4,7 +4,6 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { asset, Extension, Transaction, UnknownPacket } from "@arkade-os/sdk";
 import {
     bindingFromOffer,
-    decodeOffer,
     encodeOffer,
     offerContract,
     Offer,
@@ -56,6 +55,8 @@ const makeOffer = (
         makerPkScript: MAKER_PK_SCRIPT,
         makerPublicKey: MAKER_KEY,
         emulatorPubkey: EMULATOR_KEY,
+        taker: key("66"),
+        nonce: assetRfqNonce("cd".repeat(32)),
         ...(exitDelay ? { exitDelay } : {}),
     };
     return {
@@ -827,7 +828,7 @@ describe("restoreAssetSwaps — recovery sources", () => {
     });
 
     // A source's binding is proven by the deposit at its script; the packet bytes it sends beside
-    // it are not, and a v2 record is rebuilt from those bytes.
+    // it are not.
     const answering = (found: Awaited<ReturnType<OfferRecoverySource["discover"]>>["found"]) => ({
         name: "answering",
         discover: async () => ({ found, declined: [] }),
@@ -861,7 +862,9 @@ describe("restoreAssetSwaps — recovery sources", () => {
             packetRecoverySource(indexer),
         ]);
 
-        expect(restored).toMatchObject([{ offerHex: hex.encode(encodeOffer(offer)) }]);
+        expect(restored).toMatchObject([
+            { binding: recordOfferBinding(bindingFromOffer(offer, OPERATOR_KEY)) },
+        ]);
     });
 
     it("skips an answer bound under a removed version, and keeps the rest", async () => {
@@ -881,30 +884,6 @@ describe("restoreAssetSwaps — recovery sources", () => {
         expect(restored).toMatchObject([
             { binding: recordOfferBinding(bindingFromOffer(offer, OPERATOR_KEY)) },
         ]);
-    });
-
-    it("restores a ratio-carrying solverd packet byte for byte", async () => {
-        // solverd's own encoder; a binding carries no ratio, so re-encoding one would drop them
-        const vector =
-            "0100225120b2a1cd158c7a7e2e6346b6d2d0c323eae90d9d6b8c6e2245de4170d953e2bca6020008000000000000c350030022aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa09000800000000000000010a0008000000000000000405002251203c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b10700203c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b1080020466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27";
-        const operator = hex.decode(
-            "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
-        );
-        const offer = decodeOffer(hex.decode(vector));
-        const funding = fundingPsbt(offer);
-        const indexer = makeIndexer([funding], [depositVtxo(offer, funding.txid)]);
-
-        const { restored } = await restoreAssetSwaps(
-            indexer,
-            [walletTx(funding.txid, "sent")],
-            new Set(),
-            {
-                operatorPubkey: operator,
-            },
-        );
-
-        expect(offer.ratioNum).toBe(BigInt(1));
-        expect(restored).toMatchObject([{ offerHex: vector }]);
     });
 });
 
@@ -1108,7 +1087,7 @@ describe("a nonce deposit", () => {
         const offer: Offer = {
             ...directed,
             ...(nonce && { nonce }),
-            swapPkScript: makeOffer("want-asset", BigInt(992)).swapPkScript,
+            swapPkScript: new Uint8Array([0x51, 0x20, ...key("77")]),
         };
         const funding = fundingPsbt(offer);
         const indexer = makeIndexer([funding], [depositVtxo(offer, funding.txid)]);
@@ -1166,28 +1145,6 @@ describe("a nonce deposit", () => {
                 reopen: [record],
             });
             expect(result.restored).toMatchObject([{ status: "fulfilled", spentTxid: fill.txid }]);
-        }
-    });
-
-    it("reads a nonce-v2 fill as no spend of an undirected deposit, and back", () => {
-        const plain = makeOffer("want-asset", BigInt(992));
-        const old = { offer: plain, script: offerContract(plain, OPERATOR_KEY) };
-        const v2 = nonceBound(ASSET_SWAP_DIRECTED_NONCE_V2);
-        const deposit = { txid: "ab".repeat(32), vout: 0 };
-        const fillOf = ({ offer, script }: ReturnType<typeof nonceBound>) =>
-            Transaction.fromPSBT(
-                base64.decode(spendPsbt([{ offer, deposit, via: "fulfill", script }]).psbt),
-            );
-        for (const [own, other] of [
-            [old, v2],
-            [v2, old],
-        ]) {
-            for (const source of [own.offer, bindingFromOffer(own.offer, OPERATOR_KEY)]) {
-                expect(classifySpend(source, OPERATOR_KEY, fillOf(own), deposit)).toBe("fulfilled");
-                expect(classifySpend(source, OPERATOR_KEY, fillOf(other), deposit)).toBe(
-                    "indeterminate",
-                );
-            }
         }
     });
 });

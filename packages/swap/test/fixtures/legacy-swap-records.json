@@ -697,6 +697,118 @@
                 "taker": "0101010101010101010101010101010101010101010101010101010101010101",
                 "nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             }
+        },
+        {
+            "id": "asset-swap-v2-pending",
+            "route": {
+                "give": {
+                    "corridor": "arkade",
+                    "asset": "arkade:regtest/slip44:1",
+                    "instrument": {
+                        "kind": "wallet"
+                    }
+                },
+                "take": {
+                    "corridor": "arkade",
+                    "asset": "arkade:regtest/asset:f121ac9b7656797cc68d1e8fecacfbaa2069ec1461edf0bf2f3c37404cb9791a0000",
+                    "instrument": {
+                        "kind": "wallet"
+                    }
+                }
+            },
+            "give": {
+                "asset": "arkade:regtest/slip44:1",
+                "amount": "100000"
+            },
+            "take": {
+                "asset": "arkade:regtest/asset:f121ac9b7656797cc68d1e8fecacfbaa2069ec1461edf0bf2f3c37404cb9791a0000",
+                "amount": "9970"
+            },
+            "fee": {
+                "asset": "arkade:regtest/asset:f121ac9b7656797cc68d1e8fecacfbaa2069ec1461edf0bf2f3c37404cb9791a0000",
+                "amount": "30"
+            },
+            "market": {
+                "kind": "card",
+                "key": "arkade:btc/arkade:f121ac9b7656797cc68d1e8fecacfbaa2069ec1461edf0bf2f3c37404cb9791a0000",
+                "backend": "feed",
+                "source": "https://registry.example/regtest.json",
+                "sourceType": "registry",
+                "solver": "frenchman",
+                "pair": "BTC/USD",
+                "snapshot": {
+                    "fetchedAt": 1700000000000,
+                    "live": true,
+                    "source": "injected"
+                }
+            },
+            "expiresAt": 1700000030,
+            "fundingSend": "claimed",
+            "createdAt": 1700000000,
+            "updatedAt": 1700000000,
+            "family": "offer",
+            "status": "pending",
+            "offerHex": "01002251201d6634741d22ab88c227f79d90df3f4ce40b1feb2ccba69e7f676338492fc72502000800000000000026f2030022f121ac9b7656797cc68d1e8fecacfbaa2069ec1461edf0bf2f3c37404cb9791a00000500225120d793631af7aa0e709439dd47fc001acd0b0727670b6670ea528ac83cb0127f4a07002055355ca83c973f1d97ce0e3843c85d78905af16b4dc531bc488e57212d23011608002056b328b30c8bf5839e24058747879408bdb36241dc9c2e7c619faa12b29209670c0009010000000000001000",
+            "swapAddress": "tark1qpf3lesxsy69q0f8yvfnyf7gv7kglfkg83fhaxjyc0zmm0wtrl3nw8txx36p6g4t3rpz0auajr0n7n8ypv07ktxt56087emr8pyjl3e9845qw5",
+            "swapPkScript": "51201d6634741d22ab88c227f79d90df3f4ce40b1feb2ccba69e7f676338492fc725",
+            "fundingTxid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+            "id": "asset-swap-v2-fulfilled",
+            "route": {
+                "give": {
+                    "corridor": "arkade",
+                    "asset": "arkade:regtest/slip44:1",
+                    "instrument": {
+                        "kind": "wallet"
+                    }
+                },
+                "take": {
+                    "corridor": "arkade",
+                    "asset": "arkade:regtest/asset:f121ac9b7656797cc68d1e8fecacfbaa2069ec1461edf0bf2f3c37404cb9791a0000",
+                    "instrument": {
+                        "kind": "wallet"
+                    }
+                }
+            },
+            "give": {
+                "asset": "arkade:regtest/slip44:1",
+                "amount": "100000"
+            },
+            "take": {
+                "asset": "arkade:regtest/asset:f121ac9b7656797cc68d1e8fecacfbaa2069ec1461edf0bf2f3c37404cb9791a0000",
+                "amount": "9970"
+            },
+            "fee": {
+                "asset": "arkade:regtest/asset:f121ac9b7656797cc68d1e8fecacfbaa2069ec1461edf0bf2f3c37404cb9791a0000",
+                "amount": "30"
+            },
+            "market": {
+                "kind": "card",
+                "key": "arkade:btc/arkade:f121ac9b7656797cc68d1e8fecacfbaa2069ec1461edf0bf2f3c37404cb9791a0000",
+                "backend": "feed",
+                "source": "https://registry.example/regtest.json",
+                "sourceType": "registry",
+                "solver": "frenchman",
+                "pair": "BTC/USD",
+                "snapshot": {
+                    "fetchedAt": 1700000000000,
+                    "live": true,
+                    "source": "injected"
+                }
+            },
+            "expiresAt": 1700000030,
+            "fundingSend": "claimed",
+            "createdAt": 1700000000,
+            "updatedAt": 1700000060,
+            "family": "offer",
+            "status": "fulfilled",
+            "offerHex": "01002251201d6634741d22ab88c227f79d90df3f4ce40b1feb2ccba69e7f676338492fc72502000800000000000026f2030022f121ac9b7656797cc68d1e8fecacfbaa2069ec1461edf0bf2f3c37404cb9791a00000500225120d793631af7aa0e709439dd47fc001acd0b0727670b6670ea528ac83cb0127f4a07002055355ca83c973f1d97ce0e3843c85d78905af16b4dc531bc488e57212d23011608002056b328b30c8bf5839e24058747879408bdb36241dc9c2e7c619faa12b29209670c0009010000000000001000",
+            "swapAddress": "tark1qpf3lesxsy69q0f8yvfnyf7gv7kglfkg83fhaxjyc0zmm0wtrl3nw8txx36p6g4t3rpz0auajr0n7n8ypv07ktxt56087emr8pyjl3e9845qw5",
+            "swapPkScript": "51201d6634741d22ab88c227f79d90df3f4ce40b1feb2ccba69e7f676338492fc725",
+            "fundingTxid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "spentTxid": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+            "completedAt": 1700000060
         }
     ],
     "v1": [

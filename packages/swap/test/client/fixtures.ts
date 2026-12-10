@@ -34,7 +34,6 @@ import {
     type TransportCard,
 } from "@arkade-os/solver-discovery";
 import { offerContract } from "../../src/offer";
-import { ASSET_SWAP_V2 } from "../../src/program";
 import { ASSET_SWAP_DIRECTED_NONCE_V2, assetRfqNonce } from "../../src/protocol";
 import {
     LIGHTNING_RECEIVE_PAIR,
@@ -56,9 +55,6 @@ const p2tr = (program: Uint8Array): Uint8Array => Uint8Array.from([0x51, 0x20, .
 
 export const OPERATOR_PUBKEY = key(3);
 export const SOLVER_PUBKEY = key(1);
-export const EMULATOR_PUBKEY = key(9);
-/** The 33-byte compressed form the co-signer override takes. */
-export const EMULATOR_PUBKEY_HEX = `02${hex.encode(EMULATOR_PUBKEY)}`;
 export const SOLVER_DISCOVERY_KEY = hex.encode(key(4));
 export const RECEIVER_PK_SCRIPT = p2tr(key(6));
 export const SOLVER_REFUND_PK_SCRIPT = p2tr(key(8));
@@ -630,12 +626,11 @@ export const arkadeAssetAnswer = (
     });
     const to = over.toAmount ?? plan.receive.atomic;
     // As the solver negotiates: first advertised contract version it serves, echoed only when asked.
-    const serves = over.serves ?? [ASSET_SWAP_DIRECTED_NONCE_V2, ASSET_SWAP_V2];
+    const serves = over.serves ?? [ASSET_SWAP_DIRECTED_NONCE_V2];
     const version = (payload.contract_versions as string[] | undefined)?.find((v) =>
         serves.includes(v),
     );
-    const nonced = version === ASSET_SWAP_DIRECTED_NONCE_V2;
-    const taker = nonced ? (over.taker ?? hex.decode(SOLVER_DISCOVERY_KEY)) : undefined;
+    const taker = over.taker ?? hex.decode(SOLVER_DISCOVERY_KEY);
     const script = offerContract(
         {
             // The covenant binds what the fill must DELIVER, so the wanted
@@ -648,11 +643,11 @@ export const arkadeAssetAnswer = (
             makerPublicKey: hex.decode(profile.maker_public_key as string),
             emulatorPubkey: emulatorKeyOf(profile),
             exitDelay: { type: "seconds", value: ARK_INFO.unilateralExitDelay },
-            ...(taker && { taker }),
-            ...(nonced && { nonce: assetRfqNonce(payload.rfq_id as string) }),
+            taker,
+            nonce: assetRfqNonce(payload.rfq_id as string),
         },
         OPERATOR_PUBKEY,
-        nonced ? ASSET_SWAP_DIRECTED_NONCE_V2 : ASSET_SWAP_V2,
+        ASSET_SWAP_DIRECTED_NONCE_V2,
     );
     return {
         v: 1,
@@ -663,7 +658,7 @@ export const arkadeAssetAnswer = (
         // knowable client-side, so this wire carries no JSON numbers.
         from_amount: from.toString(),
         to_amount: to.toString(),
-        solver_pubkey: hex.encode(taker ?? SOLVER_PUBKEY),
+        solver_pubkey: hex.encode(taker),
         valid_until: clock.validUntil,
         ...(version === undefined ? {} : { contract_version: version }),
         // No `refund_locktime`: an offer covenant carries no timelock, so

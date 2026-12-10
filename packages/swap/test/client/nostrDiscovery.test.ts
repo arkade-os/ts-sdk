@@ -15,7 +15,6 @@ import type { QuoteInput } from "../../src/client/quote";
 import type { RfqTransportFactory } from "../../src/client/transport";
 import { InMemoryAssetSwapRepository } from "../../src/repository";
 import {
-    EMULATOR_PUBKEY_HEX,
     SOLVER_DISCOVERY_KEY,
     USD_ASSET_ID,
     acceptWallet,
@@ -107,7 +106,6 @@ describe("Nostr solver card discovery", () => {
         const client = createSwapClient({
             wallet: wallet.wallet,
             discovery: { registryUrl: null, nostr: NOSTR, fetchImpl },
-            emulatorPubkey: EMULATOR_PUBKEY_HEX,
             transportFor,
         });
 

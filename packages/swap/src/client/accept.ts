@@ -72,6 +72,7 @@ import type { AssetRfqPreparation, CorridorRfqPreparation, RfqPreparation } from
 import {
     fundsFromWallet,
     fundingWasNotSubmitted,
+    isCurrentContractVersion,
     recordArtifact,
     recordEndpoint,
     recordLeg,
@@ -437,6 +438,8 @@ const acceptQuoteBody = async (input: AcceptInput): Promise<Swap> => {
                     await retireNeverSent({ wallet, drive: input.drive }, repository, stored),
                 );
             }
+            // This build cannot cancel or recover a removed covenant, so it never funds one.
+            if (!isCurrentContractVersion(stored)) return answer(stored);
             if (
                 stored.fundingConstraints !== undefined &&
                 stableStringify(stored.fundingConstraints) !== stableStringify(fundingConstraints)
@@ -603,9 +606,7 @@ const registeredAssetRecord = async (
         status: "pending",
         // a directed covenant is kept as its binding alone, which an older reader drops whole
         // rather than half-reads
-        ...(preparation.offer.offerBinding.taker === undefined
-            ? { offerHex: preparation.offer.offerHex }
-            : { binding: recordOfferBinding(preparation.offer.offerBinding) }),
+        binding: recordOfferBinding(preparation.offer.offerBinding),
         swapAddress: preparation.offer.address,
         swapPkScript: hex.encode(preparation.offer.swapPkScript),
         ...(preparation.carrierSats === undefined

@@ -19,7 +19,12 @@ import { hex } from "@scure/base";
 import { ArkAddress, asset } from "@arkade-os/sdk";
 // The TLV round-trip below reaches below the client, so it imports the way a
 // consumer doing that now has to: off `/protocol`, not off the root.
-import { encodeOffer, decodeOffer, offerContract } from "@arkade-os/swap/protocol";
+import {
+    assetRfqNonce,
+    encodeOffer,
+    decodeOffer,
+    offerContract,
+} from "@arkade-os/swap/protocol";
 import { SQLiteAssetSwapRepository } from "@arkade-os/swap/repositories/sqlite";
 import {
     AssetSwapRealmSchemas,
@@ -196,7 +201,7 @@ if (new Set(schemaNames).size !== schemaNames.length) {
 const operatorPubkey = hex.decode(
     "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
 );
-const offer = {
+const undirected = {
     swapPkScript: new Uint8Array(0),
     wantAmount: 50_000n,
     wantAsset: asset.AssetId.fromString("aa".repeat(32) + "0000"),
@@ -206,17 +211,28 @@ const offer = {
     makerPublicKey: hex.decode("3c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b1"),
     emulatorPubkey: hex.decode("466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27"),
 };
+const offer = {
+    ...undirected,
+    taker: hex.decode("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"),
+    nonce: assetRfqNonce("ab".repeat(32)),
+};
 
 const contract = offerContract(offer, operatorPubkey);
-const removed = (() => {
-    try {
-        offerContract(offer, operatorPubkey, "asset-swap-v3");
-    } catch (error) {
-        return String(error);
-    }
-})();
-if (!removed?.includes("unknown contract version asset-swap-v3")) {
-    throw new Error(`asset-swap-v3 still compiles: ${removed}`);
+for (const [refusal, compile] of [
+    [
+        "unknown contract version asset-swap-v3",
+        () => offerContract(offer, operatorPubkey, "asset-swap-v3"),
+    ],
+    ["removed asset-swap-v2", () => offerContract(undirected, operatorPubkey)],
+]) {
+    const error = (() => {
+        try {
+            compile();
+        } catch (error) {
+            return String(error);
+        }
+    })();
+    if (!error?.includes(refusal)) throw new Error(`still compiles (${refusal}): ${error}`);
 }
 offer.swapPkScript = contract.pkScript;
 const address = new ArkAddress(operatorPubkey, contract.tweakedPublicKey, "tark").encode();
@@ -227,7 +243,7 @@ if (hex.encode(payload) !== hex.encode(roundtripped)) {
     throw new Error("TLV round-trip is not byte-identical");
 }
 const golden =
-    "tark1qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc65wq0wnmwgr4nglzx999xqx7xahllp4gfh6638wkrjt5tl3k7c8vy6frzj2";
+    "tark1qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc65sc5mgl6pjzzvqcnn2c0x4hc88p46gr6ve6q8ch9n3pgq646tnm386u3hz";
 if (address !== golden) throw new Error(`address drift: ${address}`);
 
 console.log("smoke OK:", payload.length, "byte payload,", address);

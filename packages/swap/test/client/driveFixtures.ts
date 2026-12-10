@@ -189,40 +189,36 @@ export const corridorRecord = (over: Partial<CorridorSwapRecord> = {}): Corridor
  * short-circuited either would prove the wiring exists and nothing about
  * whether it can answer.
  */
+/** Quoted to the solver, as a real RFQ record binds it. */
 const OFFER_BINDING: Omit<Offer, "swapPkScript"> = {
     wantAmount: 5_000n,
     wantAsset: asset.AssetId.fromString("f1".repeat(34)),
     makerPkScript: PAYOUT,
     makerPublicKey: key(22),
-    emulatorPubkey: key(9),
+    emulatorPubkey: OPERATOR,
+    taker: SOLVER,
+    nonce: assetRfqNonce("ab".repeat(32)),
 };
+const CONTRACT = offerContract(OFFER_BINDING, OPERATOR, ASSET_SWAP_DIRECTED_NONCE_V2);
 
-export const OFFER: Offer = {
-    ...OFFER_BINDING,
-    swapPkScript: offerContract(OFFER_BINDING, OPERATOR).pkScript,
-};
+export const OFFER: Offer = { ...OFFER_BINDING, swapPkScript: CONTRACT.pkScript };
 
 export const OFFER_SCRIPT = hex.encode(OFFER.swapPkScript);
-export const OFFER_ADDRESS = offerContract(OFFER_BINDING, OPERATOR).address(HRP, OPERATOR).encode();
+export const OFFER_ADDRESS = CONTRACT.address(HRP, OPERATOR).encode();
 
-/** OFFER's terms quoted to the solver, as a real RFQ record binds them. */
-const QUOTED_TERMS = { ...OFFER_BINDING, taker: SOLVER, nonce: assetRfqNonce("ab".repeat(32)) };
-const QUOTED = offerContract(QUOTED_TERMS, OPERATOR, ASSET_SWAP_DIRECTED_NONCE_V2);
 const QUOTED_RECORD = {
-    binding: recordOfferBinding(
-        bindingFromOffer({ ...QUOTED_TERMS, swapPkScript: QUOTED.pkScript }, OPERATOR),
-    ),
-    swapAddress: QUOTED.address(HRP, OPERATOR).encode(),
-    swapPkScript: hex.encode(QUOTED.pkScript),
+    binding: recordOfferBinding(bindingFromOffer(OFFER, OPERATOR)),
+    swapAddress: OFFER_ADDRESS,
+    swapPkScript: OFFER_SCRIPT,
 };
 
 /** The funding transaction: the covenant output plus the offer packet. */
-export const offerFunding = (): { psbt: string; txid: string } => {
+export const offerFunding = (offer: Offer = OFFER): { psbt: string; txid: string } => {
     const tx = new Transaction({ allowUnknownOutputs: true });
     tx.addInput({ txid: new Uint8Array(32), index: 0 });
-    tx.addOutput({ script: OFFER.swapPkScript, amount: 100_000n });
+    tx.addOutput({ script: offer.swapPkScript, amount: 100_000n });
     const ext = Extension.create([
-        new UnknownPacket(OFFER_PACKET_TYPE, encodeOffer(OFFER)),
+        new UnknownPacket(OFFER_PACKET_TYPE, encodeOffer(offer)),
     ]).txOut();
     tx.addOutput({ script: ext.script, amount: ext.amount });
     return { psbt: base64.encode(tx.toPSBT()), txid: tx.id };
@@ -285,7 +281,7 @@ export const offerSpend = (
     tx.addInput({
         txid: hex.decode(deposit.txid),
         index: deposit.vout,
-        tapLeafScript: [offerContract(OFFER_BINDING, OPERATOR).functionByName(via)!.tapLeafScript],
+        tapLeafScript: [CONTRACT.functionByName(via)!.tapLeafScript],
     });
     tx.addOutput({ script: PAYOUT, amount: 90_000n });
     return { psbt: base64.encode(tx.toPSBT()), txid: tx.id };

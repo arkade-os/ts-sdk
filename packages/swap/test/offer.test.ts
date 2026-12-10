@@ -2,19 +2,9 @@ import { describe, expect, it } from "vitest";
 import { hex } from "@scure/base";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { ArkAddress, arkade, asset, type RelativeTimelock } from "@arkade-os/sdk";
-import {
-    decodeOffer,
-    encodeOffer,
-    offerContract,
-    swapProgramBinding,
-    swapPrograms,
-    Offer,
-} from "../src/offer";
-import { ASSET_SWAP_DIRECTED_NONCE_V2, assetRfqNonce } from "../src/program";
+import { decodeOffer, encodeOffer, offerContract, swapProgramBinding, Offer } from "../src/offer";
+import { ASSET_SWAP_CONTRACTS, ASSET_SWAP_DIRECTED_NONCE_V2, assetRfqNonce } from "../src/program";
 
-// deterministic keys -> the derived swap addresses must never drift (any
-// change to the program JSONs or the arg binding changes them); goldens from
-// the swap covenant's reference selfCheck
 const operatorPubkey = hex.decode(
     "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
 );
@@ -55,89 +45,33 @@ const directionlessPayload = () =>
         rec(0x08, keys.emulatorPubkey),
     );
 
-const goldens: [Omit<Offer, "swapPkScript">, string][] = [
-    [
-        { wantAmount: BigInt(50_000), wantAsset: testAsset, ...keys },
-        "tark1qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc65wq0wnmwgr4nglzx999xqx7xahllp4gfh6638wkrjt5tl3k7c8vy6frzj2",
-    ],
-    [
-        { wantAmount: BigInt(50_000), offerAsset: testAsset, ...keys },
-        "tark1qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc65qz8884545l2ka5mps383ntsennz3csywl5t33gghnu9rxjlg5wfv467cj",
-    ],
+const terms: Omit<Offer, "swapPkScript">[] = [
+    { wantAmount: BigInt(50_000), wantAsset: testAsset, ...keys },
+    { wantAmount: BigInt(50_000), offerAsset: testAsset, ...keys },
 ];
 
 describe("swap offer", () => {
-    it("derives the golden swap addresses for both directions", () => {
-        for (const [offer, golden] of goldens) {
-            const contract = offerContract(offer, operatorPubkey);
-            const address = new ArkAddress(
-                operatorPubkey,
-                contract.tweakedPublicKey,
-                "tark",
-            ).encode();
-            expect(address).toBe(golden);
-        }
-    });
-
-    it.each([
-        [
-            "asset-swap",
-            "asset-swap-v2",
-            0,
-            "5120380f74f6e40eb347c46294a601bc6edfff0d509beb513bac392e8bfc6dec1d84",
-        ],
-        [
-            "sats-swap",
-            "asset-swap-v2",
-            1,
-            "5120004739eb4ad3eab769b0c2278cd70cce628e20477e8b8c508bcf8519a5f451c9",
-        ],
-    ] as const)(
-        "pins the %s pkScript on the %s tree",
-        (_artifact, contractVersion, i, pkScript) => {
-            const [offer] = goldens[i];
-            expect(hex.encode(offerContract(offer, operatorPubkey, contractVersion).pkScript)).toBe(
-                pkScript,
-            );
-        },
-    );
-
-    it.each([["asset-swap-v2", "asset-swap-directed-nonce-v2"]] as const)(
-        "rebinds an offer funded on %s from its swapPkScript alone",
-        (funded, asked) => {
-            const [offer] = goldens[0];
-            const swapPkScript = offerContract(offer, operatorPubkey, funded).pkScript;
-            const rebound = swapProgramBinding({ ...offer, swapPkScript }, operatorPubkey, asked);
-            const script = new arkade.ArkadeProgramScript(
-                rebound.program,
-                rebound.args,
-                rebound.keys,
-            );
-            expect(hex.encode(script.pkScript)).toBe(hex.encode(swapPkScript));
-        },
-    );
-
-    it.each([31, 33])("rejects a %s-byte asset txid in the bundled v1 program", (length) => {
+    it.each([31, 33])("rejects a %s-byte asset txid in the nonce-v2 program", (length) => {
         const {
             program,
             args,
             keys: bound,
         } = swapProgramBinding(
-            { wantAmount: 50_000n, wantAsset: testAsset, ...keys },
+            { wantAmount: 50_000n, wantAsset: testAsset, ...keys, ...directed },
             operatorPubkey,
         );
         expect(
             () =>
                 new arkade.ArkadeProgramScript(
                     program,
-                    { ...args, wantAssetTxid: new Uint8Array(length) },
+                    { ...args, assetTxid: new Uint8Array(length) },
                     bound,
                 ),
-        ).toThrow(/wantAssetTxid.*32-byte/);
+        ).toThrow(/assetTxid.*32-byte/);
     });
 
     it("roundtrips the TLV codec for both directions", () => {
-        for (const [offer] of goldens) {
+        for (const offer of terms.map((t) => ({ ...t, ...directed }))) {
             const contract = offerContract(offer, operatorPubkey);
             const full: Offer = { ...offer, swapPkScript: contract.pkScript };
             const back = decodeOffer(encodeOffer(full));
@@ -148,47 +82,24 @@ describe("swap offer", () => {
         }
     });
 
-    it("emits the whole exit-carrying contract as artifact JSON", () => {
-        // The two program files are the base; an offer with an exit delay
-        // compiles to a third closure that is in neither. Pinning the artifact
-        // the binding produces keeps the FULL contract readable as data — the
-        // property `swapPrograms` claims — so another implementation has
-        // something to compare against rather than having to read TypeScript.
-        // It also fails loudly if the exit function's shape or the appended
-        // `exitDelay` param ever drifts, both of which move the swap address.
-        const { program } = swapProgramBinding(
-            { wantAmount: BigInt(50_000), offerAsset: testAsset, ...keys, exitDelay: EXIT_BLOCKS },
-            operatorPubkey,
-        );
-        expect(arkade.stringifyProgram(program)).toBe(
-            '{"version":1,"name":"banco-asset-to-btc","params":[{"name":"makerWP","type":"pubkey"},' +
-                '{"name":"wantAmount","type":"int"},{"name":"server","type":"pubkey"},' +
-                '{"name":"user","type":"pubkey"},{"name":"exitDelay","type":"int"}],' +
-                '"functions":{"fulfill":{"tapscript":{"signers":["$server"]},"arkadeScript":' +
-                '{"asm":[0,"INSPECTOUTPUTVALUE","$wantAmount","GREATERTHANOREQUAL","VERIFY",0,' +
-                '"INSPECTOUTPUTSCRIPTPUBKEY",1,"EQUALVERIFY","$makerWP","EQUAL"]}},' +
-                '"cancel":{"tapscript":{"signers":["$user","$server"]}},' +
-                '"exit":{"tapscript":{"signers":["$user"],"csv":{"type":"blocks","value":"$exitDelay"}}}}}',
-        );
-    });
-
-    it("compiles a fresh offer from swapPrograms, the asset-swap-v2 programs", () => {
-        const [[wantAsset], [wantBtc]] = goldens;
-        expect(swapProgramBinding(wantAsset, operatorPubkey).program).toBe(swapPrograms.wantAsset);
-        expect(swapProgramBinding(wantBtc, operatorPubkey).program).toBe(swapPrograms.wantBtc);
-    });
-
     it("leaves the base programs untouched when it appends the exit", () => {
         // withExitClosure spreads rather than mutates; a mutating version would
         // leave every later exit-less offer compiling three leaves, silently
         // moving its address
-        const before = arkade.stringifyProgram(swapPrograms.wantBtc);
+        const { wantBtc } = ASSET_SWAP_CONTRACTS[ASSET_SWAP_DIRECTED_NONCE_V2].programs;
+        const before = arkade.stringifyProgram(wantBtc);
         swapProgramBinding(
-            { wantAmount: BigInt(50_000), offerAsset: testAsset, ...keys, exitDelay: EXIT_BLOCKS },
+            {
+                wantAmount: BigInt(50_000),
+                offerAsset: testAsset,
+                ...keys,
+                ...directed,
+                exitDelay: EXIT_BLOCKS,
+            },
             operatorPubkey,
         );
-        expect(arkade.stringifyProgram(swapPrograms.wantBtc)).toBe(before);
-        expect(Object.keys(swapPrograms.wantBtc.functions)).toEqual(["fulfill", "cancel"]);
+        expect(arkade.stringifyProgram(wantBtc)).toBe(before);
+        expect(Object.keys(wantBtc.functions)).toEqual(["fulfill", "cancel"]);
     });
 
     it("binds the asset group index into the covenant", () => {
@@ -289,14 +200,12 @@ describe("swap offer", () => {
     });
 
     // Emitted by solverd's own encoder (`pkg/swap/contract`) against the keys
-    // above, so these pin the wire format and the taproot tree to the reference
-    // rather than to ourselves. The two exit-less vectors reproduce the goldens
-    // at the top of this file — which is what says they share the same inputs.
+    // above, for asset-swap-v2 offers this build no longer derives; they still
+    // pin the TLV record order to the reference rather than to ourselves.
     describe("solverd reference vectors", () => {
         const vectors: {
             label: string;
             offerHex: string;
-            address: string;
             exit?: RelativeTimelock;
             ratio?: [bigint, bigint];
         }[] = [
@@ -304,46 +213,34 @@ describe("swap offer", () => {
                 label: "wantBtc, no exit",
                 offerHex:
                     "0100225120004739eb4ad3eab769b0c2278cd70cce628e20477e8b8c508bcf8519a5f451c9020008000000000000c3500b0022aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa05002251203c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b10700203c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b1080020466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27",
-                address:
-                    "tark1qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc65qz8884545l2ka5mps383ntsennz3csywl5t33gghnu9rxjlg5wfv467cj",
             },
             {
                 label: "wantBtc, exit blocks 144",
                 offerHex:
                     "0100225120a928b3f0209a939822b5a73a5d507c9bcc7f68b7875b28b50b5b8412cda16f4d020008000000000000c3500b0022aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa05002251203c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b10700203c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b1080020466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f270c0009000000000000000090",
-                address:
-                    "tark1qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc642fgk0czpx5nnq3ttfe6t4g8ex7v0a5t0p6m9z6skkuyztx6zm6d9ccar9",
                 exit: { type: "blocks", value: BigInt(144) },
             },
             {
                 label: "wantAsset, no exit",
                 offerHex:
                     "0100225120b2a1cd158c7a7e2e6346b6d2d0c323eae90d9d6b8c6e2245de4170d953e2bca6020008000000000000c350030022aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa05002251203c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b10700203c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b1080020466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27",
-                address:
-                    "tark1qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc64v4pe52cc7n79e35ddkj6rpj86hfpkwkhrrwyfzaustsm9f7909xukfu7j",
             },
             {
                 label: "wantAsset, exit seconds 51200",
                 offerHex:
                     "0100225120a454544d8df3377853e1ac907f9e67c8284780232ecd9ca76fb04af7f87df6bd020008000000000000c350030022aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa05002251203c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b10700203c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b1080020466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f270c000901000000000000c800",
-                address:
-                    "tark1qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc64fz523xcmueh0pf7rtys070x0jpgg7qzxtkdnjnklvz27lu8ma4a2sqp7d",
                 exit: { type: "seconds", value: BigInt(51_200) },
             },
             {
                 label: "wantAsset, exit seconds 604672",
                 offerHex:
                     "0100225120350b08d2374dedf0346be509962c39899ea3b09e9b1b4df572ba3ecb5ae5f6e5020008000000000000c350030022aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa05002251203c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b10700203c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b1080020466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f270c0009010000000000093a00",
-                address:
-                    "tark1qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc65dgtprfrwn0d7q6xhegfjckrnzv75wcfaxcmfh6h9w37eddwtah9v56pnn",
                 exit: { type: "seconds", value: BigInt(604_672) },
             },
             {
                 label: "wantAsset, ratio 1/4",
                 offerHex:
                     "0100225120b2a1cd158c7a7e2e6346b6d2d0c323eae90d9d6b8c6e2245de4170d953e2bca6020008000000000000c350030022aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa09000800000000000000010a0008000000000000000405002251203c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b10700203c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b1080020466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27",
-                address:
-                    "tark1qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc64v4pe52cc7n79e35ddkj6rpj86hfpkwkhrrwyfzaustsm9f7909xukfu7j",
                 ratio: [BigInt(1), BigInt(4)],
             },
             {
@@ -352,30 +249,19 @@ describe("swap offer", () => {
                 label: "wantBtc, ratio 3/8, exit blocks 4032",
                 offerHex:
                     "01002251204a0bd091ba08d9724dcbe74ae91812e8cb3f1a82ff068b8be55c0538842a7fa8020008000000000000c35009000800000000000000030a000800000000000000080b0022aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa05002251203c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b10700203c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b1080020466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f270c0009000000000000000fc0",
-                address:
-                    "tark1qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc65jst6zgm5zxewfxuhe62ayvp96xt8udg9lcx3w972hq98zzz5lagzyxac8",
                 exit: { type: "blocks", value: BigInt(4_032) },
                 ratio: [BigInt(3), BigInt(8)],
             },
         ];
 
         vectors.forEach((v) => {
-            it(`decodes and re-derives -- ${v.label}`, () => {
+            it(`decodes and re-emits -- ${v.label}`, () => {
                 const offer = decodeOffer(hex.decode(v.offerHex));
                 expect(offer.exitDelay).toEqual(v.exit);
                 expect(offer.ratioNum).toBe(v.ratio?.[0]);
                 expect(offer.ratioDen).toBe(v.ratio?.[1]);
 
-                // the reconstructed tree must be the one the payload names, or
-                // the § 5.1 consistency check rejects every offer solverd emits
-                const script = offerContract(offer, operatorPubkey);
-                expect(hex.encode(script.pkScript)).toBe(hex.encode(offer.swapPkScript));
-                expect(
-                    new ArkAddress(operatorPubkey, script.tweakedPublicKey, "tark").encode(),
-                ).toBe(v.address);
-                expect(script.scripts).toHaveLength(v.exit ? 3 : 2);
-
-                // and re-emitting must reproduce the reference bytes exactly --
+                // re-emitting must reproduce the reference bytes exactly --
                 // that is what pins our record order to § 2.1
                 expect(hex.encode(encodeOffer(offer))).toBe(v.offerHex);
             });
@@ -386,7 +272,7 @@ describe("swap offer", () => {
             // exit's timelock is a `$param` reference rather than a literal -- a
             // round trip that dropped it would leave a registered row whose
             // script no longer matches the address the maker funded
-            const offer = decodeOffer(hex.decode(vectors[1].offerHex));
+            const offer = { ...decodeOffer(hex.decode(vectors[1].offerHex)), ...directed };
             const { program, args, keys: bound } = swapProgramBinding(offer, operatorPubkey);
             const stored = arkade.serializeArkadeContractParams({
                 program,
@@ -401,13 +287,15 @@ describe("swap offer", () => {
                 userKey: back.userKey,
                 emulatorKey: back.emulatorKey,
             });
-            expect(hex.encode(rebuilt.pkScript)).toBe(hex.encode(offer.swapPkScript));
+            expect(hex.encode(rebuilt.pkScript)).toBe(
+                hex.encode(offerContract(offer, operatorPubkey).pkScript),
+            );
         });
 
         it("appends the exit closure, leaving the other two leaves in place", () => {
             // leaf order is part of the address (the tree is assembled from the
             // list), so an exit inserted anywhere else derives a different swap
-            const withExit = decodeOffer(hex.decode(vectors[1].offerHex));
+            const withExit = { ...decodeOffer(hex.decode(vectors[1].offerHex)), ...directed };
             const { exitDelay: _unused, ...withoutExit } = withExit;
             const before = offerContract(withoutExit, operatorPubkey);
             const after = offerContract(withExit, operatorPubkey);
@@ -463,6 +351,7 @@ describe("swap offer", () => {
                     wantAmount: BigInt(50_000),
                     wantAsset: testAsset,
                     ...keys,
+                    ...directed,
                     makerPkScript: keys.makerPkScript.slice(0, 33),
                 },
                 operatorPubkey,
@@ -495,7 +384,7 @@ describe("swap offer", () => {
     });
 
     it("rejects duplicate TLV records rather than letting the last one win", () => {
-        const full: Offer = { ...goldens[0][0], swapPkScript: new Uint8Array(34) };
+        const full: Offer = { ...terms[0], swapPkScript: new Uint8Array(34) };
         const encoded = encodeOffer(full);
         // same bytes twice: another implementation taking the first record would
         // derive a different offer from an identical payload
@@ -509,7 +398,7 @@ describe("swap offer", () => {
         // restore.ts uses this value as the vtxo lookup key, so a wrong-width
         // script yields a record that can never bind to its deposit. Encode
         // refuses to emit one, so splice a short record into a valid payload.
-        const valid = encodeOffer({ ...goldens[0][0], swapPkScript: new Uint8Array(34) });
+        const valid = encodeOffer({ ...terms[0], swapPkScript: new Uint8Array(34) });
         // the swapPkScript record leads the payload: 3-byte header + 34 bytes
         const foreign = cat(rec(0x01, new Uint8Array(33)), valid.subarray(3 + 34));
         expect(() => decodeOffer(foreign)).toThrow("missing/invalid swapPkScript");
@@ -632,7 +521,7 @@ describe("swap offer", () => {
     });
 
     it("rejects a wantAmount that is not exactly the u64 wire width", () => {
-        const full: Offer = { ...goldens[0][0], swapPkScript: new Uint8Array(34) };
+        const full: Offer = { ...terms[0], swapPkScript: new Uint8Array(34) };
         const encoded = encodeOffer(full);
         // the wantAmount record is [type 0x02][len 0x0008][8 bytes]; rewrite it
         // wider and narrower. A short value would make getBigUint64 throw a raw

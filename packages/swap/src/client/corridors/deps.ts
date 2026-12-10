@@ -9,7 +9,6 @@
  */
 import {
     ESPLORA_URL,
-    arkade,
     getNetwork,
     signerSetFromInfo,
     type ExecutorProvider,
@@ -47,9 +46,6 @@ export interface CorridorBase {
     readonly network: Network;
     /** The operator's signer set, for the rotation-aware recipient check. */
     readonly signerSet: SignerSet;
-    /** Override for the key of the operator's cosigner that emulates Arkade Script, 33-byte
-     * compressed hex. Defaults to the operator's signer key. */
-    readonly emulatorPubkey?: string;
     /** For hosts without a global `fetch`, and for tests. */
     readonly fetchImpl?: typeof fetch;
     /** The client's storage, here so the arkade override defaults to the same object (records and
@@ -128,7 +124,6 @@ export interface ArkadeCorridorDeps {
     readonly networkName: NetworkName;
     readonly network: Network;
     readonly signerSet: SignerSet;
-    readonly emulatorPubkey: string | undefined;
     readonly repository: AssetSwapRepository | undefined;
 }
 
@@ -217,10 +212,6 @@ export function resolveCorridorDeps(
                 networkName: base.networkName,
                 network: base.network,
                 signerSet: base.signerSet,
-                emulatorPubkey:
-                    base.emulatorPubkey === undefined
-                        ? undefined
-                        : arkade.validateEmulatorPubkey(base.emulatorPubkey),
                 repository,
             };
         }
@@ -314,7 +305,6 @@ export const liveArkadeInfo = liveOperatorInfo;
 export const resolveCorridorBase = async (input: {
     wallet: IWallet;
     operator: SwapOperator;
-    emulatorPubkey?: string;
     fetchImpl?: typeof fetch;
     /** The client's storage, threaded so the arkade dep can default to it. */
     repository?: AssetSwapRepository;
@@ -329,7 +319,6 @@ export const resolveCorridorBase = async (input: {
         networkName,
         network: getNetwork(networkName),
         signerSet: signerSetFromInfo(info),
-        emulatorPubkey: input.emulatorPubkey,
         fetchImpl: input.fetchImpl,
         repository: input.repository,
     };

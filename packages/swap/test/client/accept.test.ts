@@ -42,6 +42,7 @@ import type { Quote, QuoteInput } from "../../src/client/quote";
 import {
     assetSwapIdOf,
     fundingWasNotSubmitted,
+    LEGACY_SWAP_CONTRACT,
     type CorridorSwapRecord,
     type OfferSwapRecord,
 } from "../../src/client/record";
@@ -1410,6 +1411,37 @@ describe("accept() — a funding that never started", () => {
         expect((await h.client.accept(quote)).fundingTxid).toBeUndefined();
         expect(h.wallet.sent).toHaveLength(0);
         await h.client[Symbol.asyncDispose]();
+    });
+
+    describe("of the removed asset-swap-v2 covenant", () => {
+        const seedV2 = async (h: Harness): Promise<Quote> => {
+            const quote = await seedUnsent(h);
+            const { binding: _, ...v2 } = (await h.repository.getSwapRecord(
+                quote.id,
+            )) as OfferSwapRecord;
+            await h.repository.saveSwapRecord({ ...v2, offerHex: "00" });
+            return quote;
+        };
+
+        it("never funds it", async () => {
+            const h = await setup();
+            const quote = await seedV2(h);
+            const swap = await h.client.accept(quote);
+            expect(swap.fundingTxid).toBeUndefined();
+            expect(swap.blockedReason).toBe(LEGACY_SWAP_CONTRACT);
+            expect(h.wallet.sent).toHaveLength(0);
+            expect((await h.repository.getSwapRecord(quote.id))?.fundingSend).toBe("unsent");
+            await h.client[Symbol.asyncDispose]();
+        });
+
+        it("still retires it past its expiry", async () => {
+            const h = await setup();
+            const quote = await seedV2(h);
+            vi.setSystemTime((quote.expiresAt + 1) * 1000);
+            expect((await h.client.accept(quote)).outcome).toBe("cancelled");
+            expect(h.wallet.sent).toHaveLength(0);
+            await h.client[Symbol.asyncDispose]();
+        });
     });
 
     it("does not adopt another swap's deposit at an unsent record's script", async () => {

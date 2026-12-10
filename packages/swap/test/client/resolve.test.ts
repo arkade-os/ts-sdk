@@ -22,7 +22,6 @@ import { InMemoryAssetSwapRepository } from "../../src/repository";
 import type { QuoteInput } from "../../src/client/quote";
 import {
     ARK_INFO,
-    EMULATOR_PUBKEY_HEX,
     PAYMENT_HASH,
     USD_ASSET_ID,
     clockAt,
@@ -74,7 +73,6 @@ const clientWith = async (
                 ...(over.fetchImpl === undefined ? {} : { fetchImpl: over.fetchImpl }),
             },
             ...(over.repository === undefined ? {} : { repository: over.repository }),
-            emulatorPubkey: EMULATOR_PUBKEY_HEX,
             transportFor: () => transport,
             fetchImpl: feed.fetch,
             ...(over.policy === undefined ? {} : { policy: over.policy }),

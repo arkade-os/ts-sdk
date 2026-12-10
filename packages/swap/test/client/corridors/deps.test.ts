@@ -213,40 +213,6 @@ describe("resolveCorridorDeps", () => {
         });
     });
 
-    describe("the operator's cosigner that emulates Arkade Script", () => {
-        it("leaves the key to each quote's live operator info unless overridden", () => {
-            for (const network of ["regtest", "bitcoin", "signet"] as const) {
-                expect(
-                    resolveCorridorDeps("arkade", undefined, corridorBaseFor(network))
-                        .emulatorPubkey,
-                ).toBeUndefined();
-            }
-        });
-
-        it("takes the override", () => {
-            const emulatorPubkey = `03${"ab".repeat(32)}`;
-            expect(
-                resolveCorridorDeps(
-                    "arkade",
-                    undefined,
-                    corridorBaseFor("signet", { emulatorPubkey }),
-                ).emulatorPubkey,
-            ).toBe(emulatorPubkey);
-        });
-
-        it("leaves a malformed override to core's own refusal", () => {
-            // Core refuses rather than passing it into a leaf, and a typo here
-            // would otherwise surface as an unspendable contract much later.
-            expect(() =>
-                resolveCorridorDeps(
-                    "arkade",
-                    undefined,
-                    corridorBaseFor("regtest", { emulatorPubkey: "nope" }),
-                ),
-            ).toThrow(/33-byte compressed secp256k1 hex/);
-        });
-    });
-
     it("carries both seams onto the arkade module, and neither replaces the other", () => {
         // The wallet answers *who and where* — only it can make the live,
         // fail-closed info read, since `SwapOperator.getInfo()` takes no

@@ -116,6 +116,8 @@ const makeOffer = (wantAmount = BigInt(50_000)): Offer => {
         makerPkScript: ArkAddress.decode(makerAddress).pkScript,
         makerPublicKey: makerKey,
         emulatorPubkey: EMULATOR_KEY,
+        taker: EMULATOR_KEY,
+        nonce: assetRfqNonce("ab".repeat(32)),
         exitDelay: { type: "seconds", value: BigInt(4096) },
     };
     return { ...binding, swapPkScript: offerContract(binding, SERVER_KEY).pkScript };
@@ -129,7 +131,7 @@ const directedOffer = (wantAmount = BigInt(50_000)): Offer => {
     return { ...directed, swapPkScript: script.pkScript };
 };
 
-/** A record exactly as `restoreAssetSwaps` writes one: `swapAddress: ""`. */
+/** A stored offerHex record with no address pinned: `swapAddress: ""`. */
 const restored = (offer: Offer, overrides: Partial<AssetSwap> = {}): AssetSwap => ({
     id: FUNDING_TXID,
     fromAsset: "btc",
@@ -411,17 +413,15 @@ describe("restoreOfferCoverage over a Program v0 row", () => {
             await manager.dispose();
         });
 
-        it("rebuilds a live offer's row as v1 in place, under the key it was funded with", async () => {
+        it("leaves the row of a live offer alone, its asset-swap-v2 covenant removed", async () => {
+            const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
             const { manager, wallet: restoring } = await seeded();
 
             await restoreOfferCoverage(restoring, [{ ...swap, status: "pending" }]);
 
-            const [replaced] = await manager.getContracts({ script: row.script });
-            // a live record promotes its retained script back to watched
-            expect(replaced).toEqual({ ...row, params: replaced.params, watch: "watched" });
-            expect(JSON.parse(replaced.params.program).version).toBe(1);
-            expect(replaced.params.serverKey).toBe(row.params.serverKey);
-            expect(await manager.getUnsupportedContracts()).toEqual([]);
+            expect(await manager.getContracts({ script: row.script })).toEqual([row]);
+            expect(await manager.getUnsupportedContracts()).toEqual([row]);
+            warn.mockRestore();
             await manager.dispose();
         });
     });

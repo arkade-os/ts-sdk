@@ -18,7 +18,7 @@ vi.mock("../../src/offer", async (importOriginal) => ({
     restoreOfferCoverage: (...args: unknown[]) => coverage(...args),
 }));
 import { SingleKey, Transaction, type CreateContractParams } from "@arkade-os/sdk";
-import { bindingFromOffer, recordOfferBinding } from "../../src/offer";
+import { bindingFromOffer, decodeOffer, recordOfferBinding } from "../../src/offer";
 import { createSwapDrive, SwapDriveRefusedError, type SwapDrive } from "../../src/client/drive";
 import { corridorOutcome, type SwapUpdate } from "../../src/client/outcome";
 import {
@@ -37,7 +37,7 @@ import { promoteOfferContract } from "../../src/coverage";
 import { rfqRecordOf } from "../../src/client/driveRecords";
 import { legacyOfferDepositsToAdopt } from "../../src/client/legacyRecords";
 import type { RfqSwapRecord } from "../../src/rfqRecord";
-import type { AssetSwap } from "../../src/store";
+import { getAssetSwapsOrThrow, type AssetSwap } from "../../src/store";
 import {
     AFTER,
     BEFORE,
@@ -613,33 +613,35 @@ describe("records under a removed contract version", () => {
         },
     );
 
-    it.each(["asset-swap-directed-fulfilled", "asset-swap-directed-nonce-fulfilled"])(
-        "lists a terminal %s offer as history",
-        async (id) => {
-            const h = await build({ records: [offerOf(id)] });
+    it.each([
+        "asset-swap-directed-fulfilled",
+        "asset-swap-directed-nonce-fulfilled",
+        "asset-swap-v2-fulfilled",
+    ])("lists a terminal %s offer as history", async (id) => {
+        const h = await build({ records: [offerOf(id)] });
 
-            expect(h.drive.swap(id)?.outcome).toBe("filled");
-            expect(h.drive.swap(id)?.blockedReason).toBeUndefined();
-            await h.drive.dispose();
-        },
-    );
+        expect(h.drive.swap(id)?.outcome).toBe("filled");
+        expect(h.drive.swap(id)?.blockedReason).toBeUndefined();
+        await h.drive.dispose();
+    });
 
-    it.each(["asset-swap-directed-pending", "asset-swap-directed-nonce-pending"])(
-        "holds a live %s offer undriven, with the reason",
-        async (id) => {
-            coverage.mockClear();
-            const h = await build({ records: [offerOf(id)] });
+    it.each([
+        "asset-swap-directed-pending",
+        "asset-swap-directed-nonce-pending",
+        "asset-swap-v2-pending",
+    ])("holds a live %s offer undriven, with the reason", async (id) => {
+        coverage.mockClear();
+        const h = await build({ records: [offerOf(id)] });
 
-            expect(h.drive.swap(id)).toMatchObject({
-                outcome: "needs_recovery",
-                blockedReason: LEGACY_SWAP_CONTRACT,
-            });
-            expect(coverage).not.toHaveBeenCalled();
-            expect(h.vtxoCalls()).toBe(0);
-            await expect(h.drive.recover(id)).rejects.toMatchObject({ reason: "legacy-contract" });
-            await h.drive.dispose();
-        },
-    );
+        expect(h.drive.swap(id)).toMatchObject({
+            outcome: "needs_recovery",
+            blockedReason: LEGACY_SWAP_CONTRACT,
+        });
+        expect(coverage).not.toHaveBeenCalled();
+        expect(h.vtxoCalls()).toBe(0);
+        await expect(h.drive.recover(id)).rejects.toMatchObject({ reason: "legacy-contract" });
+        await h.drive.dispose();
+    });
 
     it("holds an adopted v1 row the same way", async () => {
         const live = v1Rows.find((row) => row.state === "pending")!;
@@ -1128,6 +1130,9 @@ describe("the onchain seam", () => {
     });
 });
 
+const ASSET_SWAP_V2_OFFER_HEX =
+    "0100225120005eb89333ee72a69471ab9d06cee509be8b898c7d4e74e0b5409c31e3157b000200080000000000001388030022f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1050022512062c0a046dacce86ddd0343c6d3c7c79c2208ba0d9c9cf24a6d046d21d21f90f7070020a8397a935f0dfceba6ba9618f6451ef4d80637abf4e6af2669fbc9de6a8fd2ac08002056b328b30c8bf5839e24058747879408bdb36241dc9c2e7c619faa12b2920967";
+
 describe("the offer half", () => {
     it("isolates malformed payment terms after a funded offer's restored fate changes", async () => {
         const funding = offerFunding();
@@ -1177,7 +1182,7 @@ describe("the offer half", () => {
         // a swept deposit reports `open` forever — the case `RETIRABLE` exists
         // to keep watched.
         const funding = offerFunding();
-        const record = offerRecord({ fundingTxid: funding.txid, swapPkScript: OFFER_SCRIPT });
+        const record = offerRecord({ fundingTxid: funding.txid });
         const repository = memoryRepository();
         await repository.saveSwapRecord(record);
         const contracts = fakeContracts([]);
@@ -1248,7 +1253,7 @@ describe("the offer half", () => {
         // looked at again. So a still-live offer's funding txid is deliberately
         // left off the cursor.
         const funding = offerFunding();
-        const record = offerRecord({ fundingTxid: funding.txid, swapPkScript: OFFER_SCRIPT });
+        const record = offerRecord({ fundingTxid: funding.txid });
         const repository = memoryRepository();
         await repository.saveSwapRecord(record);
         const contracts = fakeContracts([]);
@@ -1369,6 +1374,33 @@ describe("the offer half", () => {
         await drive.dispose();
     });
 
+    it.each([false, true])(
+        "reads no record off an asset-swap-v2 deposit, and leaves it unscanned (v1 row: %s)",
+        async (withRow) => {
+            // An asset-swap-v2 offer under OPERATOR, from the last build that derived one.
+            const v2 = decodeOffer(hex.decode(ASSET_SWAP_V2_OFFER_HEX));
+            const funding = offerFunding(v2);
+            const repository = memoryRepository();
+            const row = legacyOffer(funding.txid, {
+                offerHex: ASSET_SWAP_V2_OFFER_HEX,
+                swapPkScript: hex.encode(v2.swapPkScript),
+            });
+            if (withRow) await repository.saveSwap(row);
+            const { drive } = await restoreOver(
+                [],
+                funding,
+                { ...offerDeposit(funding.txid), script: hex.encode(v2.swapPkScript) },
+                repository,
+            );
+
+            expect(await repository.getSwapRecord(funding.txid)).toBeUndefined();
+            expect(drive.swap(funding.txid)).toBeUndefined();
+            expect(await repository.getScannedTxids()).not.toContain(funding.txid);
+            expect(await getAssetSwapsOrThrow(repository)).toEqual(withRow ? [row] : []);
+            await drive.dispose();
+        },
+    );
+
     it("adopts a swept v1 offer, so it can be recovered", async () => {
         const funding = offerFunding();
         const repository = memoryRepository();
@@ -1392,7 +1424,6 @@ describe("the offer half", () => {
             offerRecord({
                 id: funding.txid,
                 fundingTxid: funding.txid,
-                swapPkScript: OFFER_SCRIPT,
                 status: "recoverable",
             }),
         );
@@ -1579,7 +1610,7 @@ describe("the offer half", () => {
     it("stamps a funded record that never got its txid instead of rebuilding it beside it", async () => {
         const funding = offerFunding();
         const { drive, repository } = await restoreOver(
-            [offerRecord({ swapPkScript: OFFER_SCRIPT })],
+            [offerRecord()],
             funding,
             offerDeposit(funding.txid),
         );
@@ -1595,7 +1626,7 @@ describe("the offer half", () => {
     it("leaves an unsent record unstamped and rebuilds the deposit beside it", async () => {
         const funding = offerFunding();
         const { drive, repository } = await restoreOver(
-            [offerRecord({ swapPkScript: OFFER_SCRIPT, fundingSend: "unsent" })],
+            [offerRecord({ fundingSend: "unsent" })],
             funding,
             offerDeposit(funding.txid),
         );
@@ -1606,13 +1637,12 @@ describe("the offer half", () => {
         await drive.dispose();
     });
 
-    it("writes pending over a stored cancelling when the deposit is still unspent", async () => {
+    it("keeps a stored cancelling record as it is while the deposit is still unspent", async () => {
         const funding = offerFunding();
         const { drive, repository } = await restoreOver(
             [
                 offerRecord({
                     fundingTxid: funding.txid,
-                    swapPkScript: OFFER_SCRIPT,
                     status: "cancelling",
                 }),
             ],
@@ -1620,9 +1650,9 @@ describe("the offer half", () => {
             offerDeposit(funding.txid),
         );
         expect((await repository.getSwapRecord("o1")) as OfferSwapRecord).toMatchObject({
-            status: "pending",
+            status: "cancelling",
         });
-        expect(drive.swap("o1")?.outcome).toBe("open");
+        expect(drive.swap("o1")?.outcome).toBe("cancelling");
         await drive.dispose();
     });
 });
@@ -1720,7 +1750,7 @@ describe("recover()", () => {
             expect.objectContaining({
                 status: "recoverable",
                 swapPkScript: record?.family === "offer" ? record.swapPkScript : undefined,
-                offerHex: record?.family === "offer" ? record.offerHex : undefined,
+                binding: record?.family === "offer" ? record.binding : undefined,
             }),
         ]);
         await h.drive.dispose();

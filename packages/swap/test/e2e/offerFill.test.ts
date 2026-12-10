@@ -1,14 +1,11 @@
 /**
  * The fill, against the real stack — the half no e2e in this package covered.
  *
- * `swap.test.ts`, `offerCancel.test.ts` and `assetToBtc.test.ts` all stop at the
- * maker loop and say why: a fill needs a taker holding the wanted asset, and no
- * solver runs here. The `offerAsset` direction escapes that. The maker deposits
- * a minted asset and wants SATS, so the taker delivers plain bitcoin — two
- * funded wallets and nothing else.
+ * The maker deposits a minted asset and wants SATS, directed at the taker's
+ * key, so the taker delivers plain bitcoin — two funded wallets and nothing else.
  *
  * What that buys is the only end-to-end exercise of the `fulfill` leaf: the
- * emulator evaluates the covenant against a real transaction and co-signs it,
+ * operator evaluates the covenant against a real transaction and co-signs it,
  * or refuses. Everything below `fillOffer` — asset packet, prevout proofs,
  * output layout, the tweaked co-signer key — is asserted by arkd accepting the
  * spend, which no unit test can stand in for.
@@ -23,7 +20,6 @@ import {
     EsploraProvider,
     InMemoryContractRepository,
     InMemoryWalletRepository,
-    REGTEST_EMULATOR_PUBKEY,
     RestOperatorProvider,
     RestIndexerProvider,
     SingleKey,
@@ -31,6 +27,7 @@ import {
     Wallet,
 } from "@arkade-os/sdk";
 import {
+    assetRfqNonce,
     classifyDepositSpend,
     createOffer,
     decodeOffer,
@@ -40,7 +37,6 @@ import {
 
 const OPERATOR_URL = "http://localhost:7070";
 const ESPLORA_API_URL = "http://localhost:3000/api";
-const EMULATOR_URL = "http://localhost:7073";
 const arkdExec = "docker exec -t arkd";
 
 const FAUCET_SATS = 20_000;
@@ -122,7 +118,7 @@ const setup = async (): Promise<void> => {
 };
 
 describe("filling an offer (regtest)", () => {
-    it.each(["asset-swap-v2"] as const)(
+    it.each(["asset-swap-directed-nonce-v2"] as const)(
         "spends the deposit through the %s tree's fulfill leaf and pays the maker",
         async (contractVersion) => {
             await setup();
@@ -130,7 +126,8 @@ describe("filling an offer (regtest)", () => {
                 wantAmount: WANT_SATS,
                 offerAsset: asset.AssetId.fromString(assetId),
                 contractVersion,
-                emulatorPubkey: REGTEST_EMULATOR_PUBKEY,
+                taker: await taker.identity.xOnlyPublicKey(),
+                nonce: assetRfqNonce(hex.encode(crypto.getRandomValues(new Uint8Array(32)))),
             });
             // No `amount`: an asset deposit rides the SDK's dust-sat carrier.
             const fundingTxid = await maker.send({
@@ -154,12 +151,9 @@ describe("filling an offer (regtest)", () => {
                     tapTree: c.tapTree,
                 })),
                 fundingTxid,
-                emulator: EMULATOR_URL,
             });
             expect(fillTxid).toHaveLength(64);
 
-            // The deposit is gone from the covenant, which only the emulator
-            // co-signing the fulfill leaf can achieve.
             await waitFor(async () => {
                 const { vtxos } = await indexer.getVtxos({ scripts: [script] });
                 return vtxos.every((v) => v.txid !== fundingTxid || v.isSpent === true);
@@ -189,7 +183,7 @@ describe("filling an offer (regtest)", () => {
 
             // WHAT it paid, read off the transaction rather than polled from a
             // balance: output 0 carrying `wantAmount` to the maker's script is the
-            // covenant's actual obligation, and the emulator refuses anything else.
+            // covenant's actual obligation, and arkd refuses anything else.
             const decoded = decodeOffer(hex.decode(offer.offerHex));
             const paid = txs
                 .map((psbt) => Transaction.fromPSBT(base64.decode(psbt)))

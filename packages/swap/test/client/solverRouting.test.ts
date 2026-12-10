@@ -12,7 +12,6 @@ import { solverDirectionKey, solverId } from "@arkade-os/solver-discovery";
 import { collectSwapRecords, InMemoryAssetSwapRepository } from "../../src/repository";
 import { swapOf, type SwapRecord } from "../../src/client/record";
 import {
-    EMULATOR_PUBKEY_HEX,
     PAYMENT_HASH,
     arkadeAssetAnswer,
     clockAt,
@@ -58,7 +57,6 @@ const setup = async (
     const client = createSwapClient({
         wallet,
         discovery: { snapshot: [first, second] },
-        emulatorPubkey: EMULATOR_PUBKEY_HEX,
         policy: {
             drive: "manual",
             ...(options.enabled === false ? {} : { solverRouting: options.routing ?? {} }),
@@ -83,7 +81,6 @@ describe("solver quote failover", () => {
             const client = createSwapClient({
                 wallet: await hdWallet(),
                 discovery: { snapshot: [first, second] },
-                emulatorPubkey: EMULATOR_PUBKEY_HEX,
                 policy: {
                     drive: "manual",
                     solverRouting: {
@@ -251,7 +248,6 @@ describe("solver quote failover", () => {
                         { ...first, fee_bps: 600 },
                     ],
                 },
-                emulatorPubkey: EMULATOR_PUBKEY_HEX,
                 policy: {
                     drive: "manual",
                     solverRouting: {
@@ -420,7 +416,6 @@ describe("solver quote failover", () => {
             wallet: wallet.wallet,
             repository,
             discovery: { snapshot: [first, second] },
-            emulatorPubkey: EMULATOR_PUBKEY_HEX,
             policy: {
                 drive: "manual",
                 solverRouting: { preferences: () => ({ disabled, preferFirst }) },
@@ -455,7 +450,6 @@ describe("solver quote failover", () => {
             wallet: wallet.wallet,
             repository,
             discovery: { snapshot: [second] },
-            emulatorPubkey: EMULATOR_PUBKEY_HEX,
             policy: { drive: "manual", solverRouting: {} },
             transportFor: () =>
                 solverTransport(solverFor(CLOCK), {
@@ -612,7 +606,6 @@ describe("solver quote failover", () => {
         const client = createSwapClient({
             wallet: await hdWallet(),
             discovery: { snapshot: [first] },
-            emulatorPubkey: EMULATOR_PUBKEY_HEX,
             policy: { solverRouting: {} },
             transportFor: () =>
                 new Promise((resolve) => {

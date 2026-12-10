@@ -4,6 +4,7 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { asset, ArkAddress, Transaction } from "@arkade-os/sdk";
 import {
     bindingFromOffer,
+    decodeOffer,
     encodeOffer,
     offerContract,
     OFFER_CONTRACT_KIND,
@@ -139,6 +140,16 @@ describe("spendUpdate", () => {
     });
 });
 
+/** An asset-swap-v2 offer and its cancel under OPERATOR_KEY, from the last build that derived one. */
+const ASSET_SWAP_V2 = {
+    offerHex:
+        "010022512069327c7712dbc5c2cf25ccbdeae770fea47056b4c1fd44df1d8b43202c61636102000800000000000003e0030022f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f105002251209ac20335eb38768d2052be1dbbc3c8f6178407458e51e6b4ad22f1d91758895b070020466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f270800203c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b1",
+    cancel: {
+        txid: "791bd6eb436d6578b7f3f8b64829993904f9ba2fe9fee6069a1c8de8ac8d87bb",
+        psbt: "cHNidP8BAF4CAAAAAaurq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urAAAAAAD/////ASgjAAAAAAAAIlEgmsIDNes4do0gUr4du8PI9heEB0WOUea0rSLx2RdYiVsAAAAAAEIVwVCSm3TBoElUt4tLYDXpel4HiloPKOyW1Ue/7prOgDrALs0t7WW3DfrNidqCOCgmP3s22dF/pX86jC0kc2CRQWlFIEZtf8rlY+XLCaDRhwu1gDRIBGF4eaFJSc8iKF8brj8nrSBPNVvct8wK9yjvPM65YV2QaEu1sspfhZqw8LcEB1hxqqzAAAA=",
+    },
+};
+
 describe("watchOfferSwaps", () => {
     it("marks a swap fulfilled when a spend takes the fulfill leaf", async () => {
         const offer = makeOffer();
@@ -226,6 +237,21 @@ describe("watchOfferSwaps", () => {
         expect(await getAssetSwaps(repository)).toMatchObject([{ status: "cancelled" }]);
         // the whole point of the record: no indexer round trip
         expect(fetcher).not.toHaveBeenCalled();
+    });
+
+    it("writes nothing for an asset-swap-v2 row, even off its own cancel leaf", async () => {
+        const v2 = decodeOffer(hex.decode(ASSET_SWAP_V2.offerHex));
+        const repository = new InMemoryAssetSwapRepository();
+        const row = swapFor(v2, { offerHex: ASSET_SWAP_V2.offerHex });
+        await addAssetSwap(repository, row);
+
+        const { wallet, emit } = makeWallet(async () => ({ txs: [ASSET_SWAP_V2.cancel.psbt] }));
+        const watcher = await watchOfferSwaps({ wallet, repository });
+        emit(spentEvent(v2, ASSET_SWAP_V2.cancel.txid));
+        await watcher.idle();
+        watcher.stop();
+
+        expect(await getAssetSwaps(repository)).toEqual([row]);
     });
 
     it("writes nothing when the spending tx cannot be read", async () => {

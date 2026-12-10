@@ -26,7 +26,7 @@ import { collectSwapRecords } from "../../src/repository";
  *
  * `exchange` is not here. Its route is `arkade <-> arkade`, which needs an
  * issued asset and a live price feed rather than a stubbed RFQ answer, and the
- * offer primitive it funds already has `offerCancel.test.ts` on the block stack.
+ * offer primitive it funds already has `swap.test.ts` on the block stack.
  */
 import { beforeAll, describe, expect, it } from "vitest";
 import { execSync } from "child_process";
@@ -368,7 +368,7 @@ describe("the lightning rail through a real router (regtest)", () => {
 /**
  * The drain, on the side of the SDK that cannot take one.
  *
- * `offerCancel.test.ts` funds an offer with the entire balance and it works,
+ * An offer funded with the entire balance works,
  * because an asset swap denominates its fee on the TAKE leg. A corridor route
  * is the other way round: the invoice is the take leg verbatim and the give leg
  * is the invoice PLUS the corridor's fee (`quoteRfq.ts`). So the same instinct —

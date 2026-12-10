@@ -22,7 +22,7 @@ import type { Outcome } from "./outcome";
 import type { Artifact, Instrument, Route } from "./route";
 import type { MarketRef, QuoteId, QuoteLeg } from "./quote";
 import { executorClaimOf } from "./offlineClaim";
-import { ASSET_SWAP_DIRECTED_NONCE_V2, ASSET_SWAP_V2, UNIFIED_HTLC_V1 } from "../rfq-contract";
+import { ASSET_SWAP_DIRECTED_NONCE_V2, UNIFIED_HTLC_V1 } from "../rfq-contract";
 
 /** Which family a record belongs to — what the drive's outcome table branches on without a read. */
 export type SwapFamily = "offer" | "rfq";
@@ -265,11 +265,6 @@ export interface Swap {
 export const LEGACY_SWAP_CONTRACT =
     "this swap uses a removed contract version, so this wallet will not drive it";
 
-const CURRENT_OFFER_VERSIONS: ReadonlySet<string> = new Set([
-    ASSET_SWAP_V2,
-    ASSET_SWAP_DIRECTED_NONCE_V2,
-]);
-
 /** Whether this release drives the record's contract version. A record with no binding is an
  * undirected `asset-swap-v2` offer. */
 export const isCurrentContractVersion = (record: {
@@ -278,7 +273,7 @@ export const isCurrentContractVersion = (record: {
     readonly binding?: { readonly version: string };
 }): boolean =>
     record.family === "offer"
-        ? record.binding === undefined || CURRENT_OFFER_VERSIONS.has(record.binding.version)
+        ? record.binding?.version === ASSET_SWAP_DIRECTED_NONCE_V2
         : record.contractVersion === UNIFIED_HTLC_V1;
 
 // ── §D's codec, at the record boundary and nowhere else ──

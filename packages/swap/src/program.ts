@@ -4,30 +4,15 @@ import { hex } from "@scure/base";
 
 import assetSwapDirectedNonceArtifact from "./contracts/asset-swap-directed-nonce.json";
 import satsSwapDirectedNonceArtifact from "./contracts/sats-swap-directed-nonce.json";
-import wantAssetProgramV1 from "./legacy/swap-want-asset.program.v1.json";
-import wantBtcProgramV1 from "./legacy/swap-want-btc.program.v1.json";
-import { ASSET_SWAP_BASELINE, ASSET_SWAP_V2, ASSET_SWAP_DIRECTED_NONCE_V2 } from "./rfq-contract";
+import { ASSET_SWAP_DIRECTED_NONCE_V2 } from "./rfq-contract";
 
-export { ASSET_SWAP_BASELINE, ASSET_SWAP_V2, ASSET_SWAP_DIRECTED_NONCE_V2 } from "./rfq-contract";
+export { ASSET_SWAP_DIRECTED_NONCE_V2 } from "./rfq-contract";
 
 // json imports widen "type": "pubkey" to string; the parsers validate at runtime
-type ProgramJson = Parameters<typeof arkade.parseProgram>[0];
 type CompilerArtifact = Parameters<typeof arkade.programFromArtifact>[0];
 
-/** The `asset-swap-v2` programs a fresh offer compiles. Exit is appended later; it is in neither.
- *
- * @deprecated Internal to `accept()`; no replacement. Moved off the package root to `@arkade-os/swap/protocol`.
- */
-export const swapPrograms: Record<
-    "wantAsset" | "wantBtc",
-    ReturnType<typeof arkade.parseProgram>
-> = {
-    wantAsset: arkade.parseProgram(wantAssetProgramV1 as ProgramJson),
-    wantBtc: arkade.parseProgram(wantBtcProgramV1 as ProgramJson),
-};
-
 const singleKey = { singleOperatorKey: true };
-const nonceV2SwapPrograms: typeof swapPrograms = {
+const nonceV2SwapPrograms: AssetSwapContract["programs"] = {
     wantAsset: arkade.programFromArtifact(
         assetSwapDirectedNonceArtifact as CompilerArtifact,
         singleKey,
@@ -46,7 +31,7 @@ export const assetRfqNonce = (rfqId: string): Uint8Array => {
     return sha256.create().update(assetRfqNonceDomain).update(hex.decode(rfqId)).digest();
 };
 
-export type AssetSwapContractVersion = typeof ASSET_SWAP_V2 | typeof ASSET_SWAP_DIRECTED_NONCE_V2;
+export type AssetSwapContractVersion = typeof ASSET_SWAP_DIRECTED_NONCE_V2;
 
 /** What a version's constructor args are built from; asset fields are in internal byte order. */
 export interface AssetSwapArgInputs {
@@ -62,7 +47,8 @@ export interface AssetSwapArgInputs {
 }
 
 export interface AssetSwapContract {
-    programs: typeof swapPrograms;
+    /** Exit is appended later; it is in neither. */
+    programs: Record<"wantAsset" | "wantBtc", ReturnType<typeof arkade.parseProgram>>;
     args(inputs: AssetSwapArgInputs): ConstructorParameters<typeof arkade.ArkadeProgramScript>[1];
 }
 
@@ -92,22 +78,6 @@ const nonceArgs = (version: string) => (inputs: AssetSwapArgInputs) => {
 };
 
 export const ASSET_SWAP_CONTRACTS: Readonly<Record<AssetSwapContractVersion, AssetSwapContract>> = {
-    [ASSET_SWAP_V2]: {
-        programs: swapPrograms,
-        args: (inputs) => {
-            // v2 declares no `taker`, so one passed to it would silently drop out of the covenant.
-            if (inputs.taker !== undefined) throw new Error(`${ASSET_SWAP_V2} binds no taker key`);
-            return {
-                makerWP: inputs.receiver,
-                wantAmount: inputs.amount,
-                ...(inputs.asset && {
-                    wantAssetTxid: inputs.asset.txid,
-                    wantAssetGroupIndex: inputs.asset.groupIndex,
-                }),
-                ...sharedArgs(inputs),
-            };
-        },
-    },
     [ASSET_SWAP_DIRECTED_NONCE_V2]: {
         programs: nonceV2SwapPrograms,
         args: nonceArgs(ASSET_SWAP_DIRECTED_NONCE_V2),
@@ -117,18 +87,10 @@ export const ASSET_SWAP_CONTRACTS: Readonly<Record<AssetSwapContractVersion, Ass
 /** What an RFQ asset swap advertises. */
 export const ASSET_SWAP_CONTRACT_VERSIONS = [ASSET_SWAP_DIRECTED_NONCE_V2] as const;
 
-/** Whether `version`'s `fulfill` binds the RFQ nonce. */
-export const bindsNonce = (version: string): boolean => version === ASSET_SWAP_DIRECTED_NONCE_V2;
-
-/** Every version this build derives: the registry's keys, not a preference. */
-export const ASSET_SWAP_DERIVABLE_VERSIONS = [
-    ...ASSET_SWAP_CONTRACT_VERSIONS,
-    ASSET_SWAP_V2,
-] as const;
-
-/** Absent means {@link ASSET_SWAP_BASELINE}; an id this build cannot derive throws. */
+/** Throws on an id this build cannot derive, and on none: none meant `asset-swap-v2`. */
 export const assetSwapContractVersion = (id: string | undefined): AssetSwapContractVersion => {
-    if (id === undefined) return ASSET_SWAP_BASELINE;
-    if (Object.hasOwn(ASSET_SWAP_CONTRACTS, id)) return id as AssetSwapContractVersion;
+    if (id !== undefined && Object.hasOwn(ASSET_SWAP_CONTRACTS, id)) {
+        return id as AssetSwapContractVersion;
+    }
     throw new Error(`unknown contract version ${id}`);
 };

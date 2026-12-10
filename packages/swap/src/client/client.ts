@@ -116,9 +116,6 @@ export interface SwapClientConfig {
     /** Dependency overrides only: they never enable a route or pick a solver. */
     readonly corridors?: CorridorOverrides;
     readonly policy?: SwapPolicy;
-    /** Override for the key of the operator's cosigner that emulates Arkade Script, 33-byte
-     * compressed hex. */
-    readonly emulatorPubkey?: string;
     /** Overrides the wallet's own connection; for tests and a second operator. */
     readonly operator?: SwapOperator;
     readonly fetchImpl?: typeof fetch;
@@ -374,9 +371,6 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
             const base = await resolveCorridorBase({
                 wallet,
                 operator,
-                ...(config.emulatorPubkey === undefined
-                    ? {}
-                    : { emulatorPubkey: config.emulatorPubkey }),
                 ...(config.fetchImpl === undefined ? {} : { fetchImpl: config.fetchImpl }),
                 requireLive: false,
             });

@@ -36,7 +36,6 @@ import {
     offerContract,
     recordOfferBinding,
 } from "../../src/offer";
-import { ASSET_SWAP_V2 } from "../../src/program";
 import { ASSET_SWAP_DIRECTED_NONCE_V2, assetRfqNonce } from "../../src/protocol";
 import { verifyTaker } from "../../src/client/verify";
 import { SwapRefusal } from "../../src/rfq";
@@ -47,7 +46,6 @@ import {
     ARK_INFO,
     ASSET_BUY_PAIR,
     ASSET_SELL_PAIR,
-    EMULATOR_PUBKEY_HEX,
     EUR_ASSET_ID,
     FUNDING_TXID,
     NETWORK,
@@ -101,7 +99,6 @@ const setup = async (
         repository?: AssetSwapRepository;
         wallet?: AcceptWallet;
         fetchImpl?: typeof fetch;
-        emulatorPubkey?: string;
     } = {},
 ) => {
     const wallet = over.wallet?.wallet ?? (await hdWallet());
@@ -115,7 +112,6 @@ const setup = async (
         wallet,
         repository,
         discovery: { snapshot: over.snapshot ?? [assetCard] },
-        ...(over.emulatorPubkey === undefined ? {} : { emulatorPubkey: over.emulatorPubkey }),
         transportFor: () => transport,
         fetchImpl: over.fetchImpl ?? feed.fetch,
     });
@@ -206,12 +202,6 @@ describe("quote() on a negotiated asset market", () => {
                 maker_public_key: expect.stringMatching(/^[0-9a-f]{64}$/),
             },
         });
-    });
-
-    it("refuses a co-signer other than the operator before disclosing anything", async () => {
-        const { client, transport } = await setup({ emulatorPubkey: EMULATOR_PUBKEY_HEX });
-        await expect(client.quote(buy())).rejects.toThrow("co-signed by the operator alone");
-        expect(transport.sent).toHaveLength(0);
     });
 
     it("denominates the fee on the take leg, against the card's own price", async () => {
@@ -453,17 +443,20 @@ describe("quote() on a negotiated asset market", () => {
             expect(deriveOffer).not.toHaveBeenCalled();
         });
 
-        it.each(["asset-swap-v3", ASSET_SWAP_V2])("refuses a quote echoing %s", async (version) => {
-            const { client } = await setup({
-                answer: (payload) =>
-                    arkadeAssetAnswer(payload, CLOCK, { quote: { contract_version: version } }),
-            });
-            vi.mocked(deriveOffer).mockClear();
-            await expect(client.quote(buy())).rejects.toThrow(
-                `solver chose contract version ${version}, not one of ${ASSET_SWAP_DIRECTED_NONCE_V2}`,
-            );
-            expect(deriveOffer).not.toHaveBeenCalled();
-        });
+        it.each(["asset-swap-v3", "asset-swap-v2"])(
+            "refuses a quote echoing %s",
+            async (version) => {
+                const { client } = await setup({
+                    answer: (payload) =>
+                        arkadeAssetAnswer(payload, CLOCK, { quote: { contract_version: version } }),
+                });
+                vi.mocked(deriveOffer).mockClear();
+                await expect(client.quote(buy())).rejects.toThrow(
+                    `solver chose contract version ${version}, not one of ${ASSET_SWAP_DIRECTED_NONCE_V2}`,
+                );
+                expect(deriveOffer).not.toHaveBeenCalled();
+            },
+        );
 
         it("refuses a contract version it did not advertise", async () => {
             const { client } = await setup({

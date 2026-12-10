@@ -29,14 +29,7 @@ import {
 } from "../src/rfq";
 import { CHF_ID, USD_ID } from "./fixtures";
 import { unifiedLightningSend } from "./e2e/unifiedLightningLockup";
-import {
-    ASSET_SWAP_CONTRACTS,
-    ASSET_SWAP_CONTRACT_VERSIONS,
-    ASSET_SWAP_DERIVABLE_VERSIONS,
-    ASSET_SWAP_V2,
-    ASSET_SWAP_DIRECTED_NONCE_V2,
-    assetSwapContractVersion,
-} from "../src/program";
+import { ASSET_SWAP_DIRECTED_NONCE_V2, assetSwapContractVersion } from "../src/program";
 import { asset } from "@arkade-os/sdk";
 
 const key = (fill: number): Uint8Array => schnorr.getPublicKey(new Uint8Array(32).fill(fill));
@@ -271,16 +264,19 @@ describe("requests", () => {
         expect("contract_versions" in plain).toBe(false);
         const advertised = arkadeSwapRequest({
             ...base,
-            contractVersions: [ASSET_SWAP_DIRECTED_NONCE_V2, ASSET_SWAP_V2],
+            contractVersions: [ASSET_SWAP_DIRECTED_NONCE_V2],
         }) as Record<string, unknown>;
-        expect(advertised.contract_versions).toEqual([ASSET_SWAP_DIRECTED_NONCE_V2, ASSET_SWAP_V2]);
+        expect(advertised.contract_versions).toEqual([ASSET_SWAP_DIRECTED_NONCE_V2]);
         expect(advertised.profile).toEqual(plain.profile);
     });
 
-    it("resolves a contract version, defaulting to asset-swap-v2", () => {
-        expect(assetSwapContractVersion(ASSET_SWAP_V2)).toBe(ASSET_SWAP_V2);
-        expect(assetSwapContractVersion(undefined)).toBe(ASSET_SWAP_V2);
+    it("resolves only nonce-v2, with no default for a missing version", () => {
+        expect(assetSwapContractVersion(ASSET_SWAP_DIRECTED_NONCE_V2)).toBe(
+            ASSET_SWAP_DIRECTED_NONCE_V2,
+        );
         for (const unknown of [
+            undefined,
+            "asset-swap-v2",
             "asset-swap-v3",
             "asset-swap-v999",
             "asset-swap-directed",
@@ -290,19 +286,6 @@ describe("requests", () => {
                 `unknown contract version ${unknown}`,
             );
         }
-    });
-
-    it("derives exactly the registered contract versions, and advertises a subset", () => {
-        expect([...ASSET_SWAP_DERIVABLE_VERSIONS].sort()).toEqual(
-            Object.keys(ASSET_SWAP_CONTRACTS).sort(),
-        );
-        for (const version of ASSET_SWAP_CONTRACT_VERSIONS) {
-            expect(ASSET_SWAP_DERIVABLE_VERSIONS).toContain(version);
-        }
-        expect(ASSET_SWAP_DERIVABLE_VERSIONS).toContain(ASSET_SWAP_DIRECTED_NONCE_V2);
-        expect(assetSwapContractVersion("asset-swap-directed-nonce-v2")).toBe(
-            ASSET_SWAP_DIRECTED_NONCE_V2,
-        );
     });
 
     it("mirrors the wire's pair-length cap for asset-to-asset", () => {

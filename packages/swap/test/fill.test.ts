@@ -27,9 +27,6 @@ const state = vi.hoisted(() => ({
     }[],
     // What the fulfill builder received, in call order.
     calls: [] as { fn: string; args: unknown[] }[],
-    // What `Arkade.connect` was configured with — the emulator lives here, and
-    // the builder refuses a covenant spend without one.
-    connects: [] as { emulator?: unknown }[],
     sends: 0,
 }));
 
@@ -40,10 +37,7 @@ vi.mock("@arkade-os/sdk", async (importOriginal) => {
         arkade: {
             ...mod.arkade,
             Arkade: {
-                connect: async (opts: { emulator?: unknown }) => {
-                    state.connects.push(opts);
-                    return { operatorKey: state.operatorKey };
-                },
+                connect: async () => ({ operatorKey: state.operatorKey }),
             },
             ArkadeContract: class {
                 getUtxos = async () => state.utxos;
@@ -91,8 +85,6 @@ const wantBtc: Omit<Offer, "swapPkScript"> = {
     makerPublicKey: hex.decode("3c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b1"),
     emulatorPubkey: hex.decode("466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27"),
 };
-const btcScript = offerContract(wantBtc, fundedServerKey);
-const wantBtcHex = hex.encode(encodeOffer({ ...wantBtc, swapPkScript: btcScript.pkScript }));
 /** The same want-BTC offer, quoted to one taker. */
 const directedBtc: Omit<Offer, "swapPkScript"> = {
     ...wantBtc,
@@ -125,9 +117,6 @@ const WANTED_ASSET = "bb".repeat(32) + "0000";
 const DEPOSIT_ASSET = "aa".repeat(32) + "0000";
 const STRAY_ASSET = "cc".repeat(32) + "0000";
 
-/** Co-signs the v2 `wantBtcHex` fulfill; the operator co-signs the directed offers. */
-const EMULATOR = "http://emulator.test";
-
 const TAKER_PAYOUT = hex.decode("5120" + "11".repeat(32));
 const wallet = {
     identity: { xOnlyPublicKey: async () => directedBtc.taker },
@@ -153,7 +142,6 @@ const reset = (deposit: (typeof coin)[] = [coin]) => {
     state.operatorKey = fundedServerKey;
     state.utxos = deposit;
     state.calls = [];
-    state.connects = [];
     state.sends = 0;
 };
 
@@ -353,23 +341,6 @@ describe("fillOffer builds the spend the covenant inspects", () => {
             assetCarrierSats: BigInt(1_000),
         });
         expect(callsOf("to")[0].args[1]).toBe(BigInt(1_000));
-    });
-
-    it("connects WITH an emulator, without which the spend cannot be submitted", async () => {
-        reset();
-        // `fulfill` carries an arkadeScript, so ArkadeTransactionBuilder.send()
-        // takes the covenant branch and throws "covenant spends require an
-        // `emulator` on the Arkade client" when the client has none. There is no
-        // per-network default to fall back on, so it has to come from the caller
-        // — and every other test here mocks the builder, so nothing else would
-        // notice a client built without one.
-        await fillOffer(wallet, "http://ark", wantBtcHex, {
-            fund,
-            emulator: EMULATOR,
-            payoutScript: TAKER_PAYOUT,
-        });
-        expect(state.connects).toHaveLength(1);
-        expect(state.connects[0].emulator).toBeDefined();
     });
 
     it("takes the deposit as input 0 and the taker's coins as inputs 1..n", async () => {
