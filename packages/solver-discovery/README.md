@@ -84,7 +84,9 @@ if (selected) {
 
 `solverId` scopes preference bookkeeping to the network, source type, source,
 solver label and claimed discovery key. A source, label or key change creates
-a new priority and usage scope; refreshed market terms keep the same ID.
+a new priority and usage scope; refreshed market terms keep the same ID. An
+open transport market is the exception: its ID is the network and its signed
+`discovery_pubkey`, so a relabel or another relay keeps it.
 A claimed key is not proof of authentication. Quote responder authentication
 and source validation remain independent of preference IDs. `solverDirectionKey` includes
 network and ordered asset/rail identities, normalizing legacy BTC and asset IDs
@@ -263,6 +265,9 @@ The built-in reader queries kind `SOLVER_CARD_KIND` using the selected
 network's `d` tag, verifies the event signatures, and returns the latest
 authenticated publication per key. It skips an event over its size or tag
 limits, so a newer card that exceeds them leaves the older card in place. It
+also reads at most 1,024 events across its relays and keeps at most 256 keys:
+a newer card that arrives after the event cap leaves the older card in place,
+and a key first seen after the 256th is missed. It
 uses the platform WebSocket or Node's `ws` fallback, waits up to `timeoutMs`
 (5 seconds by default), and closes the connections it owns. Pass `pool` to
 share an existing Nostr pool.
@@ -407,8 +412,8 @@ package entrypoint does not import React.
 | `listMarkets(markets)` | List available id pairs, how many solver candidates each pair has, and how many can pay out each side (`solvable.base` / `solvable.quote`). |
 | `selectMarkets(markets, {baseId, quoteId, wantSide?, wantAmount?})` / `bestMarket(..., {cursor?})` | Filter to one id pair — and optionally to markets that can pay out `wantSide`, sized by `wantAmount` on that side — keeping the ranking. `cursor: 1` selects the second-ranked market. |
 | `sideLimits(market, side)` | The side's `{ min, max }` bounds as exact bigints, or `null` when the solver cannot pay that side out — disabled (`max = "0"`) or carrying malformed/validation-rejected bounds. The single per-side solvability + size-bound primitive. |
-| `quoteOffer(market, {give, giveAmount \| wantAmount, safetyBps?})` | Fetch the feed and build a full `OfferPlan` (human in/out). |
-| `planOffer({market, give, giveAmount \| wantAmount, feedValue, safetyBps?})` | Same, from an already-fetched feed value (pure/sync). |
+| `quoteOffer(market, {give, giveAmount \| wantAmount, safetyBps?, carrierSats?})` | Fetch the feed and build a full `OfferPlan` (human in/out). |
+| `planOffer({market, give, giveAmount \| wantAmount, feedValue, safetyBps?, carrierSats?})` | Same, from an already-fetched feed value (pure/sync). |
 | `fetchFeedValue(url, schema, opts?)` | Fetch a raw feed and extract the numeric price using the market's `price_feed_schema`. |
 | `deriveAtomicPrice` / `computeWantAmount` | Pure pricing primitives (exact rationals / BigInt). |
 | `toAtomic` / `fromAtomic` / `displayPriceString` | Decimals-aware conversion. |
@@ -421,6 +426,12 @@ receive amount, while `wantAmount` fixes the requested receive amount and
 computes the minimum deposit. Either takes a display string/number, or a
 `bigint` to stay in atomic units. `safetyBps` defaults to `50` — the cushion
 that absorbs feed movement between funding and fill.
+
+`carrierSats` is the connected Service's dust, in sats. A market that sets
+`charges_delivered_carrier` needs it, and charges it only to a deposit that
+settles in sats; planning another deposit on that market throws. An asset
+deposit's carrier comes back on a payout that settles in sats, and a want that
+the carrier alone covers costs one atomic unit of deposit.
 
 Markets carry size limits for both sides (`min|max_base_amount`,
 `min|max_quote_amount`) as decimal strings of atomic units — exact past 2^53,
