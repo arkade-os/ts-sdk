@@ -63,9 +63,10 @@ funds one that was never sent.
 `lightningSendRequest`, `lightningReceiveRequest` and `onchainSendRequest` (`/protocol`) no longer
 take `emulatorPubkey`. A solver refuses a `unified-htlc-v1` request that names one.
 
-Neither do `SwapClientConfig`, `resolveCorridorBase` and `CorridorBase` (`/advanced`), or
-`requestArkadeSwap`, `arkadeSwapRequest`, `createOffer` and `fillOffer` (`/protocol`): the operator
-co-signs every offer. `fillOffer`'s `emulator` option is deprecated and unused.
+Neither does anything else: the operator co-signs every offer. Drop `emulatorPubkey` from
+`createSwapClient` (`SwapClientConfig`), `resolveCorridorBase` and `CorridorBase` (`/advanced`), and
+`requestArkadeSwap`, `arkadeSwapRequest`, `createOffer` and `fillOffer` (`/protocol`).
+`fillOffer`'s `emulator` option is deprecated and unused.
 
 An asset `quote()` and `requestArkadeSwap` ask once, with the advertised versions, and refuse a
 quote that names none; they no longer retry a solver that predates contract versions.
