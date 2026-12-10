@@ -14,7 +14,7 @@ import { SigHash, OutScript, Address, Script, TaprootControlBlock } from "@scure
 import { tapLeafHash } from "@scure/btc-signer/payment.js";
 
 import type { Identity } from "../identity";
-import { arkdPredates, type OperatorProvider } from "../providers/ark";
+import type { OperatorProvider } from "../providers/ark";
 import type { EmulatorProvider, ConnectorTreeNode } from "../providers/emulator";
 import type { Network } from "../networks";
 import type { ExtendedCoin, Recipient } from "../wallet";
@@ -93,7 +93,7 @@ export function createArkadeBatchHandler(
     /**
      * Signs forfeits and boarding inputs. `undefined` only when every input's forfeit leaf names
      * just the server and the emulator, which co-signs at finalization, or, with no emulator, just
-     * the operator, whose signer (a final arkd 0.9.27 or later) signs a boarding input itself.
+     * the operator, whose signer signs a boarding input itself.
      *
      * With no emulator, a boarding input with an Arkade script whose leaf does not name the
      * signer's key is left to the operator. A leaf that also needs a key the caller does not hold
@@ -183,14 +183,8 @@ export function createArkadeBatchHandler(
                 }),
             );
 
-            // arkd signs a boarding input itself only from 0.9.27; before that the round times out
-            // unsigned and arkd convicts the deposit's script.
-            const leftToOperator = await operatorSignedInputs();
-            if (arkdPredates(info.version, 9, 27) === true && leftToOperator.size) {
-                throw new Error(
-                    `createArkadeBatchHandler: arkd ${info.version} does not sign a boarding input for the operator; arkd 0.9.27 or later does`,
-                );
-            }
+            // Its leaf check must throw before the registration is confirmed.
+            await operatorSignedInputs();
 
             await arkProvider.confirmRegistration(intentId);
 

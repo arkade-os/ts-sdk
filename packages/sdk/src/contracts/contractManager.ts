@@ -1,10 +1,6 @@
 import { collectContracts } from "../repositories/contractRepository";
 import { hex } from "@scure/base";
-import {
-    IndexerProvider,
-    IndexerUtxosUnsupportedError,
-    type IndexerUtxo,
-} from "../providers/indexer";
+import { IndexerProvider, type IndexerUtxo } from "../providers/indexer";
 import { isRetryableProviderError } from "../providers/availability";
 import { WalletRepository } from "../repositories/walletRepository";
 import {
@@ -2527,7 +2523,6 @@ export class ContractManager implements IContractManager {
                 } while (pageIndex !== undefined);
             }
         } catch (e) {
-            if (e instanceof IndexerUtxosUnsupportedError) return found;
             console.warn("[contracts] arkd spend lookup failed; using the explorer", e);
             return undefined;
         }
