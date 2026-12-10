@@ -38,20 +38,25 @@ const NOT_URI_FRAGMENT = /\/|:/;
 const URI =
     /^(?:[a-z][a-z0-9+\-.]*:)(?:\/?\/(?:(?:[a-z0-9\-._~!$&'()*+,;=:]|%[0-9a-f]{2})*@)?(?:\[(?:(?:(?:(?:[0-9a-f]{1,4}:){6}|::(?:[0-9a-f]{1,4}:){5}|(?:[0-9a-f]{1,4})?::(?:[0-9a-f]{1,4}:){4}|(?:(?:[0-9a-f]{1,4}:){0,1}[0-9a-f]{1,4})?::(?:[0-9a-f]{1,4}:){3}|(?:(?:[0-9a-f]{1,4}:){0,2}[0-9a-f]{1,4})?::(?:[0-9a-f]{1,4}:){2}|(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?::[0-9a-f]{1,4}:|(?:(?:[0-9a-f]{1,4}:){0,4}[0-9a-f]{1,4})?::)(?:[0-9a-f]{1,4}:[0-9a-f]{1,4}|(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?))|(?:(?:[0-9a-f]{1,4}:){0,5}[0-9a-f]{1,4})?::[0-9a-f]{1,4}|(?:(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})?::)|[Vv][0-9a-f]+\.[a-z0-9\-._~!$&'()*+,;=:]+)\]|(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)|(?:[a-z0-9\-._~!$&'()*+,;=]|%[0-9a-f]{2})*)(?::\d*)?(?:\/(?:[a-z0-9\-._~!$&'()*+,;=:@]|%[0-9a-f]{2})*)*|\/(?:(?:[a-z0-9\-._~!$&'()*+,;=:@]|%[0-9a-f]{2})+(?:\/(?:[a-z0-9\-._~!$&'()*+,;=:@]|%[0-9a-f]{2})*)*)?|(?:[a-z0-9\-._~!$&'()*+,;=:@]|%[0-9a-f]{2})+(?:\/(?:[a-z0-9\-._~!$&'()*+,;=:@]|%[0-9a-f]{2})*)*)(?:\?(?:[a-z0-9\-._~!$&'()*+,;=:@/?]|%[0-9a-f]{2})*)?(?:#(?:[a-z0-9\-._~!$&'()*+,;=:@/?]|%[0-9a-f]{2})*)?$/i;
 const isUri = (s: string) => NOT_URI_FRAGMENT.test(s) && URI.test(s);
+// The schema's price_feed pattern is case-sensitive; validateCard's URL parse lowercases first.
+const HTTP_SCHEME = /^https?:\/\//;
 // index.schema.json's `pair` pattern. The pair derives from free-form tickers, and one bad
 // pair makes a 0.2.3 reader drop the whole index.
 const V0_PAIR =
     /^((lightning|onchain|eip155):)?[A-Za-z0-9._-]{1,16}\/((lightning|onchain|eip155):)?[A-Za-z0-9._-]{1,16}$/;
 
-function uriErrors(card: Card): string[] {
+function urlErrors(card: Card): string[] {
     const errors: string[] = [];
     card.transports?.nostr?.relays?.forEach((relay, i) => {
         if (!isUri(relay)) errors.push(`/transports/nostr/relays/${i} must match format "uri"`);
     });
     card.markets?.forEach((market, i) => {
-        if (market.price_feed !== undefined && !isUri(market.price_feed)) {
-            errors.push(`/markets/${i}/price_feed must match format "uri"`);
+        const feed = market.price_feed;
+        if (feed === undefined) return;
+        if (!HTTP_SCHEME.test(feed)) {
+            errors.push(`/markets/${i}/price_feed must match pattern "^https?://"`);
         }
+        if (!isUri(feed)) errors.push(`/markets/${i}/price_feed must match format "uri"`);
     });
     return errors;
 }
@@ -76,7 +81,7 @@ export function reduceNetwork(
         }
         const wellFormed = validateCard(parsed).ok;
         const card = parsed as Card;
-        const messages = [...cardErrors(parsed, network), ...(wellFormed ? uriErrors(card) : [])];
+        const messages = [...cardErrors(parsed, network), ...(wellFormed ? urlErrors(card) : [])];
         if (typeof card?.name === "string") {
             if (card.name !== file.replace(/\.json$/, "")) {
                 messages.push(`name "${card.name}" does not match filename "${file}"`);

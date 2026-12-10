@@ -185,30 +185,38 @@ for (const { case: caseName, expect } of REJECTION_CASES) {
 
 test("the reducer admits exactly the relay and price_feed strings the card schema admits", () => {
     const validate = compile("card.schema.json");
-    const urls = [
-        "wss://relay.example.com",
-        "ws://127.0.0.1:7000/a?b=c#d",
-        "wss://[::1]:443",
-        "wss://[",
-        "wss://relay.example.com/{x}",
-        'wss://relay.example.com/"q"',
-        "wss://relay.example.com/%zz",
-        "wss://relay.example.com/a\\b",
-        "wss://relay.example.com/é",
+    const rests = [
+        "relay.example.com",
+        "127.0.0.1:7000/a?b=c#d",
+        "[::1]:443",
+        "[",
+        "relay.example.com/{x}",
+        'relay.example.com/"q"',
+        "relay.example.com/%zz",
+        "relay.example.com/a\\b",
+        "relay.example.com/é",
     ];
-    const verdicts = urls.flatMap((url) => {
-        const relay = card("valid/solvers/bitcoin/alice.json");
-        relay.discovery_pubkey = "d".repeat(64);
-        relay.transports = { nostr: { relays: [url] } };
-        const feed = card("valid/solvers/bitcoin/alice.json");
-        feed.markets[0].price_feed = url.replace(/^wss?/, "https");
-        return [relay, feed].map((c) => {
-            const files = [{ file: "alice.json", raw: JSON.stringify(c) }];
-            const schemaOk = validate(c);
-            assert.equal(reduceNetwork(files, "bitcoin", FIXED_META).ok, schemaOk, url);
-            return schemaOk;
-        });
-    });
+    const schemes = [
+        ["wss://", "https://"],
+        ["ws://", "http://"],
+        ["WSS://", "HTTPS://"],
+    ];
+    const verdicts = rests.flatMap((rest) =>
+        schemes.flatMap(([relayScheme, feedScheme]) => {
+            const relay = card("valid/solvers/bitcoin/alice.json");
+            relay.discovery_pubkey = "d".repeat(64);
+            relay.transports = { nostr: { relays: [relayScheme + rest] } };
+            const feed = card("valid/solvers/bitcoin/alice.json");
+            feed.markets[0].price_feed = feedScheme + rest;
+            return [relay, feed].map((c) => {
+                const files = [{ file: "alice.json", raw: JSON.stringify(c) }];
+                const schemaOk = validate(c);
+                const label = JSON.stringify(c.transports ?? c.markets[0].price_feed);
+                assert.equal(reduceNetwork(files, "bitcoin", FIXED_META).ok, schemaOk, label);
+                return schemaOk;
+            });
+        }),
+    );
     assert.ok(verdicts.includes(true) && verdicts.includes(false));
 });
 
