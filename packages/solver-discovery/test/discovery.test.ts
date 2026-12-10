@@ -762,6 +762,26 @@ test("transport cards: a market with no v0 asset id is held out with a warning, 
     );
 });
 
+test("transport cards: refreshing a pin keeps the canonical-only markets the pin lists", async () => {
+    const usdc = {
+        id: `eip155:1/erc20:0x${"b".repeat(40)}`,
+        name: "USD Coin",
+        ticker: "USDC",
+        decimals: 6,
+    };
+    const card = signed({
+        ...liveCard("carol", 5),
+        version: 1,
+        markets: [makeMarket({ fee_bps: 5 }), makeMarket({ fee_bps: 6, quote_asset: usdc })],
+    });
+    const pinned = (transportCards?: TransportCardFetcher) =>
+        discover({ registries: [], localCards: [{ card }], now: NOW, transportCards });
+    const fees = (res: Awaited<ReturnType<typeof discover>>) => res.markets.map((m) => m.fee_bps);
+    assert.deepEqual(fees(await pinned()), [5, 6]);
+    const refreshed = await pinned(stub([delivered(card)]).fetcher);
+    assert.deepEqual(fees(refreshed), [5, 6], refreshed.warnings.join("\n"));
+});
+
 test("transport cards: a card from a key no followed source lists is ignored", async () => {
     const res = await discoverT(
         stub([delivered(signed(liveCard("eve", 1, EVE.pk), EVE.sk), EVE.pk)]).fetcher,
