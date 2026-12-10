@@ -1,12 +1,16 @@
 # Changelog
 
-All notable changes to `@arkade-os/sdk` are documented here. Entries land
-under `## [Unreleased]` in the same commit as the change, grouped in this
-order (omit empty sections): `### Breaking Changes`, `### Features`,
-`### Bug Fixes`, `### Performance`, `### Internal`. See
+All notable changes to the packages released from this repository
+(`@arkade-os/sdk`, `@arkade-os/swap`, `@arkade-os/solver-discovery`) are
+documented here. Entries land under `## [Unreleased]` in the same commit as
+the change, grouped in this order (omit empty sections): `### Breaking Changes`,
+`### Features`, `### Bug Fixes`, `### Performance`, `### Internal`. An entry
+for a package other than the SDK names that package. An SDK release is titled
+`## [X.Y.Z]`; a release of another package on its own names the package, e.g.
+`## [@arkade-os/solver-discovery X.Y.Z]`. See
 [`AGENTS.md`](AGENTS.md#changelog) for the mechanism.
 
-This file covers the **0.4.x** line. Pre-0.4 release history (0.3.x and
+This file covers the SDK's **0.4.x** line. Pre-0.4 release history (0.3.x and
 earlier) lives in `git log` — those entries were not written in this
 style and have not been backfilled.
 
@@ -145,8 +149,11 @@ style and have not been backfilled.
 - **An HD wallet no longer carries a retired emulator key onto new keys.** A rotated boarding key or a new receive twin copied the emulator key of the watch it extended, as if the app had trusted it explicitly, so after a network pin rotation new deposits landed under the retired key for as long as the Executor kept it. New keys now register under the current pin unless the stored key was the app's own override. A watch registered again at its own address keeps its key. No pin has rotated yet.
 - **`Transaction.fromPSBT` decodes a PSBT carrying a witness script on a taproot input.** rust-sdk copied the spent tapleaf into `PSBT_IN_WITNESS_SCRIPT` until [rust-sdk#305](https://github.com/arkade-os/rust-sdk/pull/305). That field only applies to P2WSH, so scure ≥ 2.4 refuses such a PSBT on decode ("witnessScript without P2WSH"), while arkd accepted those transactions and indexers still serve them. The decoder now drops the field from an input whose witness UTXO is a P2TR script and decodes again, as it already does for a legacy output tap tree, and repairs a PSBT that needs both. The txid and every signature are unchanged, and `toPSBT()` no longer carries the field. A wrong witness script on any other input still fails to decode.
 - **`@arkade-os/swap` no longer counts an asset buy's carrier as fee.** Every Arkade asset output holds a carrier of a few sats, 330 on mainnet. A solver that prices the carrier takes it out of a BTC deposit and converts the rest, and the buyer receives it under the asset. `quote.fee` measured the spread against the whole deposit, so it counted the carrier too, valued in the asset. On a 3,000-sat buy with a 1.4% spread, the fee read about 12%. The fee is now measured against the deposit less the carrier. A feed-priced quote reads the carrier from the card's `charges_delivered_carrier`, and a negotiated one from the solver's `carrier_sats`, but only on a card that charges it; a published zero is none. A buy quote whose `carrier_sats` is malformed or above the operator's dust is now refused, as a sell quote already was. Sells, and buys from a solver that doesn't charge the carrier, keep the fee they had. (#1356)
+- **`@arkade-os/solver-discovery` aborts a feed or index request once it stops waiting for it.** `fetchText` raced the request against `timeoutMs` and the caller's `signal` without giving `fetchImpl` a signal, so a timed-out or cancelled request kept its connection open. It now passes one and aborts it on every exit, including an HTTP error. The caller's `signal` also cancels a pending response body, which could hang `discover()`, and an already-aborted `signal` sends no request. `timeoutMs` still bounds only the wait for headers.
 
 ### Internal
+
+- **Solver discovery moves into the SDK workspace.** Maintain and release `@arkade-os/solver-discovery` here alongside the SDK and Swap. The registry continues to validate and publish solver cards and network indexes. CI type-checks its tests and verifies its publish shape.
 
 - **Swap uses the published solver discovery client.** The exact `@arkade-os/solver-discovery@0.5.0` dependency replaces the temporary Nostr discovery tarball.
 
