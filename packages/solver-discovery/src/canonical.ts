@@ -23,7 +23,7 @@ export function cardDigest(card: Record<string, unknown>): Uint8Array {
 
 /** Whether `sig` is `discovery_pubkey`'s signature over the card. Malformed input is `false`, never a throw. */
 export function verifyCardSig(card: { discovery_pubkey?: string; sig?: string }): boolean {
-    if (!card?.sig || !card.discovery_pubkey) return false;
+    if (!card?.sig || !card?.discovery_pubkey) return false;
     try {
         return schnorr.verify(
             hexToBytes(card.sig),
