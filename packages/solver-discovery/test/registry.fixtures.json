@@ -1,0 +1,893 @@
+{
+    "cards": {
+        "invalid/duplicate-name/bitcoin/dup-alias.json": {
+            "version": 0,
+            "name": "dup",
+            "markets": [
+                {
+                    "base_asset": {
+                        "id": "arkade:bitcoin/slip44:0",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8
+                    },
+                    "quote_asset": {
+                        "id": "arkade:bitcoin/asset:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "Tether USD",
+                        "ticker": "USDT",
+                        "decimals": 6
+                    },
+                    "price_feed": "https://feed.example.com/y",
+                    "price_feed_schema": {
+                        "type": "json",
+                        "price_path": "/price"
+                    },
+                    "price_decimals": 8,
+                    "fee_bps": 40,
+                    "min_base_amount": "1000",
+                    "max_base_amount": "5000000",
+                    "min_quote_amount": "1000",
+                    "max_quote_amount": "5000000"
+                }
+            ]
+        },
+        "invalid/duplicate-name/bitcoin/dup.json": {
+            "version": 0,
+            "name": "dup",
+            "markets": [
+                {
+                    "base_asset": {
+                        "id": "arkade:bitcoin/slip44:0",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8
+                    },
+                    "quote_asset": {
+                        "id": "arkade:bitcoin/asset:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "Tether USD",
+                        "ticker": "USDT",
+                        "decimals": 6
+                    },
+                    "price_feed": "https://feed.example.com/x",
+                    "price_feed_schema": {
+                        "type": "json",
+                        "price_path": "/price"
+                    },
+                    "price_decimals": 8,
+                    "fee_bps": 30,
+                    "min_base_amount": "1000",
+                    "max_base_amount": "5000000",
+                    "min_quote_amount": "1000",
+                    "max_quote_amount": "5000000"
+                }
+            ]
+        },
+        "invalid/name-mismatch/bitcoin/solver1.json": {
+            "version": 0,
+            "name": "not-solver1",
+            "markets": [
+                {
+                    "base_asset": {
+                        "id": "arkade:bitcoin/slip44:0",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8
+                    },
+                    "quote_asset": {
+                        "id": "arkade:bitcoin/asset:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "Tether USD",
+                        "ticker": "USDT",
+                        "decimals": 6
+                    },
+                    "price_feed": "https://feed.example.com/x",
+                    "price_feed_schema": {
+                        "type": "json",
+                        "price_path": "/price"
+                    },
+                    "price_decimals": 8,
+                    "fee_bps": 30,
+                    "min_base_amount": "1000",
+                    "max_base_amount": "5000000",
+                    "min_quote_amount": "1000",
+                    "max_quote_amount": "5000000"
+                }
+            ]
+        },
+        "invalid/network-mismatch/bitcoin/solver1.json": {
+            "version": 0,
+            "name": "solver1",
+            "markets": [
+                {
+                    "base_asset": {
+                        "id": "arkade:bitcoin/slip44:0",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8
+                    },
+                    "quote_asset": {
+                        "id": "arkade:mutinynet/asset:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "Tether USD",
+                        "ticker": "USDT",
+                        "decimals": 6
+                    },
+                    "price_feed": "https://feed.example.com/x",
+                    "price_feed_schema": {
+                        "type": "json",
+                        "price_path": "/price"
+                    },
+                    "price_decimals": 8,
+                    "fee_bps": 30,
+                    "min_base_amount": "1000",
+                    "max_base_amount": "5000000",
+                    "min_quote_amount": "1000",
+                    "max_quote_amount": "5000000"
+                }
+            ]
+        },
+        "invalid/pointer-bad-sig/bitcoin/solver1.json": {
+            "version": 0,
+            "name": "solver1",
+            "discovery_pubkey": "dff1d77f2a671c5f36183726db2341be58feae1da2deced843240f7b502ba659",
+            "transports": {
+                "nostr": {
+                    "relays": ["wss://elsewhere.example.com"]
+                }
+            },
+            "sig": "891d80c1f7d0a4f2eb4691b47623a8b1c3b92ae074ded4afd2cf709bb3a30afb5c272b5645f8965a6a90f7bcefb47917c6af4b5bf264b48469640d4954ee1317"
+        },
+        "invalid/tampered-sig/bitcoin/solver1.json": {
+            "version": 0,
+            "name": "solver1",
+            "discovery_pubkey": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+            "markets": [
+                {
+                    "base_asset": {
+                        "id": "arkade:bitcoin/slip44:0",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8
+                    },
+                    "quote_asset": {
+                        "id": "arkade:bitcoin/asset:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "Tether USD",
+                        "ticker": "USDT",
+                        "decimals": 6
+                    },
+                    "price_feed": "https://feed.example.com/price?pair=btcusd",
+                    "price_feed_schema": {
+                        "type": "json",
+                        "price_path": "/price"
+                    },
+                    "price_decimals": 8,
+                    "fee_bps": 9999,
+                    "min_base_amount": "1000",
+                    "max_base_amount": "5000000",
+                    "min_quote_amount": "1000",
+                    "max_quote_amount": "5000000"
+                }
+            ],
+            "sig": "f587ea7612d8ff63a00129a5a57711d0b84292a968e9814089ccf3237aa79abb4780259c24e7061c33371aa72a09b25af930f41540dbaa50f691202ec8126bd2"
+        },
+        "legacy/solvers/mutinynet/ln-solver-mutinynet.json": {
+            "version": 0,
+            "name": "ln-solver-mutinynet",
+            "discovery_pubkey": "3f831510a6d7678d0c90d7d6fbc4057720517e2e30681ef4c87cc57aaf57e8d5",
+            "transports": {
+                "nostr": {
+                    "relays": ["wss://nostr.arkade.sh"]
+                }
+            },
+            "markets": [
+                {
+                    "pair": "BTC/lightning:BTC",
+                    "base_asset": {
+                        "id": "btc",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8
+                    },
+                    "quote_asset": {
+                        "id": "btc",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8
+                    },
+                    "quote_corridor": "lightning",
+                    "fee_bps": 30,
+                    "min_base_amount": "1000",
+                    "max_base_amount": "50000",
+                    "min_quote_amount": "1000",
+                    "max_quote_amount": "25000"
+                },
+                {
+                    "pair": "BTC/onchain:BTC",
+                    "base_asset": {
+                        "id": "btc",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8
+                    },
+                    "quote_asset": {
+                        "id": "btc",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8
+                    },
+                    "quote_corridor": "onchain",
+                    "fee_bps": 0,
+                    "min_base_amount": "1000",
+                    "max_base_amount": "50000",
+                    "min_quote_amount": "1000",
+                    "max_quote_amount": "50000"
+                }
+            ],
+            "sig": "9eb76dddd0c793a0d0a7bf1a78ea63e41a8e751df006721c116be0898b4189d2a9ea4b4fb23ddd8c0c88cf5c425f6ca96fab4d6dc1f8c5986cca143ccee8404a"
+        },
+        "mixed/solvers/bitcoin/good.json": {
+            "version": 0,
+            "name": "good",
+            "markets": [
+                {
+                    "base_asset": {
+                        "id": "arkade:bitcoin/slip44:0",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8
+                    },
+                    "quote_asset": {
+                        "id": "arkade:bitcoin/asset:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "Tether USD",
+                        "ticker": "USDT",
+                        "decimals": 6
+                    },
+                    "price_feed": "https://feed.example.com/good",
+                    "price_feed_schema": {
+                        "type": "json",
+                        "price_path": "/price"
+                    },
+                    "price_decimals": 8,
+                    "fee_bps": 20,
+                    "min_base_amount": "1000",
+                    "max_base_amount": "5000000",
+                    "min_quote_amount": "1000",
+                    "max_quote_amount": "5000000"
+                }
+            ]
+        },
+        "mixed/solvers/signet/bad.json": {
+            "version": 0,
+            "name": "bad",
+            "markets": [
+                {
+                    "base_asset": {
+                        "id": "arkade:signet/slip44:1",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8
+                    },
+                    "quote_asset": {
+                        "id": "arkade:signet/asset:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "Tether USD",
+                        "ticker": "USDT",
+                        "decimals": 6
+                    },
+                    "price_feed": "https://feed.example.com/bad",
+                    "price_feed_schema": {
+                        "type": "json",
+                        "price_path": "/price"
+                    },
+                    "price_decimals": 8,
+                    "fee_bps": 20,
+                    "min_base_amount": "5000000",
+                    "max_base_amount": "1000",
+                    "min_quote_amount": "1000",
+                    "max_quote_amount": "5000000"
+                }
+            ]
+        },
+        "valid/negative-price-decimals/bitcoin/negative-price-decimals.json": {
+            "version": 0,
+            "name": "negative-price-decimals",
+            "markets": [
+                {
+                    "base_asset": {
+                        "id": "arkade:bitcoin/asset:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "Tether USD",
+                        "ticker": "USDT",
+                        "decimals": 6
+                    },
+                    "quote_asset": {
+                        "id": "arkade:bitcoin/slip44:0",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8
+                    },
+                    "price_feed": "https://feed.example.com/usdt-btc",
+                    "price_feed_schema": {
+                        "type": "json",
+                        "price_path": "/price"
+                    },
+                    "price_decimals": -2,
+                    "fee_bps": 10,
+                    "min_base_amount": "1000",
+                    "max_base_amount": "5000000",
+                    "min_quote_amount": "1000",
+                    "max_quote_amount": "5000000"
+                }
+            ]
+        },
+        "valid/solvers/bitcoin/alice.json": {
+            "version": 0,
+            "name": "alice",
+            "markets": [
+                {
+                    "base_asset": {
+                        "id": "arkade:bitcoin/slip44:0",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8
+                    },
+                    "quote_asset": {
+                        "id": "arkade:bitcoin/asset:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "Tether USD",
+                        "ticker": "USDT",
+                        "decimals": 6
+                    },
+                    "price_feed": "https://feed.example.com/alice",
+                    "price_feed_schema": {
+                        "type": "json",
+                        "price_path": "/price"
+                    },
+                    "price_decimals": 8,
+                    "fee_bps": 10,
+                    "min_base_amount": "1000",
+                    "max_base_amount": "5000000",
+                    "min_quote_amount": "1000",
+                    "max_quote_amount": "2000000000000000000"
+                }
+            ]
+        },
+        "valid/solvers/bitcoin/bob.json": {
+            "version": 0,
+            "name": "bob",
+            "markets": [
+                {
+                    "base_asset": {
+                        "id": "arkade:bitcoin/slip44:0",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8
+                    },
+                    "quote_asset": {
+                        "id": "arkade:bitcoin/asset:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "Tether USD",
+                        "ticker": "USDT",
+                        "decimals": 6
+                    },
+                    "price_feed": "https://feed.example.com/bob",
+                    "price_feed_schema": {
+                        "type": "json",
+                        "price_path": "/price"
+                    },
+                    "price_decimals": 8,
+                    "fee_bps": 30,
+                    "min_base_amount": "1000",
+                    "max_base_amount": "5000000",
+                    "min_quote_amount": "0",
+                    "max_quote_amount": "0"
+                }
+            ]
+        },
+        "valid/solvers/bitcoin/carol.json": {
+            "version": 0,
+            "name": "carol",
+            "markets": [
+                {
+                    "base_asset": {
+                        "id": "arkade:bitcoin/slip44:0",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8
+                    },
+                    "quote_asset": {
+                        "id": "arkade:bitcoin/asset:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "Tether USD",
+                        "ticker": "USDT",
+                        "decimals": 6
+                    },
+                    "price_feed": "https://feed.example.com/carol",
+                    "price_feed_schema": {
+                        "type": "json",
+                        "price_path": "/price"
+                    },
+                    "price_decimals": 8,
+                    "fee_bps": 10,
+                    "min_base_amount": "0",
+                    "max_base_amount": "0",
+                    "min_quote_amount": "1000",
+                    "max_quote_amount": "5000000"
+                }
+            ]
+        },
+        "valid/solvers/bitcoin/corridor-solver.json": {
+            "version": 0,
+            "name": "corridor-solver",
+            "discovery_pubkey": "dff1d77f2a671c5f36183726db2341be58feae1da2deced843240f7b502ba659",
+            "transports": {
+                "nostr": {
+                    "relays": ["wss://relay.example.com"]
+                }
+            },
+            "markets": [
+                {
+                    "base_asset": {
+                        "id": "arkade:bitcoin/slip44:0",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8
+                    },
+                    "quote_asset": {
+                        "id": "bolt11:bitcoin/slip44:0",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8
+                    },
+                    "fee_bps": 20,
+                    "min_base_amount": "1000",
+                    "max_base_amount": "4000000",
+                    "min_quote_amount": "1000",
+                    "max_quote_amount": "4000000"
+                }
+            ],
+            "sig": "99479b6cc8117d6ea3aa00eade3a842110c9e2d25280dbabdb12856f87477604487b16225ef72049b4be2da04e1607a65a0ed5335f04cdf24c46f6d0243f1651"
+        },
+        "valid/solvers/mutinynet/pointer-solver.json": {
+            "version": 0,
+            "name": "pointer-solver",
+            "discovery_pubkey": "dff1d77f2a671c5f36183726db2341be58feae1da2deced843240f7b502ba659",
+            "transports": {
+                "nostr": {
+                    "relays": ["wss://relay.example.com"]
+                }
+            },
+            "sig": "305d70d36e1cee49bfdb6f04e411bebbcee18978cb25cbb0fb4b88a790f69abf4f9c09420009da21a1af7ca7b39ff7d78f90978373a10969ea5fd3b2b4a0554c"
+        },
+        "valid/solvers/mutinynet/pointer.json": {
+            "version": 0,
+            "name": "pointer",
+            "discovery_pubkey": "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
+            "transports": {
+                "nostr": {
+                    "relays": ["wss://relay2.example.com"]
+                }
+            },
+            "sig": "c4d141540cb70bdfbc4a4c47be50b9e2d39e58ac3c2add0b54bae25f401b9f63430e292eeddaca1f4f68698987c03ee262b178e51389806b55b4d3e72f66e973"
+        },
+        "valid/solvers/regtest/evm-solver.json": {
+            "version": 1,
+            "name": "evm-solver",
+            "discovery_pubkey": "dff1d77f2a671c5f36183726db2341be58feae1da2deced843240f7b502ba659",
+            "transports": {
+                "nostr": {
+                    "relays": ["wss://relay.example.com"]
+                }
+            },
+            "markets": [
+                {
+                    "base_asset": {
+                        "id": "arkade:regtest/slip44:1",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8
+                    },
+                    "quote_asset": {
+                        "id": "eip155:1/erc20:0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+                        "name": "USD Coin",
+                        "ticker": "USDC",
+                        "decimals": 6
+                    },
+                    "price_feed": "https://feed.example.com/evm-solver",
+                    "price_feed_schema": {
+                        "type": "json",
+                        "price_path": "/price"
+                    },
+                    "price_decimals": 8,
+                    "fee_bps": 25,
+                    "min_base_amount": "1000",
+                    "max_base_amount": "5000000",
+                    "min_quote_amount": "1000000",
+                    "max_quote_amount": "50000000000"
+                },
+                {
+                    "base_asset": {
+                        "id": "arkade:regtest/slip44:1",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8
+                    },
+                    "quote_asset": {
+                        "id": "eip155:1/slip44:60",
+                        "name": "Ether",
+                        "ticker": "ETH",
+                        "decimals": 18
+                    },
+                    "price_feed": "https://feed.example.com/evm-solver-eth",
+                    "price_feed_schema": {
+                        "type": "json",
+                        "price_path": "/price"
+                    },
+                    "price_decimals": 8,
+                    "fee_bps": 30,
+                    "min_base_amount": "1000",
+                    "max_base_amount": "5000000",
+                    "min_quote_amount": "10000000000000000",
+                    "max_quote_amount": "5000000000000000000"
+                }
+            ],
+            "sig": "5fe7912f729837009cc49940232dcad576b2de0273ec461dbfbf4be4c624e127a441df23be3554d2478cc8c88b21303bc279ee24c734cfd6c58786b04c50ca46"
+        },
+        "valid/solvers/signet/signed-solver.json": {
+            "version": 0,
+            "name": "signed-solver",
+            "discovery_pubkey": "dff1d77f2a671c5f36183726db2341be58feae1da2deced843240f7b502ba659",
+            "transports": {
+                "nostr": {
+                    "relays": ["wss://relay.example.com", "wss://relay2.example.com"]
+                }
+            },
+            "markets": [
+                {
+                    "base_asset": {
+                        "id": "arkade:signet/slip44:1",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8
+                    },
+                    "quote_asset": {
+                        "id": "bolt11:signet/slip44:1",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8
+                    },
+                    "fee_bps": 25,
+                    "min_base_amount": "1000",
+                    "max_base_amount": "5000000",
+                    "min_quote_amount": "1000",
+                    "max_quote_amount": "5000000"
+                },
+                {
+                    "base_asset": {
+                        "id": "arkade:signet/slip44:1",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8
+                    },
+                    "quote_asset": {
+                        "id": "bitcoin:signet/slip44:1",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8
+                    },
+                    "fee_bps": 40,
+                    "min_base_amount": "0",
+                    "max_base_amount": "0",
+                    "min_quote_amount": "20000",
+                    "max_quote_amount": "1000000"
+                },
+                {
+                    "base_asset": {
+                        "id": "bolt11:signet/slip44:1",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8
+                    },
+                    "quote_asset": {
+                        "id": "bitcoin:signet/slip44:1",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8
+                    },
+                    "fee_bps": 40,
+                    "min_base_amount": "0",
+                    "max_base_amount": "0",
+                    "min_quote_amount": "1000",
+                    "max_quote_amount": "2000000"
+                }
+            ],
+            "sig": "d982e51ec30818e033e234c7b27591785b64074eb4121e11310fdbb6a77fd60673e5c78a3c1180d89aad365f315c9f6e38610e79b1c3440e2a66956fcd9f2114"
+        }
+    },
+    "golden": {
+        "bitcoin": {
+            "version": 0,
+            "network": "bitcoin",
+            "generated_at": 1700000000,
+            "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "markets": [
+                {
+                    "base_asset": {
+                        "id": "btc",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8,
+                        "caip19_id": "arkade:bitcoin/slip44:0"
+                    },
+                    "quote_asset": {
+                        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "Tether USD",
+                        "ticker": "USDT",
+                        "decimals": 6,
+                        "caip19_id": "arkade:bitcoin/asset:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    },
+                    "price_feed": "https://feed.example.com/alice",
+                    "price_feed_schema": {
+                        "type": "json",
+                        "price_path": "/price"
+                    },
+                    "price_decimals": 8,
+                    "fee_bps": 10,
+                    "min_base_amount": "1000",
+                    "max_base_amount": "5000000",
+                    "min_quote_amount": "1000",
+                    "max_quote_amount": "2000000000000000000",
+                    "solver": "alice",
+                    "pair": "BTC/USDT"
+                },
+                {
+                    "base_asset": {
+                        "id": "btc",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8,
+                        "caip19_id": "arkade:bitcoin/slip44:0"
+                    },
+                    "quote_asset": {
+                        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "Tether USD",
+                        "ticker": "USDT",
+                        "decimals": 6,
+                        "caip19_id": "arkade:bitcoin/asset:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    },
+                    "price_feed": "https://feed.example.com/carol",
+                    "price_feed_schema": {
+                        "type": "json",
+                        "price_path": "/price"
+                    },
+                    "price_decimals": 8,
+                    "fee_bps": 10,
+                    "min_base_amount": "0",
+                    "max_base_amount": "0",
+                    "min_quote_amount": "1000",
+                    "max_quote_amount": "5000000",
+                    "solver": "carol",
+                    "pair": "BTC/USDT"
+                },
+                {
+                    "base_asset": {
+                        "id": "btc",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8,
+                        "caip19_id": "arkade:bitcoin/slip44:0"
+                    },
+                    "quote_asset": {
+                        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "name": "Tether USD",
+                        "ticker": "USDT",
+                        "decimals": 6,
+                        "caip19_id": "arkade:bitcoin/asset:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    },
+                    "price_feed": "https://feed.example.com/bob",
+                    "price_feed_schema": {
+                        "type": "json",
+                        "price_path": "/price"
+                    },
+                    "price_decimals": 8,
+                    "fee_bps": 30,
+                    "min_base_amount": "1000",
+                    "max_base_amount": "5000000",
+                    "min_quote_amount": "0",
+                    "max_quote_amount": "0",
+                    "solver": "bob",
+                    "pair": "BTC/USDT"
+                },
+                {
+                    "base_asset": {
+                        "id": "btc",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8,
+                        "caip19_id": "arkade:bitcoin/slip44:0"
+                    },
+                    "quote_asset": {
+                        "id": "btc",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8,
+                        "caip19_id": "bolt11:bitcoin/slip44:0"
+                    },
+                    "fee_bps": 20,
+                    "min_base_amount": "1000",
+                    "max_base_amount": "4000000",
+                    "min_quote_amount": "1000",
+                    "max_quote_amount": "4000000",
+                    "solver": "corridor-solver",
+                    "pair": "BTC/lightning:BTC",
+                    "quote_corridor": "lightning",
+                    "discovery_pubkey": "dff1d77f2a671c5f36183726db2341be58feae1da2deced843240f7b502ba659",
+                    "transports": {
+                        "nostr": {
+                            "relays": ["wss://relay.example.com"]
+                        }
+                    }
+                }
+            ],
+            "solvers": [
+                {
+                    "name": "corridor-solver",
+                    "discovery_pubkey": "dff1d77f2a671c5f36183726db2341be58feae1da2deced843240f7b502ba659",
+                    "transports": {
+                        "nostr": {
+                            "relays": ["wss://relay.example.com"]
+                        }
+                    }
+                }
+            ]
+        },
+        "signet": {
+            "version": 0,
+            "network": "signet",
+            "generated_at": 1700000000,
+            "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "markets": [
+                {
+                    "base_asset": {
+                        "id": "btc",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8,
+                        "caip19_id": "arkade:signet/slip44:1"
+                    },
+                    "quote_asset": {
+                        "id": "btc",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8,
+                        "caip19_id": "bitcoin:signet/slip44:1"
+                    },
+                    "fee_bps": 40,
+                    "min_base_amount": "0",
+                    "max_base_amount": "0",
+                    "min_quote_amount": "20000",
+                    "max_quote_amount": "1000000",
+                    "solver": "signed-solver",
+                    "pair": "BTC/onchain:BTC",
+                    "quote_corridor": "onchain",
+                    "discovery_pubkey": "dff1d77f2a671c5f36183726db2341be58feae1da2deced843240f7b502ba659",
+                    "transports": {
+                        "nostr": {
+                            "relays": ["wss://relay.example.com", "wss://relay2.example.com"]
+                        }
+                    }
+                },
+                {
+                    "base_asset": {
+                        "id": "btc",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8,
+                        "caip19_id": "arkade:signet/slip44:1"
+                    },
+                    "quote_asset": {
+                        "id": "btc",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8,
+                        "caip19_id": "bolt11:signet/slip44:1"
+                    },
+                    "fee_bps": 25,
+                    "min_base_amount": "1000",
+                    "max_base_amount": "5000000",
+                    "min_quote_amount": "1000",
+                    "max_quote_amount": "5000000",
+                    "solver": "signed-solver",
+                    "pair": "BTC/lightning:BTC",
+                    "quote_corridor": "lightning",
+                    "discovery_pubkey": "dff1d77f2a671c5f36183726db2341be58feae1da2deced843240f7b502ba659",
+                    "transports": {
+                        "nostr": {
+                            "relays": ["wss://relay.example.com", "wss://relay2.example.com"]
+                        }
+                    }
+                },
+                {
+                    "base_asset": {
+                        "id": "btc",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8,
+                        "caip19_id": "bolt11:signet/slip44:1"
+                    },
+                    "quote_asset": {
+                        "id": "btc",
+                        "name": "Bitcoin",
+                        "ticker": "BTC",
+                        "decimals": 8,
+                        "caip19_id": "bitcoin:signet/slip44:1"
+                    },
+                    "fee_bps": 40,
+                    "min_base_amount": "0",
+                    "max_base_amount": "0",
+                    "min_quote_amount": "1000",
+                    "max_quote_amount": "2000000",
+                    "solver": "signed-solver",
+                    "pair": "lightning:BTC/onchain:BTC",
+                    "base_corridor": "lightning",
+                    "quote_corridor": "onchain",
+                    "discovery_pubkey": "dff1d77f2a671c5f36183726db2341be58feae1da2deced843240f7b502ba659",
+                    "transports": {
+                        "nostr": {
+                            "relays": ["wss://relay.example.com", "wss://relay2.example.com"]
+                        }
+                    }
+                }
+            ],
+            "solvers": [
+                {
+                    "name": "signed-solver",
+                    "discovery_pubkey": "dff1d77f2a671c5f36183726db2341be58feae1da2deced843240f7b502ba659",
+                    "transports": {
+                        "nostr": {
+                            "relays": ["wss://relay.example.com", "wss://relay2.example.com"]
+                        }
+                    }
+                }
+            ]
+        },
+        "mutinynet": {
+            "version": 0,
+            "network": "mutinynet",
+            "generated_at": 1700000000,
+            "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "markets": [],
+            "solvers": [
+                {
+                    "name": "pointer",
+                    "discovery_pubkey": "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
+                    "transports": {
+                        "nostr": {
+                            "relays": ["wss://relay2.example.com"]
+                        }
+                    }
+                },
+                {
+                    "name": "pointer-solver",
+                    "discovery_pubkey": "dff1d77f2a671c5f36183726db2341be58feae1da2deced843240f7b502ba659",
+                    "transports": {
+                        "nostr": {
+                            "relays": ["wss://relay.example.com"]
+                        }
+                    }
+                }
+            ]
+        },
+        "regtest": {
+            "version": 0,
+            "network": "regtest",
+            "generated_at": 1700000000,
+            "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "markets": [],
+            "solvers": [
+                {
+                    "name": "evm-solver",
+                    "discovery_pubkey": "dff1d77f2a671c5f36183726db2341be58feae1da2deced843240f7b502ba659",
+                    "transports": {
+                        "nostr": {
+                            "relays": ["wss://relay.example.com"]
+                        }
+                    }
+                }
+            ]
+        }
+    }
+}

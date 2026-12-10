@@ -598,6 +598,34 @@ const CARD_REJECTIONS: Array<{ name: string; mutate: (c: any) => void; expect: R
         expect: /transports is required when any market has a non-arkade corridor/,
     },
     {
+        name: "corridor market without discovery_pubkey",
+        mutate: (c) => {
+            c.transports = RELAYS;
+            c.markets[0].quote_asset = {
+                ...c.markets[0].base_asset,
+                id: "bolt11:bitcoin/slip44:0",
+            };
+            delete c.markets[0].price_feed;
+            delete c.markets[0].price_feed_schema;
+            delete c.markets[0].price_decimals;
+        },
+        expect: /discovery_pubkey is required when any market has a non-arkade corridor/,
+    },
+    {
+        name: "EVM corridor market on a version 0 card",
+        mutate: (c) => {
+            c.discovery_pubkey = "d".repeat(64);
+            c.transports = RELAYS;
+            c.markets[0].quote_asset = {
+                id: "eip155:1/erc20:0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+                name: "USD Coin",
+                ticker: "USDC",
+                decimals: 6,
+            };
+        },
+        expect: /version must be 1 when a market uses a corridor introduced after version 0/,
+    },
+    {
         name: "non-ws[s] relay",
         mutate: (c) => (c.transports = { nostr: { relays: ["https://relay.example.com"] } }),
         expect: /must be a ws\[s\]:\/\/ URL/,
@@ -637,6 +665,11 @@ const CARD_REJECTIONS: Array<{ name: string; mutate: (c: any) => void; expect: R
         name: "malformed price feed URL",
         mutate: (c) => (c.markets[0].price_feed = "http://"),
         expect: /price_feed/,
+    },
+    {
+        name: "price_decimals above 18",
+        mutate: (c) => (c.markets[0].price_decimals = 19),
+        expect: /price_decimals must be an integer in -18\.\.18/,
     },
     { name: "fee out of range", mutate: (c) => (c.markets[0].fee_bps = 20_000), expect: /fee_bps/ },
     {

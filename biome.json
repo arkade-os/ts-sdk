@@ -26,7 +26,8 @@
             "!packages/swap/src/contracts/*.json",
             "!packages/sdk/src/script/contracts/*.json",
             "!packages/spellbook/contracts/*.json",
-            "!**/fixtures/arkadec/**"
+            "!**/fixtures/arkadec/**",
+            "!packages/solver-discovery/test/compat/**"
         ]
     },
     "linter": { "enabled": false },
