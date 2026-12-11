@@ -1,0 +1,61 @@
+{
+    "format": "template/v1",
+    "type": "proof",
+    "variables": {
+        "owner": "pubkey",
+        "exit_delay": "int",
+        "renewal_window": "int"
+    },
+    "inputs": [
+        {
+            "name": "counter",
+            "contract": {
+                "definition": {
+                    "artifact": "ef5a0eb3a5f2ac2fa1f7feca63a0920c61f2ab4e1c37d90238fb84a80fe033b3"
+                },
+                "arguments": {
+                    "owner": "<owner>",
+                    "exit_delay": "<exit_delay>",
+                    "renewal_window": "<renewal_window>"
+                }
+            },
+            "spend": {
+                "function": "renew",
+                "leaf": "renew"
+            }
+        }
+    ],
+    "outputs": [
+        {
+            "name": "renewed",
+            "value": {
+                "from": "counter"
+            },
+            "locking": {
+                "from": "counter"
+            },
+            "assets": [
+                {
+                    "from": "counter"
+                }
+            ]
+        }
+    ],
+    "packets": {
+        "unmatched": "drop",
+        "rules": [
+            {
+                "type": 2,
+                "action": "copy",
+                "from": "counter"
+            }
+        ]
+    },
+    "delegation": {
+        "schedule": {
+            "counter": {
+                "before_expiry_seconds": "<renewal_window>"
+            }
+        }
+    }
+}

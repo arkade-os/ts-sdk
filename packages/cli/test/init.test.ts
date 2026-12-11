@@ -30,7 +30,7 @@ const COMMON = [
     ".env.regtest.executor",
 ];
 // The kinds whose contract has a delegated renew path.
-const RENEWS = new Set(["stateless"]);
+const RENEWS = new Set(["stateless", "stateful"]);
 const APP = [...COMMON, "README.md", "scripts/deploy.ts", "deployments/.gitkeep"];
 const FILES = {
     stateless: [
@@ -46,7 +46,14 @@ const FILES = {
         "test/e2e/escrow.test.ts",
         "test/e2e/executor/escrow-renew.test.ts",
     ],
-    stateful: APP,
+    stateful: [
+        ...APP,
+        "contracts/Counter.ark",
+        "artifacts/Counter.json",
+        ...["increment", "renew", "unilateral_exit"].map((fn) => `templates/Counter/${fn}.json`),
+        "test/Counter.test.ts",
+        "test/fixtures/regtest.json",
+    ],
     lib: [
         ...COMMON,
         "README.md",

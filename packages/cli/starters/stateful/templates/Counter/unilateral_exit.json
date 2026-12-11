@@ -1,0 +1,43 @@
+{
+    "format": "template/v1",
+    "type": "onchain",
+    "variables": {
+        "owner": "pubkey",
+        "exit_delay": "int",
+        "renewal_window": "int",
+        "destination": "bytes",
+        "max_fee": "int"
+    },
+    "inputs": [
+        {
+            "name": "counter",
+            "contract": {
+                "definition": {
+                    "artifact": "ef5a0eb3a5f2ac2fa1f7feca63a0920c61f2ab4e1c37d90238fb84a80fe033b3"
+                },
+                "arguments": {
+                    "owner": "<owner>",
+                    "exit_delay": "<exit_delay>",
+                    "renewal_window": "<renewal_window>"
+                }
+            },
+            "spend": {
+                "function": "unilateralExit",
+                "leaf": "unilateralExit"
+            }
+        }
+    ],
+    "outputs": [
+        {
+            "name": "payout",
+            "value": {
+                "from": "counter"
+            },
+            "locking": "<destination>"
+        }
+    ],
+    "fees": {
+        "from": "counter",
+        "max": "<max_fee>"
+    }
+}
