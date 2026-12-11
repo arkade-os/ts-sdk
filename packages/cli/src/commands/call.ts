@@ -74,7 +74,7 @@ export const run: Command["run"] = async (args, flags, io) => {
             spend = await buildTemplateSpend({
                 document: c.document,
                 artifacts: c.artifacts,
-                keys: ctx.keys,
+                keys: { ...ctx.keys, exitDelay: ctx.operator.unilateralExitDelay },
                 variables: Object.fromEntries(
                     Object.entries(variables).map(([k, v]) => [k, Buffer.from(v, "hex")]),
                 ),
