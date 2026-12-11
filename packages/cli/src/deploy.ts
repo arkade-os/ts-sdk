@@ -15,7 +15,14 @@ import { buildProject } from "./build";
 import { UserError } from "./cli";
 import { type ArkadeContext, context, reach } from "./context";
 import { confirmBroadcast } from "./guard";
-import { type DeploymentRecord, loadRecord, recordPath, writeRecord } from "./records";
+import {
+    archiveRecord,
+    type DeploymentRecord,
+    loadRecord,
+    recordPath,
+    sameOperator,
+    writeRecord,
+} from "./records";
 
 /** A key from an account's wallet; the wallet signs for it later through its descriptor. */
 export interface KeyRef {
@@ -139,10 +146,10 @@ async function instantiate(
 }
 
 /**
- * An HD account allocates a fresh key on every run, so a rerun swaps each fresh key for the pending
+ * An HD account allocates a fresh key on every run, so a rerun swaps each fresh key for the
  * record's key of that param when the same account holds it; any other param must match as given.
  */
-async function adoptPendingKeys(
+async function adoptRecordedKeys(
     r: DeploymentRecord,
     params: Record<string, DeployParam>,
 ): Promise<Record<string, DeployParam>> {
@@ -209,7 +216,9 @@ async function register(
 /**
  * Instantiates `contract` with `params` and funds it from the script's account, recording it in
  * `deployments/<network>/<Contract>.json`. The record is written `pending` before the funding is
- * broadcast, so a rerun after an interruption completes it instead of funding twice.
+ * broadcast, so a rerun after an interruption completes it instead of funding twice. A rerun that
+ * derives a funded record's address returns that record; one that changes it is refused, unless the
+ * network's operator changed, which archives the old record and deploys anew.
  */
 export async function deploy(
     contract: string,
@@ -227,58 +236,59 @@ export async function deploy(
     const artifact: arkade.CompilerArtifact = JSON.parse(text);
     const file = relative(project.root, recordPath(ctx, contract));
     const previous = await loadRecord(ctx, contract);
-    const resumed = previous?.funding.status === "pending" ? previous : undefined;
+    // Another operator's record (`arkade node reset`, a key rotation) is archived, not reused.
+    const replaced = previous && !sameOperator(previous, ctx) ? previous : undefined;
+    const prior = replaced ? undefined : previous;
     const { args, variables, descriptors } = bind(
         artifact,
-        resumed ? await adoptPendingKeys(resumed, params) : params,
+        prior ? await adoptRecordedKeys(prior, params) : params,
     );
     const instance = await instantiate(ctx, artifact, args);
     const address = instance.address;
 
-    if (resumed) {
+    if (prior?.funding.status === "pending") {
         // A send cut off between submit and finalize is only finalized here: Wallet.create never
         // recovers it, so without this the indexer may not show the coin and it would fund twice.
         await (await account()).wallet.finalizePendingTxs();
-        const coin = await fundingCoin(ctx, resumed);
+        const coin = await fundingCoin(ctx, prior);
         if (coin) {
-            const { amount } = resumed.funding;
-            resumed.funding = { status: "confirmed", amount, txid: coin.txid, vout: coin.vout };
-            await writeRecord(ctx, resumed);
+            const { amount } = prior.funding;
+            prior.funding = { status: "confirmed", amount, txid: coin.txid, vout: coin.vout };
+            await writeRecord(ctx, prior);
         }
+    }
+    if (prior) {
         const names = new Set([
-            ...Object.keys(resumed.variables),
+            ...Object.keys(prior.variables),
             ...Object.keys(variables),
-            ...Object.keys(resumed.descriptors),
+            ...Object.keys(prior.descriptors),
             ...Object.keys(descriptors),
         ]);
         const changed = [...names].filter(
-            (n) =>
-                resumed.variables[n] !== variables[n] || resumed.descriptors[n] !== descriptors[n],
+            (n) => prior.variables[n] !== variables[n] || prior.descriptors[n] !== descriptors[n],
         );
-        if (resumed.artifact.codeHash !== (artifact.codeHash ?? "")) changed.push("the artifact");
-        if (
-            resumed.operator.signerPubkey !== hexOf(ctx.keys.server) ||
-            resumed.operator.emulatorPubkey !== hexOf(ctx.keys.emulator) ||
-            resumed.singleOperatorKey !== ctx.singleOperatorKey
-        ) {
-            changed.push("the operator keys");
+        if (prior.artifact.codeHash !== (artifact.codeHash ?? "")) changed.push("the artifact");
+        if (prior.singleOperatorKey !== ctx.singleOperatorKey) changed.push("singleOperatorKey");
+        if (changed.length === 0 && prior.address !== address) changed.push("the address");
+        const what = changed.join(", ");
+        if (prior.funding.status === "confirmed") {
+            if (changed.length > 0) {
+                throw new UserError(
+                    `${file} already records a funded ${contract} at ${prior.address}; move or delete it to deploy a new one (this run changes ${what})`,
+                );
+            }
+            const { txid, vout } = prior.funding;
+            io.out(`${contract} is deployed at ${prior.address} (${txid}:${vout})`);
+            return prior;
         }
-        if (changed.length === 0 && resumed.address !== address) changed.push("the address");
         if (changed.length > 0) {
-            const what = changed.join(", ");
             throw new UserError(
-                coin
-                    ? `${file}: the interrupted deploy to ${resumed.address} was funded (${coin.txid}:${coin.vout}) and is now recorded; this run changes ${what}, so it deployed nothing. Rerun to deploy ${contract} anew, replacing that record`
-                    : `${file} records an unfinished deploy to ${resumed.address}, which holds no coin; this run changes ${what}. If that deploy's funding never went out, delete ${file} and rerun`,
+                `${file} records an unfinished deploy to ${prior.address}, which holds no coin; this run changes ${what}. If that deploy's funding never went out, move or delete ${file} and rerun`,
             );
-        }
-        if (coin) {
-            io.out(`completed the interrupted deploy of ${contract} at ${address}`);
-            return resumed;
         }
     }
     const r: DeploymentRecord = {
-        ...(resumed ?? {
+        ...(prior ?? {
             format: "arkade-deployment/v1",
             network,
             contract,
@@ -311,6 +321,12 @@ export async function deploy(
     ]);
     if (opts.register && !r.templates) {
         Object.assign(r, await register(ctx, contract, text, r.variables));
+    }
+    if (replaced) {
+        const to = await archiveRecord(ctx, replaced);
+        io.out(
+            `the ${network} operator changed: archived ${file} as ${relative(project.root, to)}`,
+        );
     }
     await writeRecord(ctx, r);
     const txid = await payer.wallet.send({

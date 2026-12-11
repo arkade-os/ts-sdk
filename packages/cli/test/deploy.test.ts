@@ -1,4 +1,4 @@
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -116,13 +116,12 @@ function copy(): string {
 }
 
 /** A copy of the built Escrow project, with its context set as `arkade run` sets it. */
-async function start(network: NetworkName = "regtest") {
-    const root = copy();
+async function start(network: NetworkName = "regtest", root = copy()) {
     const ctx = await createContext(flags(network), io, root);
     (globalThis as { [CONTEXT]?: unknown })[CONTEXT] = ctx;
     const record = () =>
         JSON.parse(readFileSync(join(root, `deployments/${network}/Escrow.json`), "utf8"));
-    return { ctx, record };
+    return { ctx, record, root };
 }
 
 const params = async (refundDelay = 144) => ({
@@ -276,6 +275,42 @@ describe("deploy", () => {
             deploy("Escrow", { ...(await params()), buyer }, { fund: 10_000n }),
         ).rejects.toThrow(/this run changes buyer\./);
         expect(send).not.toHaveBeenCalled();
+    });
+
+    it("returns a funded deploy that derives the same address", async () => {
+        const { root } = await start();
+        const first = await deploy("Escrow", await params(), { fund: 10_000n });
+        const bytes = readFileSync(join(root, "deployments/regtest/Escrow.json"), "utf8");
+        send.mockClear();
+        expect(await deploy("Escrow", await params(), { fund: 10_000n })).toEqual(first);
+        expect(send).not.toHaveBeenCalled();
+        expect(readFileSync(join(root, "deployments/regtest/Escrow.json"), "utf8")).toBe(bytes);
+    });
+
+    it("refuses a funded deploy whose params changed", async () => {
+        const { root } = await start();
+        await deploy("Escrow", await params(), { fund: 10_000n });
+        const bytes = readFileSync(join(root, "deployments/regtest/Escrow.json"), "utf8");
+        await expect(deploy("Escrow", await params(145), { fund: 10_000n })).rejects.toThrow(
+            /deployments\/regtest\/Escrow\.json already records a funded Escrow at tark1\w+; move or delete it to deploy a new one/,
+        );
+        expect(send).toHaveBeenCalledOnce();
+        expect(readFileSync(join(root, "deployments/regtest/Escrow.json"), "utf8")).toBe(bytes);
+    });
+
+    it("archives the record of a replaced operator and deploys anew", async () => {
+        const { root } = await start();
+        const old = await deploy("Escrow", await params(), { fund: 10_000n });
+        info.signerPubkey = `02${SELLER}`;
+        await start("regtest", root);
+        const r = await deploy("Escrow", await params(), { fund: 10_000n });
+        const dir = join(root, "deployments/regtest");
+        const [archived, ...rest] = readdirSync(dir).filter((f) => f !== "Escrow.json");
+        expect(rest).toEqual([]);
+        expect(archived).toMatch(/^Escrow\.\d{8}T\d{6}\.json$/);
+        expect(JSON.parse(readFileSync(join(dir, archived), "utf8"))).toEqual(old);
+        expect(r.operator.signerPubkey).toBe(`02${SELLER}`);
+        expect(send).toHaveBeenCalledTimes(2);
     });
 
     it("refuses to register without an executor", async () => {
