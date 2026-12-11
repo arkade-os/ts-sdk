@@ -4,4 +4,9 @@ contract Fixture(pubkey buyer, pubkey seller) {
   function release(signature buyerSig, signature sellerSig, signature operatorSig) tapscript {
     require(checkMultisig([buyer, seller, operator], [buyerSig, sellerSig, operatorSig]));
   }
+
+  function exit(signature buyerSig, signature sellerSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkMultisig([buyer, seller], [buyerSig, sellerSig]));
+  }
 }
