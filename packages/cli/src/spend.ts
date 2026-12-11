@@ -55,6 +55,15 @@ export async function readBundle(path: string): Promise<SpendBundle> {
     return b;
 }
 
+/** The bundle at `path`, refused unless it spends on `network`. */
+export async function openBundle(path: string, network: NetworkName): Promise<SpendBundle> {
+    const b = await readBundle(path);
+    if (b.network !== network) {
+        throw new UserError(`${path} spends on ${b.network}: pass --network ${b.network}`);
+    }
+    return b;
+}
+
 const decode = (psbt: string) => Transaction.fromPSBT(Buffer.from(psbt, "base64"));
 export const encodePsbt = (tx: Transaction) => Buffer.from(tx.toPSBT()).toString("base64");
 const hexOf = (b: Uint8Array) => Buffer.from(b).toString("hex");
@@ -193,7 +202,7 @@ function feeOf(tx: Transaction): bigint {
 }
 
 /** What the bundle pays, to whom, and its fee. */
-export function describe(b: SpendBundle): string[] {
+export function summary(b: SpendBundle): string[] {
     const tx = decode(b.arkTx);
     const lines = [`${b.contract}.${b.function} on ${b.network}`];
     for (let i = 0; i < tx.outputsLength; i++) {
@@ -205,7 +214,7 @@ export function describe(b: SpendBundle): string[] {
 
 /** Confirms on mainnet, submits, and prints the txid. */
 export async function submitBundle(ctx: ArkadeContext, b: SpendBundle): Promise<void> {
-    await confirmBroadcast(ctx, describe(b));
+    await confirmBroadcast(ctx, summary(b));
     const { emulatorUrl, operatorUrl } = ctx.netConfig;
     const arkTx = decode(b.arkTx);
     const txid = await submitTemplateSpend(
