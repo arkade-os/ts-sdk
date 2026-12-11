@@ -213,9 +213,23 @@ export async function buildBundle(
     };
 }
 
-// A txid leaves out every signature, so a signed bundle matches its unsigned rebuild.
+// The txid leaves out every signature, so a signed bundle matches its unsigned rebuild; beside it,
+// what each input's signature commits to: its leaf, its prevout and its sighash type.
+function signedOver(psbt: string): string {
+    const tx = decode(psbt);
+    const parts: unknown[] = [tx.id];
+    for (let i = 0; i < tx.inputsLength; i++) {
+        const { tapLeafScript, witnessUtxo, sighashType = 0 } = tx.getInput(i);
+        // SIGHASH_ALL (1) signs what DEFAULT (0) does.
+        parts.push(tapLeafScript, witnessUtxo, sighashType === 1 ? 0 : sighashType);
+    }
+    return JSON.stringify(parts, (_, v) =>
+        v instanceof Uint8Array ? hexOf(v) : typeof v === "bigint" ? String(v) : v,
+    );
+}
+
 const built = (b: SpendBundle) =>
-    [b.kind, b.covenant, ...[b.arkTx, ...b.checkpoints].map((p) => decode(p).id)].join();
+    [b.kind, b.covenant, ...[b.arkTx, ...b.checkpoints].map(signedOver)].join();
 
 /**
  * Refuses a bundle whose transactions are not what its template builds from the live coin with the
