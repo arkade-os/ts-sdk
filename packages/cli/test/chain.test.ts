@@ -128,6 +128,33 @@ describe("liveCoin", () => {
         });
     });
 
+    it("follows a renewal that adds a packet, not a decoy of its value listed first", async () => {
+        const batch = "b".repeat(64);
+        const count = (n: number) => new UnknownPacket(2, Uint8Array.of(n));
+        // Whoever builds a renewal may write a packet of its own beside the count it keeps.
+        const funding = arkTx([MINE], [count(4)], "1");
+        const renewed = arkTx([MINE], [count(4), new UnknownPacket(9, Uint8Array.of(1))], "2");
+        const decoy = arkTx([MINE], [count(99)], "3");
+        const indexer = stub(
+            {
+                [`${funding.id}:0`]: {
+                    script: MINE,
+                    value: 10_000,
+                    spentBy: "ff",
+                    settledBy: batch,
+                },
+                [`${decoy.id}:0`]: { script: MINE, value: 10_000, commitmentTxIds: [batch] },
+                [`${renewed.id}:0`]: { script: MINE, value: 10_000, commitmentTxIds: [batch] },
+            },
+            { [funding.id]: funding.psbt, [renewed.id]: renewed.psbt, [decoy.id]: decoy.psbt },
+        );
+        const funded = { ...record, funding: { ...record.funding, txid: funding.id } };
+        expect(await liveCoin(indexer, funded)).toEqual({
+            status: "live",
+            outpoint: { txid: renewed.id, vout: 0 },
+        });
+    });
+
     it("is spent when its batch pays the address only another value", async () => {
         const batch = "b".repeat(64);
         const indexer = stub(

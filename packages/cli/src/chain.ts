@@ -1,4 +1,6 @@
 import {
+    asset,
+    EmulatorPacket,
     Extension,
     type IndexerProvider,
     type Outpoint,
@@ -14,16 +16,17 @@ export type LiveCoin = { status: "live"; outpoint: Outpoint } | { status: "spent
 // this fails loudly. Upgrade path: ask the indexer for the script's unspent coin directly.
 const MAX_HOPS = 1000;
 
-// Packets each transaction writes about itself: its assets, covenants and advertisements.
-const OWN_PACKETS = new Set([0, 1, 5]);
+// Packets each transaction writes about itself: its assets, its covenants and (template/v1's
+// packet 5, which the SDK does not model) the templates it advertises.
+const OWN_PACKETS = new Set([asset.Packet.PACKET_TYPE, EmulatorPacket.PACKET_TYPE, 5]);
 
 /** Each transaction's other packets, the state an app carries in them, by txid. */
 async function statePackets(
     indexer: Pick<IndexerProvider, "getVirtualTxs">,
     txids: string[],
-): Promise<Map<string, string>> {
+): Promise<Map<string, string[]>> {
     const { txs } = await indexer.getVirtualTxs(txids);
-    const state = new Map<string, string>();
+    const state = new Map<string, string[]>();
     for (const psbt of txs) {
         const tx = Transaction.fromPSBT(Buffer.from(psbt, "base64"));
         let packets: string[] = [];
@@ -35,18 +38,18 @@ async function statePackets(
         } catch {
             // No extension, or one that does not parse: no state.
         }
-        state.set(tx.id, packets.join(","));
+        state.set(tx.id, packets);
     }
     return state;
 }
 
 /**
  * The coin a renewal moved `coin` to: settled into the same batch at the contract's script, with
- * the same value, and, among several such, with the packets of the transaction that made `coin`,
- * which a renewal that carries its state (as Counter's) copies.
- * ponytail: a payment to the address renewed in that batch with the same value and packets, or a
- * renewal that rewrites its packets beside another payment of the same value, is taken in the
- * indexer's order; reads the indexer's first page.
+ * the same value, and, among several such, carrying every packet of the transaction that made
+ * `coin`, as a renewal that keeps its state (Counter's) does, whatever else it adds.
+ * ponytail: another payment of that value carrying those packets too, or a renewal that rewrites
+ * its packets beside other payments of that value, is taken in the indexer's order; reads the
+ * indexer's first page.
  */
 async function renewal(
     indexer: Pick<IndexerProvider, "getVtxos" | "getVirtualTxs">,
@@ -62,7 +65,8 @@ async function renewal(
     );
     if (next.length > 1) {
         const state = await statePackets(indexer, [coin.txid, ...next.map((v) => v.txid)]);
-        const kept = next.filter((v) => state.get(v.txid) === state.get(coin.txid));
+        const old = state.get(coin.txid) ?? [];
+        const kept = next.filter((v) => old.every((p) => state.get(v.txid)?.includes(p)));
         if (kept.length > 0) next = kept;
     }
     return next[0] && { txid: next[0].txid, vout: next[0].vout };
