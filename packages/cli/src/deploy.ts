@@ -1,0 +1,271 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import {
+    Arkade,
+    arkade,
+    deriveDescriptorLeafPubKey,
+    type ExtensionPacket,
+    RestExecutorProvider,
+    RestIndexerProvider,
+} from "@arkade-os/sdk";
+import { artifactId } from "@arkade-os/sdk/template";
+import { ScriptNum } from "@scure/btc-signer";
+import { type Account, openAccount } from "./accounts/source";
+import { buildProject } from "./build";
+import { UserError } from "./cli";
+import { type ArkadeContext, context, reach } from "./context";
+import { confirmBroadcast } from "./guard";
+import { type DeploymentRecord, loadRecord, recordPath, writeRecord } from "./records";
+
+/** A key from an account's wallet; the wallet signs for it later through its descriptor. */
+export interface KeyRef {
+    descriptor: string;
+}
+
+/** A descriptor string stands for its key, as a KeyRef does; any other string is hex bytes. */
+export type DeployParam = KeyRef | string | bigint | number | boolean | Uint8Array;
+
+/** Opens an account once per script: `spec`, else `--account`, else `dev:dev0` on regtest. */
+export async function account(spec?: string): Promise<Account & { nextKey(): Promise<KeyRef> }> {
+    const ctx = context();
+    const name = spec ?? ctx.flags.account ?? (ctx.network === "regtest" ? "dev:dev0" : undefined);
+    if (!name) throw new UserError(`name the account with --account on ${ctx.network}`);
+    let opening = ctx.accounts.get(name);
+    if (!opening) {
+        opening = openAccount(name, { network: ctx.network, netConfig: ctx.netConfig, io: ctx.io });
+        ctx.accounts.set(name, opening);
+    }
+    const a = await opening;
+    return {
+        ...a,
+        async nextKey() {
+            const descriptor = await a.wallet.getNextSigningDescriptor();
+            if (!descriptor) throw new UserError(`${a.id} has no signing key`);
+            return { descriptor };
+        },
+    };
+}
+
+const hexOf = (b: Uint8Array) => Buffer.from(b).toString("hex");
+
+const descriptorOf = (p: DeployParam): string | undefined =>
+    typeof p === "string"
+        ? p.startsWith("tr(")
+            ? p
+            : undefined
+        : typeof p === "object" && !(p instanceof Uint8Array)
+          ? p.descriptor
+          : undefined;
+
+/** The constructor args the SDK takes, and the same values as template variables. */
+function bind(artifact: arkade.CompilerArtifact, params: Record<string, DeployParam>) {
+    const types = new Map(artifact.constructorInputs.map((i) => [i.name, i.type]));
+    const args: Record<string, Uint8Array | bigint | number> = {};
+    const variables: Record<string, string> = {};
+    const descriptors: Record<string, string> = {};
+    for (const [name, param] of Object.entries(params)) {
+        const type = types.get(name);
+        if (!type) {
+            throw new UserError(`${artifact.contractName} has no constructor parameter ${name}`);
+        }
+        const descriptor = descriptorOf(param);
+        let value: Uint8Array | bigint | number;
+        if (descriptor) {
+            try {
+                value = deriveDescriptorLeafPubKey(descriptor);
+            } catch {
+                throw new UserError(`${name}: not a key descriptor: ${descriptor}`);
+            }
+            descriptors[name] = descriptor;
+        } else if (typeof param === "string") {
+            if (!/^([0-9a-f]{2})*$/i.test(param)) {
+                throw new UserError(`${name}: expected hex bytes or a key descriptor`);
+            }
+            value = Buffer.from(param, "hex");
+        } else if (typeof param === "boolean") {
+            value = param ? 1 : 0;
+        } else {
+            value = param as Uint8Array | bigint | number;
+        }
+        if (type === "pubkey" && value instanceof Uint8Array) {
+            // The SDK takes x-only keys, templates compressed ones.
+            const compressed = value.length === 32 ? Buffer.concat([Buffer.of(2), value]) : value;
+            args[name] = compressed.subarray(1);
+            variables[name] = hexOf(compressed);
+        } else {
+            args[name] = value;
+            variables[name] = hexOf(
+                value instanceof Uint8Array ? value : ScriptNum().encode(BigInt(value)),
+            );
+        }
+    }
+    return { args, variables, descriptors };
+}
+
+function readArtifact(ctx: ArkadeContext, contract: string): string {
+    const path = join(ctx.project.root, "artifacts", `${contract}.json`);
+    if (!existsSync(path)) {
+        throw new UserError(`no artifacts/${contract}.json: is there a contracts/${contract}.ark?`);
+    }
+    return readFileSync(path, "utf8");
+}
+
+async function instantiate(
+    ctx: ArkadeContext,
+    artifact: arkade.CompilerArtifact,
+    args: Record<string, Uint8Array | bigint | number>,
+) {
+    const program = arkade.programFromArtifact(artifact, {
+        singleOperatorKey: ctx.singleOperatorKey,
+        contracts: Object.keys(artifact.contracts ?? {}).map((c) =>
+            JSON.parse(readArtifact(ctx, c)),
+        ),
+    });
+    const ark = await Arkade.connect({
+        arkade: { getInfo: async () => ctx.operator },
+        ...(!ctx.singleOperatorKey && { emulatorPubkey: hexOf(ctx.keys.emulator) }),
+    });
+    try {
+        return ark.contract(program, args);
+    } catch (e) {
+        throw new UserError(`${artifact.contractName}: ${(e as Error).message}`);
+    }
+}
+
+// Anyone may pay the address: only a coin of the recorded amount is taken for the funding.
+async function fundingCoin(ctx: ArkadeContext, r: DeploymentRecord) {
+    const indexer = new RestIndexerProvider(ctx.netConfig.operatorUrl as string);
+    const { vtxos } = await indexer.getVtxos({ scripts: [r.pkScript] });
+    return vtxos.find((v) => BigInt(v.value) === BigInt(r.funding.amount));
+}
+
+/** Uploads the artifact and the contract's templates, and delegates its `proof` template. */
+async function register(
+    ctx: ArkadeContext,
+    contract: string,
+    artifact: string,
+    variables: Record<string, string>,
+): Promise<Pick<DeploymentRecord, "templates" | "delegation">> {
+    const url = ctx.netConfig.executorUrl as string;
+    const executor = new RestExecutorProvider(url);
+    const dir = join(ctx.project.root, "templates", contract);
+    const files = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".json")) : [];
+    const hint = ctx.network === "regtest" ? " (`arkade node up --executor`)" : "";
+    return reach(
+        "executor",
+        url,
+        async () => {
+            await executor.registerArtifact(artifact);
+            const templates: Record<string, string> = {};
+            let delegation: string | undefined;
+            for (const f of files.sort()) {
+                const document = readFileSync(join(dir, f), "utf8");
+                const { id } = await executor.registerTemplate(document);
+                templates[f.replace(/\.json$/, "")] = id;
+                const parsed = JSON.parse(document);
+                if (parsed.type !== "proof") continue;
+                const declared = Object.keys(parsed.variables ?? {}).filter((v) => v in variables);
+                const { id: delegationId } = await executor.registerDelegation(
+                    id,
+                    Object.fromEntries(declared.map((v) => [v, variables[v]])),
+                );
+                delegation = String(delegationId);
+            }
+            return { templates, delegation };
+        },
+        hint,
+    );
+}
+
+/**
+ * Instantiates `contract` with `params` and funds it from the script's account, recording it in
+ * `deployments/<network>/<Contract>.json`. The record is written `pending` before the funding is
+ * broadcast, so a rerun after an interruption completes it instead of funding twice.
+ */
+export async function deploy(
+    contract: string,
+    params: Record<string, DeployParam>,
+    opts: { fund: bigint; register?: boolean; extensions?: ExtensionPacket[] },
+): Promise<DeploymentRecord> {
+    const ctx = context();
+    const { project, network, io } = ctx;
+    if (opts.register && !ctx.netConfig.executorUrl) {
+        throw new UserError(`register needs networks.${network}.executorUrl in arkade.config.ts`);
+    }
+    if (opts.fund <= 0n) throw new UserError("fund must be a positive amount of sats");
+    await buildProject(project, { check: true });
+    const text = readArtifact(ctx, contract);
+    const artifact: arkade.CompilerArtifact = JSON.parse(text);
+    const { args, variables, descriptors } = bind(artifact, params);
+    const instance = await instantiate(ctx, artifact, args);
+    const address = instance.address;
+    const file = relative(project.root, recordPath(ctx, contract));
+
+    const previous = await loadRecord(ctx, contract);
+    const resumed = previous?.funding.status === "pending" ? previous : undefined;
+    if (resumed) {
+        const coin = await fundingCoin(ctx, resumed);
+        if (coin) {
+            const { amount } = resumed.funding;
+            resumed.funding = { status: "confirmed", amount, txid: coin.txid, vout: coin.vout };
+            await writeRecord(ctx, resumed);
+        }
+        if (resumed.address !== address) {
+            throw new UserError(
+                coin
+                    ? `${file}: the interrupted deploy to ${resumed.address} was funded (${coin.txid}:${coin.vout}) and is now recorded; this run derives ${address}, so it deployed nothing. Rerun to deploy ${contract} anew, replacing that record`
+                    : `${file} records an unfinished deploy to ${resumed.address}, which holds no coin; this run derives ${address}. If that deploy's funding never went out, delete ${file} and rerun`,
+            );
+        }
+        if (coin) {
+            io.out(`completed the interrupted deploy of ${contract} at ${address}`);
+            return resumed;
+        }
+    }
+    const r: DeploymentRecord = {
+        ...(resumed ?? {
+            format: "arkade-deployment/v1",
+            network,
+            contract,
+            operator: {
+                signerPubkey: hexOf(ctx.keys.server),
+                emulatorPubkey: hexOf(ctx.keys.emulator),
+            },
+            singleOperatorKey: ctx.singleOperatorKey,
+            artifact: {
+                path: `artifacts/${contract}.json`,
+                codeHash: artifact.codeHash ?? "",
+                id: await artifactId(text),
+            },
+            variables,
+            descriptors,
+            address,
+            pkScript: hexOf(instance.pkScript),
+            createdAt: new Date().toISOString(),
+        }),
+        funding: { status: "pending", amount: String(opts.fund) },
+    };
+
+    const payer = await account();
+    const min = ctx.operator.vtxoMinAmount;
+    await confirmBroadcast(ctx, [
+        `deploy ${contract} on ${network} from ${payer.id}`,
+        `  to      ${address}`,
+        `  amount  ${opts.fund} sats`,
+        `  fee     ${min > 1n ? `none, or up to ${min - 1n} sats of change under the operator's minimum` : "none"}`,
+    ]);
+    if (opts.register && !r.templates) {
+        Object.assign(r, await register(ctx, contract, text, r.variables));
+    }
+    await writeRecord(ctx, r);
+    const txid = await payer.wallet.send({
+        address,
+        amount: Number(opts.fund),
+        extensions: opts.extensions?.map((p) => ({ type: p.type(), payload: p.serialize() })),
+    });
+    // The SDK puts the recipients first, before change and extension outputs.
+    r.funding = { status: "confirmed", amount: String(opts.fund), txid, vout: 0 };
+    await writeRecord(ctx, r);
+    io.out(`deployed ${contract} at ${address} (${txid}:0)`);
+    return r;
+}

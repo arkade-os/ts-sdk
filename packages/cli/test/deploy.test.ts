@@ -1,10 +1,18 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type NetworkName, RestOperatorProvider, Wallet } from "@arkade-os/sdk";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+    type NetworkName,
+    RestIndexerProvider,
+    RestOperatorProvider,
+    Wallet,
+} from "@arkade-os/sdk";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildProject } from "../src/build";
 import type { Io } from "../src/cli";
-import { createContext } from "../src/context";
+import { CONTEXT, createContext } from "../src/context";
+import { account, deploy } from "../src/index";
+import { loadProject } from "../src/project";
 
 const SIGNER = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
 const INFO = {
@@ -33,6 +41,23 @@ const CONFIG = `export default { networks: {
     mutinynet: { operatorUrl: "http://operator.test" },
 } };`;
 
+const ESCROW = `pragma arkade ^0.2.0;
+
+contract Escrow(pubkey buyer, pubkey seller, int refundDelay) {
+  function release(signature buyerSig, signature sellerSig, signature operatorSig) tapscript {
+    require(checkMultisig([buyer, seller, operator], [buyerSig, sellerSig, operatorSig]));
+  }
+
+  function refund(signature buyerSig) tapscript {
+    require(older(refundDelay));
+    require(checkSig(buyerSig, buyer));
+  }
+}
+`;
+const BUYER = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+const SELLER = "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+const TXID = "ab".repeat(32);
+
 const io: Io = { out() {}, err() {}, prompt: async () => "" };
 const flags = (network: NetworkName = "regtest") => ({ network, yes: true });
 
@@ -43,19 +68,55 @@ function project(dirs: string[]): string {
     return root;
 }
 
+let built: string;
+beforeAll(async () => {
+    built = project(["contracts"]);
+    writeFileSync(join(built, "contracts/Escrow.ark"), ESCROW);
+    await buildProject(await loadProject(built), { check: false });
+});
+
 let info: typeof INFO;
 let walletCreate: ReturnType<typeof vi.spyOn>;
+let send: ReturnType<typeof vi.fn>;
+let getVtxos: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
     process.env.ARKADE_HOME = mkdtempSync(join(tmpdir(), "arkade-home-"));
     info = { ...INFO };
     vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockImplementation(
         async () => info as never,
     );
-    walletCreate = vi.spyOn(Wallet, "create");
+    send = vi.fn(async () => TXID);
+    walletCreate = vi.spyOn(Wallet, "create").mockImplementation(
+        async () =>
+            ({
+                getNextSigningDescriptor: async () => `tr(${BUYER})`,
+                send,
+                dispose: async () => {},
+            }) as unknown as Wallet,
+    );
+    getVtxos = vi.spyOn(RestIndexerProvider.prototype, "getVtxos").mockResolvedValue({ vtxos: [] });
 });
 
 afterEach(() => {
     vi.restoreAllMocks();
+    delete (globalThis as { [CONTEXT]?: unknown })[CONTEXT];
+});
+
+/** A copy of the built Escrow project, with its context set as `arkade run` sets it. */
+async function start(network: NetworkName = "regtest") {
+    const root = mkdtempSync(join(tmpdir(), "arkade-deploy-"));
+    cpSync(built, root, { recursive: true });
+    const ctx = await createContext(flags(network), io, root);
+    (globalThis as { [CONTEXT]?: unknown })[CONTEXT] = ctx;
+    const record = () =>
+        JSON.parse(readFileSync(join(root, `deployments/${network}/Escrow.json`), "utf8"));
+    return { ctx, record };
+}
+
+const params = async (refundDelay = 144) => ({
+    buyer: await (await account()).nextKey(),
+    seller: `tr(${SELLER})`,
+    refundDelay,
 });
 
 describe("createContext", () => {
@@ -77,5 +138,70 @@ describe("createContext", () => {
         expect(ctx.singleOperatorKey).toBe(true);
         expect(Buffer.from(ctx.keys.server).toString("hex")).toBe(SIGNER);
         expect(ctx.keys.emulator).toEqual(ctx.keys.server);
+    });
+});
+
+describe("deploy", () => {
+    it("funds the address and records the outpoint", async () => {
+        const { record } = await start();
+        const r = await deploy("Escrow", await params(), { fund: 10_000n });
+        expect(send).toHaveBeenCalledOnce();
+        expect(send.mock.calls[0][0]).toMatchObject({ address: r.address, amount: 10_000 });
+        expect(record()).toEqual(r);
+        expect(r).toMatchObject({
+            format: "arkade-deployment/v1",
+            network: "regtest",
+            operator: { signerPubkey: SIGNER, emulatorPubkey: SIGNER },
+            singleOperatorKey: true,
+            artifact: { path: "artifacts/Escrow.json" },
+            descriptors: { buyer: `tr(${BUYER})`, seller: `tr(${SELLER})` },
+            variables: { buyer: `02${BUYER}`, seller: `02${SELLER}`, refundDelay: "9000" },
+            funding: { status: "confirmed", amount: "10000", txid: TXID, vout: 0 },
+        });
+        expect(r.address).toMatch(/^tark1/);
+    });
+
+    it("writes the record before funding", async () => {
+        const { record } = await start();
+        send.mockRejectedValue(new Error("boom"));
+        await expect(deploy("Escrow", await params(), { fund: 10_000n })).rejects.toThrow("boom");
+        expect(record().funding).toEqual({ status: "pending", amount: "10000" });
+    });
+
+    it("resumes a pending deploy", async () => {
+        const { record } = await start();
+        send.mockRejectedValueOnce(new Error("boom"));
+        await deploy("Escrow", await params(), { fund: 10_000n }).catch(() => {});
+        getVtxos.mockResolvedValue({ vtxos: [{ txid: TXID, vout: 1, value: 10_000 }] });
+        send.mockClear();
+        const r = await deploy("Escrow", await params(), { fund: 10_000n });
+        expect(send).not.toHaveBeenCalled();
+        expect(getVtxos).toHaveBeenCalledWith({ scripts: [r.pkScript] });
+        expect(record().funding).toEqual({
+            status: "confirmed",
+            amount: "10000",
+            txid: TXID,
+            vout: 1,
+        });
+    });
+
+    it("refuses to resume a pending deploy to another address", async () => {
+        await start();
+        send.mockRejectedValueOnce(new Error("boom"));
+        await deploy("Escrow", await params(), { fund: 10_000n }).catch(() => {});
+        send.mockClear();
+        await expect(deploy("Escrow", await params(145), { fund: 10_000n })).rejects.toThrow(
+            /unfinished deploy to tark1\w+, which holds no coin/,
+        );
+        expect(send).not.toHaveBeenCalled();
+    });
+
+    it("refuses to register without an executor", async () => {
+        info.network = "mutinynet";
+        await start("mutinynet");
+        await expect(
+            deploy("Escrow", { buyer: `tr(${BUYER})` }, { fund: 10_000n, register: true }),
+        ).rejects.toThrow(/register needs networks\.mutinynet\.executorUrl/);
+        expect(walletCreate).not.toHaveBeenCalled();
     });
 });
