@@ -46,6 +46,7 @@ export interface ElectrumSocket {
  */
 export const ELECTRUM_WS_URL: Record<NetworkName, string> = {
     bitcoin: "wss://electrum.arkade.sh",
+    // Takes no WebSocket connections: `defaultOnchainProvider` skips it, so change both together.
     testnet: "wss://electrum.blockstream.info:60004",
     signet: "wss://electrum.signet.arkade.sh",
     mutinynet: "wss://electrum.mutinynet.arkade.sh",
