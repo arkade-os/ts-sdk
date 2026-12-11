@@ -84,6 +84,9 @@ importers:
       '@scure/bip39':
         specifier: 2.4.0
         version: 2.4.0
+      '@scure/btc-signer':
+        specifier: 2.4.1
+        version: 2.4.1
     devDependencies:
       '@types/node':
         specifier: ^22.0.0

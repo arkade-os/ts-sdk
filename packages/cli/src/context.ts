@@ -37,12 +37,18 @@ export function context(): ArkadeContext {
     return ctx;
 }
 
-async function reach<T>(what: string, url: string, call: () => Promise<T>): Promise<T> {
+/** A connection failure to a service becomes a UserError naming it. */
+export async function reach<T>(
+    what: string,
+    url: string,
+    call: () => Promise<T>,
+    hint = "",
+): Promise<T> {
     try {
         return await call();
     } catch (e) {
         if (!(e instanceof FetchError)) throw e;
-        throw new UserError(`cannot reach the ${what} at ${url}: is it running?`);
+        throw new UserError(`cannot reach the ${what} at ${url}: is it running?${hint}`);
     }
 }
 
@@ -56,8 +62,11 @@ export async function createContext(flags: Flags, io: Io, cwd: string): Promise<
     }
     const netConfig = networkConfig(project, flags.network);
     const { operatorUrl, emulatorUrl } = netConfig;
-    const operator = await reach("operator", operatorUrl, () =>
-        new RestOperatorProvider(operatorUrl).getInfo(),
+    const operator = await reach(
+        "operator",
+        operatorUrl,
+        () => new RestOperatorProvider(operatorUrl).getInfo(),
+        flags.network === "regtest" ? " (`arkade node up`)" : "",
     );
     if (operator.network !== flags.network) {
         throw new UserError(
