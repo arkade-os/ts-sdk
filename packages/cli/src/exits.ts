@@ -112,3 +112,16 @@ export function resolveDelays(
         ...(path.cltv && { cltv: value(path.cltv) }),
     };
 }
+
+/** One line per exit path, naming the record's param behind each signer key. */
+export function describeExits(paths: ExitPath[], variables: Record<string, string>): string[] {
+    if (paths.length === 0) return ["no unilateral exit path"];
+    return paths.map((p) => {
+        const signers = p.signers.map((s) => {
+            const key = variables[s.slice(1, -1)];
+            return key ? `${s.slice(1, -1)} (${key.slice(2)})` : s;
+        });
+        const waits = [p.csv && `older ${p.csv}`, p.cltv && `after ${p.cltv}`].filter(Boolean);
+        return `exit ${p.function}: ${waits.join(", ") || "no delay"}; signed by ${signers.join(", ") || "nobody"}`;
+    });
+}

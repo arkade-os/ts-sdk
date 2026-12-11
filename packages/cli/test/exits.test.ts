@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import type { arkade, OnchainProvider } from "@arkade-os/sdk";
 import { describe, expect, it } from "vitest";
 import { scriptNumHex } from "../src/args";
-import { exitPaths, exitReadiness, resolveDelays } from "../src/exits";
+import { describeExits, exitPaths, exitReadiness, resolveDelays } from "../src/exits";
 
 const htlc: arkade.CompilerArtifact = JSON.parse(
     readFileSync(
@@ -103,5 +103,11 @@ describe("resolveDelays", () => {
 
     it("refuses a param the record lacks", () => {
         expect(() => resolveDelays(path, {}, 144n)).toThrow(/does not set/);
+    });
+});
+
+describe("describeExits", () => {
+    it("says plainly when there is no exit", () => {
+        expect(describeExits([], {})).toEqual(["no unilateral exit path"]);
     });
 });

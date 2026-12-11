@@ -7,6 +7,7 @@ import * as build from "./commands/build";
 import * as builtins from "./commands/builtins";
 import * as call from "./commands/call";
 import * as deploy from "./commands/deploy";
+import * as inspect from "./commands/inspect";
 import * as node from "./commands/node";
 import * as script from "./commands/run";
 import * as sign from "./commands/sign";
@@ -41,6 +42,7 @@ export const commands: Record<string, Command> = {
     builtins,
     call,
     deploy,
+    inspect,
     node,
     run: script,
     sign,
