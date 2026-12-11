@@ -13,6 +13,8 @@ import {
     deriveDescriptorLeafPubKey,
     isAddressAllocationCapable,
     getNetwork,
+    ESPLORA_URL,
+    EsploraProvider,
 } from "../src";
 import { buildReceiveContract } from "../src/wallet/walletReceiveRotator";
 import type { DescriptorProvider } from "../src/identity/descriptorProvider";
@@ -94,6 +96,7 @@ function makeHdWallet(
         identity: MnemonicIdentity.fromMnemonic(MNEMONIC, { isMainnet: false }),
         walletMode: "hd",
         arkProvider: new RestOperatorProvider("http://localhost:7070"),
+        onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         storage: {
             walletRepository: walletRepo ?? new InMemoryWalletRepository(),
             contractRepository: contractRepo ?? new InMemoryContractRepository(),
@@ -106,6 +109,7 @@ function makeStaticWallet(walletRepo?: InMemoryWalletRepository) {
         identity: SingleKey.fromHex(SINGLEKEY_HEX),
         walletMode: "static",
         arkProvider: new RestOperatorProvider("http://localhost:7070"),
+        onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         storage: {
             walletRepository: walletRepo ?? new InMemoryWalletRepository(),
             contractRepository: new InMemoryContractRepository(),
@@ -139,6 +143,7 @@ async function makeCustomProviderWallet(walletRepo: InMemoryWalletRepository) {
         identity,
         walletMode: custom,
         arkProvider: new RestOperatorProvider("http://localhost:7070"),
+        onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         storage: {
             walletRepository: walletRepo,
             contractRepository: new InMemoryContractRepository(),
@@ -168,6 +173,7 @@ async function makeDecliningProviderWallet(walletRepo: InMemoryWalletRepository)
         identity,
         walletMode: custom,
         arkProvider: new RestOperatorProvider("http://localhost:7070"),
+        onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         storage: {
             walletRepository: walletRepo,
             contractRepository: new InMemoryContractRepository(),
@@ -555,6 +561,7 @@ describe("Wallet.getNewAddresses", () => {
                 identity: SingleKey.fromHex(SINGLEKEY_HEX),
                 walletMode: "static",
                 arkProvider: new RestOperatorProvider("http://localhost:7070"),
+                onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
                 storage: {
                     walletRepository: new InMemoryWalletRepository(),
                     contractRepository: contractRepo,

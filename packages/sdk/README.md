@@ -267,16 +267,16 @@ Wallets read onchain state (UTXOs, transactions, fee rates, chain tip) through a
 
 | Provider | Transport | When to use |
 |---|---|---|
-| `EsploraProvider` | REST/HTTP (mempool.space-compatible) | Default for browser wallets, public mempool deployments, simple integrations. Both atomic 1P1C package broadcast and outspends are first-class. |
-| `ElectrumOnchainProvider` | WebSocket (Electrum protocol) | Self-hosted nodes (Fulcrum, electrs), low-latency subscriptions, environments where you control the backend. Required if you need to talk to an Electrum server directly. |
+| `EsploraProvider` | REST/HTTP (mempool.space-compatible) | Public mempool deployments, simple integrations, short-lived Node scripts. Both atomic 1P1C package broadcast and outspends are first-class. |
+| `ElectrumOnchainProvider` | WebSocket (Electrum protocol) | Default. Self-hosted nodes (Fulcrum, electrs), low-latency subscriptions, environments where you control the backend. Required if you need to talk to an Electrum server directly. |
 
-If you don't pass a provider explicitly, `OnchainWallet` and `Wallet.create({ ... })` both default to `EsploraProvider` pointing at the URL in `ESPLORA_URL[networkName]`.
+If you don't pass a provider explicitly, `OnchainWallet` and `Wallet.create({ ... })` both default to `defaultOnchainProvider(networkName)`: an `ElectrumOnchainProvider` at `ELECTRUM_WS_URL[networkName]`, one connection per network, opened on first use and never closed by the SDK. A read it gets no answer to rejects after `READ_TIMEOUT_MS` (30 seconds). Testnet has no default, since its listed server takes no WebSocket connections: pass a provider there. A Node script that relies on the default does not exit on its own; call `process.exit()` when done, or pass an `EsploraProvider`.
 
 > **Note:** the interface requires `getRawTransaction(txid): Promise<Uint8Array>`, the raw wire bytes of a transaction. Emulator v0.0.7+ demands the previous transaction of every input a covenant spend or intent proof carries, and a boarding or commitment parent has no off-chain source. Both shipped providers implement it; a custom `OnchainProvider` has to add it.
 
 #### Default URLs
 
-The SDK ships with reachable defaults for each network — bitcoin, signet, and mutinynet point at Ark Labs–operated deployments; testnet falls back to mempool.space; regtest assumes a local [arkade-regtest](https://github.com/ArkLabsHQ/arkade-regtest) stack (esplora API on `http://localhost:3000/api`).
+The SDK ships with reachable defaults for each network — bitcoin, signet, and mutinynet point at Ark Labs–operated deployments; testnet falls back to mempool.space; regtest assumes a local [arkade-regtest](https://github.com/ArkLabsHQ/arkade-regtest) stack (Electrum WebSocket on `ws://localhost:50003`, esplora API on `http://localhost:3000/api`).
 
 ```typescript
 import {
@@ -300,7 +300,7 @@ For native Electrum clients, use the host, port, and TLS setting in
 `ELECTRUM_TCP_ENDPOINT[network]`. Use `ELECTRUM_WS_URL` with the SDK's WebSocket
 client.
 
-#### Using Esplora (default)
+#### Using Esplora
 
 ```typescript
 import { EsploraProvider, ESPLORA_URL, OnchainWallet } from '@arkade-os/sdk'
@@ -308,14 +308,14 @@ import { EsploraProvider, ESPLORA_URL, OnchainWallet } from '@arkade-os/sdk'
 // Use the default URL for the network
 const provider = new EsploraProvider(ESPLORA_URL.bitcoin)
 
-// Or pass nothing — OnchainWallet picks the default for you
-const wallet = await OnchainWallet.create(identity, 'bitcoin')
+// Pass it explicitly: passing nothing uses Electrum
+const wallet = await OnchainWallet.create(identity, 'bitcoin', provider)
 
 // Or override with your own mempool/esplora instance
 const customProvider = new EsploraProvider('https://my-esplora.example/api')
 ```
 
-#### Using Electrum (WebSocket)
+#### Using Electrum (WebSocket, default)
 
 ```typescript
 import { ElectrumWS } from 'ws-electrumx-client'
@@ -1702,7 +1702,7 @@ import { arkade, Arkade, ArkAddress } from '@arkade-os/sdk'
 
 const program = arkade.programFromArtifact(artifactJson, { singleOperatorKey: true })
 const client = await Arkade.connect({
-  service: { network: 'bitcoin' }, // operator, indexer and esplora
+  service: { network: 'bitcoin' }, // operator, indexer and Electrum
   identity: wallet.identity,
   contractManager: await wallet.getContractManager(),
 })
@@ -1718,7 +1718,7 @@ const funded = await contract.on('vtxo_received', async () => {
 await wallet.send({ address: contract.address, amount: 10_000 })
 ```
 
-`service` takes `{ network }` for the reference deployment or `{ operatorUrl, emulatorUrl? }` for a custom one (see `OperatorConfig` for when `emulatorUrl` is needed); passing the `arkade`/`emulator`/`indexer` providers yourself still works. Without a wallet, pass `storage: { contractRepository }` instead of `contractManager`: the client then owns a session-scoped manager, which `client.dispose()` stops.
+`service` takes `{ network }` for Arkade's hosted operator on that network (see `OPERATOR_URL`) or `{ operatorUrl, emulatorUrl? }` for a custom one (see `OperatorConfig` for when `emulatorUrl` is needed); passing the `arkade`/`emulator`/`indexer` providers yourself still works. Without a wallet, pass `storage: { contractRepository }` instead of `contractManager`: the client then owns a session-scoped manager, which `client.dispose()` stops.
 
 `contract.on('vtxo_received' | 'vtxo_spent' | 'connection_reset', cb)` reports activity from subscription on and returns a handle with `off()`. Coins that predate it are not replayed and a reconnect re-syncs silently, so read `contract.getVtxos()` (every stored VTXO, spent ones included) after subscribing and on each `connection_reset`.
 

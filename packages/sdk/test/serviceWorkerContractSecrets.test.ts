@@ -33,6 +33,8 @@ import {
     type Identity,
     type IWallet,
     type WalletRepository,
+    ESPLORA_URL,
+    EsploraProvider,
 } from "../src";
 import { ServiceWorkerWallet } from "../src/wallet/serviceWorker/wallet";
 import {
@@ -116,6 +118,7 @@ async function makeInnerWallet(opts: {
         identity: opts.identity,
         walletMode: opts.hd ? "hd" : "static",
         arkProvider: new RestOperatorProvider("http://localhost:7070"),
+        onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         storage: {
             walletRepository: opts.walletRepository,
             contractRepository: new InMemoryContractRepository(),

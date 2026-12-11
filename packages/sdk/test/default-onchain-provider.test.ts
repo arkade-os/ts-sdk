@@ -1,0 +1,61 @@
+import { expect, it, vi } from "vitest";
+import { OnchainWallet, READ_TIMEOUT_MS, SingleKey } from "../src";
+import { defaultOnchainProvider } from "../src/providers/electrum";
+
+const opened = vi.hoisted(() => [] as string[]);
+
+vi.mock("ws-electrumx-client", () => ({
+    ElectrumWS: class {
+        constructor(private readonly url: string) {
+            opened.push(url);
+        }
+        async request(method: string) {
+            // a server that never connects: the library waits for it without a deadline
+            if (this.url === "wss://electrum.signet.arkade.sh") return new Promise(() => {});
+            if (method === "blockchain.estimatefee") return 0.0001;
+            throw new Error(`unexpected request ${method}`);
+        }
+    },
+}));
+
+it("shares one Electrum connection per network, opened on its first request", async () => {
+    const provider = defaultOnchainProvider("mutinynet");
+    expect(defaultOnchainProvider("mutinynet")).toBe(provider);
+    expect(opened).toEqual([]);
+
+    await expect(provider.getFeeRate()).resolves.toBe(10);
+    await provider.getFeeRate();
+    expect(opened).toEqual(["wss://electrum.mutinynet.arkade.sh"]);
+});
+
+it("rejects a read the server leaves unanswered for READ_TIMEOUT_MS", async () => {
+    vi.useFakeTimers();
+    try {
+        const read = defaultOnchainProvider("signet").getFeeRate();
+        const outcome = expect(read).rejects.toMatchObject({
+            message:
+                "Electrum wss://electrum.signet.arkade.sh did not answer blockchain.estimatefee within 30s",
+        });
+        await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS);
+        await outcome;
+    } finally {
+        vi.useRealTimers();
+    }
+});
+
+it("throws for a network with no default Electrum URL", () => {
+    expect(() => defaultOnchainProvider("testnet4" as never)).toThrow(
+        "No default onchain provider for network 'testnet4': pass one explicitly",
+    );
+});
+
+it("has no testnet default, since that entry's server never answers", () => {
+    expect(() => defaultOnchainProvider("testnet")).toThrow(
+        "No default onchain provider for network 'testnet': pass one explicitly",
+    );
+});
+
+it("is what OnchainWallet.create reads through without a provider", async () => {
+    const wallet = await OnchainWallet.create(SingleKey.fromRandomBytes(), "mutinynet");
+    expect(wallet.provider).toBe(defaultOnchainProvider("mutinynet"));
+});

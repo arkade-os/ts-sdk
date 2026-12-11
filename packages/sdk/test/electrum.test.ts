@@ -1049,6 +1049,87 @@ describe("ElectrumOnchainProvider", () => {
             );
             expect(historyReads).toHaveLength(3); // initial, the one in flight, one queued behind it
         });
+
+        /** Like `ElectrumWS`: one callback per scripthash, called with the status on subscribe. */
+        function socketSubscriptions(history: () => unknown[]) {
+            const live = new Map<string, (scripthash: string, status: string | null) => void>();
+            wsMock.subscribe.mockImplementation(
+                async (_method: string, cb: (s: string, st: string | null) => void, sh: string) => {
+                    live.set(sh, cb);
+                    cb(sh, "status1");
+                },
+            );
+            wsMock.unsubscribe.mockImplementation(async (_method: string, sh: string) => {
+                live.delete(sh);
+            });
+            wsMock.request.mockImplementation(async (method: string) =>
+                method === "blockchain.scripthash.get_history"
+                    ? history()
+                    : method === "blockchain.transaction.get"
+                      ? buildTestTx().txHex
+                      : GENESIS_HEADER_HEX,
+            );
+            return live;
+        }
+        const settle = async () => {
+            for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
+        };
+
+        it("keeps a script live for the watch that replaced the one stopping", async () => {
+            let history: unknown[] = [];
+            const live = socketSubscriptions(() => history);
+            const stopOld = await provider.watchAddresses([REGTEST_ADDRESS], () => {});
+            const [scripthash] = live.keys();
+            const events: unknown[] = [];
+            await provider.watchAddresses(
+                [REGTEST_ADDRESS, regtestAddressFromHash(new Uint8Array(20).fill(0x42))],
+                (txs) => events.push(txs),
+            );
+            stopOld();
+            await settle();
+
+            history = [{ tx_hash: TEST_TXID, height: 100 }];
+            live.get(scripthash)?.(scripthash, "status2");
+            await settle();
+
+            expect(events).toHaveLength(1);
+        });
+
+        it("delivers a script's push to every watch on it", async () => {
+            let history: unknown[] = [];
+            const live = socketSubscriptions(() => history);
+            const first: unknown[] = [];
+            const second: unknown[] = [];
+            await provider.watchAddresses([REGTEST_ADDRESS], (txs) => first.push(txs));
+            await provider.watchAddresses([REGTEST_ADDRESS], (txs) => second.push(txs));
+            await settle();
+
+            history = [{ tx_hash: TEST_TXID, height: 100 }];
+            const [[scripthash, notify]] = live.entries();
+            notify(scripthash, "status2");
+            await settle();
+
+            expect([first.length, second.length]).toEqual([1, 1]);
+        });
+
+        it("re-reads history for a watch that joins a live script", async () => {
+            let history: unknown[] = [];
+            const live = socketSubscriptions(() => history);
+            await provider.watchAddresses([REGTEST_ADDRESS], () => {});
+            await settle();
+            const [[scripthash, notify]] = live.entries();
+            wsMock.request.mockImplementationOnce(async () => {
+                // the joining watch's first read misses a tx announced right after it
+                history = [{ tx_hash: TEST_TXID, height: 100 }];
+                notify(scripthash, "status2");
+                return [];
+            });
+            const events: unknown[] = [];
+            await provider.watchAddresses([REGTEST_ADDRESS], (txs) => events.push(txs));
+            await settle();
+
+            expect(events).toHaveLength(1);
+        });
     });
 
     describe("getTxOutspends", () => {
@@ -1260,6 +1341,18 @@ describe("WsElectrumChainSource", () => {
     beforeEach(() => {
         wsMock = createMockWS();
         chain = new WsElectrumChainSource(wsMock.ws as unknown as ElectrumWS, networks.regtest);
+    });
+
+    it("waitForAddressReceivesTx drops its subscription once the address has a status", async () => {
+        wsMock.subscribe.mockImplementation(
+            async (_method: string, cb: (s: string, st: string | null) => void, sh: string) =>
+                cb(sh, "status1"),
+        );
+        await chain.waitForAddressReceivesTx(REGTEST_ADDRESS);
+        expect(wsMock.unsubscribe).toHaveBeenCalledWith(
+            "blockchain.scripthash",
+            expect.any(String),
+        );
     });
 
     describe("fetchBlockHeader / fetchBlockHeaders", () => {
