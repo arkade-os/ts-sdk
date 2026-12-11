@@ -1,6 +1,12 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type arkade, Extension, RestIndexerProvider, Transaction } from "@arkade-os/sdk";
+import {
+    type arkade,
+    Extension,
+    ExtensionNotFoundError,
+    RestIndexerProvider,
+    Transaction,
+} from "@arkade-os/sdk";
 import { liveCoin } from "../chain";
 import { type Command, UserError } from "../cli";
 import { withContext } from "../context";
@@ -12,15 +18,20 @@ export const usage = "<Contract>: show a deployment, its live coin and its unila
 
 const hexOf = (b: Uint8Array) => Buffer.from(b).toString("hex");
 
-// A transaction without an extension output has no packets.
-function packetLines(psbt: string): string[] {
+function packetLines(txid: string, psbt: string): string[] {
+    let tx: Transaction;
     try {
-        const tx = Transaction.fromPSBT(Buffer.from(psbt, "base64"));
+        tx = Transaction.fromPSBT(Buffer.from(psbt, "base64"));
+    } catch (e) {
+        throw new UserError(`cannot read ark tx ${txid}: ${(e as Error).message}`);
+    }
+    try {
         return Extension.fromTx(tx)
             .getPackets()
             .map((p) => `  packet ${p.type()}: ${hexOf(p.serialize())}`);
-    } catch {
-        return [];
+    } catch (e) {
+        if (e instanceof ExtensionNotFoundError) return [];
+        throw new UserError(`cannot read the packets of ark tx ${txid}: ${(e as Error).message}`);
     }
 }
 
@@ -42,6 +53,7 @@ export const run: Command["run"] = async (args, flags, io) => {
         ).address;
         io.out(`${contract} on ${ctx.network}`);
         io.out(`address  ${r.address}`);
+        io.out(`derived  ${derived}`);
         for (const [name, value] of Object.entries(r.variables)) io.out(`  ${name} = ${value}`);
 
         const indexer = new RestIndexerProvider(ctx.netConfig.operatorUrl);
@@ -54,7 +66,7 @@ export const run: Command["run"] = async (args, flags, io) => {
             const {
                 txs: [psbt],
             } = await indexer.getVirtualTxs([txid]);
-            if (psbt) for (const line of packetLines(psbt)) io.out(line);
+            if (psbt) for (const line of packetLines(txid, psbt)) io.out(line);
         }
         for (const line of describeExits(exitPaths(artifact), r.variables)) io.out(line);
         if (derived !== r.address) {
