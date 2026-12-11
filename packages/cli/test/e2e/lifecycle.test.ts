@@ -16,8 +16,11 @@ const DESTINATION = "512050929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9
 
 const tmp = mkdtempSync(join(tmpdir(), "arkade-lifecycle-"));
 // Accounts and the stack's profile marker live here, not in ~/.arkade, so `node up` starts a new
-// chain.
-const env = { ...process.env, ARKADE_HOME: join(tmp, "home") };
+// chain; no other ARKADE_* variable of the developer's shell picks a network, operator or key.
+const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("ARKADE_"))),
+    ARKADE_HOME: join(tmp, "home"),
+};
 const project = (kind: string) => join(tmp, kind, "demo");
 
 /** Runs the built `arkade` in `cwd` and returns what it printed. */
