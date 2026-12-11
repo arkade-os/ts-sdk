@@ -162,3 +162,12 @@ describe("account command", () => {
         expect(r.out.join("\n")).toMatch(/available\s+5[\s\S]*total\s+6[\s\S]*on-chain\s+1/);
     });
 });
+
+describe("operator network guard", () => {
+    it("refuses an operator on another network than the flag", async () => {
+        await openAccount("dev:dev1", ctx());
+        const factory = created[0].onchainProvider;
+        expect(() => factory("bitcoin")).toThrow(/operator is on bitcoin, not regtest/);
+        expect(() => factory("regtest")).not.toThrow();
+    });
+});

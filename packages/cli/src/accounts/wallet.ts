@@ -16,6 +16,7 @@ import {
     SQLiteWalletRepository,
     type SQLExecutor,
 } from "@arkade-os/sdk/repositories/sqlite";
+import { UserError } from "../cli";
 import type { NetworkConfig } from "../project";
 import { arkadeHome } from "./keystore";
 
@@ -58,7 +59,14 @@ export async function openWallet(
         mode: hd ? "hd" : "static",
         operatorProvider: new RestOperatorProvider(netConfig.operatorUrl),
         indexerProvider: new RestIndexerProvider(netConfig.operatorUrl),
-        onchainProvider: new EsploraProvider(netConfig.esploraUrl ?? ESPLORA_URL[network]),
+        // The SDK calls this with the operator's real network before it builds the wallet, so a
+        // config pointing --network at another network's operator never gets a key.
+        onchainProvider: (actual) => {
+            if (actual !== network) {
+                throw new UserError(`operator is on ${actual}, not ${network}`);
+            }
+            return new EsploraProvider(netConfig.esploraUrl ?? ESPLORA_URL[network]);
+        },
         emulator: netConfig.emulatorUrl
             ? new RestEmulatorProvider(netConfig.emulatorUrl)
             : undefined,
