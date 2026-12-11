@@ -453,6 +453,21 @@ Arkade offer, so a chained route is **not atomic** — plans are indicative and
 routing will be opt-in, never a silent fallback inside `quoteOffer()`. Full spec and
 API design: [#1](https://github.com/arkade-os/solver-registry/issues/1).
 
+## Registry reducer
+
+The `solver-registry` bin validates a registry's `solvers/<network>/*.json` cards and
+writes one `<network>.json` index per network. Run it from the registry root:
+
+```sh
+npx -p @arkade-os/solver-discovery solver-registry --check     # validate only
+npx -p @arkade-os/solver-discovery solver-registry --out=dist  # write dist/<network>.json
+```
+
+`--commit=<sha>` and `--generated-at=<unix seconds>` pin the index metadata. By default
+they come from `GITHUB_SHA` (else `git rev-parse HEAD`) and the clock. Any invalid card
+or unknown network directory exits 1. The card and index JSON Schemas are in
+[`schema/`](./schema/).
+
 ## Develop
 
 From the SDK workspace root:

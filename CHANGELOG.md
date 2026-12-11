@@ -139,6 +139,8 @@ style and have not been backfilled.
 
 - **`compile()` links the contracts a source instantiates.** With `@arkade-os/compiler` 0.2.0, a parent that uses `new Child(...)` compiles in one call, and the result's new `contracts` field holds its children's artifacts.
 
+- **`@arkade-os/solver-discovery` ships the registry reducer as a `solver-registry` bin.** Run from a registry root, `solver-registry --check` validates the `solvers/<network>/*.json` cards and `solver-registry --out=<dir>` also writes one index per network, so a registry no longer carries its own reducer script. Each card must pass `cardErrors`, the card schema's URL rules (`format: "uri"` on relays and price feeds, and a case-sensitive `^https?://` on price feeds), the filename and duplicate-name checks, and its signature. A network fails instead of publishing an index that `validateIndex` refuses, or a derived v0 `pair` that `index.schema.json` refuses. The card and index JSON Schemas move into the package's `schema/` directory.
+
 ### Bug Fixes
 
 - **`@arkade-os/swap` adopts a v1 RFQ row locked in the unified HTLC.** Adoption looked the lockup up without its contract version, so the row failed with "Arkade lockup contract version mismatch" and stayed in the v1 store, driven in place.

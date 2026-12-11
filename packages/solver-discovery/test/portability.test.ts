@@ -9,7 +9,8 @@ import { dirname, join } from "node:path";
 // that contract on the shipped source so a regression can't slip into CI.
 
 const srcDir = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
-const files = readdirSync(srcDir).filter((f) => f.endsWith(".ts"));
+// cli.ts is the Node-only registry bin; no library file may import it.
+const files = readdirSync(srcDir).filter((f) => f.endsWith(".ts") && f !== "cli.ts");
 
 const FORBIDDEN: Array<{ pattern: RegExp; why: string }> = [
     { pattern: /from\s+["']node:/, why: "imports a Node built-in" },
@@ -47,6 +48,7 @@ for (const file of files) {
         const importRe = /(?:(?:import|export)[^"']*from\s+|import\(\s*)["']([^"']+)["']/g;
         for (const m of code.matchAll(importRe)) {
             const spec = m[1];
+            assert.notEqual(spec, "./cli.ts", `${file} imports the Node-only cli.ts`);
             if (ALLOWED_EXTERNAL_IMPORTS[file]?.has(spec)) continue;
             assert.ok(
                 spec.startsWith("./") || spec.startsWith("../"),
