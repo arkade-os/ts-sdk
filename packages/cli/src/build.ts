@@ -88,15 +88,18 @@ function write(path: string, text: string, check: boolean, stale: string[]): boo
 }
 
 /**
- * Compiles every contract to `artifacts/<Name>.json` and points the templates in
- * `templates/<Name>/` at the new artifact id. With `check`, writes nothing and throws when a file
- * is out of date.
+ * Compiles every contract to `artifacts/<Name>.json`, a library's `test/fixtures/*.ark` fixtures
+ * to `test/fixtures/artifacts/`, and points the templates in `templates/<Name>/` at the new
+ * artifact id. With `check`, writes nothing and throws when a file is out of date.
  */
 export async function buildProject(
     project: Project,
     opts: { check: boolean },
 ): Promise<BuildResult[]> {
-    const dir = project.kind === "lib" ? "test/fixtures" : "contracts";
+    const [dir, out] =
+        project.kind === "lib"
+            ? ["test/fixtures", "test/fixtures/artifacts"]
+            : ["contracts", "artifacts"];
     const stale: string[] = [];
     const results: BuildResult[] = [];
     const ids: Record<string, string> = {};
@@ -114,7 +117,7 @@ export async function buildProject(
             if (e instanceof CompileError) throw new UserError(`${entry}: ${e.message}`);
             throw e;
         }
-        const artifactPath = join(project.root, "artifacts", `${contract}.json`);
+        const artifactPath = join(project.root, out, `${contract}.json`);
         const changed = write(
             artifactPath,
             artifactText(artifactPath, output.artifact),

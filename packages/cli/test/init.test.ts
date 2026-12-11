@@ -32,6 +32,16 @@ const APP = [...COMMON, "README.md", "scripts/deploy.ts", "deployments/.gitkeep"
 const FILES = {
     stateless: APP,
     stateful: APP,
+    lib: [
+        ...COMMON,
+        "README.md",
+        "lib/payout.ark",
+        "src/index.ts",
+        "test/fixtures/PayoutFixture.ark",
+        "test/fixtures/artifacts/PayoutFixture.json",
+        "test/payout.test.ts",
+        "test/e2e/payout.test.ts",
+    ],
 };
 
 const filesIn = (dir: string) =>
@@ -52,7 +62,7 @@ afterEach(() => {
 });
 
 describe("init", () => {
-    for (const kind of ["stateless", "stateful"] as const) {
+    for (const kind of ["stateless", "stateful", "lib"] as const) {
         it(`creates a ${kind} project whose artifacts match their sources`, async () => {
             await init.run(["demo", "--kind", kind], flags, capture().io);
             const dir = join(cwd, "demo");
@@ -76,6 +86,15 @@ describe("init", () => {
         });
         expect(pkg.dependencies["@arkade-os/compiler"]).toMatch(/^\d+\.\d+\.\d+$/);
         expect(pkg.devDependencies["@arkade-os/cli"]).toBe(version("cli"));
+    });
+
+    it("makes a library that publishes dist and lib, and whose fixture imports it by name", async () => {
+        await init.run(["@me/demo", "--kind", "lib"], flags, capture().io);
+        const dir = join(cwd, "demo");
+        expect(readJson(join(dir, "package.json")).files).toEqual(["dist", "lib"]);
+        expect(filesIn(dir)).not.toContain("scripts/deploy.ts");
+        const { source } = readJson(join(dir, "test/fixtures/artifacts/PayoutFixture.json"));
+        expect(Object.keys(source.files)).toContain("@me/demo/lib/payout.ark");
     });
 
     it("refuses a directory that is not empty", async () => {

@@ -1,0 +1,22 @@
+pragma arkade ^0.2.0;
+
+import { Payout } from "{{name}}/lib/payout.ark";
+
+// Exercises Payout: the owner moves the coin to receiver, in full, or leaves alone on chain after
+// the operator's exit delay. On chain nothing can pin outputs, so the exit is not bound to receiver.
+contract PayoutFixture(pubkey owner, bytes32 receiver) {
+  // The operator co-signs only when this passes. The output has the input's index, so two coins of
+  // this contract spent together cannot both count one output.
+  function pay() {
+    Payout.pays(this.activeInputIndex, receiver, tx.input.current.value);
+  }
+
+  function pay(signature ownerSig, signature operatorSig) tapscript {
+    require(checkMultisig([owner, tweak(operator, pay)], [ownerSig, operatorSig]));
+  }
+
+  function exit(signature ownerSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(ownerSig, owner));
+  }
+}
