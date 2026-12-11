@@ -1,0 +1,354 @@
+# Local regtest stack driven by `arkade node`, derived from arkade-regtest. Edits are honored.
+name: arkade
+services:
+  bitcoin:
+    image: ${BITCOIN_IMAGE:-btcpayserver/bitcoin:31.0}
+    container_name: bitcoin
+    restart: on-failure
+    stop_grace_period: 30s
+    environment:
+      BITCOIN_NETWORK: regtest
+      BITCOIN_EXTRA_ARGS: |
+        rpcbind=0.0.0.0
+        rpcallowip=0.0.0.0/0
+        rpcuser=admin1
+        rpcpassword=123
+        txindex=1
+        fallbackfee=0.00001
+        minrelaytxfee=0
+        mintxfee=0
+        blockmintxfee=0
+        whitelist=0.0.0.0/0
+        whitelistforcerelay=1
+        zmqpubrawblock=tcp://0.0.0.0:28332
+        zmqpubrawtx=tcp://0.0.0.0:28333
+        blockfilterindex=1
+        peerblockfilters=1
+    volumes:
+      - bitcoin_datadir:/data
+    ports:
+      - ${BITCOIN_RPC_PORT:-18443}:18443
+      - ${BITCOIN_P2P_PORT:-18444}:18444
+      - ${BITCOIN_ZMQ_BLOCK_PORT:-28332}:28332
+      - ${BITCOIN_ZMQ_TX_PORT:-28333}:28333
+  bitcoin-miner:
+    image: ${BITCOIN_IMAGE:-btcpayserver/bitcoin:31.0}
+    container_name: bitcoin-miner
+    restart: unless-stopped
+    depends_on:
+      - bitcoin
+    environment:
+      AUTOMINE_INTERVAL: ${AUTOMINE_INTERVAL:-600}
+    entrypoint:
+      - sh
+      - -c
+      - |
+        if [ -z "$$AUTOMINE_INTERVAL" ] || [ "$$AUTOMINE_INTERVAL" = "0" ]; then
+          echo "auto-miner disabled (AUTOMINE_INTERVAL=$$AUTOMINE_INTERVAL)"
+          exec sleep infinity
+        fi
+        echo "auto-miner: mining 1 block every $${AUTOMINE_INTERVAL}s"
+        while true; do
+          sleep "$$AUTOMINE_INTERVAL"
+          bitcoin-cli -regtest -rpcconnect=bitcoin -rpcuser=admin1 -rpcpassword=123 -generate 1 >/dev/null 2>&1 \
+            && echo "auto-miner: mined a block" || echo "auto-miner: skipped (node/wallet not ready)"
+        done
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:16}
+    container_name: postgres
+    restart: unless-stopped
+    ports:
+      - ${POSTGRES_PORT:-39372}:5432
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_DB: arkd
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U postgres -d arkd
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+    volumes:
+      - postgres_datadir:/var/lib/postgresql/data
+  nbxplorer:
+    image: ${NBXPLORER_IMAGE:-nicolasdorier/nbxplorer:2.6.7}
+    container_name: nbxplorer
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      bitcoin:
+        condition: service_started
+    environment:
+      NBXPLORER_NETWORK: regtest
+      NBXPLORER_CHAINS: btc
+      NBXPLORER_BTCRPCURL: http://bitcoin:18443/
+      NBXPLORER_BTCNODEENDPOINT: bitcoin:18444
+      NBXPLORER_BTCRPCUSER: admin1
+      NBXPLORER_BTCRPCPASSWORD: 123
+      NBXPLORER_VERBOSE: 1
+      NBXPLORER_BIND: 0.0.0.0:32838
+      NBXPLORER_TRIMEVENTS: 10000
+      NBXPLORER_SIGNALFILESDIR: /datadir
+      NBXPLORER_POSTGRES: User ID=postgres;Host=postgres;Port=5432;Application Name=nbxplorer;MaxPoolSize=20;Database=nbxplorer
+      NBXPLORER_EXPOSERPC: 1
+      NBXPLORER_NOAUTH: 1
+    volumes:
+      - nbxplorer_datadir:/datadir
+    ports:
+      - ${NBXPLORER_PORT:-32838}:32838
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - bash -c '</dev/tcp/127.0.0.1/32838'
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 20s
+  fulcrum:
+    image: ${FULCRUM_IMAGE:-cculianu/fulcrum:latest}
+    container_name: fulcrum
+    restart: on-failure
+    stop_grace_period: 30s
+    depends_on:
+      - bitcoin
+    volumes:
+      - fulcrum_datadir:/data
+    command:
+      - Fulcrum
+      - --bitcoind
+      - bitcoin:18443
+      - --rpcuser
+      - admin1
+      - --rpcpassword
+      - "123"
+      - --tcp
+      - 0.0.0.0:50001
+      - --ws
+      - 0.0.0.0:50003
+    ports:
+      - ${FULCRUM_TCP_PORT:-50001}:50001
+      - ${FULCRUM_WS_PORT:-50003}:50003
+  mempool_mock_pools:
+    image: python:3.11-alpine
+    container_name: mempool_mock_pools
+    restart: unless-stopped
+    volumes:
+      - ./mock-pools:/data:ro
+    command: python3 -m http.server 8123 --directory /data --bind 0.0.0.0
+    ports:
+      - ${MEMPOOL_MOCK_POOLS_PORT:-8123}:8123
+    healthcheck:
+      test:
+        - CMD
+        - wget
+        - -q
+        - --spider
+        - http://mempool_mock_pools:8123/pools-v2.json
+      interval: 5s
+      timeout: 5s
+      retries: 5
+  mempool_mariadb:
+    image: ${MARIADB_IMAGE:-mariadb:10.5}
+    container_name: mempool_mariadb
+    restart: on-failure
+    stop_grace_period: 1m
+    environment:
+      MYSQL_DATABASE: mempool
+      MYSQL_USER: mempool
+      MYSQL_PASSWORD: mempool
+      MYSQL_ROOT_PASSWORD: mempool_root
+    volumes:
+      - mempool_mariadb:/var/lib/mysql
+  mempool_api:
+    image: ${MEMPOOL_BACKEND_IMAGE:-mempool/backend:v3.3.1}
+    container_name: mempool_api
+    user: 1000:1000
+    init: true
+    restart: on-failure
+    stop_grace_period: 1m
+    command: ./wait-for-it.sh mempool_mariadb:3306 --timeout=720 --strict -- ./wait-for-it.sh fulcrum:50001 --timeout=720 --strict -- ./start.sh
+    depends_on:
+      - mempool_mariadb
+      - fulcrum
+      - mempool_mock_pools
+    environment:
+      CORE_RPC_HOST: bitcoin
+      CORE_RPC_PORT: "18443"
+      CORE_RPC_USERNAME: admin1
+      CORE_RPC_PASSWORD: "123"
+      CORE_RPC_TIMEOUT: "120000"
+      MEMPOOL_BACKEND: electrum
+      ELECTRUM_HOST: fulcrum
+      ELECTRUM_PORT: "50001"
+      ELECTRUM_TLS_ENABLED: "false"
+      DATABASE_ENABLED: "true"
+      DATABASE_HOST: mempool_mariadb
+      DATABASE_PORT: "3306"
+      DATABASE_DATABASE: mempool
+      DATABASE_USERNAME: mempool
+      DATABASE_PASSWORD: mempool
+      MEMPOOL_NETWORK: regtest
+      MEMPOOL_HTTP_PORT: "8999"
+      MEMPOOL_CACHE_DIR: /backend/cache
+      MEMPOOL_POLL_RATE_MS: "2000"
+      MEMPOOL_INDEXING_BLOCKS_AMOUNT: "-1"
+      MEMPOOL_STDOUT_LOG_MIN_PRIORITY: debug
+      STATISTICS_ENABLED: "false"
+      LIGHTNING_ENABLED: "false"
+      AUTOMATIC_POOLS_UPDATE: "false"
+      MEMPOOL_POOLS_JSON_URL: http://mempool_mock_pools:8123/pools-v2.json
+      MEMPOOL_POOLS_JSON_TREE_URL: http://mempool_mock_pools:8123/tree.json
+      NODE_OPTIONS: --max-old-space-size=2048
+    volumes:
+      - mempool_api_datadir:/backend/cache
+    ports:
+      - ${MEMPOOL_API_PORT:-8999}:8999
+  mempool_web:
+    image: ${MEMPOOL_FRONTEND_IMAGE:-mempool/frontend:v3.3.1}
+    container_name: mempool_web
+    user: 1000:1000
+    init: true
+    restart: on-failure
+    stop_grace_period: 1m
+    command: ./wait-for mempool_api:8999 --timeout=720 -- nginx -g 'daemon off;'
+    depends_on:
+      - mempool_api
+    environment:
+      FRONTEND_HTTP_PORT: "80"
+      BACKEND_MAINNET_HTTP_HOST: mempool_api
+    ports:
+      - ${MEMPOOL_WEB_PORT:-3000}:80
+  arkd-wallet:
+    image: ${ARKD_WALLET_IMAGE:-ghcr.io/arkade-os/arkd-wallet:v0.9.25}
+    container_name: arkd-wallet
+    restart: unless-stopped
+    depends_on:
+      bitcoin:
+        condition: service_started
+      nbxplorer:
+        condition: service_healthy
+    environment:
+      - ARKD_WALLET_LOG_LEVEL=5
+      - ARKD_WALLET_NBXPLORER_URL=http://nbxplorer:32838
+      - ARKD_WALLET_NETWORK=regtest
+    ports:
+      - ${ARKD_WALLET_PORT:-6060}:6060
+    volumes:
+      - ark_wallet_datadir:/app/data
+  arkd-signer:
+    image: ${ARKD_SIGNER_IMAGE:-ghcr.io/arkade-os/arkd-signer:v0.9.25}
+    container_name: arkd-signer
+    restart: unless-stopped
+    expose:
+      - "6061"
+    environment:
+      - ARKD_SIGNER_LOG_LEVEL=5
+      - ARKD_SIGNER_PORT=6061
+      - ARKD_SIGNER_SECRET_KEY=${ARKD_SIGNER_SECRET_KEY:-afcd3fa10f82a05fddc9574fdb13b3991b568e89cc39a72ba4401df8abef35f0}
+      - ARKD_SIGNER_DEPRECATED_KEYS=${ARKD_SIGNER_DEPRECATED_KEYS:-}
+  redis:
+    image: ${REDIS_IMAGE:-redis:7-alpine}
+    container_name: redis
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - redis-cli
+        - ping
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  arkd:
+    image: ${ARKD_IMAGE:-ghcr.io/arkade-os/arkd:v0.9.25}
+    container_name: arkd
+    restart: unless-stopped
+    depends_on:
+      arkd-wallet:
+        condition: service_started
+      arkd-signer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    environment:
+      - ARKD_NO_TLS=true
+      - ARKD_NO_MACAROONS=true
+      - ARKD_WALLET_ADDR=arkd-wallet:6060
+      - ARKD_SIGNER_ADDR=arkd-signer:6061
+      - ARKD_ESPLORA_URL=http://mempool_web/api
+      - ARKD_VTXO_MIN_AMOUNT=1
+      - ARKD_DB_TYPE=postgres
+      - ARKD_PG_DB_URL=postgresql://postgres@postgres:5432/projection?sslmode=disable
+      - ARKD_PG_EVENT_DB_URL=postgresql://postgres@postgres:5432/event?sslmode=disable
+      - ARKD_PG_DB_AUTOCREATE=true
+      - ARKD_EVENT_DB_TYPE=postgres
+      - ARKD_REDIS_URL=redis://redis:6379/0
+      - ARKD_UNLOCKER_TYPE=env
+      - ARKD_UNLOCKER_PASSWORD=${ARKD_PASSWORD:-secret}
+      - ARKD_VTXO_TREE_EXPIRY=${ARKD_VTXO_TREE_EXPIRY:-180}
+      - ARKD_UNILATERAL_EXIT_DELAY=${ARKD_UNILATERAL_EXIT_DELAY:-5}
+      - ARKD_PUBLIC_UNILATERAL_EXIT_DELAY=${ARKD_PUBLIC_UNILATERAL_EXIT_DELAY:-5}
+      - ARKD_BOARDING_EXIT_DELAY=${ARKD_BOARDING_EXIT_DELAY:-180}
+      - ARKD_CHECKPOINT_EXIT_DELAY=${ARKD_CHECKPOINT_EXIT_DELAY:-5}
+      - ARKD_LIVE_STORE_TYPE=${ARKD_LIVE_STORE_TYPE:-redis}
+      - ARKD_LOG_LEVEL=${ARKD_LOG_LEVEL:-5}
+      - ARKD_SESSION_DURATION=${ARKD_SESSION_DURATION:-10}
+      - ARKD_UNROLLED_VTXO_MIN_EXPIRY_MARGIN=${ARKD_UNROLLED_VTXO_MIN_EXPIRY_MARGIN:-10}
+      - ARKD_ROUND_MIN_PARTICIPANTS_COUNT=${ARKD_ROUND_MIN_PARTICIPANTS_COUNT:-1}
+      - ARK_OFFCHAIN_INPUT_FEE=${ARK_OFFCHAIN_INPUT_FEE:-amount * 0.01}
+      - ARK_ONCHAIN_INPUT_FEE=${ARK_ONCHAIN_INPUT_FEE:-amount * 0.01}
+      - ARK_OFFCHAIN_OUTPUT_FEE=${ARK_OFFCHAIN_OUTPUT_FEE:-0.0}
+      - ARK_ONCHAIN_OUTPUT_FEE=${ARK_ONCHAIN_OUTPUT_FEE:-250.0}
+    ports:
+      - ${ARKD_PORT:-7070}:7070
+      - ${ARKD_ADMIN_PORT:-7071}:7071
+    volumes:
+      - ark_datadir:/app/data
+  emulator:
+    image: ${EMULATOR_IMAGE:-ghcr.io/arkade-os/emulator:v0.0.10}
+    container_name: emulator
+    restart: unless-stopped
+    profiles:
+      - executor
+    ports:
+      - ${EMULATOR_PORT:-7073}:7073
+    environment:
+      EMULATOR_NO_TLS: "true"
+      EMULATOR_SECRET_KEY: ${EMULATOR_SECRET_KEY}
+      EMULATOR_PORT: "7073"
+      EMULATOR_LOG_LEVEL: ${EMULATOR_LOG_LEVEL:-4}
+      EMULATOR_ARKD_URL: ${EMULATOR_ARKD_URL:-arkd:7070}
+    volumes:
+      - type: tmpfs
+        target: /app/data
+  executor:
+    image: ${EXECUTOR_IMAGE:-ghcr.io/arkade-os/executor:v0.0.6-rc.1}
+    container_name: executor
+    profiles:
+      - executor
+    restart: unless-stopped
+    ports:
+      - ${EXECUTOR_HTTP_PORT:-7280}:7080
+      - ${EXECUTOR_ADMIN_PORT:-7281}:7081
+    environment:
+      EXECUTOR_ARK_URL: arkd:7070
+      EXECUTOR_EMULATOR_URL: emulator:7073
+      EXECUTOR_ELECTRUM_URL: tcp://fulcrum:50001
+      EXECUTOR_DATABASE_URL: postgres://postgres@postgres:5432/postgres?sslmode=disable
+      EXECUTOR_BATCH_COSIGNER_KEY: ${EXECUTOR_BATCH_COSIGNER_KEY:-5c2b7d0e8f1a3c4b6d9e0f2a1b3c5d7e9f0a2b4c6d8e0f1a3b5c7d9e1f0a2b4c}
+      EXECUTOR_SEALING_KEY: ${EXECUTOR_SEALING_KEY:-52630dbae959b43a069280e1ece67fc4fe31e10b448f7a6a7c67186ddf6a1922}
+      EXECUTOR_ADMIN_AUTH: disabled
+      EXECUTOR_MIN_DELEGATION_EXPIRY: "0"
+volumes:
+  bitcoin_datadir: null
+  postgres_datadir: null
+  nbxplorer_datadir: null
+  fulcrum_datadir: null
+  mempool_mariadb: null
+  mempool_api_datadir: null
+  ark_wallet_datadir: null
+  ark_datadir: null
