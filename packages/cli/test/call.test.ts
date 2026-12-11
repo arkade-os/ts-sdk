@@ -9,9 +9,11 @@ import {
     getArkPsbtFields,
     type Identity,
     PrevArkTxField,
+    OnchainWallet,
     RestIndexerProvider,
     RestOperatorProvider,
     Transaction,
+    Unroll,
     VtxoScript,
     VtxoTaprootTree,
     verifyTapscriptSignatures,
@@ -25,6 +27,7 @@ import * as call from "../src/commands/call";
 import * as inspect from "../src/commands/inspect";
 import * as sign from "../src/commands/sign";
 import * as submit from "../src/commands/submit";
+import * as unroll from "../src/commands/unroll";
 import { CONTEXT, createContext } from "../src/context";
 import { account, deploy } from "../src/index";
 import { loadProject } from "../src/project";
@@ -374,5 +377,34 @@ describe("inspect", () => {
         const record = JSON.parse(readFileSync(file, "utf8"));
         writeFileSync(file, JSON.stringify({ ...record, address: "tark1other" }));
         await expect(inspected()).rejects.toThrow(/does not match the record/);
+    });
+});
+
+describe("unroll", () => {
+    const steps = () => {
+        const done = async () => {};
+        const queue = [
+            { type: Unroll.StepType.UNROLL, tx: { id: "tx1" }, do: done },
+            { type: Unroll.StepType.WAIT, txid: "tx1", do: done },
+            { type: Unroll.StepType.DONE, vtxoTxid: funding.id, do: done },
+        ];
+        return { next: async () => queue.shift() } as unknown as Unroll.Session;
+    };
+
+    it("prints each step and suggests mining on regtest", async () => {
+        vi.spyOn(OnchainWallet, "create").mockResolvedValue({ address: "bcrt1fees" } as never);
+        const session = vi.spyOn(Unroll, "sessionFor").mockResolvedValue(steps());
+        const lines: string[] = [];
+        await unroll.run(["Fixture"], flags(), { ...io, out: (l) => void lines.push(l) });
+        expect(session.mock.calls[0][1]).toEqual({ txid: funding.id, vout: 0 });
+        expect(lines.join("\n")).toMatch(/UNROLL tx1[^]*WAIT tx1[^]*arkade node mine 1[^]*DONE /);
+    });
+
+    it("refuses a spent contract", async () => {
+        spentBy = "cp";
+        vi.spyOn(RestIndexerProvider.prototype, "getVtxos").mockResolvedValue({
+            vtxos: [{ txid: funding.id, vout: 0, value: 10_000, spentBy: "cp" } as never],
+        });
+        await expect(unroll.run(["Fixture"], flags(), io)).rejects.toThrow(/has been spent by/);
     });
 });

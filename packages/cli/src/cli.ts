@@ -12,6 +12,7 @@ import * as node from "./commands/node";
 import * as script from "./commands/run";
 import * as sign from "./commands/sign";
 import * as submit from "./commands/submit";
+import * as unroll from "./commands/unroll";
 
 export interface Io {
     out(s: string): void;
@@ -47,6 +48,7 @@ export const commands: Record<string, Command> = {
     run: script,
     sign,
     submit,
+    unroll,
 };
 
 const NETWORKS = ["bitcoin", "testnet", "signet", "mutinynet", "regtest"];
