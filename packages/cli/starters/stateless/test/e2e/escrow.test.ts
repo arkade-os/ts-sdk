@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { account, type DeploymentRecord, mine } from "@arkade-os/cli";
+import { account, argsFromVariables, type DeploymentRecord, mine } from "@arkade-os/cli";
 import {
     arkade,
     EsploraProvider,
@@ -65,27 +65,10 @@ async function mineTo(height: number) {
 async function renew(r: DeploymentRecord) {
     const artifact = JSON.parse(readFileSync(join(root, r.artifact.path), "utf8"));
     const keeper = await arkade.Arkade.connect({ arkade: operator, indexer });
-    const types = new Map<string, string>(
-        artifact.constructorInputs.map((i: { name: string; type: string }) => [i.name, i.type]),
-    );
-    const args = Object.fromEntries(
-        Object.entries(r.variables).map(([name, value]) => {
-            const bytes = Buffer.from(value, "hex");
-            const type = types.get(name);
-            return [
-                name,
-                type === "pubkey"
-                    ? bytes.subarray(1)
-                    : type === "int"
-                      ? arkade.BigNum.decode(bytes)
-                      : bytes,
-            ];
-        }),
-    );
     const program = arkade.programFromArtifact(artifact, {
         singleOperatorKey: r.singleOperatorKey,
     });
-    const contract = keeper.contract(program, args);
+    const contract = keeper.contract(program, argsFromVariables(artifact, r.variables));
     const [coin] = await coinsAt(r.pkScript);
     await arkade.renewProgramContractOutputs(keeper, [{ contract, coin }]);
 }
