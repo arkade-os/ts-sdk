@@ -39,6 +39,9 @@ const FILES = {
         ),
         "test/Escrow.test.ts",
         "test/fixtures/regtest.json",
+        "test/e2e/escrow.ts",
+        "test/e2e/escrow.test.ts",
+        "test/e2e/executor/escrow-renew.test.ts",
     ],
     stateful: APP,
     lib: [
