@@ -1,3 +1,4 @@
+import { EsploraProvider, OnchainWallet } from "@arkade-os/sdk";
 import { openAccount } from "../accounts/source";
 import { UserError } from "../cli";
 import { BUILTIN_NETWORKS } from "../project";
@@ -174,9 +175,10 @@ const ONCHAIN_BTC = "0.001"; // 100,000 sats, for unroll fees
 export async function prefundDevAccounts(s: Stack) {
     const io = { out() {}, err() {}, prompt: async () => "" };
     const ctx = { network: "regtest" as const, netConfig: BUILTIN_NETWORKS.regtest ?? {}, io };
+    const explorer = new EsploraProvider(ESPLORA_URL);
     let sent = false;
     for (let i = 0; i < 10; i++) {
-        const { wallet } = await openAccount(`dev:dev${i}`, ctx);
+        const { wallet, identity } = await openAccount(`dev:dev${i}`, ctx);
         try {
             const b = await wallet.getBalance();
             if (b.total === 0) {
@@ -190,12 +192,10 @@ export async function prefundDevAccounts(s: Stack) {
                     ARKD_PASSWORD,
                 ]);
             }
-            if (b.boarding.total === 0) {
-                await bitcoinCli(s, [
-                    "sendtoaddress",
-                    await wallet.getBoardingAddress(),
-                    ONCHAIN_BTC,
-                ]);
+            // `arkade unroll` pays its fees from the account key's own on-chain coins.
+            const fees = await OnchainWallet.create(identity, "regtest", explorer);
+            if ((await fees.getBalance()) === 0) {
+                await bitcoinCli(s, ["sendtoaddress", fees.address, ONCHAIN_BTC]);
                 sent = true;
             }
         } finally {
