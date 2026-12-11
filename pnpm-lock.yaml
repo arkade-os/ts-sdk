@@ -81,9 +81,6 @@ importers:
       '@noble/hashes':
         specifier: 2.4.0
         version: 2.4.0
-      '@noble/secp256k1':
-        specifier: 3.0.0
-        version: 3.0.0
       '@react-native-async-storage/async-storage':
         specifier: '>=1.0.0'
         version: 3.0.1(react-native@0.84.1(@babel/core@7.29.7)(react@19.2.4))(react@19.2.4)
@@ -124,6 +121,9 @@ importers:
       '@arkade-os/compiler-0.1.0':
         specifier: npm:@arkade-os/compiler@0.1.0
         version: '@arkade-os/compiler@0.1.0'
+      '@noble/secp256k1':
+        specifier: 3.0.0
+        version: 3.0.0
       '@vitest/coverage-v8':
         specifier: 4.1.12
         version: 4.1.12(vitest@4.1.12)
