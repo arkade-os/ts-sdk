@@ -47,7 +47,8 @@ describe("generated stack", () => {
 
     it("writes both timelock profiles and the mock pools", () => {
         const env = (f: string) => readFileSync(join(stackDir, f), "utf8");
-        expect(env(".env.regtest")).toContain("ARKD_VTXO_TREE_EXPIRY=20");
+        expect(env(".env.regtest")).toContain("ARKD_VTXO_TREE_EXPIRY=511");
+        expect(env(".env.regtest")).toContain("ARKD_UNILATERAL_EXIT_DELAY=20");
         expect(env(".env.regtest")).toContain("AUTOMINE_INTERVAL=0");
         expect(env(".env.regtest.executor")).toContain("ARKD_VTXO_TREE_EXPIRY=1024");
         expect(env(".env.regtest.executor")).toContain(

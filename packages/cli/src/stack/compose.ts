@@ -165,11 +165,11 @@ export async function fund(s: Stack, address: string, sats: bigint): Promise<str
                 )
             ).trim();
         } catch (e) {
-            // ponytail: on the default profile the faucet's coins lapse about 20 s after `up` and
-            // cannot be settled again, so the only renewal is a reset; a fresh faucet per call is the upgrade.
+            // ponytail: the faucet's coins lapse a few minutes after `up` and cannot be settled again, so
+            // the only renewal is a reset; a fresh faucet per call is the upgrade.
             if (!/not enough funds/.test((e as Error).message)) throw e;
             throw new UserError(
-                "the faucet has no spendable coins left (its coins expire within seconds on the default profile): run `arkade node reset`",
+                "the faucet has no spendable coins left (its coins expire a few minutes after `up`): run `arkade node reset`",
             );
         }
     }
