@@ -1,6 +1,7 @@
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
     type NetworkName,
     RestIndexerProvider,
@@ -9,7 +10,7 @@ import {
 } from "@arkade-os/sdk";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildProject } from "../src/build";
-import type { Io } from "../src/cli";
+import { type Io, run } from "../src/cli";
 import { CONTEXT, createContext } from "../src/context";
 import { account, deploy } from "../src/index";
 import { loadProject } from "../src/project";
@@ -78,6 +79,7 @@ beforeAll(async () => {
 let info: typeof INFO;
 let walletCreate: ReturnType<typeof vi.spyOn>;
 let send: ReturnType<typeof vi.fn>;
+let dispose: ReturnType<typeof vi.fn>;
 let getVtxos: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
     process.env.ARKADE_HOME = mkdtempSync(join(tmpdir(), "arkade-home-"));
@@ -86,12 +88,13 @@ beforeEach(() => {
         async () => info as never,
     );
     send = vi.fn(async () => TXID);
+    dispose = vi.fn(async () => {});
     walletCreate = vi.spyOn(Wallet, "create").mockImplementation(
         async () =>
             ({
                 getNextSigningDescriptor: async () => `tr(${BUYER})`,
                 send,
-                dispose: async () => {},
+                dispose,
             }) as unknown as Wallet,
     );
     getVtxos = vi.spyOn(RestIndexerProvider.prototype, "getVtxos").mockResolvedValue({ vtxos: [] });
@@ -102,10 +105,15 @@ afterEach(() => {
     delete (globalThis as { [CONTEXT]?: unknown })[CONTEXT];
 });
 
-/** A copy of the built Escrow project, with its context set as `arkade run` sets it. */
-async function start(network: NetworkName = "regtest") {
+function copy(): string {
     const root = mkdtempSync(join(tmpdir(), "arkade-deploy-"));
     cpSync(built, root, { recursive: true });
+    return root;
+}
+
+/** A copy of the built Escrow project, with its context set as `arkade run` sets it. */
+async function start(network: NetworkName = "regtest") {
+    const root = copy();
     const ctx = await createContext(flags(network), io, root);
     (globalThis as { [CONTEXT]?: unknown })[CONTEXT] = ctx;
     const record = () =>
@@ -203,5 +211,41 @@ describe("deploy", () => {
             deploy("Escrow", { buyer: `tr(${BUYER})` }, { fund: 10_000n, register: true }),
         ).rejects.toThrow(/register needs networks\.mutinynet\.executorUrl/);
         expect(walletCreate).not.toHaveBeenCalled();
+    });
+});
+
+describe("run and deploy commands", () => {
+    const cli = async (args: string[], cwd: string) => {
+        vi.spyOn(process, "cwd").mockReturnValue(cwd);
+        const err: string[] = [];
+        const code = await run(args, { ...io, err: (s) => void err.push(s) });
+        return { code, err: err.join("\n") };
+    };
+
+    it("refuse in a library project", async () => {
+        const root = project(["lib"]);
+        for (const args of [["deploy"], ["run", "scripts/other.ts"]]) {
+            const { code, err } = await cli(args, root);
+            expect(code).toBe(1);
+            expect(err).toMatch(/a library project has no deployments/);
+        }
+    });
+
+    it("deploy runs scripts/deploy.ts with the context and disposes its accounts", async () => {
+        const root = copy();
+        const index = fileURLToPath(new URL("../src/index.ts", import.meta.url));
+        mkdirSync(join(root, "scripts"));
+        writeFileSync(
+            join(root, "scripts/deploy.ts"),
+            `import { account, context } from ${JSON.stringify(index)};
+(globalThis as Record<string, unknown>).seen = context().network;
+await account();
+await account();
+`,
+        );
+        expect(await cli(["deploy"], root)).toEqual({ code: 0, err: "" });
+        expect((globalThis as Record<string, unknown>).seen).toBe("regtest");
+        expect(dispose).toHaveBeenCalledOnce();
+        expect((globalThis as { [CONTEXT]?: unknown })[CONTEXT]).toBeUndefined();
     });
 });

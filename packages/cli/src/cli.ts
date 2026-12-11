@@ -4,8 +4,10 @@ import { parseArgs } from "node:util";
 import type { NetworkName } from "@arkade-os/sdk";
 import * as account from "./commands/account";
 import * as build from "./commands/build";
-import * as node from "./commands/node";
 import * as builtins from "./commands/builtins";
+import * as deploy from "./commands/deploy";
+import * as node from "./commands/node";
+import * as script from "./commands/run";
 
 export interface Io {
     out(s: string): void;
@@ -25,9 +27,19 @@ export interface Command {
 }
 
 /** An expected failure: printed without a stack, exit code 1. */
-export class UserError extends Error {}
+export class UserError extends Error {
+    // Matched by name: a script's own copy of @arkade-os/cli throws its own class.
+    override name = "UserError";
+}
 
-export const commands: Record<string, Command> = { account, build, builtins, node };
+export const commands: Record<string, Command> = {
+    account,
+    build,
+    builtins,
+    deploy,
+    node,
+    run: script,
+};
 
 const NETWORKS = ["bitcoin", "testnet", "signet", "mutinynet", "regtest"];
 
@@ -99,7 +111,11 @@ export async function run(argv: string[], io: Io = stdio): Promise<number> {
         await command.run(args, flags, io);
         return 0;
     } catch (e) {
-        io.err(e instanceof UserError ? e.message : ((e as Error).stack ?? String(e)));
+        io.err(
+            e instanceof Error && e.name === "UserError"
+                ? e.message
+                : ((e as Error).stack ?? String(e)),
+        );
         return 1;
     }
 }
