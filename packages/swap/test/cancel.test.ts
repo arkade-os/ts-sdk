@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { hex } from "@scure/base";
-import { ArkAddress, asset, type IWallet } from "@arkade-os/sdk";
+import { ArkAddress, asset, type IWallet, type SubmitProvider } from "@arkade-os/sdk";
 import {
     cancelOffer,
     prepareOfferCancel,
@@ -89,7 +89,18 @@ const contractManager = { marker: "the wallet's manager", setContractWatchState 
 // from `state.operatorKey`, which stays the single key knob in these tests
 const arkadeInfo = {};
 const arkadeReader = { marker: "the wallet's reader" };
-const arkadeBroadcaster = { submitTx: async () => ({}), finalizeTx: async () => {} };
+// a class instance: its methods live on the prototype, which a spread would drop
+class Broadcaster {
+    calls: unknown[][] = [];
+    async submitTx(...args: unknown[]) {
+        this.calls.push(["submitTx", ...args]);
+        return {};
+    }
+    async finalizeTx(...args: unknown[]) {
+        this.calls.push(["finalizeTx", ...args]);
+    }
+}
+const arkadeBroadcaster = new Broadcaster();
 const wallet = {
     identity: {},
     getAddress: async () => "unused-before-a-vtxo-is-selected",
@@ -206,10 +217,14 @@ describe("cancelOffer guards", () => {
         // the point of dropping arkServerUrl: the client reads and broadcasts
         // over THIS wallet's connection, not one built from a URL beside it
         expect(state.connectOptions!.indexer).toBe(arkadeReader);
-        expect(state.connectOptions!.arkade).toMatchObject({
-            submitTx: arkadeBroadcaster.submitTx,
-            finalizeTx: arkadeBroadcaster.finalizeTx,
-        });
+        const ark = state.connectOptions!.arkade as SubmitProvider;
+        arkadeBroadcaster.calls = [];
+        await ark.submitTx("signed", ["checkpoint"]);
+        await ark.finalizeTx("txid", ["final"]);
+        expect(arkadeBroadcaster.calls).toEqual([
+            ["submitTx", "signed", ["checkpoint"]],
+            ["finalizeTx", "txid", ["final"]],
+        ]);
     });
 
     it("hands the wallet's oneShotSubmit to the arkade client", async () => {
