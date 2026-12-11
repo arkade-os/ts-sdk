@@ -29,7 +29,8 @@
         "lint": "biome format src test",
         "prepack": "pnpm run build",
         "test": "vitest run",
-        "test:unit": "vitest run"
+        "test:unit": "vitest run",
+        "gen:stack": "node scripts/gen-stack.mjs"
     },
     "engines": {
         "node": ">=22.18.0 <27"
@@ -58,6 +59,7 @@
     "devDependencies": {
         "@types/node": "^22.0.0",
         "tsup": "^8.5.0",
-        "typescript": "5.9.2"
+        "typescript": "5.9.2",
+        "yaml": "^2.9.0"
     }
 }
