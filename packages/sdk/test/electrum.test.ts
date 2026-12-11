@@ -1,9 +1,9 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Address, OutScript, Transaction } from "@scure/btc-signer";
 import { sha256 } from "@scure/btc-signer/utils.js";
 import { hex } from "@scure/base";
 import type { ElectrumWS } from "ws-electrumx-client";
-import { ElectrumOnchainProvider, WsElectrumChainSource } from "../src";
+import { ElectrumOnchainProvider, READ_TIMEOUT_MS, WsElectrumChainSource } from "../src";
 import { networks } from "../src/networks";
 
 function regtestAddressFromHash(hash160: Uint8Array): string {
@@ -1353,6 +1353,52 @@ describe("WsElectrumChainSource", () => {
             "blockchain.scripthash",
             expect.any(String),
         );
+    });
+
+    it("fails a watch that joined a refused subscription, and the next watch subscribes again", async () => {
+        const script = p2wpkhScript(new Uint8Array(20).fill(0x11));
+        let refuse!: (err: Error) => void;
+        wsMock.subscribe.mockImplementationOnce(
+            () => new Promise<void>((_, reject) => (refuse = reject)),
+        );
+        const outcomes = Promise.all([
+            expect(chain.subscribeScriptStatus(script, () => {})).rejects.toMatchObject({
+                message: "refused",
+            }),
+            expect(chain.subscribeScriptStatus(script, () => {})).rejects.toMatchObject({
+                message: "refused",
+            }),
+        ]);
+        refuse(new Error("refused"));
+        await outcomes;
+
+        await chain.subscribeScriptStatus(script, () => {});
+        expect(wsMock.subscribe).toHaveBeenCalledTimes(2);
+    });
+
+    describe("getChainTip's first header", () => {
+        afterEach(() => {
+            vi.useRealTimers();
+        });
+
+        it("rejects when no header arrives within READ_TIMEOUT_MS", async () => {
+            vi.useFakeTimers();
+            const tip = expect(chain.subscribeHeaders()).rejects.toMatchObject({
+                message: "Electrum did not answer blockchain.headers.subscribe within 30s",
+            });
+            await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS);
+            await tip;
+        });
+
+        it("leaves no timer behind once the header arrives", async () => {
+            vi.useFakeTimers();
+            wsMock.subscribe.mockImplementationOnce(
+                async (_method: string, cb: (h: { height: number; hex: string }) => void) =>
+                    cb({ height: 7, hex: GENESIS_HEADER_HEX }),
+            );
+            await chain.subscribeHeaders();
+            expect(vi.getTimerCount()).toBe(0);
+        });
     });
 
     describe("fetchBlockHeader / fetchBlockHeaders", () => {

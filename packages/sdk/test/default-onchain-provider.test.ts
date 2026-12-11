@@ -3,11 +3,16 @@ import { OnchainWallet, READ_TIMEOUT_MS, SingleKey } from "../src";
 import { defaultOnchainProvider } from "../src/providers/electrum";
 
 const opened = vi.hoisted(() => [] as string[]);
+const closed = vi.hoisted(() => [] as string[]);
 
 vi.mock("ws-electrumx-client", () => ({
     ElectrumWS: class {
         constructor(private readonly url: string) {
             opened.push(url);
+        }
+        async close() {
+            closed.push(this.url);
+            return true;
         }
         async request(method: string) {
             // a server that never connects: the library waits for it without a deadline
@@ -26,6 +31,14 @@ it("shares one Electrum connection per network, opened on its first request", as
     await expect(provider.getFeeRate()).resolves.toBe(10);
     await provider.getFeeRate();
     expect(opened).toEqual(["wss://electrum.mutinynet.arkade.sh"]);
+});
+
+it("keeps the shared connection open when a caller closes it", async () => {
+    const provider = defaultOnchainProvider("mutinynet");
+    await provider.getFeeRate();
+    await provider.close();
+    expect(closed).toEqual([]);
+    await expect(defaultOnchainProvider("mutinynet").getFeeRate()).resolves.toBe(10);
 });
 
 it("rejects a read the server leaves unanswered for READ_TIMEOUT_MS", async () => {

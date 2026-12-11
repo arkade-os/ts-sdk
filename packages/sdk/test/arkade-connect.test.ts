@@ -174,13 +174,12 @@ describe("resolveOperator", () => {
         );
     });
 
-    it("throws when the operator's network has no default onchain provider", async () => {
+    it("throws on reading the onchain provider of a network with no default", async () => {
         vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info("testnet4"));
-        await expect(
-            arkade.resolveOperator({ operatorUrl: "http://localhost:7070" }),
-        ).rejects.toMatchObject({
-            message: "No default onchain provider for network 'testnet4': pass one explicitly",
-        });
+        const r = await arkade.resolveOperator({ operatorUrl: "http://localhost:7070" });
+        expect(() => r.onchainProvider).toThrow(
+            "No default onchain provider for network 'testnet4': pass one explicitly",
+        );
     });
 
     it("server arm yields an emulator only with emulatorUrl", async () => {
@@ -238,6 +237,16 @@ describe("Arkade.connect with service", () => {
             emulatorPubkey: "02" + TEST_PUB_KEY_HEX,
         });
         expect(own.isOperatorKey(own.emulatorKey)).toBe(false);
+    });
+
+    it("takes the caller's onchain provider on a network with no default", async () => {
+        vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info("testnet"));
+        const onchain = { getRawTransaction: vi.fn(), broadcastTransaction: vi.fn() };
+        const ark = await arkade.Arkade.connect({
+            service: { operatorUrl: "http://localhost:7070" },
+            onchain,
+        });
+        expect(ark.onchain).toBe(onchain);
     });
 
     it("keeps an explicit emulatorPubkey without an emulator provider", async () => {

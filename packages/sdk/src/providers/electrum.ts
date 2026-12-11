@@ -90,7 +90,11 @@ const GetRelayFeeMethod = "blockchain.relayfee";
 const ListUnspentMethod = "blockchain.scripthash.listunspent";
 
 type ScriptStatusListener = (scripthash: string, status: string | null) => void;
-type ScriptStatusSubscription = { listeners: Set<ScriptStatusListener>; status?: string | null };
+type ScriptStatusSubscription = {
+    listeners: Set<ScriptStatusListener>;
+    status?: string | null;
+    ready?: Promise<void>;
+};
 
 const MISSING_TRANSACTION = "missingtransaction";
 const MAX_FETCH_TRANSACTIONS_ATTEMPTS = 5;
@@ -361,24 +365,28 @@ export class WsElectrumChainSource {
         if (shared) {
             shared.listeners.add(callback);
             if (shared.status !== undefined) callback(scriptHash, shared.status);
-            return;
+            return shared.ready;
         }
         const subscription: ScriptStatusSubscription = { listeners: new Set([callback]) };
         this.scriptStatus.set(scriptHash, subscription);
+        subscription.ready = this.ws.subscribe(
+            SubscribeStatusMethod,
+            (scripthash: unknown, status: unknown) => {
+                if (scripthash !== scriptHash) return;
+                subscription.status = status as string | null;
+                for (const listener of [...subscription.listeners]) {
+                    listener(scriptHash, subscription.status);
+                }
+            },
+            scriptHash,
+        );
         try {
-            await this.ws.subscribe(
-                SubscribeStatusMethod,
-                (scripthash: unknown, status: unknown) => {
-                    if (scripthash !== scriptHash) return;
-                    subscription.status = status as string | null;
-                    for (const listener of [...subscription.listeners]) {
-                        listener(scriptHash, subscription.status);
-                    }
-                },
-                scriptHash,
-            );
+            await subscription.ready;
         } catch (err) {
-            await this.unsubscribeScriptStatus(script, callback);
+            // All listeners share the refused subscription: drop them so the next watch retries.
+            if (this.scriptStatus.get(scriptHash) === subscription) {
+                await this.unsubscribeScriptStatus(script);
+            }
             throw err;
         }
     }
@@ -428,18 +436,30 @@ export class WsElectrumChainSource {
 
         this.headersSubscribePromise = new Promise<HeaderSubscribeResult>((resolve, reject) => {
             let resolved = false;
+            // Disconnected, `subscribe` resolves before any header; a late one still fills the cache.
+            const timer = setTimeout(() => {
+                resolved = true;
+                const seconds = READ_TIMEOUT_MS / 1000;
+                reject(
+                    new Error(
+                        `Electrum did not answer ${SubscribeHeadersMethod}.subscribe within ${seconds}s`,
+                    ),
+                );
+            }, READ_TIMEOUT_MS);
             this.ws
                 .subscribe(SubscribeHeadersMethod, (header: unknown) => {
                     if (!isHeaderSubscribeResult(header)) return;
                     this.cachedTip = header;
                     if (!resolved) {
                         resolved = true;
+                        clearTimeout(timer);
                         resolve(header);
                     }
                 })
                 .catch((err) => {
                     if (!resolved) {
                         resolved = true;
+                        clearTimeout(timer);
                         reject(err);
                     }
                 });
@@ -1197,16 +1217,17 @@ class LazyElectrumSocket implements ElectrumSocket {
         return this.bounded(`${method}.unsubscribe`, this.open().unsubscribe(method, ...params));
     }
 
-    async close(reason: string): Promise<boolean> {
-        return this.ws ? this.ws.close(reason) : true;
+    async close(): Promise<boolean> {
+        return true;
     }
 }
 
 const defaultProviders = new Map<NetworkName, ElectrumOnchainProvider>();
 
 /**
- * The onchain provider when the caller passes none: one per network per realm, never closed by
- * the SDK, since `ws-electrumx-client`'s `close()` turns off reconnect for every socket in the realm.
+ * The onchain provider when the caller passes none: one per network per realm, never closed, and its
+ * `close()` does nothing, since `ws-electrumx-client`'s `close()` turns off reconnect for every
+ * socket in the realm.
  */
 export function defaultOnchainProvider(network: NetworkName): ElectrumOnchainProvider {
     let provider = defaultProviders.get(network);
