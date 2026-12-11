@@ -3,13 +3,17 @@ import { join } from "node:path";
 import { account, argsFromVariables, type DeploymentRecord, mine } from "@arkade-os/cli";
 import {
     arkade,
+    EmulatorPacket,
     EsploraProvider,
+    Extension,
     OnchainWallet,
+    Proof,
     RestIndexerProvider,
     RestOperatorProvider,
     Transaction,
 } from "@arkade-os/sdk";
 import { buildTemplateSpend, submitTemplateSpend, templateSources } from "@arkade-os/sdk/template";
+import { build } from "@arkade-os/template";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { COUNT, cli, countBytes, deploy, freshCoin, live, root } from "./counter.ts";
 
@@ -25,20 +29,15 @@ const int = (r: DeploymentRecord, name: string) =>
     Number(arkade.BigNum.decode(Buffer.from(r.variables[name], "hex")));
 const txidIn = (out: string) => /submitted \S+: ([0-9a-f]{64})/.exec(out)?.[1] as string;
 const artifact = JSON.parse(readFileSync(join(root, "artifacts/Counter.json"), "utf8"));
-/** The Counter of `r`, as a keeper with no key instantiates it. */
-async function counter(r: DeploymentRecord) {
-    const keeper = await arkade.Arkade.connect({ arkade: operator, indexer });
-    const program = arkade.programFromArtifact(artifact, {
-        singleOperatorKey: r.singleOperatorKey,
-    });
-    return { keeper, contract: keeper.contract(program, argsFromVariables(artifact, r.variables)) };
-}
-
 /** The operator's refusal of `fn`'s Arkade Script at token `at` of its asm, named by byte offset. */
 async function refusedAt(r: DeploymentRecord, fn: string, at: (asm: string[]) => number) {
     const asm: string[] = artifact.functions.find((f: { name: string }) => f.name === fn).arkade
         .asm;
-    const { contract } = await counter(r);
+    const program = arkade.programFromArtifact(artifact, {
+        singleOperatorKey: r.singleOperatorKey,
+    });
+    const ark = await arkade.Arkade.connect({ arkade: operator });
+    const contract = ark.contract(program, argsFromVariables(artifact, r.variables));
     const script = contract.vtxoScript.functionByName(fn)?.arkadeScript as Uint8Array;
     const tokens = arkade.ArkadeScript.decode(script);
     const offset = arkade.ArkadeScript.encode(tokens.slice(0, at(asm))).length;
@@ -138,14 +137,54 @@ describe.sequential("Counter", () => {
     });
 
     it("refuses a renewal that drops the count", { timeout: 120_000 }, async () => {
-        // The SDK's keyless renewal carries no packet of the coin's.
-        const { keeper, contract } = await counter(r);
+        // renew.json without the rule that copies the count: an executor builds this proof.
+        const document = JSON.parse(
+            readFileSync(join(root, "templates/Counter/renew.json"), "utf8"),
+        );
+        delete document.packets.rules;
         const [txid, vout] = (await live()).outpoint.split(":");
-        const { vtxos } = await indexer.getVtxos({ outpoints: [{ txid, vout: Number(vout) }] });
+        const info = await operator.getInfo();
+        const { psbt } = await build({
+            document: JSON.stringify(document),
+            artifacts: [readFileSync(join(root, r.artifact.path), "utf8")],
+            keys: { server: info.signerPubkey, exitDelay: info.unilateralExitDelay },
+            variables: r.variables,
+            sources: await templateSources(indexer, [{ txid, vout: Number(vout) }]),
+            fee: { dust: info.dust },
+        });
+        const body = Transaction.fromPSBT(Buffer.from(psbt, "base64"));
+        // A cosigner nobody here will need: the registration fails first.
+        const message: Proof.RegisterMessage = {
+            type: "register",
+            onchain_output_indexes: [],
+            valid_at: 0,
+            expire_at: 0,
+            cosigners_public_keys: [
+                "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            ],
+        };
+        // An intent's message comes first, so the covenant runs for input 1, not 0.
+        const packets = Extension.fromTx(body)
+            .getPackets()
+            .map((p) =>
+                p instanceof EmulatorPacket
+                    ? EmulatorPacket.create(p.entries.map((e) => ({ ...e, vin: e.vin + 1 })))
+                    : p,
+            );
+        const outputs = Array.from({ length: body.outputsLength }, (_, i) => body.getOutput(i)).map(
+            (o) =>
+                Extension.isExtension(o.script as Uint8Array)
+                    ? Extension.create(packets).txOut()
+                    : o,
+        );
+        const proof = Proof.create(message, [body.getInput(0)], outputs);
         // renew's check that the renewal carries a count fails.
         const refused = await refusedAt(r, "renew", (asm) => asm.indexOf("OP_INSPECTPACKET") + 1);
         await expect(
-            arkade.renewProgramContractOutputs(keeper, [{ contract, coin: vtxos[0] }]),
+            operator.registerIntent({
+                proof: Buffer.from(proof.toPSBT()).toString("base64"),
+                message,
+            }),
         ).rejects.toThrow(refused);
         expect((await live()).count).toBe(2n);
     });

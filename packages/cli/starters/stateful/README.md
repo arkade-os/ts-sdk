@@ -13,7 +13,7 @@ A stateful Arkade app made by `arkade init`: `Counter`, a count carried from one
 | `unilateralExit` | owner | `exit_delay` after the unroll | pays where the owner says, on chain |
 
 - `templates/Counter/increment.json` computes the next count with a binding expression that the template builder runs in the Arkade VM: `2 OP_PUSHCURRENTINPUTINDEX OP_INSPECTINPUTPACKET OP_VERIFY OP_BIN2NUM OP_1ADD 8 OP_NUM2BIN` reads packet 2 of the transaction that made the coin and adds one. The operator runs `increment`'s script and co-signs only when the output at the coin's own input index pays the same address at least the coin's value, and the transaction's packet 2 holds exactly that count.
-- `renew` requires the renewal to carry the coin's packet 2 unchanged, and `templates/Counter/renew.json` copies it. The operator copies a renewal's packets into the batch transaction that makes the renewed coin, so the count survives a renewal. A renewal that drops the packet, as the SDK's keyless `arkade.renewProgramContractOutputs` does, is refused.
+- `renew` requires the renewal to carry the coin's packet 2 unchanged, and `templates/Counter/renew.json` copies it; a renewal that drops it, as the SDK's keyless `arkade.renewProgramContractOutputs` does, is refused. The count reaches the renewed coin because arkd (v0.9.27) copies a renewal's packets into the batch transaction that makes it, which `renew`'s script cannot check: on an operator that does not, the renewed coin has no packet 2, so neither `increment` nor `renew` can spend it, and only `unilateralExit` can.
 - Every path but `renew` needs the owner's key: if the owner loses it, the count stops and the coin cannot leave.
 
 Two limits come with the design:
