@@ -16,7 +16,8 @@ import { cli, deploy, freshCoin, root } from "./escrow.ts";
 const operatorUrl = process.env.ARKADE_OPERATOR_URL || "http://localhost:7070";
 const operator = new RestOperatorProvider(operatorUrl);
 const indexer = new RestIndexerProvider(operatorUrl);
-const explorer = new EsploraProvider(process.env.ARKADE_ESPLORA_URL || "http://localhost:3000/api");
+const esplora = process.env.ARKADE_ESPLORA_URL || "http://localhost:3000/api";
+const explorer = new EsploraProvider(esplora);
 const AMOUNT = 10_000;
 const MAX_FEE = 1_000;
 
@@ -87,15 +88,17 @@ async function unroll(): Promise<{ txid: string; height: number }> {
         await new Promise((r) => setTimeout(r, 1_000));
     }
     const txid = /DONE ([0-9a-f]{64})/.exec(await unrolling)?.[1] as string;
-    const status = await vi.waitFor(
+    // The block's own height: the local explorer can give a fresh transaction a stale one.
+    const height = await vi.waitFor(
         async () => {
-            const s = await explorer.getTxStatus(txid);
-            expect(s.confirmed).toBe(true);
-            return s as { blockHeight: number };
+            const { block_hash } = await (await fetch(`${esplora}/tx/${txid}/status`)).json();
+            const block = await fetch(`${esplora}/block/${block_hash}`);
+            expect(block.ok).toBe(true);
+            return (await block.json()).height as number;
         },
         { timeout: 30_000, interval: 500 },
     );
-    return { txid, height: status.blockHeight };
+    return { txid, height };
 }
 
 /** The confirmed on-chain transaction `txid`, once mined. */
