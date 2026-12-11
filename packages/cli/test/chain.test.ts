@@ -86,6 +86,23 @@ describe("liveCoin", () => {
         });
     });
 
+    it("is spent when its batch pays the address only another value", async () => {
+        const batch = "b".repeat(64);
+        const indexer = stub(
+            {
+                [`${FUND.txid}:0`]: {
+                    script: MINE,
+                    value: 10_000,
+                    spentBy: "ff",
+                    settledBy: batch,
+                },
+                [`${"1".repeat(64)}:0`]: { script: MINE, value: 500, commitmentTxIds: [batch] },
+            },
+            {},
+        );
+        expect(await liveCoin(indexer, record)).toEqual({ status: "spent", by: "ff" });
+    });
+
     it("ignores an unrelated coin at the same address", async () => {
         const indexer = stub(
             { [`${FUND.txid}:0`]: { spentBy: "" }, [`${"9".repeat(64)}:0`]: { spentBy: "" } },
