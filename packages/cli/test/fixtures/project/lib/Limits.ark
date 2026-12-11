@@ -1,0 +1,7 @@
+pragma arkade ^0.2.0;
+
+library Limits {
+  function atLeast(int value, int floor) {
+    require(value >= floor, "floor");
+  }
+}
