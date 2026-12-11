@@ -1,1 +1,2 @@
 Vectors copied from github.com/arkade-os/executor pkg/template/testdata at be56070 (ids.json trimmed to the documents present here).
+onchain_request.json: minimal.json, keys 1/3/1, one 100000 sat coin on its contract, fee rate 5 (the executor's TestBuildOnchain setup).
