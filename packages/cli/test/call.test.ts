@@ -26,7 +26,7 @@ import * as submit from "../src/commands/submit";
 import { CONTEXT, createContext } from "../src/context";
 import { account, deploy } from "../src/index";
 import { loadProject } from "../src/project";
-import { missingSigners, readBundle } from "../src/spend";
+import { missingSigners, readBundle, writeBundle } from "../src/spend";
 
 vi.mock("@arkade-os/sdk/template", async (original) => ({
     ...(await original<typeof import("@arkade-os/sdk/template")>()),
@@ -59,6 +59,8 @@ const INFO = {
 const io: Io = { out() {}, err() {}, prompt: async () => "" };
 const flags = (account?: string) => ({ network: "regtest" as const, yes: true, account });
 const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
+const PAYOUT = "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
+const release = (payout = PAYOUT) => ["Fixture", "release", "--var", `payout=${payout}`];
 
 let built: string;
 beforeAll(async () => {
@@ -136,7 +138,7 @@ const program = () =>
 describe("call", () => {
     it("writes a bundle missing the keys the account does not hold", async () => {
         const out = join(root, "spend.json");
-        await call.run(["Fixture", "release", "-o", out], flags("dev:dev1"), io);
+        await call.run([...release(), "-o", out], flags("dev:dev1"), io);
         expect(missingSigners(await readBundle(out), program(), "release")).toEqual([
             keys.get("dev2"),
         ]);
@@ -145,7 +147,7 @@ describe("call", () => {
 
     it("keeps the Ark fields of every PSBT in the bundle", async () => {
         const out = join(root, "spend.json");
-        await call.run(["Fixture", "release", "-o", out], flags("dev:dev1"), io);
+        await call.run([...release(), "-o", out], flags("dev:dev1"), io);
         const b = await readBundle(out);
         for (const psbt of [b.arkTx, ...b.checkpoints]) {
             const tx = Transaction.fromPSBT(Buffer.from(psbt, "base64"));
@@ -160,16 +162,16 @@ describe("call", () => {
         rmSync(join(root, "deployments"), { recursive: true });
         await deployFixture("dev:dev1");
         const out = join(root, "spend.json");
-        await call.run(["Fixture", "release", "--sign-only", "-o", out], flags("dev:dev1"), io);
+        await call.run([...release(), "--sign-only", "-o", out], flags("dev:dev1"), io);
         expect(missingSigners(await readBundle(out), program(), "release")).toEqual([]);
         expect(submitTemplateSpend).not.toHaveBeenCalled();
-        await call.run(["Fixture", "release"], flags("dev:dev1"), io);
+        await call.run(release(), flags("dev:dev1"), io);
         expect(submitTemplateSpend).toHaveBeenCalledOnce();
     });
 
     it("refuses a spent contract", async () => {
         spentBy = "ef".repeat(32);
-        await expect(call.run(["Fixture", "release"], flags("dev:dev1"), io)).rejects.toThrow(
+        await expect(call.run(release(), flags("dev:dev1"), io)).rejects.toThrow(
             /has been spent by/,
         );
     });
@@ -182,16 +184,15 @@ describe("call", () => {
 });
 
 describe("sign and submit", () => {
-    /** dev1's bundle, then signed by each of `signers`. */
-    async function bundle(...signers: string[]) {
-        const out = join(root, "spend.json");
-        await call.run(["Fixture", "release", "-o", out], flags("dev:dev1"), io);
+    /** dev1's bundle paying `payout`, then signed by each of `signers`. */
+    async function bundle(signers: string[], payout = PAYOUT, out = join(root, "spend.json")) {
+        await call.run([...release(payout), "-o", out], flags("dev:dev1"), io);
         for (const s of signers) await sign.run([out], flags(s), io);
         return out;
     }
 
     it("sign adds the account's signatures in place", async () => {
-        const b = await readBundle(await bundle("dev:dev2"));
+        const b = await readBundle(await bundle(["dev:dev2"]));
         expect(missingSigners(b, program(), "release")).toEqual([]);
         for (const psbt of [b.arkTx, ...b.checkpoints]) {
             const tx = Transaction.fromPSBT(Buffer.from(psbt, "base64"));
@@ -200,18 +201,40 @@ describe("sign and submit", () => {
     });
 
     it("sign refuses an account holding none of the missing keys", async () => {
-        await expect(bundle("dev:dev3")).rejects.toThrow(/dev:dev3 holds none of the keys/);
+        await expect(bundle(["dev:dev3"])).rejects.toThrow(/dev:dev3 holds none of the keys/);
     });
 
     it("submit refuses a bundle missing signatures", async () => {
-        await expect(submit.run([await bundle()], flags(), io)).rejects.toThrow(
+        await expect(submit.run([await bundle([])], flags(), io)).rejects.toThrow(
             /missing signatures from/,
         );
         expect(submitTemplateSpend).not.toHaveBeenCalled();
     });
 
     it("submit sends a complete bundle", async () => {
-        await submit.run([await bundle("dev:dev2")], flags(), io);
+        await submit.run([await bundle(["dev:dev2"])], flags(), io);
         expect(submitTemplateSpend).toHaveBeenCalledOnce();
+    });
+
+    it("sign and submit refuse a bundle the template does not build", async () => {
+        const honest = await readBundle(await bundle(["dev:dev2"]));
+        const other = "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+        const rewritten = await readBundle(
+            await bundle(["dev:dev2"], other, join(root, "other.json")),
+        );
+        const out = join(root, "tampered.json");
+        for (const tampered of [
+            { ...honest, arkTx: rewritten.arkTx, checkpoints: rewritten.checkpoints },
+            { ...honest, variables: { ...honest.variables, payout: other } },
+        ]) {
+            await writeBundle(out, tampered);
+            await expect(sign.run([out], flags("dev:dev2"), io)).rejects.toThrow(
+                /is not the spend templates\/Fixture\/release\.json builds/,
+            );
+            await expect(submit.run([out], flags(), io)).rejects.toThrow(
+                /is not the spend templates\/Fixture\/release\.json builds/,
+            );
+        }
+        expect(submitTemplateSpend).not.toHaveBeenCalled();
     });
 });

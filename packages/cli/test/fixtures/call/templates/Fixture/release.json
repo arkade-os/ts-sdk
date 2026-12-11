@@ -1,7 +1,7 @@
 {
     "format": "template/v1",
     "type": "virtual",
-    "variables": { "buyer": "pubkey", "seller": "pubkey" },
+    "variables": { "buyer": "pubkey", "seller": "pubkey", "payout": "bytes32" },
     "inputs": [
         {
             "name": "funds",
@@ -16,7 +16,7 @@
         {
             "name": "payout",
             "value": { "from": "funds" },
-            "locking": "5120f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9"
+            "locking": "5120<payout>"
         }
     ]
 }

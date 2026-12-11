@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { type Command, UserError } from "../cli";
 import { withContext } from "../context";
-import { callable, missingSigners, openBundle, submitBundle, who } from "../spend";
+import { callable, missingSigners, openBundle, submitBundle, verifyBundle, who } from "../spend";
 
 export const usage = "<spend.json>: submit a spend bundle once every party has signed";
 
@@ -17,6 +17,7 @@ export const run: Command["run"] = async (args, flags, io) => {
                 `${file} is missing signatures from ${who(c.record, missing)}: each adds theirs with \`arkade sign ${file} --account <a>\``,
             );
         }
-        await submitBundle(ctx, b);
+        await verifyBundle(ctx, c, b, file);
+        await submitBundle(ctx, c, b);
     });
 };
