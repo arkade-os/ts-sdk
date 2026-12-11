@@ -114,20 +114,46 @@ function readArtifact(ctx: ArkadeContext, contract: string): string {
     return readFileSync(path, "utf8");
 }
 
-async function instantiate(
+/** The constructor args a record's template variables stand for. */
+export function argsFromVariables(
+    artifact: arkade.CompilerArtifact,
+    variables: Record<string, string>,
+): Record<string, Uint8Array | bigint | number> {
+    const types = new Map(artifact.constructorInputs.map((i) => [i.name, i.type]));
+    return Object.fromEntries(
+        Object.entries(variables).map(([name, hex]) => {
+            const bytes = Buffer.from(hex, "hex");
+            const type = types.get(name);
+            return [
+                name,
+                type === "pubkey"
+                    ? bytes.subarray(1)
+                    : type === "int"
+                      ? arkade.BigNum.decode(bytes)
+                      : type === "bool"
+                        ? Number(arkade.BigNum.decode(bytes))
+                        : bytes,
+            ];
+        }),
+    );
+}
+
+/** The contract instance for `args`; `singleOperatorKey` is the network's unless a record says otherwise. */
+export async function instantiate(
     ctx: ArkadeContext,
     artifact: arkade.CompilerArtifact,
     args: Record<string, Uint8Array | bigint | number>,
+    singleOperatorKey = ctx.singleOperatorKey,
 ) {
     const program = arkade.programFromArtifact(artifact, {
-        singleOperatorKey: ctx.singleOperatorKey,
+        singleOperatorKey,
         contracts: Object.keys(artifact.contracts ?? {}).map((c) =>
             JSON.parse(readArtifact(ctx, c)),
         ),
     });
     const ark = await Arkade.connect({
         arkade: { getInfo: async () => ctx.operator },
-        ...(!ctx.singleOperatorKey && { emulatorPubkey: hexOf(ctx.keys.emulator) }),
+        ...(!singleOperatorKey && { emulatorPubkey: hexOf(ctx.keys.emulator) }),
     });
     try {
         return ark.contract(program, args);

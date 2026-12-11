@@ -22,6 +22,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { buildProject } from "../src/build";
 import type { Io } from "../src/cli";
 import * as call from "../src/commands/call";
+import * as inspect from "../src/commands/inspect";
 import * as sign from "../src/commands/sign";
 import * as submit from "../src/commands/submit";
 import { CONTEXT, createContext } from "../src/context";
@@ -351,5 +352,27 @@ describe("sign and submit", () => {
             /is not a plain name/,
         );
         expect(submitTemplateSpend).not.toHaveBeenCalled();
+    });
+});
+
+describe("inspect", () => {
+    const inspected = async () => {
+        const lines: string[] = [];
+        const capture: Io = { ...io, out: (l) => void lines.push(l) };
+        await inspect.run(["Fixture"], flags(), capture);
+        return lines.join("\n");
+    };
+
+    it("shows the live coin and the exit paths", async () => {
+        const text = await inspected();
+        expect(text).toContain(`live coin  ${funding.id}:0`);
+        expect(text).toMatch(/exit exit: older <OPERATOR_EXIT_DELAY>; signed by buyer .*, seller /);
+    });
+
+    it("flags an address that does not match the record", async () => {
+        const file = join(root, "deployments/regtest/Fixture.json");
+        const record = JSON.parse(readFileSync(file, "utf8"));
+        writeFileSync(file, JSON.stringify({ ...record, address: "tark1other" }));
+        await expect(inspected()).rejects.toThrow(/does not match the record/);
     });
 });
