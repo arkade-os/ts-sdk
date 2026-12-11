@@ -20,7 +20,8 @@
         "arkade": "./dist/bin.js"
     },
     "files": [
-        "dist"
+        "dist",
+        "starters"
     ],
     "scripts": {
         "build": "tsup",
