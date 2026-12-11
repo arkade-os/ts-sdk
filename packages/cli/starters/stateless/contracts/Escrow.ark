@@ -5,11 +5,13 @@ pragma arkade ^0.2.0;
 // address, and the operator co-signs only once that script passes. If the operator stops
 // co-signing, each path has a unilateral counterpart on chain, after `arkade unroll` and a delay.
 //
-// Trust: renew is signed by the operator alone, so that an executor can move the coin into a new
-// batch before it expires while nobody is online. The operator signs it only when renew's script
-// passes, which keeps the address, the value and the assets; but it holds the key, so a dishonest
-// operator could spend the coin through renew, off chain or after an unroll. Delete renew and its
-// template to rule that out, and renew the coin yourselves before it expires (see README.md).
+// Trust: renew needs no party's signature, so that an executor can move the coin into a new batch
+// before it expires while nobody is online: the operator signs it alone, or with the emulator
+// where the network has one. They sign only when renew's script passes, which keeps the address,
+// the value and the assets; but they hold the keys, so a dishonest operator (with its emulator)
+// could spend the coin through renew, off chain or after an unroll. To rule that out, delete renew,
+// its template and renewal_window, here and in scripts/deploy.ts. Nothing can renew the coin then,
+// so release, refund or unroll it before its batch expires (see README.md).
 contract Escrow(
   pubkey buyer,
   pubkey seller,
