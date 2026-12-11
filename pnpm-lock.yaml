@@ -211,6 +211,8 @@ importers:
         specifier: 6.2.5
         version: 6.2.5
 
+  packages/template: {}
+
 packages:
 
   '@arkade-os/compiler@0.1.0':
