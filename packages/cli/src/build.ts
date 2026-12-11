@@ -53,11 +53,11 @@ function sources(project: Project, entry: string): Record<string, string> {
     return files;
 }
 
-const artifactRefs = (value: unknown, out: Set<string> = new Set()): Set<string> => {
+const artifactRefs = (value: unknown, out: unknown[] = []): unknown[] => {
     if (Array.isArray(value)) for (const v of value) artifactRefs(v, out);
     else if (value && typeof value === "object") {
         for (const [k, v] of Object.entries(value)) {
-            if (k === "artifact" && typeof v === "string") out.add(v);
+            if (k === "artifact") out.push(v);
             else artifactRefs(v, out);
         }
     }
@@ -99,6 +99,7 @@ export async function buildProject(
     const dir = project.kind === "lib" ? "test/fixtures" : "contracts";
     const stale: string[] = [];
     const results: BuildResult[] = [];
+    const ids: Record<string, string> = {};
     for (const file of ark(join(project.root, dir))) {
         const contract = file.replace(/\.ark$/, "");
         const entry = `${dir}/${file}`;
@@ -122,13 +123,32 @@ export async function buildProject(
         );
         results.push({ contract, artifactPath: relative(project.root, artifactPath), changed });
 
-        const id = await artifactId(output.artifact);
+        ids[contract] = await artifactId(output.artifact);
+    }
+
+    for (const { contract } of results) {
+        const id = ids[contract];
+        const others = new Set(
+            Object.entries(ids)
+                .filter(([c]) => c !== contract)
+                .map(([, i]) => i),
+        );
         const templates = join(project.root, "templates", contract);
         for (const f of existsSync(templates) ? readdirSync(templates) : []) {
             if (!f.endsWith(".json")) continue;
             const path = join(templates, f);
             let text = readFileSync(path, "utf8");
-            for (const old of artifactRefs(JSON.parse(text))) text = text.replaceAll(old, id);
+            for (const ref of artifactRefs(JSON.parse(text))) {
+                if (typeof ref !== "string" || ref === "") {
+                    throw new UserError(
+                        `${relative(project.root, path)}: empty or invalid artifact reference`,
+                    );
+                }
+                // A ref to another contract's artifact stays; any other ref is this contract's.
+                if (ref !== id && !others.has(ref)) {
+                    text = text.replaceAll(JSON.stringify(ref), JSON.stringify(id));
+                }
+            }
             write(path, text, opts.check, stale);
         }
     }
