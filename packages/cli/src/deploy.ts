@@ -11,10 +11,10 @@ import {
 } from "@arkade-os/sdk";
 import { artifactId } from "@arkade-os/sdk/template";
 import { scriptNumHex } from "./args";
-import { type Account, openAccount } from "./accounts/source";
+import type { Account } from "./accounts/source";
 import { buildProject } from "./build";
 import { UserError } from "./cli";
-import { type ArkadeContext, context, reach } from "./context";
+import { type ArkadeContext, context, contextAccount, reach } from "./context";
 import { confirmBroadcast } from "./guard";
 import {
     archiveRecord,
@@ -40,15 +40,7 @@ type HeldKey = KeyRef & { [HOLDER]?: Pick<Wallet, "signerForDescriptor"> };
 
 /** Opens an account once per script: `spec`, else `--account`, else `dev:dev0` on regtest. */
 export async function account(spec?: string): Promise<Account & { nextKey(): Promise<KeyRef> }> {
-    const ctx = context();
-    const name = spec ?? ctx.flags.account ?? (ctx.network === "regtest" ? "dev:dev0" : undefined);
-    if (!name) throw new UserError(`name the account with --account on ${ctx.network}`);
-    let opening = ctx.accounts.get(name);
-    if (!opening) {
-        opening = openAccount(name, { network: ctx.network, netConfig: ctx.netConfig, io: ctx.io });
-        ctx.accounts.set(name, opening);
-    }
-    const a = await opening;
+    const a = await contextAccount(context(), spec);
     return {
         ...a,
         async nextKey() {

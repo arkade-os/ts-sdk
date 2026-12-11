@@ -5,7 +5,7 @@ import {
     RestEmulatorProvider,
     RestOperatorProvider,
 } from "@arkade-os/sdk";
-import type { Account } from "./accounts/source";
+import { type Account, openAccount } from "./accounts/source";
 import { type Flags, type Io, UserError } from "./cli";
 import { loadProject, type NetworkConfig, networkConfig, type Project } from "./project";
 
@@ -92,4 +92,35 @@ export async function createContext(flags: Flags, io: Io, cwd: string): Promise<
         singleOperatorKey: !emulatorUrl,
         accounts: new Map(),
     };
+}
+
+/** Runs `use` against a fresh context, then closes every account it opened. */
+export async function withContext<T>(
+    flags: Flags,
+    io: Io,
+    use: (ctx: ArkadeContext) => Promise<T>,
+): Promise<T> {
+    const ctx = await createContext(flags, io, process.cwd());
+    try {
+        return await use(ctx);
+    } finally {
+        for (const opening of ctx.accounts.values()) {
+            await opening.then(
+                (a) => a.wallet.dispose(),
+                () => {},
+            );
+        }
+    }
+}
+
+/** Opens an account once per context: `spec`, else `--account`, else `dev:dev0` on regtest. */
+export async function contextAccount(ctx: ArkadeContext, spec?: string): Promise<Account> {
+    const name = spec ?? ctx.flags.account ?? (ctx.network === "regtest" ? "dev:dev0" : undefined);
+    if (!name) throw new UserError(`name the account with --account on ${ctx.network}`);
+    let opening = ctx.accounts.get(name);
+    if (!opening) {
+        opening = openAccount(name, { network: ctx.network, netConfig: ctx.netConfig, io: ctx.io });
+        ctx.accounts.set(name, opening);
+    }
+    return opening;
 }
