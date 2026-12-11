@@ -217,6 +217,7 @@ export async function buildBundle(
             sources,
             fee: { ...fee, dust: BigInt(fee.dust) },
             checkpointTapscript: Buffer.from(ctx.operator.checkpointTapscript, "hex"),
+            singleOperatorKey: c.record.singleOperatorKey,
         });
     } catch (e) {
         if (e instanceof TemplateError) throw new UserError(`${c.file}: ${e.message}`);

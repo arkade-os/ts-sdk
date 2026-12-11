@@ -1,4 +1,4 @@
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,8 +13,11 @@ import {
     type Identity,
     PrevArkTxField,
     OnchainWallet,
+    RestEmulatorProvider,
+    RestExecutorProvider,
     RestIndexerProvider,
     RestOperatorProvider,
+    scriptFromTapLeafScript,
     Transaction,
     UnknownPacket,
     Unroll,
@@ -23,7 +26,7 @@ import {
     verifyTapscriptSignatures,
     Wallet,
 } from "@arkade-os/sdk";
-import { submitTemplateSpend } from "@arkade-os/sdk/template";
+import { artifactId, submitTemplateSpend } from "@arkade-os/sdk/template";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildProject } from "../src/build";
 import type { Io } from "../src/cli";
@@ -535,6 +538,114 @@ describe("call of an exit", () => {
         });
         await expect(call.run(["Fixture", "exit"], flags("dev:dev1"), io)).rejects.toThrow(
             /139 more blocks/,
+        );
+    });
+});
+
+describe("on a network with an emulator", () => {
+    // Another key than the operator's: the emulator, not the operator, runs the covenant.
+    const EMULATOR = "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+    const pinned = ["Pinned", "release", "--var", `payout=${PAYOUT}`];
+
+    beforeEach(async () => {
+        // A fresh folder: Node caches the config module the outer setup imported.
+        const fresh = mkdtempSync(join(tmpdir(), "arkade-call-"));
+        cpSync(root, fresh, { recursive: true });
+        root = fresh;
+        vi.mocked(process.cwd).mockReturnValue(root);
+        writeFileSync(
+            join(root, "arkade.config.ts"),
+            `export default { networks: { regtest: { operatorUrl: "http://operator.test", emulatorUrl: "http://emulator.test" } } };`,
+        );
+        vi.spyOn(RestEmulatorProvider.prototype, "getInfo").mockResolvedValue({
+            signerPubkey: EMULATOR,
+        } as never);
+        writeFileSync(
+            join(root, "contracts/Pinned.ark"),
+            `pragma arkade ^0.2.0;
+
+contract Pinned(pubkey buyer, pubkey seller, bytes32 payout) {
+  function release() {
+    require(tx.outputs[0].script.program == payout, "payee");
+  }
+
+  function release(signature buyerSig, signature sellerSig, signature operatorSig) tapscript {
+    require(checkMultisig([buyer, seller, tweak(operator, release)], [buyerSig, sellerSig, operatorSig]));
+  }
+
+  function exit(signature buyerSig, signature sellerSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkMultisig([buyer, seller], [buyerSig, sellerSig]));
+  }
+}
+`,
+        );
+        const template = JSON.parse(
+            readFileSync(join(root, "templates/Fixture/release.json"), "utf8"),
+        );
+        template.inputs[0].contract.definition.artifact = "unbuilt";
+        template.inputs[0].contract.arguments.payout = "<payout>";
+        mkdirSync(join(root, "templates/Pinned"));
+        writeFileSync(join(root, "templates/Pinned/release.json"), JSON.stringify(template));
+        // Delegated, so that deploy registers it.
+        writeFileSync(
+            join(root, "templates/Pinned/delegated.json"),
+            JSON.stringify({ ...template, delegation: { schedule: {} } }),
+        );
+        await buildProject(await loadProject(root), { check: false });
+        const executor = RestExecutorProvider.prototype;
+        vi.spyOn(executor, "registerArtifact").mockResolvedValue({} as never);
+        vi.spyOn(executor, "registerTemplate").mockResolvedValue({ id: "t1" } as never);
+        vi.spyOn(executor, "registerDelegation").mockResolvedValue({ id: 7 } as never);
+        const ctx = await createContext(flags(), io, root);
+        (globalThis as { [CONTEXT]?: unknown })[CONTEXT] = ctx;
+        const buyer = await (await account("dev:dev1")).nextKey();
+        const seller = await (await account("dev:dev2")).nextKey();
+        await deploy(
+            "Pinned",
+            { buyer, seller, payout: PAYOUT },
+            { fund: 10_000n, register: true },
+        );
+        delete (globalThis as { [CONTEXT]?: unknown })[CONTEXT];
+    });
+
+    it("splices the emulator's key into the leaf, lists only the parties, and submits as a covenant", async () => {
+        const record = JSON.parse(
+            readFileSync(join(root, "deployments/regtest/Pinned.json"), "utf8"),
+        );
+        expect(record).toMatchObject({
+            singleOperatorKey: false,
+            operator: { signerPubkey: SIGNER, emulatorPubkey: EMULATOR },
+        });
+        const out = join(root, "spend.json");
+        await call.run([...pinned, "-o", out], flags("dev:dev1"), io);
+        const b = await readBundle(out);
+        expect(b.covenant).toBe(true);
+        const artifact = JSON.parse(readFileSync(join(root, "artifacts/Pinned.json"), "utf8"));
+        const program = arkade.programFromArtifact(artifact, { singleOperatorKey: false });
+        expect(missingSigners(b, program, "release")).toEqual([keys.get("dev2")]);
+        const arkTx = Transaction.fromPSBT(Buffer.from(b.arkTx, "base64"));
+        const leaf = arkTx.getInput(0).tapLeafScript![0];
+        const tweaked = arkade.computeArkadeScriptPublicKey(
+            Buffer.from(EMULATOR, "hex"),
+            Extension.fromTx(arkTx).getEmulatorPacket()!.entries[0].script,
+        );
+        expect(hex(scriptFromTapLeafScript(leaf))).toContain(hex(tweaked));
+
+        await sign.run([out], flags("dev:dev2"), io);
+        await submit.run([out], flags(), io);
+        const [spend, providers] = vi.mocked(submitTemplateSpend).mock.calls[0];
+        expect(spend.covenant).toBe(true);
+        expect(providers.emulator).toBeInstanceOf(RestEmulatorProvider);
+    });
+
+    it("registers the artifact and template with the executor as call builds them", async () => {
+        const executor = vi.mocked(RestExecutorProvider.prototype);
+        const [artifact] = executor.registerArtifact.mock.calls[0];
+        expect(String(artifact)).toContain("<EMULATOR_KEY:release>");
+        const [document] = executor.registerTemplate.mock.calls[0];
+        expect(JSON.parse(String(document)).inputs[0].contract.definition.artifact).toBe(
+            await artifactId(String(artifact)),
         );
     });
 });
