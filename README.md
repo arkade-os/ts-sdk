@@ -10,6 +10,8 @@ TypeScript packages for the Arkade Bitcoin wallet ecosystem: onchain and offchai
 | [`@arkade-os/swap`](packages/swap/) | Client-side Arkade Intents asset swaps: state a route, get an outcome — pay, receive, exchange |
 | [`@arkade-os/solver-discovery`](packages/solver-discovery/) | Solver-card discovery from registries, pinned cards, and Nostr |
 | [`@arkade-os/spellbook`](packages/spellbook/) | Reusable Arkade Language spells to import into your own contracts |
+| [`@arkade-os/cli`](packages/cli/) | The `arkade` command line: build, test, deploy and spend Arkade Script contracts |
+| [`@arkade-os/template`](packages/template/) | The executor's `template/v1` builder compiled to WebAssembly |
 
 The [`regtest/`](regtest/) directory is a shared regtest environment, vendored as the
 [arkade-regtest](https://github.com/ArkLabsHQ/arkade-regtest) git submodule.
