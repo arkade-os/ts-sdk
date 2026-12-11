@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
     type NetworkName,
+    RestExecutorProvider,
     RestIndexerProvider,
     RestOperatorProvider,
     Wallet,
@@ -324,6 +325,40 @@ describe("deploy", () => {
         expect(JSON.parse(readFileSync(join(dir, archived), "utf8"))).toEqual(old);
         expect(r.operator.signerPubkey).toBe(`02${SELLER}`);
         expect(send).toHaveBeenCalledTimes(2);
+    });
+
+    it("registers the artifact and delegates the templates an executor runs", async () => {
+        const { root, record } = await start();
+        const dir = join(root, "templates/Escrow");
+        mkdirSync(dir, { recursive: true });
+        const template = (type: string, more = {}) =>
+            JSON.stringify({
+                format: "template/v1",
+                type,
+                variables: { buyer: "pubkey", window: "int" },
+                inputs: [{ contract: { definition: { artifact: "unbuilt" } } }],
+                ...more,
+            });
+        // A party signs release, so no executor runs it: only renew is delegated.
+        writeFileSync(join(dir, "release.json"), template("virtual"));
+        writeFileSync(join(dir, "renew.json"), template("proof", { delegation: { schedule: {} } }));
+        await buildProject(await loadProject(root), { check: false });
+        const executor = RestExecutorProvider.prototype;
+        const artifact = vi.spyOn(executor, "registerArtifact").mockResolvedValue({} as never);
+        const upload = vi
+            .spyOn(executor, "registerTemplate")
+            .mockResolvedValue({ id: "t1" } as never);
+        const delegate = vi
+            .spyOn(executor, "registerDelegation")
+            .mockResolvedValue({ id: 7 } as never);
+
+        await deploy("Escrow", await params(), { fund: 10_000n, register: true });
+        expect(artifact).toHaveBeenCalledOnce();
+        expect(upload).toHaveBeenCalledExactlyOnceWith(
+            readFileSync(join(dir, "renew.json"), "utf8"),
+        );
+        expect(delegate).toHaveBeenCalledExactlyOnceWith("t1", { buyer: record().variables.buyer });
+        expect(record()).toMatchObject({ templates: { renew: "t1" }, delegation: "7" });
     });
 
     it("refuses to register without an executor", async () => {

@@ -210,7 +210,7 @@ async function fundingCoin(ctx: ArkadeContext, r: DeploymentRecord) {
     return vtxos.find((v) => BigInt(v.value) === BigInt(r.funding.amount));
 }
 
-/** Uploads the artifact and the contract's templates, and delegates its `proof` template. */
+/** Uploads the artifact and the contract's delegation templates, and delegates each. */
 async function register(
     ctx: ArkadeContext,
     contract: string,
@@ -231,10 +231,11 @@ async function register(
             let delegation: string | undefined;
             for (const f of files.sort()) {
                 const document = readFileSync(join(dir, f), "utf8");
+                const parsed = JSON.parse(document);
+                // An executor runs only a delegation; a template a party signs is built by `call`.
+                if (!parsed.delegation) continue;
                 const { id } = await executor.registerTemplate(document);
                 templates[f.replace(/\.json$/, "")] = id;
-                const parsed = JSON.parse(document);
-                if (parsed.type !== "proof") continue;
                 const declared = Object.keys(parsed.variables ?? {}).filter((v) => v in variables);
                 const { id: delegationId } = await executor.registerDelegation(
                     id,
