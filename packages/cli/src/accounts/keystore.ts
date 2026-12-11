@@ -38,8 +38,6 @@ const deriveKey = (password: string, kdf: KeystoreFile["kdf"]) =>
         r: kdf.r,
         p: kdf.p,
         dkLen: 32,
-        // The default cap would reject the N = 2**18 default.
-        maxmem: 2 ** 31,
     });
 
 /** Writes a new keystore; never replaces an existing one. */
@@ -106,6 +104,7 @@ export async function readKeystore(
         throw corrupted();
     }
     const nonce = Buffer.from(f?.cipher?.nonce ?? "", "base64");
+    const salt = Buffer.from(f?.kdf?.salt ?? "", "base64");
     const ciphertext = Buffer.from(f?.ciphertext ?? "", "base64");
     if (
         f?.version !== 1 ||
@@ -113,6 +112,12 @@ export async function readKeystore(
         f.kdf?.name !== "scrypt" ||
         f.cipher?.name !== "aes-256-gcm" ||
         !Number.isInteger(f.kdf.N) ||
+        f.kdf.N < 2 ||
+        f.kdf.N > 2 ** 20 ||
+        (f.kdf.N & (f.kdf.N - 1)) !== 0 ||
+        f.kdf.r !== 8 ||
+        f.kdf.p !== 1 ||
+        salt.length !== 16 ||
         nonce.length !== 12 ||
         ciphertext.length <= 16
     ) {
@@ -137,8 +142,13 @@ export async function listKeystores(): Promise<string[]> {
 
 /** `ARKADE_PASSWORD` for CI, else a hidden prompt (asked twice when `confirm` sets a new one). */
 export async function password(io: Io, confirm = false): Promise<string> {
-    if (process.env.ARKADE_PASSWORD !== undefined) return process.env.ARKADE_PASSWORD;
+    const fromEnv = process.env.ARKADE_PASSWORD;
+    if (fromEnv !== undefined) {
+        if (confirm && !fromEnv) throw new UserError("password must not be empty");
+        return fromEnv;
+    }
     const pw = await io.prompt("password: ", { hidden: true });
+    if (confirm && !pw) throw new UserError("password must not be empty");
     if (confirm && pw !== (await io.prompt("repeat password: ", { hidden: true }))) {
         throw new UserError("passwords do not match");
     }
