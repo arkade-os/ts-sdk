@@ -21,7 +21,10 @@ pnpm run test:integration:sdk-executor  # sdk executor e2e, on its own stack
 pnpm run test:integration:swap         # swap only
 pnpm run test:integration:swap-rfq     # swap's RFQ corridor only
 pnpm run test:integration:spellbook    # spellbook only
+pnpm run test:integration:cli          # the built `arkade`, on its own stack
 ```
+
+`test:integration:cli` needs `pnpm run build` first. It drives `arkade` from `init` to an exit on chain on the stack `arkade node up` runs (compose project `arkade`, reset at the start), which shares ports with the regtest stack, so `test:integration` runs it first; a failed run leaves that stack up for `docker compose -p arkade logs`.
 
 Each package's stack is configured by its own env file — `packages/<pkg>/.env.regtest` — except
 `swap-rfq`, which is a second profile of the `swap` package configured by
