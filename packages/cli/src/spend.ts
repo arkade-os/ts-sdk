@@ -62,12 +62,22 @@ export async function readBundle(path: string): Promise<SpendBundle> {
     } catch (e) {
         throw new UserError(`${path}: ${(e as Error).message}`);
     }
+    const vars = b?.variables;
     if (
         b?.format !== "arkade-spend/v1" ||
-        typeof b.variables !== "object" ||
-        !/^\d+$/.test(b.fee?.dust)
+        vars === null ||
+        typeof vars !== "object" ||
+        Array.isArray(vars) ||
+        !Object.values(vars).every((v) => typeof v === "string" && /^([0-9a-f]{2})*$/i.test(v)) ||
+        !/^\d+$/.test(b.fee?.dust) ||
+        !Array.isArray(b.checkpoints)
     ) {
         throw new UserError(`${path} is not an arkade-spend/v1 bundle`);
+    }
+    try {
+        for (const psbt of [b.arkTx, ...b.checkpoints]) decode(psbt);
+    } catch (e) {
+        throw new UserError(`${path} holds a malformed PSBT: ${(e as Error).message}`);
     }
     return b;
 }
@@ -109,7 +119,17 @@ export function missingSigners(b: SpendBundle, program: arkade.Program, fn: stri
             const input = tx.getInput(i);
             const leaf = input.tapLeafScript?.[0];
             if (!leaf) throw new UserError(`${b.contract}.${b.function}: input ${i} has no leaf`);
-            const keys = decodeTapscript(scriptFromTapLeafScript(leaf)).params.pubkeys.map(hexOf);
+            // ponytail: reads only the N-of-N leaf shapes decodeTapscript knows (plain, CSV, CLTV,
+            // condition); a threshold leaf is refused, and reading its keys this way would ask
+            // every key to sign. Upgrade: take the signers from the program's compiled leaf.
+            let keys: string[];
+            try {
+                keys = decodeTapscript(scriptFromTapLeafScript(leaf)).params.pubkeys.map(hexOf);
+            } catch {
+                throw new UserError(
+                    `${b.contract}.${b.function}: input ${i} spends a leaf that is not an N-of-N multisig`,
+                );
+            }
             if (keys.length !== parties.length) {
                 throw new UserError(`${b.contract}.${b.function} does not spend the leaf ${fn}`);
             }
