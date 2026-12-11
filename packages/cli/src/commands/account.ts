@@ -1,10 +1,11 @@
-import { MnemonicIdentity } from "@arkade-os/sdk";
+import { MnemonicIdentity, OnchainWallet } from "@arkade-os/sdk";
 import { generateMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
 import { type Command, type Flags, type Io, UserError } from "../cli";
 import { password, writeKeystore } from "../accounts/keystore";
 import { type AccountContext, openAccount, sources } from "../accounts/source";
 import { loadProject, networkConfig, type Project } from "../project";
+import { onchainProvider } from "../spend";
 
 export const usage = "new|import <name>, list, balance|key [account]: manage accounts";
 
@@ -61,7 +62,8 @@ export const run: Command["run"] = async (args, flags, io) => {
             for (const name of await s.list()) io.out(`${source}:${name}`);
         }
     } else if (sub === "balance" || sub === "key") {
-        const account = await openAccount(target(rest, flags), await context(flags, io));
+        const ctx = await context(flags, io);
+        const account = await openAccount(target(rest, flags), ctx);
         try {
             if (sub === "key") {
                 io.out((await account.wallet.getNextSigningDescriptor()) ?? "");
@@ -72,7 +74,14 @@ export const run: Command["run"] = async (args, flags, io) => {
                 io.out(`settled       ${b.settled}`);
                 io.out(`preconfirmed  ${b.preconfirmed}`);
                 io.out(`total         ${b.total}`);
-                io.out(`on-chain      ${b.boarding.total}`);
+                io.out(`boarding      ${b.boarding.total}`);
+                // The account key's own address, which pays the fees of `arkade unroll`.
+                const own = await OnchainWallet.create(
+                    account.identity,
+                    ctx.network,
+                    onchainProvider(ctx),
+                );
+                io.out(`on-chain      ${await own.getBalance()} ${own.address}`);
             }
         } finally {
             await account.wallet.dispose();

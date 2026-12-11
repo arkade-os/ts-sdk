@@ -314,7 +314,7 @@ export const who = (r: DeploymentRecord, keys: string[]): string =>
         })
         .join(", ");
 
-export const onchainProvider = (ctx: ArkadeContext) =>
+export const onchainProvider = (ctx: Pick<ArkadeContext, "network" | "netConfig">) =>
     new EsploraProvider(ctx.netConfig.esploraUrl ?? ESPLORA_URL[ctx.network]);
 
 function feeOf(tx: Transaction): bigint {
