@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { exitPaths } from "@arkade-os/cli";
 import { arkade, type OperatorInfo, Transaction } from "@arkade-os/sdk";
-import { compile } from "@arkade-os/sdk/compiler";
+import { compile, type Diagnostic } from "@arkade-os/sdk/compiler";
 import { buildTemplateSpend } from "@arkade-os/sdk/template";
 import { describe, expect, it } from "vitest";
 
@@ -74,7 +74,7 @@ describe("Escrow", () => {
         expect(built.codeHash).toBe(artifact.codeHash);
         // ponytail: compiler 0.2.0 reports unsigned-spend-path on renew, which the operator alone
         // signs by design (see the contract); compiler 0.3 removes the lint, then expect [].
-        const expected = (d: { code: string; message: string }) =>
+        const expected = (d: Diagnostic) =>
             d.code === "unsigned-spend-path" && d.message.includes("'renew'");
         expect(diagnostics.filter((d) => !expected(d))).toEqual([]);
     });
