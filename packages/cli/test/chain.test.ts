@@ -1,4 +1,13 @@
-import { type GetVtxosOptions, type Outpoint, Transaction, type VirtualCoin } from "@arkade-os/sdk";
+import {
+    EmulatorPacket,
+    Extension,
+    type ExtensionPacket,
+    type GetVtxosOptions,
+    type Outpoint,
+    Transaction,
+    UnknownPacket,
+    type VirtualCoin,
+} from "@arkade-os/sdk";
 import { describe, expect, it } from "vitest";
 import { liveCoin } from "../src/chain";
 import type { DeploymentRecord } from "../src/records";
@@ -12,11 +21,13 @@ const record = {
     funding: { ...FUND, status: "confirmed" },
 } as DeploymentRecord;
 
-// An ark tx paying the given scripts; its id is what the stub indexer files it under.
-function arkTx(scripts: string[]) {
+// An ark tx paying the given scripts, with the given packets; its id is what the stub indexer
+// files it under.
+function arkTx(scripts: string[], packets: ExtensionPacket[] = [], input = "e") {
     const tx = new Transaction();
-    tx.addInput({ txid: "e".repeat(64), index: 0 });
+    tx.addInput({ txid: input.repeat(64), index: 0 });
     for (const s of scripts) tx.addOutput({ script: Buffer.from(s, "hex"), amount: 1000n });
+    if (packets.length > 0) tx.addOutput(Extension.create(packets).txOut());
     return { id: tx.id, psbt: Buffer.from(tx.toPSBT()).toString("base64") };
 }
 
@@ -83,6 +94,37 @@ describe("liveCoin", () => {
         expect(await liveCoin(indexer, record)).toEqual({
             status: "live",
             outpoint: { txid: "2".repeat(64), vout: 3 },
+        });
+    });
+
+    it("follows a renewal to the coin that carries its packets, not a decoy of its value", async () => {
+        const batch = "b".repeat(64);
+        // The funding tx's count, the renewal's copy of it beside its own emulator packet, and a
+        // decoy's forged count, paid to the address in the same batch.
+        const count = (n: number) => new UnknownPacket(2, Uint8Array.of(n));
+        const covenant = EmulatorPacket.create([
+            { vin: 1, script: Uint8Array.of(0x51), witness: new Uint8Array() },
+        ]);
+        const funding = arkTx([MINE], [count(4)], "1");
+        const renewed = arkTx([MINE], [covenant, count(4)], "2");
+        const decoy = arkTx([MINE], [count(99)], "3");
+        const indexer = stub(
+            {
+                [`${funding.id}:0`]: {
+                    script: MINE,
+                    value: 10_000,
+                    spentBy: "ff",
+                    settledBy: batch,
+                },
+                [`${decoy.id}:0`]: { script: MINE, value: 10_000, commitmentTxIds: [batch] },
+                [`${renewed.id}:0`]: { script: MINE, value: 10_000, commitmentTxIds: [batch] },
+            },
+            { [funding.id]: funding.psbt, [renewed.id]: renewed.psbt, [decoy.id]: decoy.psbt },
+        );
+        const funded = { ...record, funding: { ...record.funding, txid: funding.id } };
+        expect(await liveCoin(indexer, funded)).toEqual({
+            status: "live",
+            outpoint: { txid: renewed.id, vout: 0 },
         });
     });
 

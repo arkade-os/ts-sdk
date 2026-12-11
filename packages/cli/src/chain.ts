@@ -1,4 +1,10 @@
-import { type IndexerProvider, type Outpoint, Transaction, type VirtualCoin } from "@arkade-os/sdk";
+import {
+    Extension,
+    type IndexerProvider,
+    type Outpoint,
+    Transaction,
+    type VirtualCoin,
+} from "@arkade-os/sdk";
 import { UserError } from "./cli";
 import type { DeploymentRecord } from "./records";
 
@@ -8,24 +14,58 @@ export type LiveCoin = { status: "live"; outpoint: Outpoint } | { status: "spent
 // this fails loudly. Upgrade path: ask the indexer for the script's unspent coin directly.
 const MAX_HOPS = 1000;
 
+// Packets each transaction writes about itself: its assets, covenants and advertisements.
+const OWN_PACKETS = new Set([0, 1, 5]);
+
+/** Each transaction's other packets, the state an app carries in them, by txid. */
+async function statePackets(
+    indexer: Pick<IndexerProvider, "getVirtualTxs">,
+    txids: string[],
+): Promise<Map<string, string>> {
+    const { txs } = await indexer.getVirtualTxs(txids);
+    const state = new Map<string, string>();
+    for (const psbt of txs) {
+        const tx = Transaction.fromPSBT(Buffer.from(psbt, "base64"));
+        let packets: string[] = [];
+        try {
+            packets = Extension.fromTx(tx)
+                .getPackets()
+                .filter((p) => !OWN_PACKETS.has(p.type()))
+                .map((p) => `${p.type()}:${Buffer.from(p.serialize()).toString("hex")}`);
+        } catch {
+            // No extension, or one that does not parse: no state.
+        }
+        state.set(tx.id, packets.join(","));
+    }
+    return state;
+}
+
 /**
- * The coin a renewal moved `coin` to: settled into the same batch at the contract's script.
- * ponytail: a renewal keeps the value, which tells it apart from another payment to the address
- * renewed in that batch, unless both hold the same value; reads the indexer's first page.
+ * The coin a renewal moved `coin` to: settled into the same batch at the contract's script, with
+ * the same value, and, among several such, with the packets of the transaction that made `coin`,
+ * which a renewal that carries its state (as Counter's) copies.
+ * ponytail: a payment to the address renewed in that batch with the same value and packets, or a
+ * renewal that rewrites its packets beside another payment of the same value, is taken in the
+ * indexer's order; reads the indexer's first page.
  */
 async function renewal(
-    indexer: Pick<IndexerProvider, "getVtxos">,
+    indexer: Pick<IndexerProvider, "getVtxos" | "getVirtualTxs">,
     record: DeploymentRecord,
     coin: VirtualCoin,
 ): Promise<Outpoint | undefined> {
     const { vtxos } = await indexer.getVtxos({ scripts: [record.pkScript] });
-    const next = vtxos.find(
+    let next = vtxos.filter(
         (v) =>
             !v.isPreconfirmed &&
             v.value === coin.value &&
             v.commitmentTxIds?.includes(coin.settledBy as string),
     );
-    return next && { txid: next.txid, vout: next.vout };
+    if (next.length > 1) {
+        const state = await statePackets(indexer, [coin.txid, ...next.map((v) => v.txid)]);
+        const kept = next.filter((v) => state.get(v.txid) === state.get(coin.txid));
+        if (kept.length > 0) next = kept;
+    }
+    return next[0] && { txid: next[0].txid, vout: next[0].vout };
 }
 
 /** Follows the funding coin through the ark txs and renewals that respawn the contract's script. */
