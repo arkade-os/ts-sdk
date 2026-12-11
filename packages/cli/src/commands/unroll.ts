@@ -1,4 +1,4 @@
-import { type OnchainProvider, OnchainWallet, RestIndexerProvider, Unroll } from "@arkade-os/sdk";
+import { OnchainWallet, RestIndexerProvider, Unroll } from "@arkade-os/sdk";
 import { liveCoin } from "../chain";
 import { type Command, UserError } from "../cli";
 import { contextAccount, withContext } from "../context";
@@ -11,22 +11,6 @@ export const usage =
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/**
- * Whether the node knows `txid`. ponytail: the explorer lags the node by seconds, so it is asked ten
- * times a second apart; a longer lag leaves the broadcast's own error to stand.
- */
-async function published(explorer: OnchainProvider, txid: string): Promise<boolean> {
-    for (let i = 0; i < 10; i++) {
-        try {
-            await explorer.getTxStatus(txid);
-            return true;
-        } catch {
-            await sleep(1000);
-        }
-    }
-    return false;
-}
-
 export const run: Command["run"] = async (args, flags, io) => {
     const [contract] = args;
     if (!contract || args.length > 1) throw new UserError(`usage: arkade unroll ${usage}`);
@@ -37,8 +21,7 @@ export const run: Command["run"] = async (args, flags, io) => {
             throw new UserError(`${contract} has been spent by ${coin.by}`);
         const { wallet, identity } = await contextAccount(ctx);
         // The account's own coins pay the fees; the wallet is no contract key.
-        const explorer = onchainProvider(ctx);
-        const bumper = await OnchainWallet.create(identity, ctx.network, explorer);
+        const bumper = await OnchainWallet.create(identity, ctx.network, onchainProvider(ctx));
         const { txid, vout } = coin.outpoint;
         await confirmBroadcast(ctx, [
             `unroll ${contract} ${txid}:${vout} on ${ctx.network}`,
@@ -65,18 +48,7 @@ export const run: Command["run"] = async (args, flags, io) => {
             } else {
                 io.out(`UNROLL ${step.tx.id}`);
             }
-            try {
-                await step.do();
-            } catch (e) {
-                // An unroll through a coin spent off chain makes the operator publish that spend's
-                // checkpoint itself, so the step's transaction may be out already: then wait for it.
-                if (
-                    step.type !== Unroll.StepType.UNROLL ||
-                    !(await published(explorer, step.tx.id))
-                )
-                    throw e;
-                io.out(`  already published: ${step.tx.id}`);
-            }
+            await step.do();
             await sleep(1000);
         }
     });
