@@ -47,7 +47,7 @@ Compile once and commit the artifact; load it at runtime with `programFromArtifa
 
 - `npx arkade build` compiles the fixtures in `test/fixtures/` into `test/fixtures/artifacts/`; commit them. `npx arkade build --check` fails when one is out of date.
 - `npx arkade test` checks that every `lib/*.ark` file is in `files` and that each fixture still compiles, with no diagnostics, to its committed artifact.
-- `npx arkade test --e2e` funds the fixture on the local regtest stack (Docker) and spends it: a payout elsewhere, or short of the full value, is refused, and the full payout to the receiver goes through.
+- `npx arkade test --e2e` funds the fixture on the local regtest stack (Docker) with keys from the `dev:dev1` account and spends each function: a payout elsewhere, or short of the full value, is refused, and the full payout to the receiver goes through; then a second coin is unrolled, the owner's exit is refused before the delay and confirms on chain after it.
 - `npm run build` writes `dist/` (the `files` export); `npm publish` builds first and publishes `dist/` and `lib/`.
 
 A new library file goes in `lib/`, in `files` in `src/index.ts`, and in a fixture that imports it by its package path.
