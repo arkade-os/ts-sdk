@@ -1,7 +1,7 @@
 // `arkade deploy` runs this with --network and --account resolved: the account deploying
-// (--account, else dev0 on regtest) is the buyer, which funds the escrow. On regtest the seller is the dev account dev2; elsewhere set
-// SELLER_KEY to the descriptor the seller's `arkade account key` prints, and SELLER_ADDRESS to the
-// seller's Arkade address.
+// (--account, else dev0 on regtest) is the buyer, which funds the escrow. On regtest the seller is
+// the dev account dev2; elsewhere set SELLER_KEY to the descriptor the seller's
+// `arkade account key` prints, and SELLER_ADDRESS to the seller's Arkade address.
 import { account, context, deploy } from "@arkade-os/cli";
 import {
     ArkAddress,
