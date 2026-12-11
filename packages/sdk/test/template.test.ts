@@ -8,7 +8,11 @@ import delegatedVtxo from "../src/script/executor/delegated_vtxo.json";
 import emulatorDelegatedVtxo from "../src/script/executor/emulator/delegated_vtxo.json";
 import { defaultContract, encodeVariables } from "../src/script/executor/executorTemplate";
 import { VtxoScript } from "../src/script/base";
-import { ConditionMultisigTapscript, CSVMultisigTapscript } from "../src/script/tapscript";
+import {
+    CLTVMultisigTapscript,
+    ConditionMultisigTapscript,
+    CSVMultisigTapscript,
+} from "../src/script/tapscript";
 import {
     artifactId,
     buildTemplateSpend,
@@ -205,6 +209,53 @@ describe("@arkade-os/sdk/template", () => {
         expect(getArkPsbtFields(arkTx, 0, PrevArkTxField)).toEqual([hex.decode(source.tx)]);
         const checkpoint = Transaction.fromPSBT(spend.checkpoints[0].toPSBT());
         expect(getArkPsbtFields(checkpoint, 0, ConditionWitness)).toEqual([[preimage]]);
+    });
+
+    it("carries the builder's locktime", async () => {
+        const lockTime = 800_000;
+        const leaf = CLTVMultisigTapscript.encode({
+            absoluteTimelock: BigInt(lockTime),
+            pubkeys: [server.subarray(1)],
+        }).script;
+        const asm = [
+            `${lockTime}`,
+            "OP_CHECKLOCKTIMEVERIFY",
+            "OP_DROP",
+            "<OPERATOR_KEY>",
+            "OP_CHECKSIG",
+        ];
+        const witness = [
+            { name: "operatorSig", type: "signature", encoding: "schnorr-64", injected: true },
+        ];
+        const contract = {
+            definition: {
+                contractName: "Refund",
+                constructorInputs: [],
+                structs: [],
+                functions: [{ name: "refund", leaves: [{ name: "refund", asm, witness }] }],
+            },
+            arguments: {},
+        };
+        const input = { name: "funds", contract, spend: { function: "refund", leaf: "refund" } };
+        // The onchain spend is the builder's own transaction; the virtual one is rebuilt.
+        for (const type of ["virtual", "onchain"] as const) {
+            const document = {
+                ...payout(input, {}),
+                type,
+                ...(type === "onchain" && { fees: { from: "funds", max: 1_000 } }),
+            };
+            const { arkTx } = await buildTemplateSpend({
+                document,
+                artifacts: [],
+                keys: { server },
+                variables: {},
+                sources: [sourceAt(new VtxoScript([leaf]).pkScript, 5_000n)],
+                fee: { onchainFeeRate: 1, dust: 330n },
+                checkpointTapscript,
+            });
+            expect(arkTx.lockTime).toBe(lockTime);
+            expect(arkTx.getInput(0).sequence).toBe(0xfffffffe);
+        }
     });
 
     it("marks a spend through the emulator's key as a covenant", async () => {

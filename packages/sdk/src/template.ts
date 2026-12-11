@@ -160,6 +160,7 @@ export async function buildTemplateSpend(input: TemplateSpendInput): Promise<Tem
         })),
         Array.from({ length: tx.outputsLength }, (_, i) => tx.getOutput(i)),
         CSVMultisigTapscript.decode(input.checkpointTapscript),
+        { lockTime: tx.lockTime, sequences: sources.map((_, i) => tx.getInput(i).sequence!) },
     );
     return { kind, arkTx, checkpoints, covenant, fee };
 }
