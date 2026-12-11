@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { UserError } from "../src/cli";
-import { fund, mine, STACK_CONTAINERS, STACK_PORTS, type Stack, up } from "../src/stack/compose";
+import { BASE_SERVICES, fund, mine, STACK_PORTS, type Stack, up } from "../src/stack/compose";
 import type { Exec } from "../src/stack/exec";
 
 const stackDir = join(dirname(fileURLToPath(import.meta.url)), "..", "starters", "stack");
@@ -57,8 +57,8 @@ describe("generated stack", () => {
     });
 });
 
-const BTC = "docker exec bitcoin bitcoin-cli -regtest -rpcuser=admin1 -rpcpassword=123";
-const INSPECT = "docker inspect";
+const EXEC = `docker compose -p arkade -f ${join(stackDir, "docker-compose.yml")} --env-file ${join(stackDir, ".env.regtest")} exec -T`;
+const BTC = `${EXEC} bitcoin bitcoin-cli -regtest -rpcuser=admin1 -rpcpassword=123`;
 
 let calls: string[];
 // Answers by the first key the command line contains; a function result throws.
@@ -79,43 +79,40 @@ beforeEach(() => {
 });
 
 describe("sync with the compose file", () => {
-    it("guards exactly the published ports and container names", () => {
+    it("guards exactly the published ports", () => {
         const ports = Object.values<any>(compose.services)
             .flatMap((s) => s.ports ?? [])
             .map((p: string) => Number(/:-?(\d+)\}?:/.exec(p)?.[1] ?? p.split(":")[0]));
         expect([...STACK_PORTS].sort()).toEqual(ports.sort());
-        const names = Object.values<any>(compose.services).map((s) => s.container_name);
-        expect([...STACK_CONTAINERS].sort()).toEqual(names.sort());
+    });
+
+    it("names no container, so none can collide with another stack's", () => {
+        for (const svc of Object.values<any>(compose.services)) {
+            expect(svc.container_name).toBeUndefined();
+        }
+        for (const name of BASE_SERVICES) expect(compose.services[name]).toBeDefined();
     });
 });
 
 describe("mine and fund", () => {
-    it("mines on the arkade stack's bitcoin container, after confirming it is ours", async () => {
-        await mine(fake({ [INSPECT]: "arkade" }), 3);
-        expect(calls[0]).toContain(INSPECT);
-        expect(calls[0]).toContain("bitcoin");
-        expect(calls[1]).toBe(`${BTC} -generate 3`);
+    it("mines through compose exec on the project's bitcoin service", async () => {
+        await mine(fake(), 3);
+        expect(calls).toEqual([`${BTC} -generate 3`]);
     });
 
-    it("refuses a container of another compose project", async () => {
-        await expect(mine(fake({ [INSPECT]: "nigiri" }), 1)).rejects.toThrow(
-            /arkade stack is not up/,
-        );
-        expect(calls).toHaveLength(1);
-    });
-
-    it("treats a missing container as the stack being down", async () => {
+    it("reports a stopped stack as not up", async () => {
         const s = fake({
-            [INSPECT]: () => {
-                throw new Error("No such object");
+            [EXEC]: () => {
+                throw new Error('service "bitcoin" is not running');
             },
         });
         await expect(mine(s, 1)).rejects.toThrow(/arkade stack is not up/);
+        await expect(fund(s, "tark1qq", 1n)).rejects.toThrow(/arkade stack is not up/);
     });
 
     it("sends on-chain with sendtoaddress in BTC", async () => {
         const txid = await fund(
-            fake({ [INSPECT]: "arkade", [`${BTC} sendtoaddress`]: "abc123\n" }),
+            fake({ [`${BTC} sendtoaddress`]: "abc123\n" }),
             "bcrt1qxyz",
             50_000n,
         );
@@ -125,12 +122,10 @@ describe("mine and fund", () => {
     });
 
     it("sends off-chain with the ark client inside arkd", async () => {
-        await fund(fake({ [INSPECT]: "arkade" }), "tark1qq", 50_000n);
-        expect(calls[0]).toContain(INSPECT);
-        expect(calls[0]).toContain("arkd");
-        expect(calls[1]).toBe(
-            "docker exec arkd ark send --to tark1qq --amount 50000 --password secret",
-        );
+        await fund(fake(), "tark1qq", 50_000n);
+        expect(calls).toEqual([
+            `${EXEC} arkd ark send --to tark1qq --amount 50000 --password secret`,
+        ]);
     });
 });
 
@@ -163,18 +158,12 @@ describe("up", () => {
         await expect(up(ranged)).rejects.toThrow(/ports are taken by the nigiri stack/);
     });
 
-    it("refuses a container name the stack needs even without a port", async () => {
-        await expect(up(fake(ps("redis|introspector|")))).rejects.toThrow(
-            /taken by the introspector stack/,
-        );
-    });
-
     it("ignores unrelated containers and the stack's own", async () => {
         const boom = () => {
             throw new Error("stop here");
         };
         const s = fake({
-            ...ps("nbxplorer-x|introspector|0.0.0.0:5433->5432/tcp"),
+            ...ps("nbxplorer|introspector|0.0.0.0:5433->5432/tcp"),
             "docker compose": boom,
         });
         await expect(up(s)).rejects.toThrow(/stop here/);

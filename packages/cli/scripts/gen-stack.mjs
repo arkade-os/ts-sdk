@@ -45,6 +45,9 @@ function compose() {
         services[name] = ark.services[name];
     }
     for (const [name, svc] of Object.entries(services)) {
+        // Compose-scoped container names cannot collide with another Docker stack's; the service
+        // name is still the in-network hostname.
+        delete svc.container_name;
         if (EXECUTOR_SERVICES.includes(name)) svc.profiles = ["executor"];
         else delete svc.profiles;
     }

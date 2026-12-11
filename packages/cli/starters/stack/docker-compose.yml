@@ -3,7 +3,6 @@ name: arkade
 services:
   bitcoin:
     image: ${BITCOIN_IMAGE:-btcpayserver/bitcoin:31.0}
-    container_name: bitcoin
     restart: on-failure
     stop_grace_period: 30s
     environment:
@@ -33,7 +32,6 @@ services:
       - ${BITCOIN_ZMQ_TX_PORT:-28333}:28333
   bitcoin-miner:
     image: ${BITCOIN_IMAGE:-btcpayserver/bitcoin:31.0}
-    container_name: bitcoin-miner
     restart: unless-stopped
     depends_on:
       - bitcoin
@@ -55,7 +53,6 @@ services:
         done
   postgres:
     image: ${POSTGRES_IMAGE:-postgres:16}
-    container_name: postgres
     restart: unless-stopped
     ports:
       - ${POSTGRES_PORT:-39372}:5432
@@ -74,7 +71,6 @@ services:
       - postgres_datadir:/var/lib/postgresql/data
   nbxplorer:
     image: ${NBXPLORER_IMAGE:-nicolasdorier/nbxplorer:2.6.7}
-    container_name: nbxplorer
     restart: unless-stopped
     depends_on:
       postgres:
@@ -109,7 +105,6 @@ services:
       start_period: 20s
   fulcrum:
     image: ${FULCRUM_IMAGE:-cculianu/fulcrum:latest}
-    container_name: fulcrum
     restart: on-failure
     stop_grace_period: 30s
     depends_on:
@@ -133,7 +128,6 @@ services:
       - ${FULCRUM_WS_PORT:-50003}:50003
   mempool_mock_pools:
     image: python:3.11-alpine
-    container_name: mempool_mock_pools
     restart: unless-stopped
     volumes:
       - ./mock-pools:/data:ro
@@ -152,7 +146,6 @@ services:
       retries: 5
   mempool_mariadb:
     image: ${MARIADB_IMAGE:-mariadb:10.5}
-    container_name: mempool_mariadb
     restart: on-failure
     stop_grace_period: 1m
     environment:
@@ -164,7 +157,6 @@ services:
       - mempool_mariadb:/var/lib/mysql
   mempool_api:
     image: ${MEMPOOL_BACKEND_IMAGE:-mempool/backend:v3.3.1}
-    container_name: mempool_api
     user: 1000:1000
     init: true
     restart: on-failure
@@ -208,7 +200,6 @@ services:
       - ${MEMPOOL_API_PORT:-8999}:8999
   mempool_web:
     image: ${MEMPOOL_FRONTEND_IMAGE:-mempool/frontend:v3.3.1}
-    container_name: mempool_web
     user: 1000:1000
     init: true
     restart: on-failure
@@ -223,7 +214,6 @@ services:
       - ${MEMPOOL_WEB_PORT:-3000}:80
   arkd-wallet:
     image: ${ARKD_WALLET_IMAGE:-ghcr.io/arkade-os/arkd-wallet:v0.9.25}
-    container_name: arkd-wallet
     restart: unless-stopped
     depends_on:
       bitcoin:
@@ -240,7 +230,6 @@ services:
       - ark_wallet_datadir:/app/data
   arkd-signer:
     image: ${ARKD_SIGNER_IMAGE:-ghcr.io/arkade-os/arkd-signer:v0.9.25}
-    container_name: arkd-signer
     restart: unless-stopped
     expose:
       - "6061"
@@ -251,7 +240,6 @@ services:
       - ARKD_SIGNER_DEPRECATED_KEYS=${ARKD_SIGNER_DEPRECATED_KEYS:-}
   redis:
     image: ${REDIS_IMAGE:-redis:7-alpine}
-    container_name: redis
     restart: unless-stopped
     healthcheck:
       test:
@@ -263,7 +251,6 @@ services:
       retries: 30
   arkd:
     image: ${ARKD_IMAGE:-ghcr.io/arkade-os/arkd:v0.9.25}
-    container_name: arkd
     restart: unless-stopped
     depends_on:
       arkd-wallet:
@@ -310,7 +297,6 @@ services:
       - ark_datadir:/app/data
   emulator:
     image: ${EMULATOR_IMAGE:-ghcr.io/arkade-os/emulator:v0.0.10}
-    container_name: emulator
     restart: unless-stopped
     profiles:
       - executor
@@ -327,7 +313,6 @@ services:
         target: /app/data
   executor:
     image: ${EXECUTOR_IMAGE:-ghcr.io/arkade-os/executor:v0.0.6-rc.1}
-    container_name: executor
     profiles:
       - executor
     restart: unless-stopped
