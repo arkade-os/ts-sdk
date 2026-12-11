@@ -21,6 +21,8 @@ import {
     type TemplateSource,
     type TemplateSpendInput,
 } from "../src/template";
+import { SingleKey } from "../src/identity/singleKey";
+import { verifyTapscriptSignatures } from "../src/utils/arkTransaction";
 import { optionalPeerError } from "../src/utils/optionalPeer";
 import type { OperatorProvider } from "../src/providers/ark";
 import type { IndexerProvider } from "../src/providers/indexer";
@@ -28,11 +30,13 @@ import { Transaction } from "../src/utils/transaction";
 import {
     ConditionWitness,
     getArkPsbtFields,
+    OperatorKeyTweak,
     PrevArkTxField,
     VtxoTaprootTree,
 } from "../src/utils/unknownFields";
 
 const pubkey = (byte: number) => secp256k1.getPublicKey(new Uint8Array(32).fill(byte), true);
+const signer = (byte: number) => SingleKey.fromPrivateKey(new Uint8Array(32).fill(byte));
 const server = pubkey(1);
 const owner = pubkey(2);
 const emulator = pubkey(3);
@@ -60,8 +64,12 @@ function payout(input: object, variables: Record<string, string>) {
     };
 }
 
-// Renews a delegated VTXO into a fixed output: the one path whose signatures are all injected.
-async function renewal(withEmulator = false): Promise<{
+// Spends a delegated VTXO into a fixed output: `forfeit` needs the owner's signature, `renew` only
+// injected ones.
+async function delegated(
+    leaf: "forfeit" | "renew",
+    withEmulator = false,
+): Promise<{
     input: TemplateSpendInput;
     source: TemplateSource;
 }> {
@@ -90,7 +98,7 @@ async function renewal(withEmulator = false): Promise<{
                     maxFee: "<max_fee>",
                 },
             },
-            spend: { function: "renew", leaf: "renew" },
+            spend: { function: leaf, leaf },
         },
         { owner: "pubkey", exit_delay: "int", renewal_window: "int", max_fee: "int" },
     );
@@ -120,7 +128,7 @@ describe("@arkade-os/sdk/template", () => {
     });
 
     it("builds a virtual spend with checkpoints", async () => {
-        const { input, source } = await renewal();
+        const { input, source } = await delegated("forfeit");
         const spend = await buildTemplateSpend(input);
 
         expect(spend.kind).toBe("virtual");
@@ -129,6 +137,8 @@ describe("@arkade-os/sdk/template", () => {
         const out = spend.arkTx.getOutput(0);
         expect(hex.encode(out.script!)).toBe(`5120${program}`);
         expect(out.amount).toBe(source.amount);
+        // The `renew` covenant tweaks the operator's key in a leaf this spend does not use.
+        expect(getArkPsbtFields(spend.arkTx, 0, OperatorKeyTweak)).toHaveLength(1);
         const sourceScript = Transaction.fromRaw(hex.decode(source.tx)).getOutput(0).script;
         spend.checkpoints.forEach((checkpoint, i) => {
             const input = spend.arkTx.getInput(i);
@@ -259,37 +269,39 @@ describe("@arkade-os/sdk/template", () => {
     });
 
     it("marks a spend through the emulator's key as a covenant", async () => {
-        const { input } = await renewal(true);
+        const { input } = await delegated("renew", true);
         expect((await buildTemplateSpend(input)).covenant).toBe(true);
         // Without an emulator of its own, the operator holds the key and runs the script.
-        const { input: operated } = await renewal();
+        const { input: operated } = await delegated("renew");
         expect(
             (await buildTemplateSpend({ ...operated, keys: { server, emulator: server } }))
                 .covenant,
         ).toBe(false);
     });
 
-    it("merges pre-signed checkpoints into the operator's", async () => {
-        const spend = await buildTemplateSpend((await renewal()).input);
-        const sig = (byte: number) =>
-            [
-                { pubKey: new Uint8Array(32).fill(byte), leafHash: new Uint8Array(32).fill(byte) },
-                new Uint8Array(64).fill(byte),
-            ] as [{ pubKey: Uint8Array; leafHash: Uint8Array }, Uint8Array];
-        spend.checkpoints[0].updateInput(0, { tapScriptSig: [sig(1)] });
+    it("submits a user-signed spend with the operator's checkpoint signatures", async () => {
+        const spend = await buildTemplateSpend((await delegated("forfeit")).input);
+        // The owner signs offline, the ark tx and every checkpoint.
+        const ownerKey = signer(2);
+        const signed = {
+            ...spend,
+            arkTx: await ownerKey.sign(spend.arkTx),
+            checkpoints: await Promise.all(spend.checkpoints.map((c) => ownerKey.sign(c))),
+        };
         const decode = (psbts: string[]) =>
             psbts.map((p) => Transaction.fromPSBT(base64.decode(p)));
         let submitted: Transaction[] = [];
         let finalized: Transaction[] = [];
         const operator = {
             submitTx: async (arkTx: string, checkpoints: string[]) => {
-                submitted = decode(checkpoints);
-                const signed = decode(checkpoints);
-                for (const c of signed) c.updateInput(0, { tapScriptSig: [sig(2)] });
+                submitted = decode([arkTx, ...checkpoints]);
+                const cosigned = await Promise.all(
+                    decode(checkpoints).map((c) => signer(1).sign(c)),
+                );
                 return {
                     arkTxid: spend.arkTx.id,
                     finalArkTx: arkTx,
-                    signedCheckpointTxs: signed.map((c) => base64.encode(c.toPSBT())),
+                    signedCheckpointTxs: cosigned.map((c) => base64.encode(c.toPSBT())),
                 };
             },
             finalizeTx: async (_: string, checkpoints: string[]) => {
@@ -297,11 +309,11 @@ describe("@arkade-os/sdk/template", () => {
             },
         } as unknown as OperatorProvider;
 
-        expect(await submitTemplateSpend(spend, { operator })).toBe(spend.arkTx.id);
-        expect(submitted[0].getInput(0).tapScriptSig).toBeUndefined();
-        const merged = finalized[0].getInput(0).tapScriptSig;
-        expect(merged).toHaveLength(2);
-        expect(merged).toEqual(expect.arrayContaining([sig(1), sig(2)]));
+        expect(await submitTemplateSpend(signed, { operator })).toBe(spend.arkTx.id);
+        const [ownerX, serverX] = [owner, server].map((k) => hex.encode(k.subarray(1)));
+        verifyTapscriptSignatures(submitted[0], 0, [ownerX]);
+        expect(submitted[1].getInput(0).tapScriptSig).toBeUndefined();
+        verifyTapscriptSignatures(finalized[0], 0, [ownerX, serverX]);
     });
 
     it("names the missing peer", () => {
