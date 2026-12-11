@@ -1,0 +1,25 @@
+{
+    "name": "{{name}}",
+    "version": "0.1.0",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "build": "arkade build",
+        "test": "arkade test",
+        "typecheck": "tsc --noEmit"
+    },
+    "engines": {
+        "node": ">=22.18.0"
+    },
+    "dependencies": {
+        "@arkade-os/compiler": "{{compilerVersion}}",
+        "@arkade-os/sdk": "{{sdkVersion}}",
+        "@arkade-os/template": "{{templateVersion}}"
+    },
+    "devDependencies": {
+        "@arkade-os/cli": "{{cliVersion}}",
+        "@types/node": "^22.18.0",
+        "typescript": "^5.9.2",
+        "vitest": "^4.1.12"
+    }
+}
