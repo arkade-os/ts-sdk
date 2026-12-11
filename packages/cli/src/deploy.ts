@@ -144,7 +144,7 @@ export async function instantiate(
     artifact: arkade.CompilerArtifact,
     args: Record<string, Uint8Array | bigint | number>,
     singleOperatorKey = ctx.singleOperatorKey,
-) {
+): Promise<arkade.ArkadeContract> {
     const program = arkade.programFromArtifact(artifact, {
         singleOperatorKey,
         contracts: Object.keys(artifact.contracts ?? {}).map((c) =>
