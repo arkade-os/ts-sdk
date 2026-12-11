@@ -10,7 +10,7 @@ import { base64, hex } from "@scure/base";
 import { Script } from "@scure/btc-signer";
 import { equalBytes } from "@scure/btc-signer/utils.js";
 
-import type { CompilerArtifact } from "./arkade/artifact";
+import { type CompilerArtifact, withLegacyOperatorLeaves } from "./arkade/artifact";
 import { computeArkadeScriptPublicKey } from "./arkade/tweak";
 import { submitOnchainSpend } from "./contracts/onchainSpend";
 import { Extension, ExtensionNotFoundError } from "./extension";
@@ -63,6 +63,12 @@ export interface TemplateSpendInput {
     fee?: { onchainFeeRate?: number; dust: bigint };
     /** `OperatorInfo.checkpointTapscript`, required for a `virtual` template. */
     checkpointTapscript?: Uint8Array;
+    /**
+     * The mode `programFromArtifact` derived the contracts with. Under `false`, as beside an
+     * emulator, each `<OPERATOR_KEY:f>` builds as {@link legacyOperatorTemplate} spells it out.
+     * Default `true`.
+     */
+    singleOperatorKey?: boolean;
 }
 
 export interface TemplateSpend {
@@ -112,11 +118,50 @@ export function artifactId(artifact: CompilerArtifact | string): Promise<string>
 }
 
 /**
+ * `document` and `artifacts` as a builder must read them for contracts derived with
+ * `singleOperatorKey: false`: the builder reads `<OPERATOR_KEY:f>` as the operator's key tweaked by
+ * `f`, so each one is spelled out as the operator's key and the emulator's key tweaked by `f`, and
+ * the document names the rewritten artifacts by their ids.
+ * ponytail: a parent's `contracts` pin covers its child's leaves as compiled, so a child with
+ * `<OPERATOR_KEY:f>` no longer matches it. Upgrade: a builder that reads the legacy mode itself.
+ */
+export async function legacyOperatorTemplate(
+    document: string | object,
+    artifacts: (CompilerArtifact | string)[],
+): Promise<{ document: string; artifacts: string[] }> {
+    const ids = new Map<string, string>();
+    const rewritten = await Promise.all(
+        artifacts.map(async (artifact) => {
+            const parsed = typeof artifact === "string" ? JSON.parse(artifact) : artifact;
+            const legacy = json(withLegacyOperatorLeaves(parsed));
+            ids.set(await artifactId(artifact), await artifactId(legacy));
+            return legacy;
+        }),
+    );
+    // A definition is a reference to an artifact or an artifact inline.
+    const spelled = JSON.stringify(
+        typeof document === "string" ? JSON.parse(document) : document,
+        (key, value) =>
+            key !== "definition" || typeof value !== "object" || value === null
+                ? value
+                : typeof value.artifact === "string"
+                  ? { ...value, artifact: ids.get(value.artifact) ?? value.artifact }
+                  : Array.isArray(value.functions)
+                    ? withLegacyOperatorLeaves(value)
+                    : value,
+    );
+    return { document: spelled, artifacts: rewritten };
+}
+
+/**
  * Build the unsigned spend `input.document` describes. A `virtual` spend gets its checkpoints, and
  * each input carries the transaction that created its source.
  */
 export async function buildTemplateSpend(input: TemplateSpendInput): Promise<TemplateSpend> {
-    const document = json(input.document);
+    const { document, artifacts } =
+        input.singleOperatorKey === false
+            ? await legacyOperatorTemplate(input.document, input.artifacts)
+            : { document: json(input.document), artifacts: input.artifacts.map(json) };
     const kind = (JSON.parse(document) as { type?: unknown }).type;
     if (kind !== "virtual" && kind !== "onchain") {
         throw new TemplateError(`only virtual and onchain templates are built, not ${kind}`);
@@ -125,7 +170,7 @@ export async function buildTemplateSpend(input: TemplateSpendInput): Promise<Tem
     const { psbt, fee } = await withPeer((peer) =>
         peer.build({
             document,
-            artifacts: input.artifacts.map(json),
+            artifacts,
             keys: {
                 server: hex.encode(keys.server),
                 ...(keys.emulator && { emulator: hex.encode(keys.emulator) }),

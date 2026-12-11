@@ -7,7 +7,9 @@ import { hash160 } from "@scure/btc-signer/utils.js";
 import delegatedVtxo from "../src/script/executor/delegated_vtxo.json";
 import emulatorDelegatedVtxo from "../src/script/executor/emulator/delegated_vtxo.json";
 import { defaultContract, encodeVariables } from "../src/script/executor/executorTemplate";
-import { VtxoScript } from "../src/script/base";
+import { scriptFromTapLeafScript, VtxoScript } from "../src/script/base";
+import { programFromArtifact } from "../src/arkade/artifact";
+import { ArkadeProgramScript } from "../src/arkade/program";
 import {
     CLTVMultisigTapscript,
     ConditionMultisigTapscript,
@@ -375,6 +377,37 @@ describe("@arkade-os/sdk/template", () => {
         verifyTapscriptSignatures(submitted[0], 0, [ownerX]);
         expect(submitted[1].getInput(0).tapScriptSig).toBeUndefined();
         verifyTapscriptSignatures(finalized[0], 0, [ownerX, serverX]);
+    });
+
+    it("builds a contract derived with the emulator's key beside the operator's", async () => {
+        const { input } = await delegated("renew");
+        const v = input.variables;
+        const legacy = new ArkadeProgramScript(
+            programFromArtifact(delegatedVtxo, { singleOperatorKey: false }),
+            {
+                operatorKey: server.subarray(1),
+                owner: owner.subarray(1),
+                exitDelay: BigInt(v.exit_delay as number),
+                renewalWindow: BigInt(v.renewal_window as number),
+                maxFee: BigInt(v.max_fee as number),
+            },
+            { operatorKey: server.subarray(1), emulatorKey: emulator.subarray(1) },
+        );
+        const funds = {
+            ...input,
+            keys: { server, emulator },
+            sources: [sourceAt(legacy.pkScript, 10_000n)],
+        };
+
+        await expect(buildTemplateSpend(funds)).rejects.toThrow(
+            /source script differs from the contract/,
+        );
+        const spend = await buildTemplateSpend({ ...funds, singleOperatorKey: false });
+        expect(spend.covenant).toBe(true);
+        const renew = legacy.compiled.find((f) => f.name === "renew")!;
+        expect(scriptFromTapLeafScript(spend.arkTx.getInput(0).tapLeafScript![0])).toEqual(
+            renew.leafScript,
+        );
     });
 
     it("submits a covenant spend through the emulator, never to the operator", async () => {
