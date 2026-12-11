@@ -143,6 +143,8 @@ style and have not been backfilled.
 
 ### Bug Fixes
 
+- **Message signing no longer needs `crypto.subtle`.** `SingleKey` and `SeedIdentity` signed messages with `@noble/secp256k1`, whose async signers hash through `crypto.subtle`. On Hermes, which has none, `signMessage`, `signDescriptorMessage` and the deterministic Schnorr signers threw `crypto.subtle must be defined`, so a swap could not derive its preimage. They now sign with `@noble/curves`, which hashes in JS, so `crypto.getRandomValues` is again the only global the SDK needs. Signatures are byte-identical, so preimages derived from earlier ones still match. `@noble/secp256k1` is no longer a dependency.
+
 - **`@arkade-os/swap` adopts a v1 RFQ row locked in the unified HTLC.** Adoption looked the lockup up without its contract version, so the row failed with "Arkade lockup contract version mismatch" and stayed in the v1 store, driven in place.
 
 - **A swept coin under a contract row with no handler no longer breaks recovery.** It reached `recoverVtxos`' batch, and `settle` threw `UnannotatableInputError` for every other coin in it. Such coins are now refused before the batch.

@@ -146,7 +146,6 @@
         "@noble/ciphers": "2.1.1",
         "@noble/curves": "2.4.0",
         "@noble/hashes": "2.4.0",
-        "@noble/secp256k1": "3.0.0",
         "@scure/base": "2.4.0",
         "@scure/bip39": "2.4.0",
         "@scure/btc-signer": "2.4.1",
@@ -157,6 +156,7 @@
     "devDependencies": {
         "@arkade-os/compiler": "0.2.0",
         "@arkade-os/compiler-0.1.0": "npm:@arkade-os/compiler@0.1.0",
+        "@noble/secp256k1": "3.0.0",
         "@vitest/coverage-v8": "4.1.12",
         "tsup": "^8.5.0",
         "typedoc": "^0.28.19",
