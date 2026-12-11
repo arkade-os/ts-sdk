@@ -51,6 +51,7 @@ beforeEach(() => {
                 config.mode === "hd" ? provider.getNextSigningDescriptor() : undefined,
             signerForDescriptor: (d: string) =>
                 resolveDescriptorSigner(d, config.identity, provider),
+            dispose: async () => {},
         } as unknown as Wallet;
     });
 });
@@ -101,6 +102,13 @@ describe("accounts", () => {
         await openAccount("keystore:bob", ctx());
         expect(created.map((c) => c.mode)).toEqual(["hd", "static"]);
         expect(await sources.keystore.list()).toEqual(["alice", "bob"]);
+    });
+
+    it("closes the account's database with its wallet", async () => {
+        const a = await openAccount("dev:dev1", ctx());
+        const repository = created[0].storage.walletRepository;
+        await a.wallet.dispose();
+        await expect(repository.getWalletState()).rejects.toThrow(/not open/);
     });
 
     it("rejects an unknown source", async () => {
