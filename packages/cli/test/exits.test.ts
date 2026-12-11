@@ -84,6 +84,16 @@ describe("exitReadiness", () => {
         );
     });
 
+    it("needs the median time past strictly beyond an absolute time", async () => {
+        const status = { confirmed: true, blockHeight: 90, blockTime: 0 };
+        const tip = { height: 100, time: 1_700_000_000, hash: "" };
+        const cltv = tip.time;
+        expect((await exitReadiness(chain(status, tip), OUT, path, { cltv }))[0]).toMatch(
+            /until time/,
+        );
+        expect(await exitReadiness(chain(status, tip), OUT, path, { cltv: cltv - 1 })).toEqual([]);
+    });
+
     it("checks an absolute height", async () => {
         const status = { confirmed: true, blockHeight: 90, blockTime: 0 };
         expect((await exitReadiness(chain(status), OUT, path, { cltv: 130 }))[0]).toMatch(
