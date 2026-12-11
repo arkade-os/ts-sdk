@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import {
     ArkAddress,
     EsploraProvider,
+    Extension,
     arkade,
     ForeignDescriptorError,
     getArkPsbtFields,
@@ -14,6 +15,7 @@ import {
     RestIndexerProvider,
     RestOperatorProvider,
     Transaction,
+    UnknownPacket,
     Unroll,
     VtxoScript,
     VtxoTaprootTree,
@@ -360,17 +362,68 @@ describe("sign and submit", () => {
 });
 
 describe("inspect", () => {
-    const inspected = async () => {
+    const inspected = async (contract = "Fixture") => {
         const lines: string[] = [];
         const capture: Io = { ...io, out: (l) => void lines.push(l) };
-        await inspect.run(["Fixture"], flags(), capture);
+        await inspect.run([contract], flags(), capture);
         return lines.join("\n");
     };
+    const createdBy = (tx: Transaction) =>
+        vi.spyOn(RestIndexerProvider.prototype, "getVirtualTxs").mockResolvedValue({
+            txs: [Buffer.from(tx.toPSBT()).toString("base64")],
+        });
 
     it("shows the live coin and the exit paths", async () => {
         const text = await inspected();
         expect(text).toContain(`live coin  ${funding.id}:0`);
         expect(text).toMatch(/exit exit: older <OPERATOR_EXIT_DELAY>; signed by buyer .*, seller /);
+    });
+
+    it("prints the re-derived address", async () => {
+        const { address } = JSON.parse(
+            readFileSync(join(root, "deployments/regtest/Fixture.json"), "utf8"),
+        );
+        expect(await inspected()).toContain(`derived  ${address}`);
+    });
+
+    it("says so when no leaf is free of the operator", async () => {
+        writeFileSync(
+            join(root, "contracts/Plain.ark"),
+            `pragma arkade ^0.2.0;
+
+contract Plain(pubkey buyer) {
+  function release(signature buyerSig, signature operatorSig) tapscript {
+    require(checkMultisig([buyer, operator], [buyerSig, operatorSig]));
+  }
+}
+`,
+        );
+        await buildProject(await loadProject(root), { check: false });
+        const ctx = await createContext(flags(), io, root);
+        (globalThis as { [CONTEXT]?: unknown })[CONTEXT] = ctx;
+        const buyer = await (await account("dev:dev1")).nextKey();
+        await deploy("Plain", { buyer }, { fund: 10_000n });
+        delete (globalThis as { [CONTEXT]?: unknown })[CONTEXT];
+        expect(await inspected("Plain")).toContain("no unilateral exit path");
+    });
+
+    it("prints the packets of the transaction that created the coin", async () => {
+        const tx = new Transaction();
+        tx.addInput({ txid: "e".repeat(64), index: 0 });
+        tx.addOutput(Extension.create([new UnknownPacket(0x42, Uint8Array.of(1, 2))]).txOut());
+        createdBy(tx);
+        expect(await inspected()).toContain("packet 66: 0102");
+    });
+
+    it("prints no packet for a transaction without an extension", async () => {
+        expect(await inspected()).not.toContain("packet");
+    });
+
+    it("names a creating transaction that does not decode", async () => {
+        vi.spyOn(RestIndexerProvider.prototype, "getVirtualTxs").mockResolvedValue({
+            txs: ["bm90IGEgcHNidA=="],
+        });
+        await expect(inspected()).rejects.toThrow(/cannot read ark tx/);
     });
 
     it("flags an address that does not match the record", async () => {
