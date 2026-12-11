@@ -54,8 +54,7 @@
         "@arkade-os/template": "workspace:*",
         "@noble/ciphers": "2.1.1",
         "@noble/hashes": "2.4.0",
-        "@scure/bip39": "2.4.0",
-        "@scure/btc-signer": "2.4.1"
+        "@scure/bip39": "2.4.0"
     },
     "devDependencies": {
         "@types/node": "^22.0.0",
