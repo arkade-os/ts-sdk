@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import type { SQLInputValue } from "node:sqlite";
 import {
     ESPLORA_URL,
     EsploraProvider,
@@ -23,6 +23,8 @@ const bindable = (params?: unknown[]): SQLInputValue[] =>
     (params ?? []).map((p) => (p === undefined ? null : (p as SQLInputValue)));
 
 function sqliteExecutor(path: string): SQLExecutor {
+    // The bundler rewrites a static `node:sqlite` import to `sqlite`, which does not resolve.
+    const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
     const db = new DatabaseSync(path);
     return {
         async run(sql, params) {
