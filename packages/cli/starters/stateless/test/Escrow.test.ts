@@ -72,9 +72,11 @@ describe("Escrow", () => {
             { singleOperatorKey: true, debug: false },
         );
         expect(built.codeHash).toBe(artifact.codeHash);
-        // ponytail: compiler 0.2 still has the unsigned-spend-path lint, which renew trips by
-        // design (see the contract); later compilers drop it, and then nothing may be reported.
-        expect(diagnostics.filter((d) => d.code !== "unsigned-spend-path")).toEqual([]);
+        // ponytail: compiler 0.2.0 reports unsigned-spend-path on renew, which the operator alone
+        // signs by design (see the contract); compiler 0.3 removes the lint, then expect [].
+        const expected = (d: { code: string; message: string }) =>
+            d.code === "unsigned-spend-path" && d.message.includes("'renew'");
+        expect(diagnostics.filter((d) => !expected(d))).toEqual([]);
     });
 
     it("derives the address its params had", async () => {
