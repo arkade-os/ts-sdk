@@ -4,6 +4,7 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildProject } from "../src/build";
+import type { Diagnostic } from "@arkade-os/sdk/compiler";
 import type { Flags, Io } from "../src/cli";
 import * as init from "../src/commands/init";
 import { loadProject } from "../src/project";
@@ -28,6 +29,8 @@ const COMMON = [
     ".env.regtest",
     ".env.regtest.executor",
 ];
+// The kinds whose contract has a delegated renew path.
+const RENEWS = new Set(["stateless"]);
 const APP = [...COMMON, "README.md", "scripts/deploy.ts", "deployments/.gitkeep"];
 const FILES = {
     stateless: [
@@ -84,10 +87,14 @@ describe("init", () => {
             for (const f of files)
                 expect(readFileSync(join(dir, f), "utf8"), f).not.toContain("{{");
             const built = await buildProject(await loadProject(dir), { check: true });
-            // ponytail: compiler 0.2 still has the unsigned-spend-path lint, which Escrow's renew,
-            // signed by the operator alone for its executor, trips; later compilers drop it.
-            const diagnostics = built.flatMap((r) => r.diagnostics);
-            expect(diagnostics.filter((d) => d.code !== "unsigned-spend-path")).toEqual([]);
+            // ponytail: compiler 0.2.0 reports unsigned-spend-path on a delegated renew leaf, which
+            // the operator alone signs so an executor can renew; compiler 0.3 removes the lint, and
+            // then no kind may report anything.
+            const expected = (d: Diagnostic) =>
+                RENEWS.has(kind) &&
+                d.code === "unsigned-spend-path" &&
+                d.message.includes("'renew'");
+            expect(built.flatMap((r) => r.diagnostics).filter((d) => !expected(d))).toEqual([]);
         });
     }
 
