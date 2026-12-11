@@ -1,7 +1,12 @@
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HDDescriptorProvider, resolveDescriptorSigner, Wallet } from "@arkade-os/sdk";
+import {
+    HDDescriptorProvider,
+    OnchainWallet,
+    resolveDescriptorSigner,
+    Wallet,
+} from "@arkade-os/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Io, run } from "../src/cli";
 import { writeKeystore } from "../src/accounts/keystore";
@@ -165,8 +170,15 @@ describe("account command", () => {
                     dispose: async () => {},
                 }) as unknown as Wallet,
         );
+        // The account key's own on-chain address, which pays unroll fees.
+        vi.spyOn(OnchainWallet, "create").mockResolvedValue({
+            address: "bcrt1pown",
+            getBalance: async () => 7,
+        } as never);
         const r = await cli(["balance", "alice"]);
-        expect(r.out.join("\n")).toMatch(/available\s+5[\s\S]*total\s+6[\s\S]*on-chain\s+1/);
+        expect(r.out.join("\n")).toMatch(
+            /available\s+5[\s\S]*total\s+6\nboarding\s+1\non-chain\s+7 bcrt1pown$/,
+        );
     });
 });
 
