@@ -141,9 +141,12 @@ style and have not been backfilled.
 
 - **`compile()` links the contracts a source instantiates.** With `@arkade-os/compiler` 0.2.0, a parent that uses `new Child(...)` compiles in one call, and the result's new `contracts` field holds its children's artifacts.
 
+- **`@arkade-os/solver-discovery` ships the registry reducer as a `solver-registry` bin.** Run from a registry root, `solver-registry --check` validates the `solvers/<network>/*.json` cards and `solver-registry --out=<dir>` also writes one index per network, so a registry no longer carries its own reducer script. Each card must pass `cardErrors`, the card schema's URL rules (`format: "uri"` on relays and price feeds, and a case-sensitive `^https?://` on price feeds), the filename and duplicate-name checks, and its signature. A network fails instead of publishing an index that `validateIndex` refuses, or a derived v0 `pair` that `index.schema.json` refuses. The card and index JSON Schemas move into the package's `schema/` directory.
+
 ### Bug Fixes
 
 - **`@arkade-os/swap`: `cancelOffer` and `fillOffer` accept a class-based submit provider.** They spread the wallet's `getSubmitProvider()` result into the Arkade client, which drops methods a class defines on its prototype, so a custom `IWallet` returning one failed with "broadcasting requires an `arkade` provider" before signing. The built-in wallets return plain objects and were not affected.
+- **Message signing no longer needs `crypto.subtle`.** `SingleKey` and `SeedIdentity` signed messages with `@noble/secp256k1`, whose async signers hash through `crypto.subtle`. On Hermes, which has none, `signMessage`, `signDescriptorMessage` and the deterministic Schnorr signers threw `crypto.subtle must be defined`, so a swap could not derive its preimage. They now sign with `@noble/curves`, which hashes in JS, so `crypto.getRandomValues` is again the only global the SDK needs. Signatures are byte-identical, so preimages derived from earlier ones still match. `@noble/secp256k1` is no longer a dependency.
 
 - **`@arkade-os/swap` adopts a v1 RFQ row locked in the unified HTLC.** Adoption looked the lockup up without its contract version, so the row failed with "Arkade lockup contract version mismatch" and stayed in the v1 store, driven in place.
 

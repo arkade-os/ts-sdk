@@ -149,12 +149,11 @@ const ASSET_ID_MESSAGE = `must be ${ASSET_ID_FORMS.slice(0, -1)
     .join(", ")}, or ${ASSET_ID_FORMS[ASSET_ID_FORMS.length - 1]!.describedAs}`;
 const NAME = /^[a-z0-9-]+$/;
 const PUBKEY = /^[0-9a-f]{64}$/;
-// ponytail: RELAY is looser than the schema's `format: uri` — full URI
-// validation needs a spec-grade parser (Ajv brings one; this dependency-free
-// client does not), and the operative guarantees — ws or wss scheme, no
-// whitespace — are what the checks downstream rely on. The reducer still
-// applies the strict schema to everything that merges; tighten here only if a
-// malformed relay ever survives to a maker.
+// ponytail: RELAY is looser than the schema's `format: uri`; the operative
+// guarantees — ws or wss scheme, no whitespace — are what the checks downstream
+// rely on. The registry reducer (registry.ts) applies the full `uri` check to
+// everything that merges; tighten here only if a malformed relay ever survives
+// to a maker.
 const RELAY_PROTOCOL = /^[a-z0-9-]+$/;
 const RELAY = /^wss?:\/\/[^\s]+$/;
 // Format only: signatures are verified at CI and on transport cards, never on a local pin.
