@@ -7,6 +7,7 @@ import { realExec } from "./stack/exec";
 export type { ArkadeConfig, NetworkConfig } from "./project";
 export { type ArkadeContext, context } from "./context";
 export { account, type DeployParam, deploy, type KeyRef } from "./deploy";
+export { type ExitPath, exitPaths } from "./exits";
 export type { DeploymentRecord } from "./records";
 
 /** Types an `arkade.config.ts`. */
