@@ -73,6 +73,15 @@ jobs:
       - name: Verify spellbook publish shape
         run: cd packages/spellbook && npm pack --dry-run --ignore-scripts
 
+      - name: Type-check cli
+        run: pnpm -C packages/cli run typecheck
+
+      - name: Test cli
+        run: pnpm -C packages/cli run test:unit
+
+      - name: Verify cli publish shape
+        run: cd packages/cli && npm pack --dry-run --ignore-scripts
+
       - name: Verify solver-discovery publish shape
         run: cd packages/solver-discovery && npm pack --dry-run --ignore-scripts
 
