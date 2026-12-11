@@ -1,5 +1,5 @@
 import { UserError } from "./cli";
-import { type ArkadeContext, CONTEXT } from "./context";
+import { currentContext } from "./context";
 import { type ArkadeConfig, findProjectRoot } from "./project";
 import { fund as fundStack, mine as mineStack, type Stack } from "./stack/compose";
 import { realExec } from "./stack/exec";
@@ -15,7 +15,7 @@ export function defineConfig(c: ArkadeConfig): ArkadeConfig {
 }
 
 function stack(): Stack {
-    const ctx = (globalThis as { [CONTEXT]?: ArkadeContext })[CONTEXT];
+    const ctx = currentContext();
     // A test that `arkade test` runs has no context, only the network it sets in the environment.
     if (!ctx && process.env.ARKADE_NETWORK !== "regtest") {
         throw new UserError(
