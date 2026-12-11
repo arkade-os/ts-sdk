@@ -4,6 +4,8 @@ import { defaultOnchainProvider } from "../src/providers/electrum";
 
 const opened = vi.hoisted(() => [] as string[]);
 const closed = vi.hoisted(() => [] as string[]);
+const scriptEvents = vi.hoisted(() => [] as string[]);
+const heldUnsubscribe = vi.hoisted(() => ({ send: () => {} }));
 
 vi.mock("ws-electrumx-client", () => ({
     ElectrumWS: class {
@@ -18,7 +20,19 @@ vi.mock("ws-electrumx-client", () => ({
             // a server that never connects: the library waits for it without a deadline
             if (this.url === "wss://electrum.signet.arkade.sh") return new Promise(() => {});
             if (method === "blockchain.estimatefee") return 0.0001;
+            if (method === "blockchain.scripthash.get_history") return [];
             throw new Error(`unexpected request ${method}`);
+        }
+        async subscribe() {
+            scriptEvents.push("subscribe");
+        }
+        unsubscribe() {
+            return new Promise<void>((resolve) => {
+                heldUnsubscribe.send = () => {
+                    scriptEvents.push("unsubscribe");
+                    resolve();
+                };
+            });
         }
     },
 }));
@@ -51,6 +65,23 @@ it("rejects a read the server leaves unanswered for READ_TIMEOUT_MS", async () =
         });
         await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS);
         await outcome;
+    } finally {
+        vi.useRealTimers();
+    }
+});
+
+it("re-subscribes a newer watch only after the socket answers the older watch's unsubscribe", async () => {
+    vi.useFakeTimers();
+    try {
+        const provider = defaultOnchainProvider("mutinynet");
+        const address = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
+        const stopOlder = await provider.watchAddresses([address], () => {});
+        stopOlder();
+        await provider.watchAddresses([address], () => {});
+        await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS);
+        heldUnsubscribe.send();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(scriptEvents).toEqual(["subscribe", "subscribe", "unsubscribe", "subscribe"]);
     } finally {
         vi.useRealTimers();
     }

@@ -1376,6 +1376,26 @@ describe("WsElectrumChainSource", () => {
         expect(wsMock.subscribe).toHaveBeenCalledTimes(2);
     });
 
+    it("subscribes a script again for a newer watch once an older watch's unsubscribe settles", async () => {
+        const script = p2wpkhScript(new Uint8Array(20).fill(0x13));
+        let settle!: () => void;
+        // Offline, ElectrumWS parks the unsubscribe; its reconnect re-subscribes before sending it.
+        wsMock.unsubscribe.mockReturnValueOnce(new Promise<void>((r) => (settle = r)));
+        const older = () => {};
+        await chain.subscribeScriptStatus(script, older);
+        await chain.unsubscribeScriptStatus(script, older);
+        const statuses: (string | null)[] = [];
+        await chain.subscribeScriptStatus(script, (_h, status) => statuses.push(status));
+        expect(wsMock.subscribe).toHaveBeenCalledTimes(2);
+
+        settle();
+        await new Promise((r) => setTimeout(r, 0));
+        expect(wsMock.subscribe).toHaveBeenCalledTimes(3);
+        const [, dispatch, scripthash] = wsMock.subscribe.mock.calls[2];
+        dispatch(scripthash, "status2");
+        expect(statuses).toEqual(["status2"]);
+    });
+
     it("rejects a refused subscription on a socket that cannot send the unsubscribe", async () => {
         const script = p2wpkhScript(new Uint8Array(20).fill(0x12));
         wsMock.subscribe.mockRejectedValueOnce(new Error("refused"));

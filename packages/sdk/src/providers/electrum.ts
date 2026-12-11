@@ -93,6 +93,7 @@ const ListUnspentMethod = "blockchain.scripthash.listunspent";
 type ScriptStatusListener = (scripthash: string, status: string | null) => void;
 type ScriptStatusSubscription = {
     listeners: Set<ScriptStatusListener>;
+    dispatch: (scripthash: unknown, status: unknown) => void;
     status?: string | null;
     ready?: Promise<void>;
 };
@@ -360,7 +361,13 @@ export class WsElectrumChainSource {
             if (subscription.listeners.size > 0) return;
         }
         this.scriptStatus.delete(scriptHash);
-        this.ws.unsubscribe(SubscribeStatusMethod, scriptHash).catch(() => {});
+        // A reconnect re-subscribes a newer watch before sending this parked unsubscribe.
+        const resubscribe = () => {
+            const live = this.scriptStatus.get(scriptHash);
+            if (live)
+                this.ws.subscribe(SubscribeStatusMethod, live.dispatch, scriptHash).catch(() => {});
+        };
+        this.ws.unsubscribe(SubscribeStatusMethod, scriptHash).then(resubscribe, resubscribe);
     }
 
     async subscribeScriptStatus(script: Uint8Array, callback: ScriptStatusListener): Promise<void> {
@@ -371,17 +378,20 @@ export class WsElectrumChainSource {
             if (shared.status !== undefined) callback(scriptHash, shared.status);
             return shared.ready;
         }
-        const subscription: ScriptStatusSubscription = { listeners: new Set([callback]) };
-        this.scriptStatus.set(scriptHash, subscription);
-        subscription.ready = this.ws.subscribe(
-            SubscribeStatusMethod,
-            (scripthash: unknown, status: unknown) => {
+        const subscription: ScriptStatusSubscription = {
+            listeners: new Set([callback]),
+            dispatch: (scripthash, status) => {
                 if (scripthash !== scriptHash) return;
                 subscription.status = status as string | null;
                 for (const listener of [...subscription.listeners]) {
                     listener(scriptHash, subscription.status);
                 }
             },
+        };
+        this.scriptStatus.set(scriptHash, subscription);
+        subscription.ready = this.ws.subscribe(
+            SubscribeStatusMethod,
+            subscription.dispatch,
             scriptHash,
         );
         try {
@@ -1217,8 +1227,9 @@ class LazyElectrumSocket implements ElectrumSocket {
         return this.open().subscribe(method, callback, ...params);
     }
 
+    // Unbounded: settling triggers a newer watch's re-subscribe, which must follow the send.
     unsubscribe(method: string, ...params: (string | number)[]): Promise<unknown> {
-        return this.bounded(`${method}.unsubscribe`, this.open().unsubscribe(method, ...params));
+        return this.open().unsubscribe(method, ...params);
     }
 
     async close(): Promise<boolean> {
