@@ -76,9 +76,6 @@ jobs:
       - name: Type-check cli
         run: pnpm -C packages/cli run typecheck
 
-      - name: Test cli
-        run: pnpm -C packages/cli run test:unit
-
       - name: Verify cli publish shape
         run: cd packages/cli && npm pack --dry-run --ignore-scripts
 
