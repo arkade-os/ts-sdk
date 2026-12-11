@@ -105,6 +105,8 @@ Releasing SDK implies a dependent release of every package that depends on it vi
 unreleased stays pinned to the previous SDK. Override an individual dependent's bump with
 `--swap-bump` or `--cli-bump <bump-or-version>`.
 
+The CLI also depends on `@arkade-os/template` via `workspace:*`. Before anything is tagged or published, the script refuses a package whose `workspace:` dependency would pin a version that is neither in the same release nor on npm, naming it: release the template first.
+
 The script runs tests, builds, commits, tags, publishes to npm (requires local npm credentials),
 and pushes commit + tags to `origin`.
 
