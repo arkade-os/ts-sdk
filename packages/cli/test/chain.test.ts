@@ -1,0 +1,69 @@
+import { type GetVtxosOptions, type Outpoint, Transaction, type VirtualCoin } from "@arkade-os/sdk";
+import { describe, expect, it } from "vitest";
+import { liveCoin } from "../src/chain";
+import type { DeploymentRecord } from "../src/records";
+
+const MINE = `5120${"ab".repeat(32)}`;
+const OTHER = `5120${"cd".repeat(32)}`;
+const FUND = { txid: "f".repeat(64), vout: 0 };
+const record = {
+    contract: "C",
+    pkScript: MINE,
+    funding: { ...FUND, status: "confirmed" },
+} as DeploymentRecord;
+
+// An ark tx paying the given scripts; its id is what the stub indexer files it under.
+function arkTx(scripts: string[]) {
+    const tx = new Transaction();
+    tx.addInput({ txid: "e".repeat(64), index: 0 });
+    for (const s of scripts) tx.addOutput({ script: Buffer.from(s, "hex"), amount: 1000n });
+    return { id: tx.id, psbt: Buffer.from(tx.toPSBT()).toString("base64") };
+}
+
+function stub(coins: Record<string, Partial<VirtualCoin>>, txs: Record<string, string>) {
+    const key = (o: { txid: string; vout: number }) => `${o.txid}:${o.vout}`;
+    return {
+        getVtxos: async (opts?: GetVtxosOptions) => ({
+            vtxos: (opts as { outpoints: Outpoint[] }).outpoints.flatMap((o) =>
+                coins[key(o)] ? [{ ...o, ...coins[key(o)] } as VirtualCoin] : [],
+            ),
+        }),
+        getVirtualTxs: async (ids: string[]) => ({ txs: ids.map((i) => txs[i]) }),
+    };
+}
+
+describe("liveCoin", () => {
+    it("follows two hops to the live coin", async () => {
+        const a = arkTx([OTHER, MINE]);
+        const b = arkTx([MINE, OTHER]);
+        const indexer = stub(
+            {
+                [`${FUND.txid}:0`]: { spentBy: "cp1", arkTxId: a.id },
+                [`${a.id}:1`]: { spentBy: "cp2", arkTxId: b.id },
+                [`${b.id}:0`]: { spentBy: "" },
+            },
+            { [a.id]: a.psbt, [b.id]: b.psbt },
+        );
+        expect(await liveCoin(indexer, record)).toEqual({
+            status: "live",
+            outpoint: { txid: b.id, vout: 0 },
+        });
+    });
+
+    it("is spent when the spender pays elsewhere", async () => {
+        const a = arkTx([OTHER]);
+        const indexer = stub(
+            { [`${FUND.txid}:0`]: { spentBy: "cp1", arkTxId: a.id } },
+            { [a.id]: a.psbt },
+        );
+        expect(await liveCoin(indexer, record)).toEqual({ status: "spent", by: a.id });
+    });
+
+    it("ignores an unrelated coin at the same address", async () => {
+        const indexer = stub(
+            { [`${FUND.txid}:0`]: { spentBy: "" }, [`${"9".repeat(64)}:0`]: { spentBy: "" } },
+            {},
+        );
+        expect(await liveCoin(indexer, record)).toEqual({ status: "live", outpoint: FUND });
+    });
+});
