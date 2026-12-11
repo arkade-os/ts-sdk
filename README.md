@@ -18,6 +18,7 @@ The [`regtest/`](regtest/) directory is a shared regtest environment, vendored a
 
 - Node.js >= 24.22.1 < 27 (LTS; see `.nvmrc`)
 - pnpm >= 10.25.0 < 11
+- Go, to build `@arkade-os/template`; the sdk's type checks and tests need its build
 
 ```bash
 corepack enable
@@ -28,7 +29,7 @@ pnpm install
 ## Commands
 
 ```bash
-pnpm run build            # Build all packages (sdk first, then the plugins)
+pnpm run build            # Build all packages (template and sdk first, then the plugins)
 pnpm test                 # Run all unit and integration tests
 pnpm run test:unit        # Run unit tests across packages
 pnpm run test:integration # Run integration tests across packages against regtest

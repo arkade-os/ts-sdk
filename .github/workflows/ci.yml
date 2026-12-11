@@ -39,6 +39,10 @@ jobs:
       - name: Audit dependencies
         run: pnpm audit --audit-level high
 
+      # The sdk type-checks against the template builder's types, which its build writes.
+      - name: Build
+        run: pnpm run build
+
       - name: Lint
         run: pnpm run lint
 
@@ -47,9 +51,6 @@ jobs:
 
       - name: Type-check sdk type tests
         run: pnpm -C packages/sdk run typecheck:types
-
-      - name: Build
-        run: pnpm run build
 
       - name: Type-check swap (src and tests)
         run: pnpm -C packages/swap run typecheck
@@ -169,10 +170,15 @@ jobs:
             node-version-file: ".nvmrc"
             cache: pnpm
 
+      - uses: actions/setup-go@v6
+        with:
+            go-version-file: packages/template/go/go.mod
+            cache-dependency-path: packages/template/go/go.sum
+
       - run: pnpm install --frozen-lockfile
 
       - name: Build sdk
-        run: pnpm -C packages/sdk build
+        run: pnpm -C packages/template build && pnpm -C packages/sdk build
 
       - name: Make regtest controller executable
         run: chmod +x scripts/regtest.sh

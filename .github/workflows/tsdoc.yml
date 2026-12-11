@@ -42,8 +42,18 @@ jobs:
           node-version-file: ".nvmrc"
           cache: "pnpm"
 
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: packages/template/go/go.mod
+          cache-dependency-path: packages/template/go/go.sum
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      # The sdk type-checks against the template builder's types, which its build writes.
+      - name: Build template
+        run: pnpm -C packages/template build
 
       - name: Build TSDoc
         run: pnpm -C packages/sdk run docs:build
