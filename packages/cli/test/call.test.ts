@@ -13,6 +13,7 @@ import {
     RestOperatorProvider,
     Transaction,
     VtxoTaprootTree,
+    verifyTapscriptSignatures,
     Wallet,
 } from "@arkade-os/sdk";
 import { submitTemplateSpend } from "@arkade-os/sdk/template";
@@ -20,6 +21,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { buildProject } from "../src/build";
 import type { Io } from "../src/cli";
 import * as call from "../src/commands/call";
+import * as sign from "../src/commands/sign";
+import * as submit from "../src/commands/submit";
 import { CONTEXT, createContext } from "../src/context";
 import { account, deploy } from "../src/index";
 import { loadProject } from "../src/project";
@@ -175,5 +178,40 @@ describe("call", () => {
         await expect(call.run(["Fixture", "nope"], flags("dev:dev1"), io)).rejects.toThrow(
             /no template .*templates\/Fixture\/nope\.json/,
         );
+    });
+});
+
+describe("sign and submit", () => {
+    /** dev1's bundle, then signed by each of `signers`. */
+    async function bundle(...signers: string[]) {
+        const out = join(root, "spend.json");
+        await call.run(["Fixture", "release", "-o", out], flags("dev:dev1"), io);
+        for (const s of signers) await sign.run([out], flags(s), io);
+        return out;
+    }
+
+    it("sign adds the account's signatures in place", async () => {
+        const b = await readBundle(await bundle("dev:dev2"));
+        expect(missingSigners(b, program(), "release")).toEqual([]);
+        for (const psbt of [b.arkTx, ...b.checkpoints]) {
+            const tx = Transaction.fromPSBT(Buffer.from(psbt, "base64"));
+            verifyTapscriptSignatures(tx, 0, [keys.get("dev1")!, keys.get("dev2")!]);
+        }
+    });
+
+    it("sign refuses an account holding none of the missing keys", async () => {
+        await expect(bundle("dev:dev3")).rejects.toThrow(/dev:dev3 holds none of the keys/);
+    });
+
+    it("submit refuses a bundle missing signatures", async () => {
+        await expect(submit.run([await bundle()], flags(), io)).rejects.toThrow(
+            /missing signatures from/,
+        );
+        expect(submitTemplateSpend).not.toHaveBeenCalled();
+    });
+
+    it("submit sends a complete bundle", async () => {
+        await submit.run([await bundle("dev:dev2")], flags(), io);
+        expect(submitTemplateSpend).toHaveBeenCalledOnce();
     });
 });
