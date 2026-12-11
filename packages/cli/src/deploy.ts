@@ -10,6 +10,7 @@ import {
     type Wallet,
 } from "@arkade-os/sdk";
 import { artifactId } from "@arkade-os/sdk/template";
+import { scriptNumHex } from "./args";
 import { type Account, openAccount } from "./accounts/source";
 import { buildProject } from "./build";
 import { UserError } from "./cli";
@@ -107,9 +108,7 @@ function bind(artifact: arkade.CompilerArtifact, params: Record<string, DeployPa
             variables[name] = hexOf(compressed);
         } else {
             args[name] = value;
-            variables[name] = hexOf(
-                value instanceof Uint8Array ? value : arkade.BigNum.encode(BigInt(value)),
-            );
+            variables[name] = value instanceof Uint8Array ? hexOf(value) : scriptNumHex(value);
         }
     }
     return { args, variables, descriptors };
