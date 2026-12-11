@@ -53,6 +53,9 @@ const FILES = {
         ...["increment", "renew", "unilateral_exit"].map((fn) => `templates/Counter/${fn}.json`),
         "test/Counter.test.ts",
         "test/fixtures/regtest.json",
+        "test/e2e/counter.ts",
+        "test/e2e/counter.test.ts",
+        "test/e2e/executor/counter-renew.test.ts",
     ],
     lib: [
         ...COMMON,
