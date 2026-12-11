@@ -1,4 +1,4 @@
-import { type IndexerProvider, type Outpoint, Transaction } from "@arkade-os/sdk";
+import { type IndexerProvider, type Outpoint, Transaction, type VirtualCoin } from "@arkade-os/sdk";
 import { UserError } from "./cli";
 import type { DeploymentRecord } from "./records";
 
@@ -8,7 +8,25 @@ export type LiveCoin = { status: "live"; outpoint: Outpoint } | { status: "spent
 // this fails loudly. Upgrade path: ask the indexer for the script's unspent coin directly.
 const MAX_HOPS = 1000;
 
-/** Follows the funding coin through the ark txs that respawn the contract's script. */
+/**
+ * The coin a renewal moved `coin` to: settled into the same batch at the contract's script.
+ * ponytail: a renewal keeps the value, which tells it apart from another payment to the address
+ * renewed in that batch, unless both hold the same value; reads the indexer's first page.
+ */
+async function renewal(
+    indexer: Pick<IndexerProvider, "getVtxos">,
+    record: DeploymentRecord,
+    coin: VirtualCoin,
+): Promise<Outpoint | undefined> {
+    const { vtxos } = await indexer.getVtxos({ scripts: [record.pkScript] });
+    const batch = vtxos.filter(
+        (v) => !v.isPreconfirmed && v.commitmentTxIds?.includes(coin.settledBy as string),
+    );
+    const next = batch.find((v) => v.value === coin.value) ?? batch[0];
+    return next && { txid: next.txid, vout: next.vout };
+}
+
+/** Follows the funding coin through the ark txs and renewals that respawn the contract's script. */
 export async function liveCoin(
     indexer: Pick<IndexerProvider, "getVtxos" | "getVirtualTxs">,
     record: DeploymentRecord,
@@ -25,7 +43,12 @@ export async function liveCoin(
             throw new UserError(`the indexer does not know ${outpoint.txid}:${outpoint.vout}`);
         if (!coin.spentBy) return { status: "live", outpoint };
         const arkTxId = coin.arkTxId;
-        if (!arkTxId) return { status: "spent", by: coin.spentBy };
+        if (!arkTxId) {
+            const renewed = coin.settledBy && (await renewal(indexer, record, coin));
+            if (!renewed) return { status: "spent", by: coin.spentBy };
+            outpoint = renewed;
+            continue;
+        }
         const {
             txs: [psbt],
         } = await indexer.getVirtualTxs([arkTxId]);

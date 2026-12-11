@@ -23,11 +23,16 @@ function arkTx(scripts: string[]) {
 function stub(coins: Record<string, Partial<VirtualCoin>>, txs: Record<string, string>) {
     const key = (o: { txid: string; vout: number }) => `${o.txid}:${o.vout}`;
     return {
-        getVtxos: async (opts?: GetVtxosOptions) => ({
-            vtxos: (opts as { outpoints: Outpoint[] }).outpoints.flatMap((o) =>
-                coins[key(o)] ? [{ ...o, ...coins[key(o)] } as VirtualCoin] : [],
-            ),
-        }),
+        getVtxos: async (opts?: GetVtxosOptions) => {
+            const all = Object.entries(coins).map(([k, c]) => {
+                const [txid, vout] = k.split(":");
+                return { txid, vout: Number(vout), ...c } as VirtualCoin;
+            });
+            if (opts?.scripts)
+                return { vtxos: all.filter((c) => opts.scripts?.includes(c.script)) };
+            const wanted = (opts as { outpoints: Outpoint[] }).outpoints.map(key);
+            return { vtxos: all.filter((c) => wanted.includes(key(c))) };
+        },
         getVirtualTxs: async (ids: string[]) => ({ txs: ids.map((i) => txs[i]) }),
     };
 }
@@ -57,6 +62,28 @@ describe("liveCoin", () => {
             { [a.id]: a.psbt },
         );
         expect(await liveCoin(indexer, record)).toEqual({ status: "spent", by: a.id });
+    });
+
+    it("follows a renewal into the batch that settled the coin", async () => {
+        const batch = "b".repeat(64);
+        const indexer = stub(
+            {
+                [`${FUND.txid}:0`]: {
+                    script: MINE,
+                    value: 10_000,
+                    spentBy: "ff",
+                    settledBy: batch,
+                },
+                // Another payment to the address, renewed in the same batch.
+                [`${"1".repeat(64)}:0`]: { script: MINE, value: 500, commitmentTxIds: [batch] },
+                [`${"2".repeat(64)}:3`]: { script: MINE, value: 10_000, commitmentTxIds: [batch] },
+            },
+            {},
+        );
+        expect(await liveCoin(indexer, record)).toEqual({
+            status: "live",
+            outpoint: { txid: "2".repeat(64), vout: 3 },
+        });
     });
 
     it("ignores an unrelated coin at the same address", async () => {
