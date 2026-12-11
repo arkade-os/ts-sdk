@@ -64,7 +64,12 @@ export async function setupBitcoin(s: Stack) {
         await waitOrFail(
             "Bitcoin Core wallet",
             async () => {
-                if ((await walletCount(s)) === 0) await bitcoinCli(s, ["createwallet", "default"]);
+                if ((await walletCount(s)) === 0) {
+                    // a restarted node does not load the wallet it created before
+                    await bitcoinCli(s, ["createwallet", "default"]).catch(() =>
+                        bitcoinCli(s, ["loadwallet", "default"]),
+                    );
+                }
                 return (await walletCount(s)) > 0;
             },
             10,

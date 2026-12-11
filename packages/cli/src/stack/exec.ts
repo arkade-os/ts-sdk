@@ -27,7 +27,7 @@ export const realExec: Exec = (cmd, args, opts) =>
             { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
             (err, stdout, stderr) => {
                 if (!err) return resolve({ stdout });
-                err.message = stderr.trim() || err.message;
+                err.message = stderr.trim() || stdout.trim() || err.message;
                 reject(err);
             },
         );
