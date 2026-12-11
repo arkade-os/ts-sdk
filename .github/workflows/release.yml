@@ -6,6 +6,7 @@ on:
       - "@arkade-os/sdk/**"
       - "@arkade-os/swap/**"
       - "@arkade-os/solver-discovery/**"
+      - "@arkade-os/template/**"
 
 permissions:
   contents: write
