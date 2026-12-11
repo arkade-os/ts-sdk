@@ -26,6 +26,7 @@ import { SingleKey } from "../src/identity/singleKey";
 import { verifyTapscriptSignatures } from "../src/utils/arkTransaction";
 import { optionalPeerError } from "../src/utils/optionalPeer";
 import type { OperatorProvider } from "../src/providers/ark";
+import type { EmulatorProvider } from "../src/providers/emulator";
 import type { IndexerProvider } from "../src/providers/indexer";
 import { Transaction } from "../src/utils/transaction";
 import {
@@ -374,6 +375,32 @@ describe("@arkade-os/sdk/template", () => {
         verifyTapscriptSignatures(submitted[0], 0, [ownerX]);
         expect(submitted[1].getInput(0).tapScriptSig).toBeUndefined();
         verifyTapscriptSignatures(finalized[0], 0, [ownerX, serverX]);
+    });
+
+    it("submits a covenant spend through the emulator, never to the operator", async () => {
+        const spend = await buildTemplateSpend((await delegated("renew", true)).input);
+        expect(spend.covenant).toBe(true);
+        const operator = {
+            submitTx: async () => {
+                throw new Error("a covenant spend reached the operator");
+            },
+        } as unknown as OperatorProvider;
+        let sent: [string, string[]] | undefined;
+        const emulator = {
+            submitTx: async (arkTx: string, checkpoints: string[]) => {
+                sent = [arkTx, checkpoints];
+                return { signedArkTx: arkTx, signedCheckpointTxs: checkpoints };
+            },
+        } as unknown as EmulatorProvider;
+
+        await expect(submitTemplateSpend(spend, { operator })).rejects.toThrow(
+            /a covenant spend needs an emulator provider/,
+        );
+        expect(await submitTemplateSpend(spend, { operator, emulator })).toBe(spend.arkTx.id);
+        expect(sent).toEqual([
+            base64.encode(spend.arkTx.toPSBT()),
+            spend.checkpoints.map((c) => base64.encode(c.toPSBT())),
+        ]);
     });
 
     it("names the missing peer", () => {
