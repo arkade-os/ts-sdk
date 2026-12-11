@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { arkadeHome } from "../accounts/keystore";
 import { UserError } from "../cli";
@@ -80,26 +80,42 @@ function assertNoConflict(rows: Running[]) {
     }
 }
 
+// Which profile the volumes were made under; a project is one machine-wide stack, so one marker.
+const marker = () => join(arkadeHome(), "stack-profile");
+const profileOf = (s: Stack) => (s.executor ? "executor" : "default");
+
 // Volumes hold arkd's wallet, and the dev wallets' local state belongs to that chain.
 async function wipe(s: Stack) {
     await compose(s, ["down", "--remove-orphans", "--volumes"], true);
     rmSync(join(arkadeHome(), "accounts", "dev"), { recursive: true, force: true });
+    rmSync(marker(), { force: true });
 }
 
 export async function up(s: Stack): Promise<void> {
     const log = s.log ?? (() => {});
-    const rows = await running(s);
-    assertNoConflict(rows);
-    const ours = rows.filter((r) => r.project === PROJECT);
+    assertNoConflict(await running(s));
+    const volumes = await docker(s, [
+        "volume",
+        "ls",
+        "-q",
+        "--filter",
+        `label=com.docker.compose.project=${PROJECT}`,
+    ]);
+    const previous = (() => {
+        try {
+            return readFileSync(marker(), "utf8");
+        } catch {
+            return undefined;
+        }
+    })();
     // arkd's timelock type differs between the profiles
-    if (
-        ours.some((r) => r.service === "arkd") &&
-        ours.some((r) => r.service === "executor") !== s.executor
-    ) {
+    if (volumes.trim() && previous !== profileOf(s)) {
         log("switching profile: resetting the stack");
         await wipe(s);
     }
     log("starting the stack");
+    mkdirSync(arkadeHome(), { recursive: true });
+    writeFileSync(marker(), profileOf(s));
     await compose(s, ["up", "-d", ...BASE_SERVICES]);
     await setupBitcoin(s);
     await compose(s, ["up", "-d"]);
@@ -134,8 +150,8 @@ const btc = (sats: bigint) => {
 export async function fund(s: Stack, address: string, sats: bigint): Promise<string> {
     if (sats <= 0n) throw new UserError("amount must be positive");
     if (/^t?ark1/.test(address)) {
-        return (
-            await inStack(() =>
+        const send = () =>
+            inStack(() =>
                 arkCli(s, [
                     "send",
                     "--to",
@@ -145,8 +161,14 @@ export async function fund(s: Stack, address: string, sats: bigint): Promise<str
                     "--password",
                     ARKD_PASSWORD,
                 ]),
-            )
-        ).trim();
+            );
+        // The faucet's coins expire within seconds in regtest; settling renews them.
+        const out = await send().catch(async (e) => {
+            if (!/not enough funds/.test((e as Error).message)) throw e;
+            await arkCli(s, ["settle", "--password", ARKD_PASSWORD]);
+            return send();
+        });
+        return out.trim();
     }
     const txid = (await inStack(() => bitcoinCli(s, ["sendtoaddress", address, btc(sats)]))).trim();
     await bitcoinCli(s, ["-generate", "1"]);

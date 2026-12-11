@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -67,8 +67,11 @@ function fake(answers: Record<string, string | (() => never)> = {}, executor = f
         const line = [cmd, ...args].join(" ");
         calls.push(line);
         const hit = Object.entries(answers).find(([k]) => line.includes(k));
-        if (typeof hit?.[1] === "function") hit[1]();
-        return { stdout: (hit?.[1] as string | undefined) ?? "" };
+        if (typeof hit?.[1] === "function") {
+            hit[1]();
+            return { stdout: "" };
+        }
+        return { stdout: hit?.[1] ?? "" };
     };
     return { dir: stackDir, executor, exec };
 }
@@ -129,6 +132,24 @@ describe("mine and fund", () => {
     });
 });
 
+describe("fund off-chain", () => {
+    it("settles the faucet's expired coins and retries once", async () => {
+        let sends = 0;
+        const s = fake({
+            " ark send": () => {
+                if (sends++ === 0) throw new Error("error: not enough funds to cover amount 1");
+                return undefined as never;
+            },
+        });
+        await fund(s, "tark1qq", 1n);
+        expect(calls.map((c) => c.split(" arkd ark ")[1])).toEqual([
+            "send --to tark1qq --amount 1 --password secret",
+            "settle --password secret",
+            "send --to tark1qq --amount 1 --password secret",
+        ]);
+    });
+});
+
 describe("up", () => {
     beforeEach(() => {
         process.env.ARKADE_HOME = mkdtempSync(join(tmpdir(), "arkade-home-"));
@@ -170,9 +191,10 @@ describe("up", () => {
         expect(calls.some((c) => c.startsWith("docker compose"))).toBe(true);
     });
 
-    it("resets before switching profile", async () => {
+    it("resets when the volumes were made under the other profile", async () => {
+        writeFileSync(join(process.env.ARKADE_HOME as string, "stack-profile"), "executor");
         const s = fake({
-            ...ps("arkd|arkade|0.0.0.0:7070->7070/tcp", "executor|arkade|"),
+            "docker volume ls": "arkade_ark_datadir",
             " up -d": () => {
                 throw new Error("stop here");
             },
@@ -181,5 +203,17 @@ describe("up", () => {
         const down = calls.findIndex((c) => c.includes(" down "));
         expect(calls[down]).toContain("--volumes");
         expect(down).toBeLessThan(calls.findIndex((c) => c.includes(" up -d")));
+    });
+
+    it("keeps the volumes under the same profile", async () => {
+        writeFileSync(join(process.env.ARKADE_HOME as string, "stack-profile"), "default");
+        const s = fake({
+            "docker volume ls": "arkade_ark_datadir",
+            " up -d": () => {
+                throw new Error("stop here");
+            },
+        });
+        await expect(up(s)).rejects.toThrow(/stop here/);
+        expect(calls.some((c) => c.includes(" down "))).toBe(false);
     });
 });
