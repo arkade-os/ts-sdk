@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { hex } from "@scure/base";
-import { ArkAddress, RestEmulatorProvider, asset, type IWallet } from "@arkade-os/sdk";
+import {
+    ArkAddress,
+    RestEmulatorProvider,
+    asset,
+    type IWallet,
+    type SubmitProvider,
+} from "@arkade-os/sdk";
 import {
     ASSET_CARRIER_SATS,
     fillOffer,
@@ -27,7 +33,7 @@ const state = vi.hoisted(() => ({
     calls: [] as { fn: string; args: unknown[] }[],
     // What `Arkade.connect` was configured with — the emulator lives here, and
     // the builder refuses a covenant spend without one.
-    connects: [] as { emulator?: unknown }[],
+    connects: [] as { emulator?: unknown; arkade?: unknown }[],
     sends: 0,
 }));
 
@@ -114,6 +120,18 @@ const STRAY_ASSET = "cc".repeat(32) + "0000";
 const EMULATOR = new RestEmulatorProvider("http://emulator.test");
 
 const TAKER_PAYOUT = hex.decode("5120" + "11".repeat(32));
+// a class instance: its methods live on the prototype, which a spread would drop
+class Submitter {
+    calls: unknown[][] = [];
+    async submitTx(...args: unknown[]) {
+        this.calls.push(["submitTx", ...args]);
+        return {};
+    }
+    async finalizeTx(...args: unknown[]) {
+        this.calls.push(["finalizeTx", ...args]);
+    }
+}
+const submitter = new Submitter();
 const wallet = {
     identity: {},
     getAddress: async () =>
@@ -121,7 +139,7 @@ const wallet = {
     getContractManager: async () => ({}),
     getOperatorInfo: async () => ({}),
     getOutputIndexer: async () => ({}),
-    getSubmitProvider: async () => ({}),
+    getSubmitProvider: async () => submitter,
 } as unknown as IWallet;
 
 /** A sats-only deposit — what a want-ASSET offer is funded with. */
@@ -365,6 +383,23 @@ describe("fillOffer builds the spend the covenant inspects", () => {
         });
         expect(state.connects).toHaveLength(1);
         expect(state.connects[0].emulator).toBeDefined();
+    });
+
+    it("submits through the wallet's own submit provider", async () => {
+        reset();
+        await fillOffer(wallet, wantBtcHex, {
+            fund,
+            emulator: EMULATOR,
+            payoutScript: TAKER_PAYOUT,
+        });
+        const ark = state.connects[0].arkade as SubmitProvider;
+        submitter.calls = [];
+        await ark.submitTx("signed", ["checkpoint"]);
+        await ark.finalizeTx("txid", ["final"]);
+        expect(submitter.calls).toEqual([
+            ["submitTx", "signed", ["checkpoint"]],
+            ["finalizeTx", "txid", ["final"]],
+        ]);
     });
 
     it("takes the deposit as input 0 and the taker's coins as inputs 1..n", async () => {

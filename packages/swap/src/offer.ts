@@ -18,6 +18,7 @@ import {
     toXOnlySignerHex,
     type ArkTxInput,
     type OperatorInfo,
+    type SubmitProvider,
     type EmulatorProvider,
     type IWallet,
     type Outpoint,
@@ -1199,7 +1200,7 @@ export async function prepareOfferCancel(
         wallet.getSubmitProvider(),
     ]);
     const client = await arkade.Arkade.connect({
-        arkade: { getInfo: async () => info, ...submitter },
+        arkade: operatorVia(info, submitter),
         indexer: reader,
         identity: wallet.identity,
         // registered offers resolve VTXOs from the contract repository; the indexer is the fallback
@@ -1365,6 +1366,16 @@ export async function fillOffer(
     return txid;
 }
 
+/** Forwards rather than spreads: a spread drops the methods of a class-based provider. */
+function operatorVia(info: OperatorInfo, submitter: SubmitProvider) {
+    return {
+        getInfo: async () => info,
+        submitTx: (...args: Parameters<SubmitProvider["submitTx"]>) => submitter.submitTx(...args),
+        finalizeTx: (...args: Parameters<SubmitProvider["finalizeTx"]>) =>
+            submitter.finalizeTx(...args),
+    };
+}
+
 export async function connectFillContract(
     wallet: IWallet,
     offer: Offer | OfferBinding | LegacyOfferBinding,
@@ -1382,7 +1393,7 @@ export async function connectFillContract(
         wallet.getSubmitProvider(),
     ]);
     const client = await arkade.Arkade.connect({
-        arkade: { getInfo: async () => info, ...submitter },
+        arkade: operatorVia(info, submitter),
         indexer,
         identity: wallet.identity,
         contractManager,

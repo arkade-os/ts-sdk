@@ -143,6 +143,8 @@ style and have not been backfilled.
 
 ### Bug Fixes
 
+- **`@arkade-os/swap`: `cancelOffer` and `fillOffer` accept a class-based submit provider.** They spread the wallet's `getSubmitProvider()` result into the Arkade client, which drops methods a class defines on its prototype, so a custom `IWallet` returning one failed with "broadcasting requires an `arkade` provider" before signing. The built-in wallets return plain objects and were not affected.
+
 - **`@arkade-os/swap` adopts a v1 RFQ row locked in the unified HTLC.** Adoption looked the lockup up without its contract version, so the row failed with "Arkade lockup contract version mismatch" and stayed in the v1 store, driven in place.
 
 - **A swept coin under a contract row with no handler no longer breaks recovery.** It reached `recoverVtxos`' batch, and `settle` threw `UnannotatableInputError` for every other coin in it. Such coins are now refused before the batch.
