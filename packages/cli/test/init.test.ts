@@ -63,7 +63,7 @@ afterEach(() => {
 
 describe("init", () => {
     for (const kind of ["stateless", "stateful", "lib"] as const) {
-        it(`creates a ${kind} project whose artifacts match their sources`, async () => {
+        it(`creates a ${kind} project whose contracts build, unchanged and without warnings`, async () => {
             await init.run(["demo", "--kind", kind], flags, capture().io);
             const dir = join(cwd, "demo");
             const files = filesIn(dir);
@@ -71,7 +71,8 @@ describe("init", () => {
             expect(readJson(join(dir, "package.json")).name).toBe("demo");
             for (const f of files)
                 expect(readFileSync(join(dir, f), "utf8"), f).not.toContain("{{");
-            await buildProject(await loadProject(dir), { check: true });
+            const built = await buildProject(await loadProject(dir), { check: true });
+            expect(built.flatMap((r) => r.diagnostics)).toEqual([]);
         });
     }
 
