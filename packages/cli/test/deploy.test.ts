@@ -81,6 +81,7 @@ let info: typeof INFO;
 let walletCreate: ReturnType<typeof vi.spyOn>;
 let send: ReturnType<typeof vi.fn>;
 let dispose: ReturnType<typeof vi.fn>;
+let finalizePending: ReturnType<typeof vi.fn>;
 let getVtxos: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
     process.env.ARKADE_HOME = mkdtempSync(join(tmpdir(), "arkade-home-"));
@@ -90,10 +91,12 @@ beforeEach(() => {
     );
     send = vi.fn(async () => TXID);
     dispose = vi.fn(async () => {});
+    finalizePending = vi.fn(async () => ({ finalized: [], pending: [] }));
     walletCreate = vi.spyOn(Wallet, "create").mockImplementation(
         async () =>
             ({
                 getNextSigningDescriptor: async () => `tr(${BUYER})`,
+                finalizePendingTxs: finalizePending,
                 send,
                 dispose,
             }) as unknown as Wallet,
@@ -205,6 +208,20 @@ describe("deploy", () => {
         expect(send).not.toHaveBeenCalled();
     });
 
+    it("finalizes a send interrupted after submit before looking for the coin", async () => {
+        const { record } = await start();
+        send.mockRejectedValueOnce(new Error("crashed between submit and finalize"));
+        await deploy("Escrow", await params(), { fund: 10_000n }).catch(() => {});
+        finalizePending.mockImplementation(async () => {
+            getVtxos.mockResolvedValue({ vtxos: [{ txid: TXID, vout: 0, value: 10_000 }] });
+            return { finalized: [TXID], pending: [] };
+        });
+        await deploy("Escrow", await params(), { fund: 10_000n });
+        expect(finalizePending).toHaveBeenCalledOnce();
+        expect(send).toHaveBeenCalledOnce();
+        expect(record().funding).toMatchObject({ status: "confirmed", txid: TXID, vout: 0 });
+    });
+
     it("resumes a pending deploy under the key the HD account allocated for it", async () => {
         const { record } = await start();
         const allocated: string[] = [];
@@ -219,6 +236,7 @@ describe("deploy", () => {
                         if (!allocated.includes(d)) throw new Error("foreign descriptor");
                         return {};
                     },
+                    finalizePendingTxs: finalizePending,
                     send,
                     dispose,
                 }) as unknown as Wallet,
