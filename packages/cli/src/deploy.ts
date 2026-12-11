@@ -236,6 +236,9 @@ export async function deploy(
     const address = instance.address;
 
     if (resumed) {
+        // A send cut off between submit and finalize is only finalized here: Wallet.create never
+        // recovers it, so without this the indexer may not show the coin and it would fund twice.
+        await (await account()).wallet.finalizePendingTxs();
         const coin = await fundingCoin(ctx, resumed);
         if (coin) {
             const { amount } = resumed.funding;
