@@ -249,7 +249,7 @@ export namespace Unroll {
                 type: StepType.UNROLL,
                 tx,
                 pkg,
-                do: doUnroll(this.explorer, pkg),
+                do: doUnroll(this.explorer, tx.id, pkg),
             };
         }
 
@@ -480,11 +480,39 @@ function sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * Broadcasts a step's package. An unroll through a coin spent off chain makes the operator publish
+ * that spend's checkpoint itself, so a package refused while its transaction is already out (a
+ * conflicting fee child, or the transaction mined) is that step done.
+ */
 function doUnroll(
     onchainProvider: OnchainProvider,
+    txid: string,
     pkg: Unroll.UnrollStep["pkg"],
 ): () => Promise<void> {
-    return () => onchainProvider.broadcastTransaction(...pkg).then(() => undefined);
+    return async () => {
+        try {
+            await onchainProvider.broadcastTransaction(...pkg);
+        } catch (error) {
+            if (!(await isPublished(onchainProvider, txid))) throw error;
+        }
+    };
+}
+
+/**
+ * Whether the explorer knows `txid`. ponytail: it can lag the node by seconds, so it is asked ten
+ * times a second apart; a longer lag leaves the broadcast's own error to stand.
+ */
+async function isPublished(onchainProvider: OnchainProvider, txid: string): Promise<boolean> {
+    for (let i = 0; i < 10; i++) {
+        try {
+            await onchainProvider.getTxStatus(txid);
+            return true;
+        } catch {
+            await sleep(1_000);
+        }
+    }
+    return false;
 }
 
 function doWait(onchainProvider: OnchainProvider, txid: string): () => Promise<void> {

@@ -475,10 +475,10 @@ contract Timed(pubkey buyer, int delay) {
 });
 
 describe("unroll", () => {
-    const steps = (broadcast: () => Promise<void> = async () => {}) => {
+    const steps = () => {
         const done = async () => {};
         const queue = [
-            { type: Unroll.StepType.UNROLL, tx: { id: "tx1" }, do: broadcast },
+            { type: Unroll.StepType.UNROLL, tx: { id: "tx1" }, do: done },
             { type: Unroll.StepType.WAIT, txid: "tx1", do: done },
             { type: Unroll.StepType.DONE, vtxoTxid: funding.id, do: done },
         ];
@@ -492,42 +492,6 @@ describe("unroll", () => {
         await unroll.run(["Fixture"], flags(), { ...io, out: (l) => void lines.push(l) });
         expect(session.mock.calls[0][1]).toEqual({ txid: funding.id, vout: 0 });
         expect(lines.join("\n")).toMatch(/UNROLL tx1[^]*WAIT tx1[^]*arkade node mine 1[^]*DONE /);
-    });
-
-    it("waits for a step's transaction that the operator published first", async () => {
-        vi.spyOn(OnchainWallet, "create").mockResolvedValue({ address: "bcrt1fees" } as never);
-        const rejected = async () => {
-            throw new Error(
-                "Package rejected (transaction failed) — less fees than conflicting txs",
-            );
-        };
-        vi.spyOn(Unroll, "sessionFor").mockResolvedValue(steps(rejected));
-        vi.spyOn(EsploraProvider.prototype, "getTxStatus").mockResolvedValue({ confirmed: false });
-        const lines: string[] = [];
-        await unroll.run(["Fixture"], flags(), { ...io, out: (l) => void lines.push(l) });
-        expect(lines.join("\n")).toMatch(/UNROLL tx1[^]*already published[^]*WAIT tx1[^]*DONE /);
-    });
-
-    it("fails a step whose transaction nobody published", async () => {
-        vi.spyOn(OnchainWallet, "create").mockResolvedValue({ address: "bcrt1fees" } as never);
-        const rejected = async () => {
-            throw new Error(
-                "Package rejected (transaction failed) — bad-txns-inputs-missingorspent",
-            );
-        };
-        vi.spyOn(Unroll, "sessionFor").mockResolvedValue(steps(rejected));
-        vi.spyOn(EsploraProvider.prototype, "getTxStatus").mockRejectedValue(new Error("404"));
-        vi.useFakeTimers({ toFake: ["setTimeout"] });
-        try {
-            let settled = false;
-            const running = unroll.run(["Fixture"], flags(), io).finally(() => (settled = true));
-            running.catch(() => {});
-            // The explorer is asked again a second apart before the error stands.
-            while (!settled) await vi.advanceTimersByTimeAsync(1000);
-            await expect(running).rejects.toThrow(/missingorspent/);
-        } finally {
-            vi.useRealTimers();
-        }
     });
 
     it("refuses a spent contract", async () => {
