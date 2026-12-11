@@ -19,10 +19,12 @@ async function renewal(
     coin: VirtualCoin,
 ): Promise<Outpoint | undefined> {
     const { vtxos } = await indexer.getVtxos({ scripts: [record.pkScript] });
-    const batch = vtxos.filter(
-        (v) => !v.isPreconfirmed && v.commitmentTxIds?.includes(coin.settledBy as string),
+    const next = vtxos.find(
+        (v) =>
+            !v.isPreconfirmed &&
+            v.value === coin.value &&
+            v.commitmentTxIds?.includes(coin.settledBy as string),
     );
-    const next = batch.find((v) => v.value === coin.value) ?? batch[0];
     return next && { txid: next.txid, vout: next.vout };
 }
 
