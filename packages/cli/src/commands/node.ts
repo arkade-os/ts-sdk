@@ -9,13 +9,7 @@ export const usage =
 export const run: Command["run"] = async (args, _flags, io) => {
     const executor = args.includes("--executor");
     const [sub, ...rest] = args.filter((a) => a !== "--executor");
-    let dir = process.cwd();
-    try {
-        dir = findProjectRoot(dir);
-    } catch (e) {
-        // mine and fund need no project files
-        if (sub === "up" || sub === "down" || sub === "reset") throw e;
-    }
+    const dir = findProjectRoot(process.cwd());
     const s: Stack = { dir, executor, exec: realExec, log: io.out };
     if (sub === "up") await up(s);
     else if (sub === "down") await down(s);

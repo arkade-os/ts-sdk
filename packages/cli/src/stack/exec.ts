@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { join } from "node:path";
 import { UserError } from "../cli";
 
 export type Exec = (
@@ -47,31 +48,39 @@ export async function docker(s: Stack, args: string[]): Promise<string> {
     }
 }
 
+/** `docker compose` on the project's own files, so it only ever addresses this stack. */
+export const compose = (s: Stack, args: string[], executor = s.executor) =>
+    docker(s, [
+        "compose",
+        "-p",
+        PROJECT,
+        "-f",
+        join(s.dir, "docker-compose.yml"),
+        "--env-file",
+        join(s.dir, s.executor ? ".env.regtest.executor" : ".env.regtest"),
+        ...(executor ? ["--profile", "executor"] : []),
+        ...args,
+    ]);
+
 const CLI = ["-regtest", "-rpcuser=admin1", "-rpcpassword=123"];
 
 export const bitcoinCli = (s: Stack, args: string[]) =>
-    docker(s, ["exec", "bitcoin", "bitcoin-cli", ...CLI, ...args]);
+    compose(s, ["exec", "-T", "bitcoin", "bitcoin-cli", ...CLI, ...args]);
 
-export const arkCli = (s: Stack, args: string[]) => docker(s, ["exec", "arkd", "ark", ...args]);
+export const arkCli = (s: Stack, args: string[]) =>
+    compose(s, ["exec", "-T", "arkd", "ark", ...args]);
 
-/** Refuses a container that is not this stack's: a name is shared with other Docker stacks. */
-export async function ensureOwned(s: Stack, container: string): Promise<void> {
-    let project = "";
+/** Runs a command in one of the stack's services; a service that is not running means the stack is down. */
+export async function inStack<T>(run: () => Promise<T>): Promise<T> {
     try {
-        project = (
-            await docker(s, [
-                "inspect",
-                "-f",
-                '{{ index .Config.Labels "com.docker.compose.project" }}',
-                container,
-            ])
-        ).trim();
+        return await run();
     } catch (e) {
-        if (e instanceof UserError) throw e;
-    }
-    if (project !== PROJECT) {
-        throw new UserError(
-            `the arkade stack is not up: run \`arkade node up\` (${container} is not its container)`,
-        );
+        if (
+            e instanceof UserError ||
+            !/not running|no container found|no such service/i.test((e as Error).message)
+        ) {
+            throw e;
+        }
+        throw new UserError("the arkade stack is not up: run `arkade node up`");
     }
 }
