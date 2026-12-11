@@ -54,6 +54,7 @@ export async function exitReadiness(
 ): Promise<string[]> {
     const status = await onchain.getTxStatus(outpoint.txid).catch(() => undefined);
     if (!status?.confirmed) return ["not on chain yet: run arkade unroll <Contract>"];
+    // The tip's `time` is its median time past, which is what both time rules compare against.
     const tip = await onchain.getChainTip();
     const reasons: string[] = [];
     const { csv, cltv } = resolved;
@@ -79,8 +80,8 @@ export async function exitReadiness(
         if (cltv < 500_000_000) {
             if (tip.height < cltv)
                 reasons.push(`${plural(cltv - tip.height, "block")} until height ${cltv}`);
-        } else if (tip.time < cltv) {
-            reasons.push(`${plural(cltv - tip.time, "second")} until time ${cltv}`);
+        } else if (tip.time <= cltv) {
+            reasons.push(`${plural(cltv - tip.time + 1, "second")} until time ${cltv}`);
         }
     }
     return reasons;
