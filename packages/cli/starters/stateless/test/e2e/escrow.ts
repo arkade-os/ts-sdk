@@ -20,38 +20,39 @@ export async function cli(...args: string[]): Promise<string> {
 }
 
 /**
- * A fresh escrow, dev1 buying from dev2 and funding it. A network keeps one record per contract,
- * so each call replaces it; the record found before the suite is put back after it.
+ * A fresh escrow that `buyer` (the default account, dev0, when not given) buys from dev2 and
+ * funds. A network keeps one record per contract, so each call replaces it; the record found
+ * before the suite is put back after it.
  */
-export async function deploy(): Promise<DeploymentRecord> {
+export async function deploy(buyer?: string): Promise<DeploymentRecord> {
     rmSync(RECORD, { force: true });
-    await cli("deploy", "--account", "dev:dev1");
+    await cli("deploy", ...(buyer ? ["--account", buyer] : []));
     return JSON.parse(readFileSync(RECORD, "utf8"));
 }
 const before = existsSync(RECORD) ? readFileSync(RECORD, "utf8") : undefined;
 afterAll(() => (before ? writeFileSync(RECORD, before) : rmSync(RECORD, { force: true })));
 
 /**
- * Gives dev1 a coin of `sats` from a batch of its own, paid through its boarding address: the coins
- * `arkade node up` funds it with lapse within minutes.
+ * Gives a dev account a coin of `sats` from a batch of its own, paid through its boarding address:
+ * the coins `arkade node up` funds it with lapse within minutes.
  */
-export async function freshCoin(sats: bigint): Promise<void> {
-    const dev1 = await account("dev:dev1");
+export async function freshCoin(spec: string, sats: bigint): Promise<void> {
+    const dev = await account(spec);
     try {
-        const boarded = await fund(await dev1.wallet.getBoardingAddress(), sats);
+        const boarded = await fund(await dev.wallet.getBoardingAddress(), sats);
         const input = await vi.waitFor(
             async () => {
-                const utxo = (await dev1.wallet.getBoardingUtxos()).find((u) => u.txid === boarded);
+                const utxo = (await dev.wallet.getBoardingUtxos()).find((u) => u.txid === boarded);
                 expect(utxo?.status.confirmed).toBe(true);
                 return utxo as NonNullable<typeof utxo>;
             },
             { timeout: 30_000, interval: 500 },
         );
-        await dev1.wallet.settle({
+        await dev.wallet.settle({
             inputs: [input],
-            outputs: [{ address: await dev1.wallet.getAddress(), amount: sats }],
+            outputs: [{ address: await dev.wallet.getAddress(), amount: sats }],
         });
     } finally {
-        await dev1.wallet.dispose();
+        await dev.wallet.dispose();
     }
 }
