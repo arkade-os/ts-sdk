@@ -189,6 +189,9 @@ jobs:
       - name: Build sdk
         run: pnpm -C packages/template build && pnpm -C packages/sdk build
 
+      - name: Check the cli's starter stack
+        run: pnpm -C packages/cli gen:stack --check
+
       - name: Make regtest controller executable
         run: chmod +x scripts/regtest.sh
 
