@@ -11,11 +11,12 @@ import {
 } from "@arkade-os/sdk";
 import { artifactId } from "@arkade-os/sdk/template";
 import { scriptNumHex } from "./args";
-import type { Account } from "./accounts/source";
+import { type Account, openAccount } from "./accounts/source";
 import { buildProject } from "./build";
 import { UserError } from "./cli";
-import { type ArkadeContext, context, contextAccount, reach } from "./context";
+import { type ArkadeContext, context, contextAccount, currentContext, reach } from "./context";
 import { confirmBroadcast } from "./guard";
+import { loadProject, networkConfig } from "./project";
 import {
     archiveRecord,
     type DeploymentRecord,
@@ -38,9 +39,14 @@ export type DeployParam = KeyRef | string | bigint | number | boolean | Uint8Arr
 const HOLDER = Symbol.for("arkade.keyref.wallet");
 type HeldKey = KeyRef & { [HOLDER]?: Pick<Wallet, "signerForDescriptor"> };
 
-/** Opens an account once per script: `spec`, else `--account`, else `dev:dev0` on regtest. */
+/**
+ * Opens an account once per script: `spec`, else `--account`, else `dev:dev0` on regtest. A test
+ * that `arkade test` runs opens a regtest dev account (`dev:dev0` to `dev:dev9`) on each call, and
+ * closes it with `wallet.dispose()`.
+ */
 export async function account(spec?: string): Promise<Account & { nextKey(): Promise<KeyRef> }> {
-    const a = await contextAccount(context(), spec);
+    const ctx = currentContext();
+    const a = ctx ? await contextAccount(ctx, spec) : await testAccount(spec);
     return {
         ...a,
         async nextKey() {
@@ -50,6 +56,18 @@ export async function account(spec?: string): Promise<Account & { nextKey(): Pro
             return key;
         },
     };
+}
+
+// Without a context there is no --account and no prompt, so only the regtest dev keys open.
+async function testAccount(spec = "dev:dev0"): Promise<Account> {
+    if (process.env.ARKADE_NETWORK !== "regtest" || !spec.startsWith("dev:")) {
+        throw new UserError(
+            "outside a script (`arkade run`), account() opens only dev:dev0 to dev:dev9, in a test that `arkade test` runs",
+        );
+    }
+    const netConfig = networkConfig(await loadProject(process.cwd()), "regtest");
+    const io = { out() {}, err() {}, prompt: async () => "" };
+    return openAccount(spec, { network: "regtest", netConfig, io });
 }
 
 const hexOf = (b: Uint8Array) => Buffer.from(b).toString("hex");

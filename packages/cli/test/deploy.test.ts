@@ -106,6 +106,7 @@ beforeEach(() => {
 
 afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     delete (globalThis as { [CONTEXT]?: unknown })[CONTEXT];
 });
 
@@ -149,6 +150,18 @@ describe("createContext", () => {
         expect(ctx.singleOperatorKey).toBe(true);
         expect(Buffer.from(ctx.keys.server).toString("hex")).toBe(SIGNER);
         expect(ctx.keys.emulator).toEqual(ctx.keys.server);
+    });
+});
+
+describe("account", () => {
+    it("opens only the regtest dev accounts in a test that arkade test runs", async () => {
+        vi.spyOn(process, "cwd").mockReturnValue(copy());
+        await expect(account("dev:dev1")).rejects.toThrow(/arkade test/);
+        vi.stubEnv("ARKADE_NETWORK", "regtest");
+        await expect(account("keystore:alice")).rejects.toThrow(/dev:dev0 to dev:dev9/);
+        const dev1 = await account("dev:dev1");
+        expect(dev1.id).toBe("dev:dev1");
+        expect((await dev1.nextKey()).descriptor).toBe(`tr(${BUYER})`);
     });
 });
 

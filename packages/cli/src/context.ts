@@ -31,8 +31,12 @@ export interface ArkadeContext {
  */
 export const CONTEXT = Symbol.for("arkade.context");
 
+/** The context `arkade run` set, if any: a test that `arkade test` runs has none. */
+export const currentContext = (): ArkadeContext | undefined =>
+    (globalThis as { [CONTEXT]?: ArkadeContext })[CONTEXT];
+
 export function context(): ArkadeContext {
-    const ctx = (globalThis as { [CONTEXT]?: ArkadeContext })[CONTEXT];
+    const ctx = currentContext();
     if (!ctx) throw new UserError("no arkade context: run this script with `arkade run <file>`");
     return ctx;
 }
