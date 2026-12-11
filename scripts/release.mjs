@@ -274,6 +274,8 @@ ${DEPENDENT_PACKAGES.map(
 Releasing SDK implies a dependent release of ${DEPENDENT_PACKAGES.map((p) => p.name).join(" and ")}
 because they depend on SDK via workspace:* (pnpm rewrites this to an exact
 version on pack/publish). The solver-discovery and template targets release independently.
+A package whose workspace: dependency would pin a version that is neither in the
+same release nor on npm is refused before anything is tagged or published.
 The all target releases the SDK, Swap and the CLI.
 
 Stable releases (patch/minor/major or a literal non-prerelease version) must
@@ -614,6 +616,39 @@ function packAndReadManifest(pkg) {
     }
 }
 
+function npmHasVersion(name, version) {
+    return (
+        spawnSync("npm", ["view", `${name}@${version}`, "version"], {
+            cwd: ROOT_DIR,
+            stdio: "ignore",
+            shell: needsShell("npm"),
+        }).status === 0
+    );
+}
+
+// pnpm packs a `workspace:` dependency as the sibling's version, which a consumer can install only
+// if that version ships in this release or is already on npm.
+function assertWorkspaceDepsInstallable(plan) {
+    for (const key of plan.keys()) {
+        const pkg = PACKAGE_BY_KEY[key];
+        const manifest = JSON.parse(fs.readFileSync(pkg.pkgJson, "utf8"));
+        for (const field of ["dependencies", "optionalDependencies", "peerDependencies"]) {
+            for (const [name, spec] of Object.entries(manifest[field] ?? {})) {
+                if (!spec.startsWith("workspace:")) continue;
+                const dep = PACKAGES.find((p) => p.name === name);
+                if (!dep) die(`${pkg.name} depends on ${name} (${spec}), which this script does not release`);
+                if (plan.has(dep.key)) continue;
+                const version = readPackageVersion(dep.pkgJson);
+                if (npmHasVersion(name, version)) continue;
+                die(
+                    `${pkg.name} would pin ${name}@${version}, which is neither in this release nor on npm: ` +
+                        `release ${name} first`,
+                );
+            }
+        }
+    }
+}
+
 function validateDependentPackedDep(pkg, expectedSdkVersion) {
     console.log(`Packing ${pkg.name} to verify pinned @arkade-os/sdk dependency...`);
     const manifest = packAndReadManifest(pkg);
@@ -699,6 +734,7 @@ function cleanup({ target }) {
 function dryRun(args) {
     const plan = computeTargetVersions(args);
     summarizePlan({ ...args, plan });
+    assertWorkspaceDepsInstallable(plan);
     console.log("Dry run only; no changes made.");
 }
 
@@ -706,6 +742,7 @@ function release(args) {
     const plan = computeTargetVersions(args);
     assertReleaseBranch(plan, args.allowAnyBranch);
     summarizePlan({ ...args, plan });
+    assertWorkspaceDepsInstallable(plan);
 
     if (!gitClean()) {
         die("Working directory is not clean. Commit or stash changes first.");
@@ -792,12 +829,7 @@ function release(args) {
                 validateDependentPackedDep(pkg, expectedSdk);
             }
 
-            const published = spawnSync("npm", ["view", `${pkg.name}@${version}`, "version"], {
-                cwd: ROOT_DIR,
-                stdio: "ignore",
-                shell: needsShell("npm"),
-            });
-            if (published.status === 0) {
+            if (npmHasVersion(pkg.name, version)) {
                 console.log(`${pkg.name}@${version} is already published; skipping.`);
                 continue;
             }
