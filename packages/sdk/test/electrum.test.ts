@@ -1376,6 +1376,16 @@ describe("WsElectrumChainSource", () => {
         expect(wsMock.subscribe).toHaveBeenCalledTimes(2);
     });
 
+    it("rejects a refused subscription on a socket that cannot send the unsubscribe", async () => {
+        const script = p2wpkhScript(new Uint8Array(20).fill(0x12));
+        wsMock.subscribe.mockRejectedValueOnce(new Error("refused"));
+        // ElectrumWS holds the unsubscribe until it reconnects, with no deadline.
+        wsMock.unsubscribe.mockReturnValueOnce(new Promise(() => {}));
+        await expect(chain.subscribeScriptStatus(script, () => {})).rejects.toMatchObject({
+            message: "refused",
+        });
+    });
+
     describe("getChainTip's first header", () => {
         afterEach(() => {
             vi.useRealTimers();

@@ -345,7 +345,10 @@ export class WsElectrumChainSource {
         return { blockHeight: result.block_height };
     }
 
-    /** Removes `callback`, or every listener on the script when none is given. */
+    /**
+     * Removes `callback`, or every listener on the script when none is given. Does not wait for the
+     * server: a disconnected `ElectrumWS` holds the unsubscribe until it reconnects, if ever.
+     */
     async unsubscribeScriptStatus(
         script: Uint8Array,
         callback?: ScriptStatusListener,
@@ -357,7 +360,7 @@ export class WsElectrumChainSource {
             if (subscription.listeners.size > 0) return;
         }
         this.scriptStatus.delete(scriptHash);
-        await this.ws.unsubscribe(SubscribeStatusMethod, scriptHash).catch(() => {});
+        this.ws.unsubscribe(SubscribeStatusMethod, scriptHash).catch(() => {});
     }
 
     async subscribeScriptStatus(script: Uint8Array, callback: ScriptStatusListener): Promise<void> {
@@ -1226,9 +1229,10 @@ class LazyElectrumSocket implements ElectrumSocket {
 const defaultProviders = new Map<NetworkName, ElectrumOnchainProvider>();
 
 /**
- * The onchain provider when the caller passes none: one per network per realm, never closed, and its
- * `close()` does nothing, since `ws-electrumx-client`'s `close()` turns off reconnect for every
- * socket in the realm.
+ * The onchain provider when the caller passes none: one per network per realm, opened on first use
+ * and never closed. Its `close()` does nothing, since `ws-electrumx-client`'s `close()` turns off
+ * reconnect for every socket in the realm. A read the server leaves unanswered rejects after
+ * `READ_TIMEOUT_MS`. Throws for testnet, whose listed server takes no WebSocket connections.
  */
 export function defaultOnchainProvider(network: NetworkName): ElectrumOnchainProvider {
     let provider = defaultProviders.get(network);
