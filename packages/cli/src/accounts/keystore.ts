@@ -1,12 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { link, mkdir, readdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { link, mkdir, readdir, readFile, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { gcm } from "@noble/ciphers/aes.js";
 import { scryptAsync } from "@noble/hashes/scrypt.js";
 import { MnemonicIdentity, SingleKey } from "@arkade-os/sdk";
 import { UserError, type Io } from "../cli";
+import { writeDurably } from "../records";
 import type { AccountSource } from "./source";
 import { openWallet } from "./wallet";
 
@@ -70,13 +71,12 @@ export async function writeKeystore(
     };
     await mkdir(dir(), { recursive: true, mode: 0o700 });
     const tmp = `${path}.${process.pid}.tmp`;
-    await writeFile(tmp, JSON.stringify(file, null, 2), { mode: 0o600, flag: "wx" });
     try {
+        await writeDurably(tmp, JSON.stringify(file, null, 2), { mode: 0o600, flag: "wx" });
         // link fails if the target exists, unlike rename, which would replace a racing keystore.
-        await link(tmp, path);
-    } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === "EEXIST") throw exists();
-        throw e;
+        await link(tmp, path).catch((e: NodeJS.ErrnoException) => {
+            throw e.code === "EEXIST" ? exists() : e;
+        });
     } finally {
         await unlink(tmp).catch(() => undefined);
     }

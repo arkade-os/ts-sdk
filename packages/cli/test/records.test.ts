@@ -1,8 +1,9 @@
-import { existsSync, mkdtempSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { OperatorInfo } from "@arkade-os/sdk";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Io } from "../src/cli";
 import type { ArkadeContext } from "../src/context";
 import { type DeploymentRecord, readRecord, writeRecord } from "../src/records";
@@ -46,6 +47,24 @@ describe("records", () => {
         await expect(readRecord(ctx(root, A), "Counter")).rejects.toThrow(
             /no deployment of Counter on regtest/,
         );
+    });
+
+    it("flushes a record to disk before it replaces the old one", async () => {
+        const root = mkdtempSync(join(tmpdir(), "arkade-records-"));
+        const file = await open(join(root, "probe"), "w");
+        const sync = vi.spyOn(Object.getPrototypeOf(file), "sync");
+        await file.close();
+        await writeRecord(ctx(root, A), record(A));
+        expect(sync).toHaveBeenCalledOnce();
+        sync.mockRestore();
+    });
+
+    it("leaves no temporary file behind when a write fails", async () => {
+        const root = mkdtempSync(join(tmpdir(), "arkade-records-"));
+        // A folder where the record goes: the rename onto it fails.
+        mkdirSync(join(root, "deployments/regtest/Escrow.json/held"), { recursive: true });
+        await expect(writeRecord(ctx(root, A), record(A))).rejects.toThrow();
+        expect(readdirSync(join(root, "deployments/regtest"))).toEqual(["Escrow.json"]);
     });
 
     it("refuses a changed operator", async () => {

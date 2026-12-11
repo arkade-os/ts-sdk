@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { NetworkName } from "@arkade-os/sdk";
 import { UserError } from "./cli";
@@ -69,13 +69,33 @@ export async function readRecord(ctx: ArkadeContext, contract: string): Promise<
     return r;
 }
 
+/** Writes `data` to `path` and flushes it, so a rename or link that follows publishes it whole. */
+export async function writeDurably(
+    path: string,
+    data: string,
+    opts: { flag?: string; mode?: number } = {},
+): Promise<void> {
+    const file = await open(path, opts.flag ?? "w", opts.mode);
+    try {
+        await file.writeFile(data);
+        await file.sync();
+    } finally {
+        await file.close();
+    }
+}
+
 /** Atomic, so an interrupted write leaves the previous record whole. */
 export async function writeRecord(ctx: ArkadeContext, r: DeploymentRecord): Promise<void> {
     const path = recordPath(ctx, r.contract);
     await mkdir(dirname(path), { recursive: true });
     const tmp = `${path}.${process.pid}.tmp`;
-    await writeFile(tmp, `${JSON.stringify(r, null, 4)}\n`);
-    await rename(tmp, path);
+    try {
+        await writeDurably(tmp, `${JSON.stringify(r, null, 4)}\n`);
+        await rename(tmp, path);
+    } catch (e) {
+        await rm(tmp, { force: true });
+        throw e;
+    }
 }
 
 const hexOf = (b: Uint8Array) => Buffer.from(b).toString("hex");
