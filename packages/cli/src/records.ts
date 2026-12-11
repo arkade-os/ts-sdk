@@ -25,8 +25,19 @@ export interface DeploymentRecord {
     createdAt: string;
 }
 
+// Names arrive from argv and from spend bundles: a path in one would reach outside the project.
+const NAME = /^[A-Za-z_][\w-]*$/;
+
+/** `name`, refused unless it is a plain contract or function name. */
+export function plainName(name: unknown): string {
+    if (typeof name !== "string" || !NAME.test(name)) {
+        throw new UserError(`${JSON.stringify(name)} is not a plain name`);
+    }
+    return name;
+}
+
 export const recordPath = (ctx: ArkadeContext, contract: string) =>
-    join(ctx.project.root, "deployments", ctx.network, `${contract}.json`);
+    join(ctx.project.root, "deployments", ctx.network, `${plainName(contract)}.json`);
 
 /** The record as written, whatever operator it names; undefined when there is none. */
 export async function loadRecord(

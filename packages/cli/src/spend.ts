@@ -29,7 +29,7 @@ import { liveCoin } from "./chain";
 import { UserError } from "./cli";
 import type { ArkadeContext } from "./context";
 import { confirmBroadcast } from "./guard";
-import { type DeploymentRecord, readRecord } from "./records";
+import { type DeploymentRecord, plainName, readRecord } from "./records";
 
 /** A spend that travels between the parties who sign it; the checkpoints go with the ark tx. */
 export interface SpendBundle {
@@ -139,7 +139,7 @@ export async function callable(
     fn: string,
 ): Promise<Callable> {
     const record = await readRecord(ctx, contract);
-    const file = `templates/${contract}/${fn}.json`;
+    const file = `templates/${contract}/${plainName(fn)}.json`;
     const path = join(ctx.project.root, file);
     if (!existsSync(path)) throw new UserError(`no template for ${contract}.${fn} at ${file}`);
     const document = JSON.parse(readFileSync(path, "utf8"));
