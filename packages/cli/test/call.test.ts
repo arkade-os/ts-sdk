@@ -1,4 +1,4 @@
-import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +12,7 @@ import {
     RestIndexerProvider,
     RestOperatorProvider,
     Transaction,
+    VtxoScript,
     VtxoTaprootTree,
     verifyTapscriptSignatures,
     Wallet,
@@ -179,6 +180,45 @@ describe("call", () => {
     it("names the missing template", async () => {
         await expect(call.run(["Fixture", "nope"], flags("dev:dev1"), io)).rejects.toThrow(
             /no template .*templates\/Fixture\/nope\.json/,
+        );
+    });
+});
+
+describe("readBundle", () => {
+    it("refuses a malformed bundle, naming it", async () => {
+        const out = join(root, "spend.json");
+        await call.run([...release(), "-o", out], flags("dev:dev1"), io);
+        const b = await readBundle(out);
+        for (const bad of [
+            { ...b, variables: null },
+            { ...b, variables: { ...b.variables, payout: "xyz" } },
+            { ...b, arkTx: "bm90IGEgcHNidA==" },
+            { ...b, checkpoints: [42] },
+        ]) {
+            writeFileSync(out, JSON.stringify(bad));
+            await expect(readBundle(out)).rejects.toThrow(out);
+        }
+    });
+
+    it("missingSigners names a leaf it cannot read", async () => {
+        const out = join(root, "spend.json");
+        await call.run([...release(), "-o", out], flags("dev:dev1"), io);
+        const b = await readBundle(out);
+        const arkTx = Transaction.fromPSBT(Buffer.from(b.arkTx, "base64"));
+        const opTrue = new VtxoScript([Uint8Array.of(0x51)]);
+        const { amount } = arkTx.getInput(0).witnessUtxo!;
+        arkTx.updateInput(0, { tapLeafScript: undefined }, true);
+        arkTx.updateInput(
+            0,
+            {
+                witnessUtxo: { script: opTrue.pkScript, amount },
+                tapLeafScript: [opTrue.findLeaf("51")],
+            },
+            true,
+        );
+        const unreadable = { ...b, arkTx: Buffer.from(arkTx.toPSBT()).toString("base64") };
+        expect(() => missingSigners(unreadable, program(), "release")).toThrow(
+            /input 0 spends a leaf that is not an N-of-N multisig/,
         );
     });
 });
