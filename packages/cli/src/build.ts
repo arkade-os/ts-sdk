@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { CompileError, compile } from "@arkade-os/sdk/compiler";
+import { CompileError, compile, type Diagnostic } from "@arkade-os/sdk/compiler";
 import { artifactId } from "@arkade-os/sdk/template";
 import { UserError } from "./cli";
 import type { Project } from "./project";
@@ -9,6 +9,8 @@ export interface BuildResult {
     contract: string;
     artifactPath: string;
     changed: boolean;
+    /** The compiler's warnings; errors fail the build instead. */
+    diagnostics: Diagnostic[];
 }
 
 const ark = (dir: string): string[] =>
@@ -124,7 +126,12 @@ export async function buildProject(
             opts.check,
             stale,
         );
-        results.push({ contract, artifactPath: relative(project.root, artifactPath), changed });
+        results.push({
+            contract,
+            artifactPath: relative(project.root, artifactPath),
+            changed,
+            diagnostics: output.diagnostics,
+        });
 
         ids[contract] = await artifactId(output.artifact);
     }

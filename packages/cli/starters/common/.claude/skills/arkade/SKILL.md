@@ -7,7 +7,7 @@ description: Write and test Arkade Language (.ark) contracts and libraries in th
 
 ## Read the reference, don't recall it
 
-`npx arkade builtins` prints the installed compiler's reference as JSON: every built-in function with its parameters, result and whether it is tapscript only, and every `tx`/`this` member (outputs, inputs, assets, packets, proof fields). The language changes between compiler versions; check a function there before you use it. Then compile: `npx arkade build` reports every error and warning with its position.
+`npx arkade builtins` prints the installed compiler's reference as JSON: every built-in function with its parameters, result and whether it is tapscript only, and every `tx`/`this` member (outputs, inputs, assets, packets, proof fields). The language changes between compiler versions; check a function there before you use it. Then compile: `npx arkade build` stops on an error, and prints each warning as `<file>:<line>:<column>: warning <lint> <message>` but still writes the artifact, so read its output.
 
 ## The shape of a contract
 
@@ -48,7 +48,7 @@ contract PinnedPayout(pubkey owner, bytes32 payee) {
 
 - Every path that needs the operator has a unilateral exit for each party it serves: a `tapscript` function with `older(...)` of at least `operatorExitDelay` and no operator key. Where the design cannot give one (a pool's shared coin), the contract says so in a comment: who can block or take the funds, and how a member gets out.
 - A covenant pins both the output's script (`.version` and `.program`) and its value, and its assets when the coin carries any. Index the output by `this.activeInputIndex`, so two coins of the contract spent together cannot share one output.
-- Time: in Arkade Script use `checkTime(t)`, the operator's clock; the operator rebuilds off-chain spends with nLockTime 0, so `tx.locktime` means nothing there and the compiler refuses it. In a `tapscript` use `after(...)` (absolute) and `older(...)` (relative), with `blocks(n)` or `seconds(n)` to state the unit.
+- Time: in Arkade Script use `checkTime(t)`, the operator's clock; the operator rebuilds off-chain spends with nLockTime 0, so `tx.locktime` means nothing there and the compiler refuses it (the `offchain-locktime` lint, an error). In a `tapscript` use `after(...)` (absolute) and `older(...)` (relative), with `blocks(n)` or `seconds(n)` to state the unit.
 - A coin off chain expires with its batch. A timelock longer than that works only if the coin is renewed in time, by its owner or by an executor through a delegation (`proof`) template.
 - No `@allow(...)` to silence a warning about security: fix the contract. It compiles with no diagnostics.
 

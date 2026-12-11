@@ -4,8 +4,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compile } from "@arkade-os/compiler";
 import { artifactId } from "@arkade-os/sdk/template";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { UserError } from "../src/cli";
+import * as build from "../src/commands/build";
 import { buildProject } from "../src/build";
 import { loadProject, type Project } from "../src/project";
 
@@ -89,5 +90,30 @@ describe("buildProject", () => {
         await expect(buildProject(project, { check: false })).rejects.toThrow(
             /templates\/Fixture\/spend\.json/,
         );
+    });
+});
+
+describe("arkade build", () => {
+    it("prints each compiler warning with its position and code", async () => {
+        writeFileSync(
+            join(root, "contracts/Raw.ark"),
+            `pragma arkade ^0.2.0;
+
+contract Raw(pubkey owner) {
+  function exit(signature ownerSig) tapscript {
+    require(older(144));
+    require(checkSig(ownerSig, owner));
+  }
+}
+`,
+        );
+        vi.spyOn(process, "cwd").mockReturnValue(root);
+        const err: string[] = [];
+        const io = { out() {}, err: (s: string) => void err.push(s), prompt: async () => "" };
+        await build.run([], { network: "regtest", yes: false }, io);
+        expect(err).toEqual([
+            "contracts/Raw.ark:4:12: warning timelock-without-unit tapscript 'exit': older(144) is a raw BIP68 sequence; write blocks(n) or seconds(n) to state its unit",
+        ]);
+        vi.restoreAllMocks();
     });
 });
