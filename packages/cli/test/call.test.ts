@@ -238,6 +238,35 @@ describe("sign and submit", () => {
         expect(submitTemplateSpend).not.toHaveBeenCalled();
     });
 
+    it("sign and submit refuse a bundle signing over other prevouts or sighash types", async () => {
+        const out = await bundle(["dev:dev2"]);
+        const honest = await readBundle(out);
+        const decode = (p: string) => Transaction.fromPSBT(Buffer.from(p, "base64"));
+        const encode = (tx: Transaction) => Buffer.from(tx.toPSBT()).toString("base64");
+        const arkTx = decode(honest.arkTx);
+        arkTx.updateInput(0, { sighashType: 0x81 }, true); // ALL|ANYONECANPAY
+        const checkpoint = decode(honest.checkpoints[0]);
+        const prevout = checkpoint.getInput(0).witnessUtxo!;
+        checkpoint.updateInput(
+            0,
+            { witnessUtxo: { ...prevout, amount: prevout.amount + 1n } },
+            true,
+        );
+        for (const b of [
+            { ...honest, arkTx: encode(arkTx) },
+            { ...honest, checkpoints: [encode(checkpoint)] },
+        ]) {
+            await writeBundle(out, b);
+            for (const run of [
+                () => sign.run([out], flags("dev:dev2"), io),
+                () => submit.run([out], flags(), io),
+            ]) {
+                await expect(run()).rejects.toThrow(/is not the spend/);
+            }
+        }
+        expect(submitTemplateSpend).not.toHaveBeenCalled();
+    });
+
     it("refuse a contract or function that is a path", async () => {
         const out = await bundle(["dev:dev2"]);
         const honest = await readBundle(out);
