@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
     ArkAddress,
+    EsploraProvider,
     arkade,
     ForeignDescriptorError,
     getArkPsbtFields,
@@ -406,5 +407,41 @@ describe("unroll", () => {
             vtxos: [{ txid: funding.id, vout: 0, value: 10_000, spentBy: "cp" } as never],
         });
         await expect(unroll.run(["Fixture"], flags(), io)).rejects.toThrow(/has been spent by/);
+    });
+});
+
+describe("call of an exit", () => {
+    beforeEach(() => {
+        writeFileSync(
+            join(root, "templates/Fixture/exit.json"),
+            JSON.stringify({
+                format: "template/v1",
+                type: "onchain",
+                inputs: [{ spend: { function: "exit", leaf: "exit" } }],
+            }),
+        );
+    });
+
+    it("asks to unroll a coin that is not on chain", async () => {
+        vi.spyOn(EsploraProvider.prototype, "getTxStatus").mockRejectedValue(new Error("404"));
+        await expect(call.run(["Fixture", "exit"], flags("dev:dev1"), io)).rejects.toThrow(
+            "not on chain yet: run arkade unroll Fixture",
+        );
+    });
+
+    it("says how many blocks of the delay are left", async () => {
+        vi.spyOn(EsploraProvider.prototype, "getTxStatus").mockResolvedValue({
+            confirmed: true,
+            blockHeight: 96,
+            blockTime: 0,
+        });
+        vi.spyOn(EsploraProvider.prototype, "getChainTip").mockResolvedValue({
+            height: 100,
+            time: 0,
+            hash: "",
+        });
+        await expect(call.run(["Fixture", "exit"], flags("dev:dev1"), io)).rejects.toThrow(
+            /139 more blocks/,
+        );
     });
 });

@@ -143,6 +143,7 @@ export function missingSigners(b: SpendBundle, program: arkade.Program, fn: stri
 /** A contract function's deployment, artifacts and template, as the project holds them. */
 export interface Callable {
     record: DeploymentRecord;
+    artifact: arkade.CompilerArtifact;
     artifacts: arkade.CompilerArtifact[];
     program: arkade.Program;
     /** The `template/v1` document. */
@@ -177,6 +178,7 @@ export async function callable(
     const spend = (document.inputs?.[0] as { spend?: { leaf?: string } } | undefined)?.spend;
     return {
         record,
+        artifact,
         artifacts: [...byName.values()],
         program,
         document,

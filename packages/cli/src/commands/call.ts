@@ -1,10 +1,12 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { OnchainWallet } from "@arkade-os/sdk";
+import { OnchainWallet, RestIndexerProvider } from "@arkade-os/sdk";
 import { parseVariables, readArgsFile } from "../args";
+import { liveCoin } from "../chain";
 import { type Command, UserError } from "../cli";
 import { contextAccount, withContext } from "../context";
+import { exitPaths, exitReadiness, resolveDelays } from "../exits";
 import {
     buildBundle,
     callable,
@@ -52,6 +54,25 @@ export const run: Command["run"] = async (args, flags, io) => {
             values.var ?? [],
         );
         const onchain = c.document.type === "onchain" ? onchainProvider(ctx) : undefined;
+        const exit = exitPaths(c.artifact).find((p) => p.leaf === c.leaf);
+        if (onchain && exit) {
+            const coin = await liveCoin(
+                new RestIndexerProvider(ctx.netConfig.operatorUrl),
+                c.record,
+            );
+            const delays = resolveDelays(
+                exit,
+                c.record.variables,
+                ctx.operator.unilateralExitDelay,
+            );
+            const reasons =
+                coin.status === "live"
+                    ? await exitReadiness(onchain, coin.outpoint, exit, delays)
+                    : [];
+            if (reasons.length > 0) {
+                throw new UserError(reasons.join("\n").replace("<Contract>", contract));
+            }
+        }
         const rate =
             onchain && Math.max((await onchain.getFeeRate()) ?? 0, OnchainWallet.MIN_FEE_RATE);
         const fee = { dust: String(ctx.operator.dust), ...(rate && { onchainFeeRate: rate }) };
