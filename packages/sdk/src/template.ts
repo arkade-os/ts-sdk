@@ -51,8 +51,11 @@ export interface TemplateSpendInput {
     document: string | object;
     /** The artifacts the document references by id. */
     artifacts: (CompilerArtifact | string)[];
-    /** 33-byte compressed keys. */
-    keys: { server: Uint8Array; emulator?: Uint8Array; cosigner?: Uint8Array };
+    /**
+     * 33-byte compressed keys, and `exitDelay`, the operator's `unilateralExitDelay`, which a contract
+     * with `<OPERATOR_EXIT_DELAY>` in any leaf needs.
+     */
+    keys: { server: Uint8Array; emulator?: Uint8Array; cosigner?: Uint8Array; exitDelay?: bigint };
     variables: Record<string, TemplateValue>;
     /** One per template input, in order. */
     sources: TemplateSource[];
@@ -127,6 +130,7 @@ export async function buildTemplateSpend(input: TemplateSpendInput): Promise<Tem
                 server: hex.encode(keys.server),
                 ...(keys.emulator && { emulator: hex.encode(keys.emulator) }),
                 ...(keys.cosigner && { cosigner: hex.encode(keys.cosigner) }),
+                exitDelay: keys.exitDelay,
             },
             variables: encodeVariables(input.variables),
             sources,

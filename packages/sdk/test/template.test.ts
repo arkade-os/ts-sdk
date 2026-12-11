@@ -12,6 +12,7 @@ import {
     CLTVMultisigTapscript,
     ConditionMultisigTapscript,
     CSVMultisigTapscript,
+    MultisigTapscript,
 } from "../src/script/tapscript";
 import {
     artifactId,
@@ -266,6 +267,65 @@ describe("@arkade-os/sdk/template", () => {
             expect(arkTx.lockTime).toBe(lockTime);
             expect(arkTx.getInput(0).sequence).toBe(0xfffffffe);
         }
+    });
+
+    it("binds the operator's exit delay in a leaf the spend does not take", async () => {
+        const exitDelay = 144n;
+        const exit = CSVMultisigTapscript.encode({
+            timelock: { type: "blocks", value: exitDelay },
+            pubkeys: [owner.subarray(1)],
+        }).script;
+        const claim = MultisigTapscript.encode({ pubkeys: [server.subarray(1)] }).script;
+        const witness = [
+            { name: "operatorSig", type: "signature", encoding: "schnorr-64", injected: true },
+        ];
+        const definition = {
+            contractName: "Exitable",
+            constructorInputs: [{ name: "owner", type: "pubkey" }],
+            structs: [],
+            functions: [
+                {
+                    name: "claim",
+                    leaves: [{ name: "claim", asm: ["<OPERATOR_KEY>", "OP_CHECKSIG"], witness }],
+                },
+                {
+                    name: "exit",
+                    leaves: [
+                        {
+                            name: "exit",
+                            asm: [
+                                "<OPERATOR_EXIT_DELAY>",
+                                "OP_CHECKSEQUENCEVERIFY",
+                                "OP_DROP",
+                                "<owner>",
+                                "OP_CHECKSIG",
+                            ],
+                            witness: [
+                                { name: "ownerSig", type: "signature", encoding: "schnorr-64" },
+                            ],
+                        },
+                    ],
+                },
+            ],
+        };
+        const input = {
+            name: "funds",
+            contract: { definition, arguments: { owner: "<owner>" } },
+            spend: { function: "claim", leaf: "claim" },
+        };
+        const build = (keys: TemplateSpendInput["keys"]) =>
+            buildTemplateSpend({
+                document: payout(input, { owner: "pubkey" }),
+                artifacts: [],
+                keys,
+                variables: { owner },
+                sources: [sourceAt(new VtxoScript([claim, exit]).pkScript, 5_000n)],
+                checkpointTapscript,
+            });
+
+        await expect(build({ server })).rejects.toThrow(/missing operator exit delay/);
+        const { arkTx } = await build({ server, exitDelay });
+        expect(hex.encode(arkTx.getOutput(0).script!)).toBe(`5120${program}`);
     });
 
     it("marks a spend through the emulator's key as a covenant", async () => {
