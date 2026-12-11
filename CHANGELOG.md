@@ -62,6 +62,8 @@ style and have not been backfilled.
 
 ### Features
 
+- **`@arkade-os/cli` adds the `arkade` command line.** One binary for the contract lifecycle of an Arkade Script project; `arkade builtins` prints the installed compiler's built-in function reference as JSON. Commands take `--network` (default `regtest`), `--account` and `--yes`, and an expected failure prints its message without a stack. The package is released with the SDK.
+
 - **`@arkade-os/sdk` exports `DEFAULT_OPERATOR_URL`.** It is the operator `{ network: "bitcoin" }` resolves to, next to the already exported `DEFAULT_ARKADE_EMULATOR_URL`, so a tool can name the same default instead of copying the URL.
 
 - **`@arkade-os/template` publishes the executor's `template/v1` builder as WebAssembly.** The Go builder behind `github.com/arkade-os/executor/pkg/template` is compiled to js/wasm and wrapped as `build`, `templateId`, `artifactId` and `version`, so a TypeScript client can turn a template, its artifacts, keys, variables and source outputs into an unsigned PSBT without re-implementing the format. Amounts are `bigint` on the TypeScript side and decimal strings on the wire; a rejected template, variable or source throws `TemplateError`. A template without `delegation` may spend a leaf whose signatures the parties add once it is built; until that lands upstream, the builder is pinned to [executor#38](https://github.com/arkade-os/executor/pull/38). The package is released on its own, and needs Go to build.
