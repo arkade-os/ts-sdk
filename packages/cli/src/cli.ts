@@ -12,6 +12,7 @@ import * as node from "./commands/node";
 import * as script from "./commands/run";
 import * as sign from "./commands/sign";
 import * as submit from "./commands/submit";
+import * as test from "./commands/test";
 import * as unroll from "./commands/unroll";
 
 export interface Io {
@@ -28,7 +29,7 @@ export interface Flags {
 
 export interface Command {
     usage: string;
-    run(args: string[], flags: Flags, io: Io): Promise<void>;
+    run(args: string[], flags: Flags, io: Io): Promise<void | number>;
 }
 
 /** An expected failure: printed without a stack, exit code 1. */
@@ -48,6 +49,7 @@ export const commands: Record<string, Command> = {
     run: script,
     sign,
     submit,
+    test,
     unroll,
 };
 
@@ -118,8 +120,7 @@ export async function run(argv: string[], io: Io = stdio): Promise<number> {
     }
     try {
         const { args, flags } = split(argv.slice(1));
-        await command.run(args, flags, io);
-        return 0;
+        return (await command.run(args, flags, io)) ?? 0;
     } catch (e) {
         io.err(
             e instanceof Error && e.name === "UserError"
