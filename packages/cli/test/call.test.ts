@@ -348,10 +348,10 @@ describe("sign and submit", () => {
         ]) {
             await writeBundle(out, b);
             for (const run of [
-                sign.run([out], flags("dev:dev2"), io),
-                submit.run([out], flags(), io),
+                () => sign.run([out], flags("dev:dev2"), io),
+                () => submit.run([out], flags(), io),
             ]) {
-                await expect(run).rejects.toThrow(/is not a plain name/);
+                await expect(run()).rejects.toThrow(/is not a plain name/);
             }
         }
         await expect(call.run(["Fixture", "../x"], flags("dev:dev1"), io)).rejects.toThrow(
