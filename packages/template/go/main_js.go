@@ -6,7 +6,7 @@ import "syscall/js"
 
 func main() {
 	api := js.Global().Get("Object").New()
-	for _, op := range []string{"templateId", "artifactId", "version", "build"} {
+	for op := range ops {
 		api.Set(op, js.FuncOf(func(_ js.Value, args []js.Value) any {
 			req := ""
 			if len(args) > 0 {

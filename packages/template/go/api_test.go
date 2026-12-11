@@ -76,3 +76,9 @@ func TestBuildBindsOperatorExitDelay(t *testing.T) {
 		require.Contains(t, call(t, "build", string(raw))["error"], want, delay)
 	}
 }
+
+func TestHandleRecoversFromAPanic(t *testing.T) {
+	ops["panics"] = func([]byte) (any, error) { panic("boom") }
+	t.Cleanup(func() { delete(ops, "panics") })
+	require.Equal(t, "panics: boom", call(t, "panics", "")["error"])
+}

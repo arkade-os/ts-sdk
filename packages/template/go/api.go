@@ -54,20 +54,28 @@ type buildRequest struct {
 	} `json:"fee"`
 }
 
-// Handle runs one op over JSON. Failures come back as {"error": message}.
-func Handle(op string, req []byte) ([]byte, error) {
+// ops are the operations Handle runs, by name.
+var ops = map[string]func([]byte) (any, error){
+	"templateId": templateID,
+	"artifactId": artifactID,
+	"version": func([]byte) (any, error) {
+		return map[string]string{"version": template.Version1}, nil
+	},
+	"build": build,
+}
+
+// Handle runs one op over JSON. Failures come back as {"error": message}, a panic included, so
+// one bad request cannot stop the WebAssembly runtime that serves every later call.
+func Handle(op string, req []byte) (resp []byte, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			resp, err = json.Marshal(map[string]string{"error": fmt.Sprintf("%s: %v", op, r)})
+		}
+	}()
 	var out any
-	var err error
-	switch op {
-	case "templateId":
-		out, err = templateID(req)
-	case "artifactId":
-		out, err = artifactID(req)
-	case "version":
-		out = map[string]string{"version": template.Version1}
-	case "build":
-		out, err = build(req)
-	default:
+	if run, ok := ops[op]; ok {
+		out, err = run(req)
+	} else {
 		err = fmt.Errorf("unknown op %q", op)
 	}
 	if err != nil {
