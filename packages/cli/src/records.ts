@@ -67,13 +67,28 @@ export async function writeRecord(ctx: ArkadeContext, r: DeploymentRecord): Prom
     await rename(tmp, path);
 }
 
+const hexOf = (b: Uint8Array) => Buffer.from(b).toString("hex");
+
+export const sameOperator = (r: DeploymentRecord, ctx: ArkadeContext): boolean =>
+    r.operator.signerPubkey === hexOf(ctx.keys.server) &&
+    r.operator.emulatorPubkey === hexOf(ctx.keys.emulator);
+
 /** The address commits to the operator's keys: under other keys the record names another contract. */
 export function assertSameOperator(r: DeploymentRecord, ctx: ArkadeContext): void {
-    const signer = Buffer.from(ctx.keys.server).toString("hex");
-    const emulator = Buffer.from(ctx.keys.emulator).toString("hex");
-    if (r.operator.signerPubkey === signer && r.operator.emulatorPubkey === emulator) return;
+    if (sameOperator(r, ctx)) return;
+    const signer = hexOf(ctx.keys.server);
+    const emulator = hexOf(ctx.keys.emulator);
     const keys = (s: string, e: string) => (s === e ? s : `${s} (emulator ${e})`);
     throw new UserError(
         `${r.contract} was deployed against operator ${keys(r.operator.signerPubkey, r.operator.emulatorPubkey)}, the ${ctx.network} network now has ${keys(signer, emulator)}; redeploy`,
     );
+}
+
+/** Moves a record aside as `<Contract>.<createdAt>.json` in its folder, never deleting it. */
+export async function archiveRecord(ctx: ArkadeContext, r: DeploymentRecord): Promise<string> {
+    const path = recordPath(ctx, r.contract);
+    const stamp = r.createdAt.replace(/[-:]/g, "").slice(0, 15);
+    const to = join(dirname(path), `${r.contract}.${stamp}.json`);
+    await rename(path, to);
+    return to;
 }
