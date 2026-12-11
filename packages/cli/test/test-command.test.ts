@@ -4,6 +4,13 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Flags, Io } from "../src/cli";
 import { SUITES, testCommand } from "../src/commands/test";
+import { fund, mine } from "../src/index";
+import { mine as mineStack } from "../src/stack/compose";
+
+vi.mock("../src/stack/compose", async (original) => ({
+    ...(await original<typeof import("../src/stack/compose")>()),
+    mine: vi.fn(async () => {}),
+}));
 
 const flags: Flags = { network: "regtest", yes: false };
 const io: Io = { out() {}, err() {}, prompt: async () => "" };
@@ -29,7 +36,18 @@ describe("arkade test", () => {
         calls = [];
         ups = [];
     });
-    afterEach(() => vi.restoreAllMocks());
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.unstubAllEnvs();
+    });
+
+    it("lets the tests it runs mine and fund the project's stack", async () => {
+        vi.stubEnv("ARKADE_NETWORK", "regtest");
+        await mine(2);
+        expect(mineStack).toHaveBeenCalledWith(expect.objectContaining({ dir: root }), 2);
+        vi.stubEnv("ARKADE_NETWORK", "");
+        await expect(fund("tark1qq", 1n)).rejects.toThrow(/arkade test/);
+    });
 
     it("runs the isolated suite without the stack", async () => {
         await testCommand([], flags, io, spawn, ensureUp);
