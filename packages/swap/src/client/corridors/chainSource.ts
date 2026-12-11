@@ -1,14 +1,13 @@
 /**
- * The onchain corridor's default {@link ChainSource}.
+ * The onchain corridor's Esplora {@link ChainSource}, chosen with `{ esploraUrl }`.
  *
  * Built from an esplora URL, not the wallet's provider: `onchainProvider` exists only on the
- * concrete `Wallet`, never on `IWallet`, which every swap entry point takes. The default URL is
- * `ESPLORA_URL[network]`.
+ * concrete `Wallet`, never on `IWallet`, which every swap entry point takes. The default is
+ * `chainSourceFrom` over the SDK's shared Electrum provider.
  *
  * `getMtp` reads `/blocks`, where `mediantime` is explicit: an MTP that runs high makes
- * `classifyOnchainHtlc` report `refundable` early and abandons a still-live L1 claim. A `{ provider }`
- * override goes through `chainSourceFrom`, trusting `getChainTip().time`, which the interface pins to
- * MTP.
+ * `classifyOnchainHtlc` report `refundable` early and abandons a still-live L1 claim.
+ * `chainSourceFrom` trusts `getChainTip().time`, which the interface pins to MTP.
  */
 import { hex } from "@scure/base";
 import * as btc from "@scure/btc-signer";
@@ -164,10 +163,9 @@ export const esploraTip = async (esploraUrl: string, fetchImpl?: typeof fetch): 
     return { height: tip.height, mtp: tip.mediantime };
 };
 
-/** The default: core's Esplora provider at `esploraUrl`, with the tip read off
- * `/blocks` beside it. */
+/** Core's Esplora provider at `esploraUrl`, with the tip read off `/blocks` beside it. */
 export const esploraChainSource = (input: {
-    /** Esplora REST base — the corridor's override, or `ESPLORA_URL[network]`. */
+    /** Esplora REST base, from the corridor's `{ esploraUrl }`. */
     esploraUrl: string;
     /** Address parameters for the script-to-address encode. */
     network: AddressParams;

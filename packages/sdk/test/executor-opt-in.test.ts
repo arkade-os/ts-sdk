@@ -7,6 +7,8 @@ import {
     RestArkProvider,
     SingleKey,
     Wallet,
+    ESPLORA_URL,
+    EsploraProvider,
 } from "../src";
 import { saveVtxosForContract } from "../src/contracts/vtxoOwnership";
 import { VtxoManager } from "../src/wallet/vtxo-manager";
@@ -58,6 +60,7 @@ async function bootWallet() {
     const wallet = await Wallet.create({
         identity,
         arkProvider: new RestArkProvider("http://localhost:7070"),
+        onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         storage: { walletRepository, contractRepository: new InMemoryContractRepository() },
         settlementConfig: false,
     });

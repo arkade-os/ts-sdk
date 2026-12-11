@@ -15,7 +15,8 @@ import {
     pinnedEmulatorPubkeys,
     retiredDelegatePubKeys,
 } from "../networks";
-import { ESPLORA_URL, EsploraProvider, OnchainProvider } from "../providers/onchain";
+import { defaultOnchainProvider } from "../providers/electrum";
+import { OnchainProvider } from "../providers/onchain";
 import {
     OperatorInfo,
     OperatorProvider,
@@ -1326,7 +1327,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
                 ? config.onchainProvider(info.network as NetworkName)
                 : config.onchainProvider ||
                   resolvedService?.onchainProvider ||
-                  new EsploraProvider(ESPLORA_URL[info.network as NetworkName]);
+                  defaultOnchainProvider(info.network as NetworkName);
 
         if (config.exitTimelock) {
             const { value, type } = config.exitTimelock;

@@ -13,6 +13,8 @@ import {
     RestOperatorProvider,
     SingleKey,
     Wallet,
+    ESPLORA_URL,
+    EsploraProvider,
 } from "../../src";
 import { ServiceWorkerReadonlyWallet } from "../../src/wallet/serviceWorker/wallet";
 import {
@@ -80,6 +82,7 @@ async function makePair() {
         identity,
         walletMode: "static",
         arkProvider: new RestOperatorProvider("http://localhost:7070"),
+        onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         storage: { walletRepository, contractRepository: new InMemoryContractRepository() },
     });
     openWallets.push(inner);

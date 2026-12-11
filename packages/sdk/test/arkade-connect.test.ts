@@ -12,7 +12,7 @@ import {
     RestOperatorProvider,
     RestEmulatorProvider,
     RestIndexerProvider,
-    EsploraProvider,
+    ElectrumOnchainProvider,
     Wallet,
     type OperatorInfo,
     type ContractEvent,
@@ -20,6 +20,7 @@ import {
     type IContractManager,
 } from "../src";
 import { ReadonlySingleKey, SingleKey } from "../src/identity/singleKey";
+import { defaultOnchainProvider } from "../src/providers/electrum";
 import {
     createMockIndexerProvider,
     createMockVtxo,
@@ -123,7 +124,7 @@ describe("resolveOperator", () => {
         expect(arkade.resolveArkadeService).toBe(arkade.resolveOperator);
     });
 
-    it("network arm: default server, mainnet esplora and the default emulator", async () => {
+    it("network arm: default server, mainnet Electrum and the default emulator", async () => {
         const getInfo = vi
             .spyOn(RestOperatorProvider.prototype, "getInfo")
             .mockResolvedValue(info());
@@ -134,10 +135,36 @@ describe("resolveOperator", () => {
         expect((r.indexerProvider as RestIndexerProvider).serverUrl).toBe(
             "https://arkade.computer",
         );
-        expect(r.onchainProvider).toBeInstanceOf(EsploraProvider);
+        expect(r.onchainProvider).toBe(defaultOnchainProvider("bitcoin"));
         expect(r.emulator).toBeInstanceOf(RestEmulatorProvider);
         expect((r.emulator as RestEmulatorProvider).serverUrl).toBe(DEFAULT_ARKADE_EMULATOR_URL);
         expect(r.info.network).toBe("bitcoin");
+    });
+
+    it.each([
+        ["mutinynet", "https://mutinynet.arkade.sh", "https://emulator.mutinynet.arkade.sh"],
+        ["signet", "https://signet.arkade.sh", undefined],
+    ] as const)(
+        "network arm on %s: its hosted operator, and its emulator where it has one",
+        async (network, operatorUrl, emulatorUrl) => {
+            vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info(network));
+            const r = await arkade.resolveOperator({ network });
+
+            expect((r.arkProvider as RestOperatorProvider).serverUrl).toBe(operatorUrl);
+            expect((r.indexerProvider as RestIndexerProvider).serverUrl).toBe(operatorUrl);
+            expect((r.emulator as RestEmulatorProvider | undefined)?.serverUrl).toBe(emulatorUrl);
+            expect(arkade.resolveOperatorUrl({ network })).toBe(operatorUrl);
+        },
+    );
+
+    it("network arm without a hosted operator throws before asking any operator", async () => {
+        const getInfo = vi
+            .spyOn(RestOperatorProvider.prototype, "getInfo")
+            .mockResolvedValue(info());
+        await expect(arkade.resolveOperator({ network: "regtest" } as never)).rejects.toThrow(
+            "No hosted operator for network 'regtest'",
+        );
+        expect(getInfo).not.toHaveBeenCalled();
     });
 
     it("network arm throws when the server reports another network", async () => {
@@ -147,11 +174,12 @@ describe("resolveOperator", () => {
         );
     });
 
-    it("throws when the operator's network has no default Esplora URL", async () => {
+    it("throws on reading the onchain provider of a network with no default", async () => {
         vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info("testnet4"));
-        await expect(
-            arkade.resolveOperator({ operatorUrl: "http://localhost:7070" }),
-        ).rejects.toThrow("No default Esplora URL for the operator's network 'testnet4'");
+        const r = await arkade.resolveOperator({ operatorUrl: "http://localhost:7070" });
+        expect(() => r.onchainProvider).toThrow(
+            "No default onchain provider for network 'testnet4': pass one explicitly",
+        );
     });
 
     it("server arm yields an emulator only with emulatorUrl", async () => {
@@ -211,6 +239,16 @@ describe("Arkade.connect with service", () => {
         expect(own.isOperatorKey(own.emulatorKey)).toBe(false);
     });
 
+    it("takes the caller's onchain provider on a network with no default", async () => {
+        vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info("testnet"));
+        const onchain = { getRawTransaction: vi.fn(), broadcastTransaction: vi.fn() };
+        const ark = await arkade.Arkade.connect({
+            service: { operatorUrl: "http://localhost:7070" },
+            onchain,
+        });
+        expect(ark.onchain).toBe(onchain);
+    });
+
     it("keeps an explicit emulatorPubkey without an emulator provider", async () => {
         const override = "02" + TEST_PUB_KEY_HEX;
         const ark = await arkade.Arkade.connect({
@@ -240,7 +278,7 @@ describe("Arkade.connect with service", () => {
         expect(cfg.chainTip).toBeTypeOf("function");
 
         const tip = vi
-            .spyOn(EsploraProvider.prototype, "getChainTip")
+            .spyOn(ElectrumOnchainProvider.prototype, "getChainTip")
             .mockResolvedValue({ height: 900_000, time: 1_700_000_000, hash: "00" });
         await expect(cfg.chainTip!()).resolves.toEqual({ height: 900_000, time: 1_700_000_000 });
         expect(tip).toHaveBeenCalledTimes(1);
@@ -479,7 +517,24 @@ describe("Wallet.create spellings", () => {
         expect(getInfo).toHaveBeenCalledTimes(1);
         expect(setup.arkProvider.serverUrl).toBe("http://localhost:7070");
         expect(setup.indexerProvider.serverUrl).toBe("http://localhost:7070");
-        expect(setup.onchainProvider).toBeInstanceOf(EsploraProvider);
+        expect(setup.onchainProvider).toBe(defaultOnchainProvider("mutinynet"));
+    });
+
+    it("without service or onchainProvider, reads the chain through the shared Electrum default", async () => {
+        vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(
+            walletInfo() as OperatorInfo,
+        );
+        const setup = await (ReadonlyWallet as any).setupWalletConfig(
+            {
+                identity: ReadonlySingleKey.fromPublicKey(hex.decode("02" + TEST_PUB_KEY_HEX)),
+                storage: {
+                    walletRepository: new InMemoryWalletRepository(),
+                    contractRepository: new InMemoryContractRepository(),
+                },
+            },
+            TEST_PUB_KEY,
+        );
+        expect(setup.onchainProvider).toBe(defaultOnchainProvider("mutinynet"));
     });
 
     it("service with { network } rejects a server on another network", async () => {

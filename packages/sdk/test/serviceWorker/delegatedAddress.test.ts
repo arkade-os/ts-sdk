@@ -9,6 +9,8 @@ import {
     InMemoryWalletRepository,
     RestOperatorProvider,
     Wallet,
+    ESPLORA_URL,
+    EsploraProvider,
 } from "../../src";
 import { ServiceWorkerWallet } from "../../src/wallet/serviceWorker/wallet";
 import {
@@ -60,6 +62,7 @@ async function pageAndWorker() {
         identity,
         walletMode: "static",
         arkProvider: new RestOperatorProvider("http://localhost:7070"),
+        onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         storage: { walletRepository, contractRepository },
     });
     const handler = new WalletMessageHandler();

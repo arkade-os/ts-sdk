@@ -5,23 +5,30 @@
  * @module arkade/service
  */
 
-import { DEFAULT_ARKADE_EMULATOR_URL, DEFAULT_OPERATOR_URL, type NetworkName } from "../networks";
+import {
+    ARKADE_EMULATOR_URL,
+    OPERATOR_URL,
+    type NetworkName,
+    type OperatorNetworkName,
+} from "../networks";
 import { type OperatorInfo, type OperatorProvider, RestOperatorProvider } from "../providers/ark";
 import { type EmulatorProvider, RestEmulatorProvider } from "../providers/emulator";
 import { type IndexerProvider, RestIndexerProvider } from "../providers/indexer";
-import { ESPLORA_URL, EsploraProvider, type OnchainProvider } from "../providers/onchain";
+import { defaultOnchainProvider } from "../providers/electrum";
+import type { OnchainProvider } from "../providers/onchain";
 
 /**
  * Which operator to connect to.
  *
- * - `{ network: "bitcoin" }`: the hosted mainnet deployment, including the operator's cosigner
- *   that emulates Arkade Script ({@link DEFAULT_ARKADE_EMULATOR_URL}). Mainnet is the only network
- *   with a one-liner.
+ * - `{ network }`: Arkade's hosted operator on that network ({@link OPERATOR_URL}), including its
+ *   cosigner that emulates Arkade Script where the network has one ({@link ARKADE_EMULATOR_URL}).
  * - `{ operatorUrl, emulatorUrl? }`: a specific operator. A custom operator does not imply the default
  *   emulator: without `emulatorUrl`, Arkade Script runs only for contracts built on a key the
  *   operator holds.
  */
-export type OperatorConfig = { network: "bitcoin" } | { operatorUrl: string; emulatorUrl?: string };
+export type OperatorConfig =
+    | { network: OperatorNetworkName }
+    | { operatorUrl: string; emulatorUrl?: string };
 
 /** @deprecated Use {@link OperatorConfig}. */
 export type ArkadeService = OperatorConfig;
@@ -30,6 +37,8 @@ export type ArkadeService = OperatorConfig;
 export interface ResolvedOperator {
     arkProvider: OperatorProvider;
     indexerProvider: IndexerProvider;
+    /** `defaultOnchainProvider` for the operator's network, built on first read, which throws for a
+     * network with none, such as testnet. */
     onchainProvider: OnchainProvider;
     /** The operator's cosigner that emulates Arkade Script; absent for an `operatorUrl` config
      * without `emulatorUrl`. */
@@ -42,7 +51,10 @@ export type ResolvedArkadeService = ResolvedOperator;
 
 /** The URL of the operator a config names. */
 export function resolveOperatorUrl(config: OperatorConfig): string {
-    return "operatorUrl" in config ? config.operatorUrl : DEFAULT_OPERATOR_URL;
+    if ("operatorUrl" in config) return config.operatorUrl;
+    const url: string | undefined = OPERATOR_URL[config.network];
+    if (!url) throw new Error(`No hosted operator for network '${config.network}'`);
+    return url;
 }
 
 /**
@@ -66,22 +78,17 @@ export async function resolveOperator(
         );
     }
 
-    const esploraUrl = ESPLORA_URL[info.network as NetworkName];
-    if (!esploraUrl) {
-        throw new Error(`No default Esplora URL for the operator's network '${info.network}'`);
-    }
-
-    let emulator: EmulatorProvider | undefined;
-    if ("network" in config) {
-        emulator = new RestEmulatorProvider(DEFAULT_ARKADE_EMULATOR_URL);
-    } else if (config.emulatorUrl) {
-        emulator = new RestEmulatorProvider(config.emulatorUrl);
-    }
+    const emulatorUrl =
+        "network" in config ? ARKADE_EMULATOR_URL[config.network] : config.emulatorUrl;
+    const emulator = emulatorUrl ? new RestEmulatorProvider(emulatorUrl) : undefined;
 
     return {
         arkProvider,
         indexerProvider: new RestIndexerProvider(operatorUrl),
-        onchainProvider: new EsploraProvider(esploraUrl),
+        // Read lazily: a caller with its own provider must not need a default, which testnet lacks.
+        get onchainProvider() {
+            return defaultOnchainProvider(info.network as NetworkName);
+        },
         emulator,
         info,
     };

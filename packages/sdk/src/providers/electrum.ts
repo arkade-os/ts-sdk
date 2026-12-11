@@ -1,7 +1,9 @@
 import { Address, OutScript, Transaction } from "@scure/btc-signer";
 import { sha256 } from "@scure/btc-signer/utils.js";
 import { hex } from "@scure/base";
-import type { Network, NetworkName } from "../networks";
+import { ElectrumWS } from "ws-electrumx-client";
+import { getNetwork, type Network, type NetworkName } from "../networks";
+import { READ_TIMEOUT_MS } from "../utils/fetch";
 import type { Coin } from "../wallet";
 import type { ExplorerTransaction, OnchainProvider } from "./onchain";
 
@@ -44,6 +46,7 @@ export interface ElectrumSocket {
  */
 export const ELECTRUM_WS_URL: Record<NetworkName, string> = {
     bitcoin: "wss://electrum.arkade.sh",
+    // Takes no WebSocket connections: `defaultOnchainProvider` skips it, so change both together.
     testnet: "wss://electrum.blockstream.info:60004",
     signet: "wss://electrum.signet.arkade.sh",
     mutinynet: "wss://electrum.mutinynet.arkade.sh",
@@ -86,6 +89,14 @@ const SubscribeStatusMethod = "blockchain.scripthash";
 const SubscribeHeadersMethod = "blockchain.headers";
 const GetRelayFeeMethod = "blockchain.relayfee";
 const ListUnspentMethod = "blockchain.scripthash.listunspent";
+
+type ScriptStatusListener = (scripthash: string, status: string | null) => void;
+type ScriptStatusSubscription = {
+    listeners: Set<ScriptStatusListener>;
+    dispatch: (scripthash: unknown, status: unknown) => void;
+    status?: string | null;
+    ready?: Promise<void>;
+};
 
 const MISSING_TRANSACTION = "missingtransaction";
 const MAX_FETCH_TRANSACTIONS_ATTEMPTS = 5;
@@ -219,6 +230,8 @@ export class WsElectrumChainSource {
     // lazily on first call to subscribeHeaders().
     private cachedTip: HeaderSubscribeResult | null = null;
     private headersSubscribePromise: Promise<HeaderSubscribeResult> | null = null;
+    // `ElectrumWS` keeps one callback per scripthash, so every listener on a script shares it.
+    private readonly scriptStatus = new Map<string, ScriptStatusSubscription>();
 
     constructor(
         private ws: ElectrumSocket,
@@ -333,24 +346,63 @@ export class WsElectrumChainSource {
         return { blockHeight: result.block_height };
     }
 
-    async unsubscribeScriptStatus(script: Uint8Array): Promise<void> {
-        await this.ws.unsubscribe(SubscribeStatusMethod, toScriptHash(script)).catch(() => {});
-    }
-
-    async subscribeScriptStatus(
+    /**
+     * Removes `callback`, or every listener on the script when none is given. Does not wait for the
+     * server: a disconnected `ElectrumWS` holds the unsubscribe until it reconnects, if ever.
+     */
+    async unsubscribeScriptStatus(
         script: Uint8Array,
-        callback: (scripthash: string, status: string | null) => void,
+        callback?: ScriptStatusListener,
     ): Promise<void> {
         const scriptHash = toScriptHash(script);
-        await this.ws.subscribe(
-            SubscribeStatusMethod,
-            (scripthash: unknown, status: unknown) => {
-                if (scripthash === scriptHash) {
-                    callback(scripthash as string, status as string | null);
+        const subscription = this.scriptStatus.get(scriptHash);
+        if (callback && subscription) {
+            subscription.listeners.delete(callback);
+            if (subscription.listeners.size > 0) return;
+        }
+        this.scriptStatus.delete(scriptHash);
+        // A reconnect re-subscribes a newer watch before sending this parked unsubscribe.
+        const resubscribe = () => {
+            const live = this.scriptStatus.get(scriptHash);
+            if (live)
+                this.ws.subscribe(SubscribeStatusMethod, live.dispatch, scriptHash).catch(() => {});
+        };
+        this.ws.unsubscribe(SubscribeStatusMethod, scriptHash).then(resubscribe, resubscribe);
+    }
+
+    async subscribeScriptStatus(script: Uint8Array, callback: ScriptStatusListener): Promise<void> {
+        const scriptHash = toScriptHash(script);
+        const shared = this.scriptStatus.get(scriptHash);
+        if (shared) {
+            shared.listeners.add(callback);
+            if (shared.status !== undefined) callback(scriptHash, shared.status);
+            return shared.ready;
+        }
+        const subscription: ScriptStatusSubscription = {
+            listeners: new Set([callback]),
+            dispatch: (scripthash, status) => {
+                if (scripthash !== scriptHash) return;
+                subscription.status = status as string | null;
+                for (const listener of [...subscription.listeners]) {
+                    listener(scriptHash, subscription.status);
                 }
             },
+        };
+        this.scriptStatus.set(scriptHash, subscription);
+        subscription.ready = this.ws.subscribe(
+            SubscribeStatusMethod,
+            subscription.dispatch,
             scriptHash,
         );
+        try {
+            await subscription.ready;
+        } catch (err) {
+            // All listeners share the refused subscription: drop them so the next watch retries.
+            if (this.scriptStatus.get(scriptHash) === subscription) {
+                await this.unsubscribeScriptStatus(script);
+            }
+            throw err;
+        }
     }
 
     async fetchHistories(scripts: Uint8Array[]): Promise<TransactionHistory[][]> {
@@ -398,18 +450,30 @@ export class WsElectrumChainSource {
 
         this.headersSubscribePromise = new Promise<HeaderSubscribeResult>((resolve, reject) => {
             let resolved = false;
+            // Disconnected, `subscribe` resolves before any header; a late one still fills the cache.
+            const timer = setTimeout(() => {
+                resolved = true;
+                const seconds = READ_TIMEOUT_MS / 1000;
+                reject(
+                    new Error(
+                        `Electrum did not answer ${SubscribeHeadersMethod}.subscribe within ${seconds}s`,
+                    ),
+                );
+            }, READ_TIMEOUT_MS);
             this.ws
                 .subscribe(SubscribeHeadersMethod, (header: unknown) => {
                     if (!isHeaderSubscribeResult(header)) return;
                     this.cachedTip = header;
                     if (!resolved) {
                         resolved = true;
+                        clearTimeout(timer);
                         resolve(header);
                     }
                 })
                 .catch((err) => {
                     if (!resolved) {
                         resolved = true;
+                        clearTimeout(timer);
                         reject(err);
                     }
                 });
@@ -488,11 +552,12 @@ export class WsElectrumChainSource {
     waitForAddressReceivesTx(addr: string): Promise<void> {
         return new Promise((resolve, reject) => {
             const script = OutScript.encode(Address(this.network).decode(addr));
-            this.subscribeScriptStatus(script, (_, status) => {
-                if (status !== null) {
-                    resolve();
-                }
-            }).catch(reject);
+            const onStatus: ScriptStatusListener = (_, status) => {
+                if (status === null) return;
+                this.unsubscribeScriptStatus(script, onStatus).catch(() => {});
+                resolve();
+            };
+            this.subscribeScriptStatus(script, onStatus).catch(reject);
         });
     }
 
@@ -1091,26 +1156,29 @@ export class ElectrumOnchainProvider implements OnchainProvider {
         // Register all subscriptions in parallel; if any one fails, tear
         // down the others so we don't leak server-side subscriptions on
         // a connection the caller never gets a stop() handle for.
+        const onStatus: ScriptStatusListener = (scripthash, status) => {
+            if (status !== null) {
+                handleStatusChange(scripthash).catch(console.error);
+            }
+        };
         const subscribed: Uint8Array[] = [];
         try {
             await Promise.all(
                 scripts.map(async (script) => {
-                    await this.chain.subscribeScriptStatus(script, (scripthash, status) => {
-                        if (status !== null) {
-                            handleStatusChange(scripthash).catch(console.error);
-                        }
-                    });
+                    await this.chain.subscribeScriptStatus(script, onStatus);
                     subscribed.push(script);
                 }),
             );
         } catch (err) {
-            await Promise.allSettled(subscribed.map((s) => this.chain.unsubscribeScriptStatus(s)));
+            await Promise.allSettled(
+                subscribed.map((s) => this.chain.unsubscribeScriptStatus(s, onStatus)),
+            );
             throw err;
         }
 
         return () => {
             for (const script of scripts) {
-                this.chain.unsubscribeScriptStatus(script).catch(() => {});
+                this.chain.unsubscribeScriptStatus(script, onStatus).catch(() => {});
             }
         };
     }
@@ -1119,6 +1187,79 @@ export class ElectrumOnchainProvider implements OnchainProvider {
     async close(): Promise<void> {
         await this.chain.close();
     }
+}
+
+/** `ElectrumWS` connects in its constructor; this waits for the first call. */
+class LazyElectrumSocket implements ElectrumSocket {
+    private ws?: ElectrumWS;
+
+    constructor(private readonly url: string) {}
+
+    private open(): ElectrumWS {
+        this.ws ??= new ElectrumWS(this.url);
+        return this.ws;
+    }
+
+    // `ElectrumWS` waits for a connection with no deadline; Esplora reads give up at this one.
+    private bounded<T>(what: string, answer: Promise<T>): Promise<T> {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const deadline = new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+                const seconds = READ_TIMEOUT_MS / 1000;
+                reject(new Error(`Electrum ${this.url} did not answer ${what} within ${seconds}s`));
+            }, READ_TIMEOUT_MS);
+        });
+        return Promise.race([answer, deadline]).finally(() => clearTimeout(timer));
+    }
+
+    request<T = unknown>(
+        method: string,
+        ...params: (boolean | string | number | (string | number)[])[]
+    ): Promise<T> {
+        return this.bounded(method, this.open().request<T>(method, ...params));
+    }
+
+    subscribe(
+        method: string,
+        callback: (...payload: unknown[]) => unknown,
+        ...params: (string | number)[]
+    ): Promise<void> {
+        return this.open().subscribe(method, callback, ...params);
+    }
+
+    // Unbounded: settling triggers a newer watch's re-subscribe, which must follow the send.
+    unsubscribe(method: string, ...params: (string | number)[]): Promise<unknown> {
+        return this.open().unsubscribe(method, ...params);
+    }
+
+    async close(): Promise<boolean> {
+        return true;
+    }
+}
+
+const defaultProviders = new Map<NetworkName, ElectrumOnchainProvider>();
+
+/**
+ * The onchain provider when the caller passes none: one per network per realm, opened on first use
+ * and never closed. Its `close()` does nothing, since `ws-electrumx-client`'s `close()` turns off
+ * reconnect for every socket in the realm. A read the server leaves unanswered rejects after
+ * `READ_TIMEOUT_MS`. Throws for testnet, whose listed server takes no WebSocket connections.
+ */
+export function defaultOnchainProvider(network: NetworkName): ElectrumOnchainProvider {
+    let provider = defaultProviders.get(network);
+    if (!provider) {
+        // The testnet entry's server takes no WebSocket connections: failing here beats hanging.
+        const url: string | undefined =
+            network === "testnet" ? undefined : ELECTRUM_WS_URL[network];
+        if (!url) {
+            throw new Error(
+                `No default onchain provider for network '${network}': pass one explicitly`,
+            );
+        }
+        provider = new ElectrumOnchainProvider(new LazyElectrumSocket(url), getNetwork(network));
+        defaultProviders.set(network, provider);
+    }
+    return provider;
 }
 
 function toScriptHash(script: Uint8Array): string {

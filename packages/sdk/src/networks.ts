@@ -77,6 +77,22 @@ export const DEFAULT_ARKADE_EMULATOR_URL = "https://emulator.arkade.computer" as
 export const DEFAULT_NETWORK = networks.bitcoin;
 export const DEFAULT_NETWORK_NAME = "bitcoin" as const satisfies NetworkName;
 
+/** Arkade's hosted operator on each network that has one: what `{ network }` connects to. */
+export const OPERATOR_URL = {
+    bitcoin: DEFAULT_OPERATOR_URL,
+    mutinynet: "https://mutinynet.arkade.sh",
+    signet: "https://signet.arkade.sh",
+} as const satisfies Partial<Record<NetworkName, string>>;
+
+/** A network with a hosted operator in {@link OPERATOR_URL}. */
+export type OperatorNetworkName = keyof typeof OPERATOR_URL;
+
+/** The hosted cosigner that emulates Arkade Script; signet has none. */
+export const ARKADE_EMULATOR_URL: Partial<Record<OperatorNetworkName, string>> = {
+    bitcoin: DEFAULT_ARKADE_EMULATOR_URL,
+    mutinynet: "https://emulator.mutinynet.arkade.sh",
+};
+
 /**
  * 33-byte compressed secp256k1 point, lowercase hex. The covenant leaf is indifferent
  * (`computeArkadeScriptPublicKey` truncates by length and `lift_x`es, so even an odd-Y `03` key
