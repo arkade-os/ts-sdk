@@ -77,7 +77,7 @@ Run `git submodule update --init` after cloning.
 
 ## Releasing
 
-The release script accepts `sdk`, `swap`, `solver-discovery`, and `all`. The `all` target releases SDK and Swap. Release solver discovery separately. Swap installs `@arkade-os/solver-discovery` from npm, not from the workspace: release discovery first, then bump Swap's exact pin in a separate change.
+The release script accepts `sdk`, `swap`, `solver-discovery`, `template`, and `all`. The `all` target releases SDK and Swap. Release solver discovery and the template builder separately; publishing the template builds its WebAssembly module, so Go must be installed. Swap installs `@arkade-os/solver-discovery` from npm, not from the workspace: release discovery first, then bump Swap's exact pin in a separate change.
 
 ```bash
 pnpm run release -- swap patch                # Swap bugfix only
@@ -85,6 +85,7 @@ pnpm run release -- sdk patch                 # SDK + dependent swap patch
 pnpm run release -- sdk prepatch --preid beta # Mirrors prerelease into the dependents
 pnpm run release -- all patch                 # SDK and Swap
 pnpm run release -- solver-discovery patch    # Discovery client only
+pnpm run release -- template patch            # Template builder only
 pnpm run release:dry-run -- sdk patch         # Preview without changes
 pnpm run release:cleanup                      # Auto-detect dirty release artifacts
 ```

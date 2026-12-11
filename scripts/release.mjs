@@ -42,6 +42,15 @@ const PACKAGES = [
         order: 3,
         excludeFromAll: true,
     },
+    {
+        key: "template",
+        name: "@arkade-os/template",
+        dir: path.join(ROOT_DIR, "packages/template"),
+        pkgJson: path.join(ROOT_DIR, "packages/template/package.json"),
+        tagPrefix: "@arkade-os/template/",
+        order: 4,
+        excludeFromAll: true,
+    },
 ];
 
 const PACKAGE_BY_KEY = Object.fromEntries(PACKAGES.map((p) => [p.key, p]));
@@ -254,7 +263,7 @@ ${DEPENDENT_PACKAGES.map(
 
 Releasing SDK implies a dependent release of ${DEPENDENT_PACKAGES.map((p) => p.name).join(" and ")}
 because they depend on SDK via workspace:* (pnpm rewrites this to an exact
-version on pack/publish). The solver-discovery target releases independently.
+version on pack/publish). The solver-discovery and template targets release independently.
 The all target releases the SDK and Swap.
 
 Stable releases (patch/minor/major or a literal non-prerelease version) must

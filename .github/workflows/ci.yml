@@ -27,6 +27,12 @@ jobs:
           node-version-file: ".nvmrc"
           cache: "pnpm"
 
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: packages/template/go/go.mod
+          cache-dependency-path: packages/template/go/go.sum
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
@@ -68,6 +74,12 @@ jobs:
 
       - name: Verify solver-discovery publish shape
         run: cd packages/solver-discovery && npm pack --dry-run --ignore-scripts
+
+      - name: Verify template publish shape
+        run: cd packages/template && npm pack --dry-run --ignore-scripts
+
+      - name: Go tests (template)
+        run: cd packages/template/go && go test ./...
 
       - name: Unit tests
         run: pnpm run test:unit
