@@ -62,7 +62,7 @@ style and have not been backfilled.
 
 ### Features
 
-- **`@arkade-os/cli` adds the `arkade` command line.** One binary for the contract lifecycle of an Arkade Script project; `arkade builtins` prints the installed compiler's built-in function reference as JSON. Commands take `--network` (default `regtest`), `--account` and `--yes`, and an expected failure prints its message without a stack. The package is released with the SDK.
+- **`@arkade-os/cli` adds the `arkade` command line.** One binary for the contract lifecycle of an Arkade Script project; `arkade build` compiles `contracts/*.ark` to committed `artifacts/<Name>.json` (`--check` fails on drift for CI) and points the `artifact` references in `templates/<Name>/` at the new artifact id; `arkade builtins` prints the installed compiler's built-in function reference as JSON. Commands take `--network` (default `regtest`), `--account` and `--yes`, and an expected failure prints its message without a stack. The package is released with the SDK.
 
 - **`@arkade-os/sdk` exports `DEFAULT_OPERATOR_URL`.** It is the operator `{ network: "bitcoin" }` resolves to, next to the already exported `DEFAULT_ARKADE_EMULATOR_URL`, so a tool can name the same default instead of copying the URL.
 
