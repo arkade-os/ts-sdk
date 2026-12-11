@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { UserError } from "../src/cli";
-import { readKeystore, writeKeystore } from "../src/accounts/keystore";
+import { password, readKeystore, writeKeystore } from "../src/accounts/keystore";
 
 const N = 2 ** 10;
 let file: string;
@@ -55,5 +55,32 @@ describe("keystore", () => {
 
     it("reports a missing keystore", async () => {
         await expect(readKeystore("ghost", "pw")).rejects.toThrow(/no keystore named ghost/);
+    });
+});
+
+describe("keystore hardening", () => {
+    it("reports mangled kdf fields as corrupted", async () => {
+        await writeKeystore("alice", "s", "key", "pw", { N });
+        const good = JSON.parse(readFileSync(file, "utf8"));
+        for (const kdf of [
+            { ...good.kdf, N: 1000 },
+            { ...good.kdf, N: 2 ** 30 },
+            { ...good.kdf, r: undefined },
+            { ...good.kdf, salt: "AA==" },
+        ]) {
+            writeFileSync(file, JSON.stringify({ ...good, kdf }));
+            await expect(readKeystore("alice", "pw")).rejects.toThrow(
+                /keystore alice is corrupted/,
+            );
+        }
+    });
+
+    it("refuses an empty new password", async () => {
+        const io = { out() {}, err() {}, prompt: async () => "" };
+        delete process.env.ARKADE_PASSWORD;
+        await expect(password(io, true)).rejects.toThrow(/must not be empty/);
+        process.env.ARKADE_PASSWORD = "";
+        await expect(password(io, true)).rejects.toThrow(/must not be empty/);
+        delete process.env.ARKADE_PASSWORD;
     });
 });
