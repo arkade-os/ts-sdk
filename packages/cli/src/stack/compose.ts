@@ -150,25 +150,28 @@ const btc = (sats: bigint) => {
 export async function fund(s: Stack, address: string, sats: bigint): Promise<string> {
     if (sats <= 0n) throw new UserError("amount must be positive");
     if (/^t?ark1/.test(address)) {
-        const send = () =>
-            inStack(() =>
-                arkCli(s, [
-                    "send",
-                    "--to",
-                    address,
-                    "--amount",
-                    String(sats),
-                    "--password",
-                    ARKD_PASSWORD,
-                ]),
-            );
-        // The faucet's coins expire within seconds in regtest; settling renews them.
-        const out = await send().catch(async (e) => {
+        try {
+            return (
+                await inStack(() =>
+                    arkCli(s, [
+                        "send",
+                        "--to",
+                        address,
+                        "--amount",
+                        String(sats),
+                        "--password",
+                        ARKD_PASSWORD,
+                    ]),
+                )
+            ).trim();
+        } catch (e) {
+            // ponytail: on the default profile the faucet's coins lapse about 20 s after `up` and
+            // cannot be settled again, so the only renewal is a reset; a fresh faucet per call is the upgrade.
             if (!/not enough funds/.test((e as Error).message)) throw e;
-            await arkCli(s, ["settle", "--password", ARKD_PASSWORD]);
-            return send();
-        });
-        return out.trim();
+            throw new UserError(
+                "the faucet has no spendable coins left (its coins expire within seconds on the default profile): run `arkade node reset`",
+            );
+        }
     }
     const txid = (await inStack(() => bitcoinCli(s, ["sendtoaddress", address, btc(sats)]))).trim();
     await bitcoinCli(s, ["-generate", "1"]);

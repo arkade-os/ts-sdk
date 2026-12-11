@@ -133,20 +133,13 @@ describe("mine and fund", () => {
 });
 
 describe("fund off-chain", () => {
-    it("settles the faucet's expired coins and retries once", async () => {
-        let sends = 0;
+    it("explains an exhausted faucet instead of a raw CLI error", async () => {
         const s = fake({
             " ark send": () => {
-                if (sends++ === 0) throw new Error("error: not enough funds to cover amount 1");
-                return undefined as never;
+                throw new Error("error: not enough funds to cover amount 1");
             },
         });
-        await fund(s, "tark1qq", 1n);
-        expect(calls.map((c) => c.split(" arkd ark ")[1])).toEqual([
-            "send --to tark1qq --amount 1 --password secret",
-            "settle --password secret",
-            "send --to tark1qq --amount 1 --password secret",
-        ]);
+        await expect(fund(s, "tark1qq", 1n)).rejects.toThrow(/node reset/);
     });
 });
 
