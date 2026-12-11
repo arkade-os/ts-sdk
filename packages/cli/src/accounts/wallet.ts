@@ -23,11 +23,14 @@ import { arkadeHome } from "./keystore";
 const bindable = (params?: unknown[]): SQLInputValue[] =>
     (params ?? []).map((p) => (p === undefined ? null : (p as SQLInputValue)));
 
-function sqliteExecutor(path: string): SQLExecutor {
+function sqliteExecutor(path: string): SQLExecutor & { close(): void } {
     // The bundler rewrites a static `node:sqlite` import to `sqlite`, which does not resolve.
     const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
     const db = new DatabaseSync(path);
     return {
+        close() {
+            if (db.isOpen) db.close();
+        },
         async run(sql, params) {
             db.prepare(sql).run(...bindable(params));
         },
@@ -54,7 +57,7 @@ export async function openWallet(
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const db = sqliteExecutor(join(dir, `${network}.sqlite`));
     if (!netConfig.operatorUrl) throw new Error(`no operator URL for ${network}`);
-    return Wallet.create({
+    const opening = Wallet.create({
         identity,
         mode: hd ? "hd" : "static",
         operatorProvider: new RestOperatorProvider(netConfig.operatorUrl),
@@ -80,4 +83,21 @@ export async function openWallet(
             contractRepository: new SQLiteContractRepository(db),
         },
     });
+    let wallet: Wallet;
+    try {
+        wallet = await opening;
+    } catch (e) {
+        db.close();
+        throw e;
+    }
+    // The repositories leave the database to its owner: it closes with the wallet.
+    const dispose = wallet.dispose.bind(wallet);
+    wallet.dispose = async () => {
+        try {
+            await dispose();
+        } finally {
+            db.close();
+        }
+    };
+    return wallet;
 }
