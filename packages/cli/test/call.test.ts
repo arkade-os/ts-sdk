@@ -170,6 +170,21 @@ describe("call", () => {
         expect(submitTemplateSpend).toHaveBeenCalledOnce();
     });
 
+    it("builds against an operator whose exit delay is in seconds", async () => {
+        // Mainnet operators report seconds; the builder must derive the address deploy did.
+        vi.mocked(RestOperatorProvider.prototype.getInfo).mockResolvedValue({
+            ...INFO,
+            unilateralExitDelay: 1024n,
+        } as never);
+        rmSync(join(root, "deployments"), { recursive: true });
+        await deployFixture("dev:dev2");
+        const out = join(root, "spend.json");
+        await call.run([...release(), "-o", out], flags("dev:dev1"), io);
+        expect(missingSigners(await readBundle(out), program(), "release")).toEqual([
+            keys.get("dev2"),
+        ]);
+    });
+
     it("never overwrites a bundle file", async () => {
         const out = join(root, "spend.json");
         await call.run([...release(), "-o", out], flags("dev:dev1"), io);
