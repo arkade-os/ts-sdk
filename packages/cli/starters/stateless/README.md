@@ -10,7 +10,7 @@ The buyer funds `contracts/Escrow.ark`. Buyer and seller together release it to 
 |---|---|---|---|
 | `release` | buyer, seller, operator | any time | the whole coin to `seller_program` |
 | `refund` | buyer, operator | from `refund_locktime` | the whole coin to `buyer_program` |
-| `renew` | operator | within `renewal_window` of the coin's expiry | the coin itself, into the next batch |
+| `renew` | operator (and emulator, where there is one) | within `renewal_window` of the coin's expiry | the coin itself, into the next batch |
 | `unilateralRelease` | buyer, seller | `exit_delay` after the unroll | where both signatures agree, on chain |
 | `unilateralRefund` | buyer | `refund_delay` after the unroll | where the buyer says, on chain |
 
@@ -18,7 +18,7 @@ The buyer funds `contracts/Escrow.ark`. Buyer and seller together release it to 
 - On chain no script can pin an output, so the unilateral paths rely on their signatures alone, and wait at least the operator's exit delay, so that the operator can answer an unroll of a coin already spent off chain.
 - A leaf holds one timelock, so `unilateralRefund` cannot also check `refund_locktime`. `scripts/deploy.ts` makes `refund_delay` reach from the deployment to `refund_locktime` instead: counted from the unroll, which comes later, it never ends before it.
 - Every path but `renew` needs the buyer's key: if the buyer loses it, the coin cannot move.
-- **Trust:** `renew` is signed by the operator alone, so that an executor can renew the coin with nobody online. The operator signs only when renew's script passes, which keeps the address, the value and the assets, but it holds the key: a dishonest operator could spend the coin through `renew`, off chain or after an unroll, where that leaf waits for nothing, so no exit protects the parties from it. Anyone may trigger a renewal inside the window, which moves the coin and voids a spend built on the old one, so sign it again. To keep the operator out, delete `renew` and `templates/Escrow/renew.json`, and see [Expiry](#expiry). For this reason `arkade build` prints one warning on `@arkade-os/compiler` 0.2.0, `unsigned-spend-path` on `renew`: it is expected, so leave it, and compiler 0.3 drops that lint.
+- **Trust:** `renew` needs no party's signature, so that an executor can renew the coin with nobody online: the operator signs it alone, or, on a network with an emulator, the operator and the emulator together. They sign only when renew's script passes, which keeps the address, the value and the assets, but they hold the keys: a dishonest operator (with its emulator) could spend the coin through `renew`, off chain or after an unroll, where that leaf waits for nothing, so no exit protects the parties from it. Anyone may trigger a renewal inside the window, which moves the coin and voids a spend built on the old one, so sign it again. To keep them out, delete `renew`, `templates/Escrow/renew.json` and `renewal_window` (in the contract and `scripts/deploy.ts`); nothing can renew the coin then, so release, refund or unroll it before its batch expires (see [Expiry](#expiry)). For this reason `arkade build` prints one warning on `@arkade-os/compiler` 0.2.0, `unsigned-spend-path` on `renew`: it is expected, so leave it, and compiler 0.3 drops that lint.
 
 ## Use it
 
@@ -41,7 +41,7 @@ The seller relies on what the buyer deployed, so before delivering, the seller r
 A coin off chain lives until its batch expires. After that the operator may sweep the batch: the coin can no longer be unrolled, and the parties are left with what the operator grants them. So an escrow whose `refund_locktime` falls after that expiry works only if its coin is renewed in time:
 
 - With an executor, `arkade deploy` registers the artifact and delegates `templates/Escrow/renew.json`, and the executor renews the coin within `renewal_window` of each expiry, with nobody online. The local stack runs one under `arkade node up --executor`; elsewhere set `executorUrl` in `arkade.config.ts`.
-- Without one, `arkade deploy` says so, and the parties act before the expiry: release or refund the coin, unroll it (on chain it does not expire, and the unilateral paths apply), or renew it themselves through `renew`, which needs no key, as `test/e2e/escrow.test.ts` does with the SDK's `arkade.renewProgramContractOutputs`.
+- Without one, `arkade deploy` says so, and the parties release, refund or unroll the coin before the expiry (on chain it does not expire, and the unilateral paths apply). While the contract keeps `renew`, anyone may also renew the coin through it, with no key, as `test/e2e/escrow.test.ts` does with the SDK's `arkade.renewProgramContractOutputs`.
 
 A renewal keeps the coin's full value, so it works only on an operator that charges no fee for it.
 
