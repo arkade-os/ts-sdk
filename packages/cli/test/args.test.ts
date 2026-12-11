@@ -59,4 +59,21 @@ describe("parseVariables", () => {
         );
         expect(() => parseVariables({}, {}, { x: 1 }, [])).toThrow(/unknown variable x/);
     });
+
+    it("checks asset ids are 34 bytes and lets a signature be empty", () => {
+        expect(parseVariables({ a: "asset" }, {}, undefined, [`a=${"ab".repeat(34)}`]).a).toBe(
+            "ab".repeat(34),
+        );
+        expect(() => parseVariables({ a: "asset" }, {}, undefined, ["a=abcd"])).toThrow(
+            /variable a: expected asset/,
+        );
+        expect(parseVariables({ s: "signature" }, {}, undefined, ["s="]).s).toBe("");
+        expect(() => parseVariables({ s: "bytes32" }, {}, undefined, ["s="])).toThrow(/expected/);
+    });
+
+    it("treats inherited names as unknown", () => {
+        expect(() => parseVariables({}, {}, undefined, ["constructor=1"])).toThrow(
+            /unknown variable/,
+        );
+    });
 });
