@@ -390,7 +390,9 @@ describe("inspect", () => {
     it("shows the live coin and the exit paths", async () => {
         const text = await inspected();
         expect(text).toContain(`live coin  ${funding.id}:0`);
-        expect(text).toMatch(/exit exit: older <OPERATOR_EXIT_DELAY>; signed by buyer .*, seller /);
+        expect(text).toMatch(
+            /exit exit: older <OPERATOR_EXIT_DELAY> \(144 blocks\); signed by buyer .*, seller /,
+        );
     });
 
     it("prints the re-derived address", async () => {
@@ -419,6 +421,30 @@ contract Plain(pubkey buyer) {
         await deploy("Plain", { buyer }, { fund: 10_000n });
         delete (globalThis as { [CONTEXT]?: unknown })[CONTEXT];
         expect(await inspected("Plain")).toContain("no unilateral exit path");
+    });
+
+    it("prints numbers in decimal and each exit's delay as consensus reads it", async () => {
+        writeFileSync(
+            join(root, "contracts/Timed.ark"),
+            `pragma arkade ^0.2.0;
+
+contract Timed(pubkey buyer, int delay) {
+  function exit(signature buyerSig) tapscript {
+    require(older(delay));
+    require(checkSig(buyerSig, buyer));
+  }
+}
+`,
+        );
+        await buildProject(await loadProject(root), { check: false });
+        const ctx = await createContext(flags(), io, root);
+        (globalThis as { [CONTEXT]?: unknown })[CONTEXT] = ctx;
+        const buyer = await (await account("dev:dev1")).nextKey();
+        await deploy("Timed", { buyer, delay: 300 }, { fund: 10_000n });
+        delete (globalThis as { [CONTEXT]?: unknown })[CONTEXT];
+        const text = await inspected("Timed");
+        expect(text).toContain("  delay = 300\n");
+        expect(text).toContain("exit exit: older <delay> (300 blocks)");
     });
 
     it("prints the packets of the transaction that created the coin", async () => {

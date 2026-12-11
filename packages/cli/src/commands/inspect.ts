@@ -43,18 +43,18 @@ export const run: Command["run"] = async (args, flags, io) => {
         const artifact: arkade.CompilerArtifact = JSON.parse(
             readFileSync(join(ctx.project.root, r.artifact.path), "utf8"),
         );
-        const derived = (
-            await instantiate(
-                ctx,
-                artifact,
-                argsFromVariables(artifact, r.variables),
-                r.singleOperatorKey,
-            )
-        ).address;
+        const args = argsFromVariables(artifact, r.variables);
+        const derived = (await instantiate(ctx, artifact, args, r.singleOperatorKey)).address;
         io.out(`${contract} on ${ctx.network}`);
         io.out(`address  ${r.address}`);
         io.out(`derived  ${derived}`);
-        for (const [name, value] of Object.entries(r.variables)) io.out(`  ${name} = ${value}`);
+        // Numbers in decimal, keys and bytes in hex, as a counterparty checks them.
+        for (const [name, value] of Object.entries(r.variables)) {
+            const arg = args[name];
+            io.out(
+                `  ${name} = ${typeof arg === "bigint" || typeof arg === "number" ? arg : value}`,
+            );
+        }
 
         const indexer = new RestIndexerProvider(ctx.netConfig.operatorUrl);
         const coin = await liveCoin(indexer, r);
@@ -68,7 +68,12 @@ export const run: Command["run"] = async (args, flags, io) => {
             } = await indexer.getVirtualTxs([txid]);
             if (psbt) for (const line of packetLines(txid, psbt)) io.out(line);
         }
-        for (const line of describeExits(exitPaths(artifact), r.variables)) io.out(line);
+        const exits = describeExits(
+            exitPaths(artifact),
+            r.variables,
+            ctx.operator.unilateralExitDelay,
+        );
+        for (const line of exits) io.out(line);
         if (derived !== r.address) {
             throw new UserError(
                 `the address derived from the artifact and variables is ${derived}, which does not match the record's ${r.address}`,

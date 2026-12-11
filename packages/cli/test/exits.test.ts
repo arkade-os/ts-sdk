@@ -118,6 +118,18 @@ describe("resolveDelays", () => {
 
 describe("describeExits", () => {
     it("says plainly when there is no exit", () => {
-        expect(describeExits([], {})).toEqual(["no unilateral exit path"]);
+        expect(describeExits([], {}, 144n)).toEqual(["no unilateral exit path"]);
+    });
+
+    it("states each delay as consensus reads it", () => {
+        const exit = (csv: string) => [{ function: "f", leaf: "f", csv, signers: [] }];
+        const line = (hex: string) => describeExits(exit("<d>"), { d: hex }, 144n)[0];
+        expect(line("14")).toBe("exit f: older <d> (20 blocks); signed by nobody");
+        expect(line("010040")).toContain("(512 seconds)");
+        // BIP68's disable flag makes OP_CHECKSEQUENCEVERIFY a no-op: no delay at all.
+        expect(line("1400008000")).toContain("(none: the disable flag is set)");
+        expect(describeExits(exit("<OPERATOR_EXIT_DELAY>"), {}, 1024n)[0]).toContain(
+            "(1024 seconds)",
+        );
     });
 });

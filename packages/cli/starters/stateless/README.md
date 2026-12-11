@@ -14,10 +14,11 @@ The buyer funds `contracts/Escrow.ark`. Buyer and seller together release it to 
 | `unilateralRelease` | buyer, seller | `exit_delay` after the unroll | where both signatures agree, on chain |
 | `unilateralRefund` | buyer | `refund_delay` after the unroll | where the buyer says, on chain |
 
-- `release` and `refund` are Arkade Script: the operator co-signs only when the output at the coin's own input index pays `5120<program>` at least the coin's value. The covenants count sats; any asset on the coin goes with them, as the templates route it.
+- `release` and `refund` are Arkade Script: the operator co-signs only when the output at the coin's own input index pays `5120<program>` at least the coin's value. The covenants count sats. Off chain, an asset on the coin goes with them as the templates route it; the on-chain templates route none.
 - On chain no script can pin an output, so the unilateral paths rely on their signatures alone, and wait at least the operator's exit delay, so that the operator can answer an unroll of a coin already spent off chain.
 - A leaf holds one timelock, so `unilateralRefund` cannot also check `refund_locktime`. `scripts/deploy.ts` makes `refund_delay` reach from the deployment to `refund_locktime` instead: counted from the unroll, which comes later, it never ends before it.
-- **Trust:** `renew` is signed by the operator alone, so that an executor can renew the coin with nobody online. The operator signs only when renew's script passes, which keeps the address, the value and the assets, but it holds the key: a dishonest operator could spend the coin through `renew`, off chain or after an unroll. Anyone may trigger a renewal inside the window, which moves the coin and voids a spend built on the old one, so sign it again. To keep the operator out, delete `renew` and `templates/Escrow/renew.json`, and see [Expiry](#expiry). `@arkade-os/compiler` 0.2 warns `unsigned-spend-path` on `renew` for this reason; later compilers drop that lint.
+- Every path but `renew` needs the buyer's key: if the buyer loses it, the coin cannot move.
+- **Trust:** `renew` is signed by the operator alone, so that an executor can renew the coin with nobody online. The operator signs only when renew's script passes, which keeps the address, the value and the assets, but it holds the key: a dishonest operator could spend the coin through `renew`, off chain or after an unroll, where that leaf waits for nothing, so no exit protects the parties from it. Anyone may trigger a renewal inside the window, which moves the coin and voids a spend built on the old one, so sign it again. To keep the operator out, delete `renew` and `templates/Escrow/renew.json`, and see [Expiry](#expiry). `@arkade-os/compiler` 0.2 warns `unsigned-spend-path` on `renew` for this reason; later compilers drop that lint.
 
 ## Use it
 
@@ -32,6 +33,8 @@ npx arkade submit spend.json
 The refund: `npx arkade node mine 10`, then `npx arkade call Escrow refund --account dev:dev1`. An exit on chain: `npx arkade unroll Escrow --account dev:dev1`, mine the blocks `call` says are left, then `npx arkade call Escrow unilateral_refund --account dev:dev1 --var destination=<output script hex> --var max_fee=<sats>` (`unilateral_release` the same, signed by both as above).
 
 `scripts/deploy.ts` makes the deploying account the buyer. On regtest the seller is `dev:dev2`; on another network the seller runs `arkade account key <name>` and sends the descriptor it prints with an Arkade address, and the buyer deploys with `SELLER_KEY=<descriptor> SELLER_ADDRESS=<address> npx arkade deploy --network <name> --account <buyer>`. Commit `deployments/`: it is how the seller finds the escrow. Refunds open a day after deployment (ten blocks on regtest); edit the script for other terms.
+
+The seller relies on what the buyer deployed, so before delivering, the seller runs `npx arkade inspect Escrow` on that record. It derives the address again and prints the numbers in decimal and each exit's delay as consensus reads it. Check that `seller_program` is the witness program of the address you gave, that `refund_locktime` is the agreed one, and that both delays read as blocks or seconds of at least the operator's exit delay, `refund_delay` reaching `refund_locktime`: a delay that reads `none` lets the buyer leave at once.
 
 ## Expiry
 
