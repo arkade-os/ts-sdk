@@ -84,10 +84,12 @@ function assertNoConflict(rows: Running[]) {
 const marker = () => join(arkadeHome(), "stack-profile");
 const profileOf = (s: Stack) => (s.executor ? "executor" : "default");
 
+const devAccounts = () => join(arkadeHome(), "accounts", "dev");
+
 // Volumes hold arkd's wallet, and the dev wallets' local state belongs to that chain.
 async function wipe(s: Stack) {
     await compose(s, ["down", "--remove-orphans", "--volumes"], true);
-    rmSync(join(arkadeHome(), "accounts", "dev"), { recursive: true, force: true });
+    rmSync(devAccounts(), { recursive: true, force: true });
     rmSync(marker(), { force: true });
 }
 
@@ -113,6 +115,8 @@ export async function up(s: Stack): Promise<void> {
         log("switching profile: resetting the stack");
         await wipe(s);
     }
+    // A new chain: the dev wallets' local state belongs to one whose volumes are gone.
+    if (!volumes.trim()) rmSync(devAccounts(), { recursive: true, force: true });
     log("starting the stack");
     mkdirSync(arkadeHome(), { recursive: true });
     writeFileSync(marker(), profileOf(s));

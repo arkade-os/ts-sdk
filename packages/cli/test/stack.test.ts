@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -201,6 +201,21 @@ describe("up", () => {
         const down = calls.findIndex((c) => c.includes(" down "));
         expect(calls[down]).toContain("--volumes");
         expect(down).toBeLessThan(calls.findIndex((c) => c.includes(" up -d")));
+    });
+
+    it("forgets the dev accounts' wallets when it starts a chain from no volumes", async () => {
+        const home = process.env.ARKADE_HOME as string;
+        mkdirSync(join(home, "accounts/dev/dev0"), { recursive: true });
+        mkdirSync(join(home, "accounts/keystore-ish"), { recursive: true });
+        const s = fake({
+            "docker volume ls": "",
+            " up -d": () => {
+                throw new Error("stop here");
+            },
+        });
+        await expect(up(s)).rejects.toThrow(/stop here/);
+        expect(existsSync(join(home, "accounts/dev"))).toBe(false);
+        expect(existsSync(join(home, "accounts/keystore-ish"))).toBe(true);
     });
 
     it("keeps the volumes under the same profile", async () => {
