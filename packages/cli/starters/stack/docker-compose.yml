@@ -328,6 +328,7 @@ services:
       EXECUTOR_SEALING_KEY: ${EXECUTOR_SEALING_KEY:-52630dbae959b43a069280e1ece67fc4fe31e10b448f7a6a7c67186ddf6a1922}
       EXECUTOR_ADMIN_AUTH: disabled
       EXECUTOR_MIN_DELEGATION_EXPIRY: "0"
+      EXECUTOR_PUBLIC_REGISTRY: "true"
 volumes:
   bitcoin_datadir: null
   postgres_datadir: null

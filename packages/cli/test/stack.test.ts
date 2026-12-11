@@ -45,6 +45,10 @@ describe("generated stack", () => {
         }
     });
 
+    it("lets `arkade deploy` register with the executor on its public port", () => {
+        expect(compose.services.executor.environment.EXECUTOR_PUBLIC_REGISTRY).toBe("true");
+    });
+
     it("writes both timelock profiles and the mock pools", () => {
         const env = (f: string) => readFileSync(join(stackDir, f), "utf8");
         expect(env(".env.regtest")).toContain("ARKD_VTXO_TREE_EXPIRY=511");

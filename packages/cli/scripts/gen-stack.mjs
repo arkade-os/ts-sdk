@@ -51,6 +51,9 @@ function compose() {
         if (EXECUTOR_SERVICES.includes(name)) svc.profiles = ["executor"];
         else delete svc.profiles;
     }
+    // `arkade deploy` registers artifacts and templates, which an executor takes on its public port
+    // only with a public registry, as a local one may have.
+    services.executor.environment.EXECUTOR_PUBLIC_REGISTRY = "true";
     for (const [name, svc] of Object.entries(services)) {
         for (const dep of [].concat(
             Array.isArray(svc.depends_on) ? svc.depends_on : Object.keys(svc.depends_on ?? {}),
