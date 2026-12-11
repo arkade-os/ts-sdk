@@ -1,3 +1,49 @@
 # {{name}}
 
-A stateless Arkade app made by `arkade init`. `AGENTS.md` lists the commands.
+A stateless Arkade app made by `arkade init`: `Escrow`, a two-party escrow with a timeout. `AGENTS.md` lists the commands.
+
+## The contract
+
+The buyer funds `contracts/Escrow.ark`. Buyer and seller together release it to the seller; from `refund_locktime` the buyer alone takes it back. If the operator stops co-signing, either party leaves on chain after unrolling the coin.
+
+| Function | Signed by | When | Pays |
+|---|---|---|---|
+| `release` | buyer, seller, operator | any time | the whole coin to `seller_program` |
+| `refund` | buyer, operator | from `refund_locktime` | the whole coin to `buyer_program` |
+| `renew` | operator | within `renewal_window` of the coin's expiry | the coin itself, into the next batch |
+| `unilateralRelease` | buyer, seller | `exit_delay` after the unroll | where both signatures agree, on chain |
+| `unilateralRefund` | buyer | `refund_delay` after the unroll | where the buyer says, on chain |
+
+- `release` and `refund` are Arkade Script: the operator co-signs only when the output at the coin's own input index pays `5120<program>` at least the coin's value. The covenants count sats; any asset on the coin goes with them, as the templates route it.
+- On chain no script can pin an output, so the unilateral paths rely on their signatures alone, and wait at least the operator's exit delay, so that the operator can answer an unroll of a coin already spent off chain.
+- A leaf holds one timelock, so `unilateralRefund` cannot also check `refund_locktime`. `scripts/deploy.ts` makes `refund_delay` reach from the deployment to `refund_locktime` instead: counted from the unroll, which comes later, it never ends before it.
+- **Trust:** `renew` is signed by the operator alone, so that an executor can renew the coin with nobody online. The operator signs only when renew's script passes, which keeps the address, the value and the assets, but it holds the key: a dishonest operator could spend the coin through `renew`, off chain or after an unroll. Anyone may trigger a renewal inside the window, which moves the coin and voids a spend built on the old one, so sign it again. To keep the operator out, delete `renew` and `templates/Escrow/renew.json`, and see [Expiry](#expiry). `@arkade-os/compiler` 0.2 warns `unsigned-spend-path` on `renew` for this reason; later compilers drop that lint.
+
+## Use it
+
+```sh
+npx arkade node up                                   # the local regtest stack (Docker)
+npx arkade deploy --account dev:dev1                 # dev1 buys from dev2: funds 10,000 sats
+npx arkade call Escrow release --sign-only -o spend.json --account dev:dev1
+npx arkade sign spend.json --account dev:dev2        # the seller, possibly on another machine
+npx arkade submit spend.json
+```
+
+The refund: `npx arkade node mine 10`, then `npx arkade call Escrow refund --account dev:dev1`. An exit on chain: `npx arkade unroll Escrow --account dev:dev1`, mine the blocks `call` says are left, then `npx arkade call Escrow unilateral_refund --account dev:dev1 --var destination=<output script hex> --var max_fee=<sats>` (`unilateral_release` the same, signed by both as above).
+
+`scripts/deploy.ts` makes the deploying account the buyer. On regtest the seller is `dev:dev2`; on another network the seller runs `arkade account key <name>` and sends the descriptor it prints with an Arkade address, and the buyer deploys with `SELLER_KEY=<descriptor> SELLER_ADDRESS=<address> npx arkade deploy --network <name> --account <buyer>`. Commit `deployments/`: it is how the seller finds the escrow. Refunds open a day after deployment (ten blocks on regtest); edit the script for other terms.
+
+## Expiry
+
+A coin off chain lives until its batch expires. After that the operator may sweep the batch: the coin can no longer be unrolled, and the parties are left with what the operator grants them. So an escrow whose `refund_locktime` falls after that expiry works only if its coin is renewed in time:
+
+- With an executor, `arkade deploy` registers the artifact and delegates `templates/Escrow/renew.json`, and the executor renews the coin within `renewal_window` of each expiry, with nobody online. The local stack runs one under `arkade node up --executor`; elsewhere set `executorUrl` in `arkade.config.ts`.
+- Without one, `arkade deploy` says so, and the parties act before the expiry: release or refund the coin, unroll it (on chain it does not expire, and the unilateral paths apply), or renew it themselves through `renew`, which needs no key, as `test/e2e/escrow.test.ts` does with the SDK's `arkade.renewProgramContractOutputs`.
+
+A renewal keeps the coin's full value, so it works only on an operator that charges no fee for it.
+
+## Tests
+
+- `npx arkade test`: no network. The contract compiles to the committed artifact, its address under a pinned snapshot of the local operator (`test/fixtures/regtest.json`) is the recorded one, and the templates build the release, the refund (locked until `refund_locktime`) and an exit from a fixture coin.
+- `npx arkade test --e2e`: the local stack. Release with two signers, a refund refused before `refund_locktime` and paid after, and both unilateral paths, refused before their delay and confirmed on chain after it.
+- `npx arkade test --e2e --executor`: the executor renews a deployed escrow before it expires, and the renewed coin still releases.
