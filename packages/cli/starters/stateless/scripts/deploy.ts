@@ -1,9 +1,15 @@
-// `arkade deploy` runs this with --network and --account resolved: the account deploying is the
-// buyer, which funds the escrow. On regtest the seller is the dev account dev2; elsewhere set
+// `arkade deploy` runs this with --network and --account resolved: the account deploying
+// (--account, else dev0 on regtest) is the buyer, which funds the escrow. On regtest the seller is the dev account dev2; elsewhere set
 // SELLER_KEY to the descriptor the seller's `arkade account key` prints, and SELLER_ADDRESS to the
 // seller's Arkade address.
 import { account, context, deploy } from "@arkade-os/cli";
-import { ArkAddress, ESPLORA_URL, EsploraProvider, timelockToSequence } from "@arkade-os/sdk";
+import {
+    ArkAddress,
+    ESPLORA_URL,
+    EsploraProvider,
+    RestExecutorProvider,
+    timelockToSequence,
+} from "@arkade-os/sdk";
 
 const { network, netConfig, operator, io } = context();
 
@@ -59,8 +65,8 @@ const executor = netConfig.executorUrl;
 const register =
     executor !== undefined &&
     (network !== "regtest" ||
-        (await fetch(`${executor}/v1/info`).then(
-            (r) => r.ok,
+        (await new RestExecutorProvider(executor).getInfo().then(
+            () => true,
             () => false,
         )));
 if (!register) io.err("no executor: renew the escrow by hand before its batch expires (README.md)");

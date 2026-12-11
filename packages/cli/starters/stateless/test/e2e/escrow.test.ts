@@ -28,7 +28,8 @@ let spends: string;
 let destination: { buyer: string; seller: string };
 beforeAll(async () => {
     spends = mkdtempSync(join(tmpdir(), "escrow-"));
-    await freshCoin(100_000n);
+    await freshCoin("dev:dev0", 20_000n);
+    await freshCoin("dev:dev1", 100_000n);
     // Where each party's on-chain exit goes: its own key's on-chain address.
     const onchain = async (spec: string) => {
         const a = await account(spec);
@@ -109,10 +110,10 @@ async function confirmed(txid: string) {
 
 describe.sequential("Escrow", () => {
     it("releases to the seller once buyer and seller both sign", { timeout: 120_000 }, async () => {
+        // The README's flow: the default account, dev0, buys; dev2 signs the file on another machine.
         const r = await deploy();
         const spend = join(spends, "release.json");
-        // dev1 builds and signs on one machine, dev2 signs the file on another.
-        await cli("call", "Escrow", "release", "--sign-only", "-o", spend, "--account", "dev:dev1");
+        await cli("call", "Escrow", "release", "--sign-only", "-o", spend);
         await expect(cli("submit", spend)).rejects.toThrow(/missing signatures from seller/);
         await cli("sign", spend, "--account", "dev:dev2");
         const txid = txidIn(await cli("submit", spend));
@@ -127,7 +128,7 @@ describe.sequential("Escrow", () => {
     });
 
     it("refunds the buyer only from refund_locktime", { timeout: 120_000 }, async () => {
-        const r = await deploy();
+        const r = await deploy("dev:dev1");
         await expect(cli("call", "Escrow", "refund", "--account", "dev:dev1")).rejects.toThrow(
             /the operator refused Escrow\.refund: .*CLTV locked/,
         );
@@ -145,7 +146,7 @@ describe.sequential("Escrow", () => {
     it("releases on chain with both signatures, after the exit delay", {
         timeout: 300_000,
     }, async () => {
-        const r = await deploy();
+        const r = await deploy("dev:dev1");
         await renew(r);
         const coin = await unroll();
         const spend = join(spends, "unilateral_release.json");
@@ -178,7 +179,7 @@ describe.sequential("Escrow", () => {
     it("refunds on chain to the buyer alone, not before refund_locktime", {
         timeout: 300_000,
     }, async () => {
-        const r = await deploy();
+        const r = await deploy("dev:dev1");
         await renew(r);
         const coin = await unroll();
         const refund = () =>
