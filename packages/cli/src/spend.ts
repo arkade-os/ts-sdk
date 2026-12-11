@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
+    ArkError,
     arkade,
     decodeTapscript,
     ESPLORA_URL,
@@ -338,13 +339,20 @@ export async function submitBundle(ctx: ArkadeContext, c: Callable, b: SpendBund
     await confirmBroadcast(ctx, summary(b, c.record));
     const { emulatorUrl, operatorUrl } = ctx.netConfig;
     const arkTx = decode(b.arkTx);
-    const txid = await submitTemplateSpend(
-        { ...b, arkTx, checkpoints: b.checkpoints.map(decode), fee: feeOf(arkTx) },
-        {
-            operator: new RestOperatorProvider(operatorUrl),
-            emulator: emulatorUrl ? new RestEmulatorProvider(emulatorUrl) : undefined,
-            onchain: b.kind === "onchain" ? onchainProvider(ctx) : undefined,
-        },
-    );
+    let txid: string;
+    try {
+        txid = await submitTemplateSpend(
+            { ...b, arkTx, checkpoints: b.checkpoints.map(decode), fee: feeOf(arkTx) },
+            {
+                operator: new RestOperatorProvider(operatorUrl),
+                emulator: emulatorUrl ? new RestEmulatorProvider(emulatorUrl) : undefined,
+                onchain: b.kind === "onchain" ? onchainProvider(ctx) : undefined,
+            },
+        );
+    } catch (e) {
+        // A timelock not yet reached or a failing script: the operator's reason is the answer.
+        if (!(e instanceof ArkError)) throw e;
+        throw new UserError(`the operator refused ${b.contract}.${b.function}: ${e.message}`);
+    }
     ctx.io.out(`submitted ${b.contract}.${b.function}: ${txid}`);
 }

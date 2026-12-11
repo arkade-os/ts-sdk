@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
     ArkAddress,
+    ArkError,
     EsploraProvider,
     Extension,
     arkade,
@@ -175,6 +176,19 @@ describe("call", () => {
         expect(submitTemplateSpend).not.toHaveBeenCalled();
         await call.run(release(), flags("dev:dev1"), io);
         expect(submitTemplateSpend).toHaveBeenCalledOnce();
+    });
+
+    it("reports the operator's refusal without a stack", async () => {
+        rmSync(join(root, "deployments"), { recursive: true });
+        await deployFixture("dev:dev1");
+        const locked = "closure is CLTV locked, 117 > 107 (block height)";
+        vi.mocked(submitTemplateSpend).mockRejectedValueOnce(
+            new ArkError(11, locked, "FORFEIT_CLOSURE_LOCKED"),
+        );
+        await expect(call.run(release(), flags("dev:dev1"), io)).rejects.toMatchObject({
+            name: "UserError",
+            message: `the operator refused Fixture.release: ${locked}`,
+        });
     });
 
     it("builds against an operator whose exit delay is in seconds", async () => {
