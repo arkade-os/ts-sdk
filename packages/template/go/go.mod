@@ -3,7 +3,8 @@ module github.com/arkade-os/ts-sdk/packages/template/go
 go 1.27.4
 
 require (
-	github.com/arkade-os/executor/pkg/template v0.0.0-20261210111109-be560706f4e0
+	// Pins arkade-os/executor#38, which lets parties sign a non-delegated spend, until it merges.
+	github.com/arkade-os/executor/pkg/template v0.0.0-20261211122010-3c20b8c5c46b
 	github.com/btcsuite/btcd/btcec/v2 v2.5.0
 	github.com/btcsuite/btcd/chainhash/v2 v2.0.0
 	github.com/btcsuite/btcd/psbt/v2 v2.0.0

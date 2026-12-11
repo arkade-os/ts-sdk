@@ -10,8 +10,8 @@ github.com/arkade-os/arkd/pkg/errors v0.0.0-20261105114752-97386cb3d95c h1:GNrnE
 github.com/arkade-os/arkd/pkg/errors v0.0.0-20261105114752-97386cb3d95c/go.mod h1:MdSG6glVLNnY7pFcDSOm97VDhvvZGu5enva+y9m6Tas=
 github.com/arkade-os/emulator/pkg/arkade v0.2.0 h1:laR0VZN3+Tr/kG8GW2o1m1R2FVS0cFlmTaOwWs24uOQ=
 github.com/arkade-os/emulator/pkg/arkade v0.2.0/go.mod h1:FXV0V6/SFckzIe3tRg8p24uL6H5ewuvsLEsqOj7y6pk=
-github.com/arkade-os/executor/pkg/template v0.0.0-20261210111109-be560706f4e0 h1:IUO32MCdS2ji6vcIwXXt49QH22hElMMoStR44cGTk4o=
-github.com/arkade-os/executor/pkg/template v0.0.0-20261210111109-be560706f4e0/go.mod h1:ztH8g6P9/gxmxticIvRr5wYEZuwDXCjuJVbvAZf+1Fs=
+github.com/arkade-os/executor/pkg/template v0.0.0-20261211122010-3c20b8c5c46b h1:5wTc1n0+WLAquJGrfwjI90HjuoEf9VvFSXUojzdSKis=
+github.com/arkade-os/executor/pkg/template v0.0.0-20261211122010-3c20b8c5c46b/go.mod h1:ztH8g6P9/gxmxticIvRr5wYEZuwDXCjuJVbvAZf+1Fs=
 github.com/bits-and-blooms/bitset v1.20.0 h1:2F+rfL86jE2d/bmw7OhqUg2Sj/1rURkBn3MdfoPyRVU=
 github.com/bits-and-blooms/bitset v1.20.0/go.mod h1:7hO7Gc7Pp1vODcmWvKMRA9BNmbv6a/7QIWpPxHddWR8=
 github.com/btcsuite/btcd v0.26.2 h1:hPXzICjUZOsW2JwBLg9nHwGabc/D7pJDlna2vTB/SWI=
