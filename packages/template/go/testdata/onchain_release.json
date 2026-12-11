@@ -1,0 +1,39 @@
+{
+  "format": "template/v1",
+  "type": "onchain",
+  "inputs": [
+    {
+      "name": "funds",
+      "contract": {
+        "definition": {
+          "contractName": "OnchainRelease",
+          "constructorInputs": [],
+          "structs": [],
+          "functions": [
+            {
+              "name": "release",
+              "leaves": [
+                {
+                  "name": "release",
+                  "asm": ["<BATCH_COSIGNER_KEY>", "OP_CHECKSIG"],
+                  "witness": [{"name": "delegateSig", "type": "signature", "encoding": "schnorr-64", "injected": true}]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "spend": {"function": "release", "leaf": "release"}
+    }
+  ],
+  "outputs": [
+    {
+      "name": "payment",
+      "index": 0,
+      "value": {"from": "funds"},
+      "locking": "5120f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9"
+    }
+  ],
+  "fees": {"from": "funds", "max": 1000},
+  "delegation": {"schedule": {"funds": {"min_confirmations": 1}}}
+}
