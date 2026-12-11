@@ -38,7 +38,7 @@ import * as unroll from "../src/commands/unroll";
 import { CONTEXT, createContext } from "../src/context";
 import { account, deploy } from "../src/index";
 import { loadProject } from "../src/project";
-import { missingSigners, readBundle, writeBundle } from "../src/spend";
+import { missingSigners, readBundle, summary, writeBundle } from "../src/spend";
 
 vi.mock("@arkade-os/sdk/template", async (original) => ({
     ...(await original<typeof import("@arkade-os/sdk/template")>()),
@@ -229,6 +229,25 @@ describe("call", () => {
     it("names the missing template", async () => {
         await expect(call.run(["Fixture", "nope"], flags("dev:dev1"), io)).rejects.toThrow(
             /no template .*templates\/Fixture\/nope\.json/,
+        );
+    });
+});
+
+describe("summary", () => {
+    it("names each destination by its address, beside its script", async () => {
+        const out = join(root, "spend.json");
+        await call.run([...release(), "-o", out], flags("dev:dev1"), io);
+        const b = await readBundle(out);
+        const record = JSON.parse(
+            readFileSync(join(root, "deployments/regtest/Fixture.json"), "utf8"),
+        );
+        const operator = Buffer.from(SIGNER, "hex").subarray(1);
+        const ark = new ArkAddress(operator, Buffer.from(PAYOUT, "hex"), "tark").encode();
+        expect(summary(b, record)).toContain(`  to   ${ark} (5120${PAYOUT})  10000 sats`);
+        expect(summary({ ...b, kind: "onchain" }, record)).toContainEqual(
+            expect.stringMatching(
+                new RegExp(`^  to   bcrt1p\\w+ \\(5120${PAYOUT}\\)  10000 sats$`),
+            ),
         );
     });
 });

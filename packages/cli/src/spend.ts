@@ -2,12 +2,14 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
+    ArkAddress,
     ArkError,
     arkade,
     decodeTapscript,
     ESPLORA_URL,
     EsploraProvider,
     ForeignDescriptorError,
+    getNetwork,
     type Identity,
     type NetworkName,
     RestEmulatorProvider,
@@ -25,6 +27,7 @@ import {
     templateOnchainSources,
     templateSources,
 } from "@arkade-os/sdk/template";
+import { Address, OutScript } from "@scure/btc-signer";
 import type { ScalarType } from "./args";
 import { liveCoin } from "./chain";
 import { UserError } from "./cli";
@@ -321,6 +324,23 @@ function feeOf(tx: Transaction): bigint {
     return fee;
 }
 
+/** The address an output pays, beside its script: an Ark address off chain, a bitcoin one on chain. */
+function destination(b: SpendBundle, r: DeploymentRecord, script: Uint8Array): string {
+    const network = getNetwork(b.network);
+    let address: string | undefined;
+    try {
+        const out = OutScript.decode(script);
+        if (b.kind === "onchain") address = Address(network).encode(out);
+        else if (out.type === "tr") {
+            const operator = Buffer.from(r.operator.signerPubkey, "hex").subarray(1);
+            address = new ArkAddress(operator, out.pubkey, network.hrp).encode();
+        }
+    } catch {
+        // A data or anchor output has no address.
+    }
+    return address ? `${address} (${hexOf(script)})` : hexOf(script);
+}
+
 /** What the bundle pays, to whom, its fee, and the variables it sets beyond the record's. */
 export function summary(b: SpendBundle, r: DeploymentRecord): string[] {
     const tx = decode(b.arkTx);
@@ -330,7 +350,7 @@ export function summary(b: SpendBundle, r: DeploymentRecord): string[] {
     }
     for (let i = 0; i < tx.outputsLength; i++) {
         const { script, amount } = tx.getOutput(i);
-        lines.push(`  to   ${hexOf(script!)}  ${amount} sats`);
+        lines.push(`  to   ${destination(b, r, script!)}  ${amount} sats`);
     }
     return [...lines, `  fee  ${feeOf(tx)} sats`];
 }
