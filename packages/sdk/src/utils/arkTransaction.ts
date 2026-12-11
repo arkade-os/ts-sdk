@@ -17,6 +17,7 @@ import {
     OperatorKeyTweak,
     ConditionWitness,
     getArkPsbtFields,
+    PrevArkTxField,
     setArkPsbtField,
     VtxoTaprootTree,
 } from "./unknownFields";
@@ -34,6 +35,10 @@ export type ArkTxInput = {
     tapLeafScript: TapLeafScript;
     // Set on the virtual transaction's input only: the operator reads none on a checkpoint.
     operatorKeyTweaks?: Uint8Array[];
+    // Raw tx that created the coin, set as the virtual transaction input's PrevArkTx.
+    prevArkTx?: Uint8Array;
+    // Set on the virtual transaction's input and on its checkpoint's.
+    conditionWitness?: Uint8Array[];
 } & EncodedVtxoScript &
     Pick<VirtualCoin, "txid" | "vout" | "value">;
 
@@ -52,12 +57,16 @@ export type OffchainTx = {
  * @param inputs - Array of virtual transaction inputs
  * @param outputs - Array of transaction outputs
  * @param serverUnrollScript - Server unroll script for checkpoint transactions
+ * @param locks - The virtual transaction's nLockTime and each input's nSequence, such as a template
+ * builder's; without them they are derived from CLTV multisig leaves. Checkpoints always derive
+ * theirs, as arkd builds them, so their txids match.
  * @returns Object containing the virtual transaction and checkpoint transactions
  */
 export function buildOffchainTx(
     inputs: ArkTxInput[],
     outputs: TransactionOutput[],
     serverUnrollScript: CSVMultisigTapscript.Type,
+    locks?: VirtualTxLocks,
 ): OffchainTx {
     // TODO: use arkd /info
     const MAX_OP_RETURN = 2;
@@ -85,11 +94,17 @@ export function buildOffchainTx(
     const arkTx = buildVirtualTx(
         checkpoints.map((c) => c.input),
         outputs,
+        locks,
     );
 
     for (const [i, input] of inputs.entries()) {
         if (input.operatorKeyTweaks?.length)
             setArkPsbtField(arkTx, i, OperatorKeyTweak, input.operatorKeyTweaks);
+        if (input.prevArkTx) setArkPsbtField(arkTx, i, PrevArkTxField, input.prevArkTx);
+        if (input.conditionWitness?.length) {
+            setArkPsbtField(arkTx, i, ConditionWitness, input.conditionWitness);
+            setArkPsbtField(checkpoints[i].tx, 0, ConditionWitness, input.conditionWitness);
+        }
     }
 
     return {
@@ -98,7 +113,13 @@ export function buildOffchainTx(
     };
 }
 
-function buildVirtualTx(inputs: ArkTxInput[], outputs: TransactionOutput[]) {
+type VirtualTxLocks = { lockTime: number; sequences: number[] };
+
+function buildVirtualTx(
+    inputs: ArkTxInput[],
+    outputs: TransactionOutput[],
+    locks?: VirtualTxLocks,
+) {
     let lockTime = 0n;
     for (const input of inputs) {
         const tapscript = decodeTapscript(scriptFromTapLeafScript(input.tapLeafScript));
@@ -115,6 +136,7 @@ function buildVirtualTx(inputs: ArkTxInput[], outputs: TransactionOutput[]) {
             }
         }
     }
+    if (locks) lockTime = BigInt(locks.lockTime);
 
     const tx = new Transaction({
         version: 3,
@@ -125,7 +147,7 @@ function buildVirtualTx(inputs: ArkTxInput[], outputs: TransactionOutput[]) {
         tx.addInput({
             txid: input.txid,
             index: input.vout,
-            sequence: lockTime ? DEFAULT_SEQUENCE - 1 : undefined,
+            sequence: locks?.sequences[i] ?? (lockTime ? DEFAULT_SEQUENCE - 1 : undefined),
             witnessUtxo: {
                 script: VtxoScript.decode(input.tapTree).pkScript,
                 amount: BigInt(input.value),
