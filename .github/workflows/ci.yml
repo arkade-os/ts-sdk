@@ -250,6 +250,7 @@ jobs:
     name: Integration (cli / lifecycle)
     runs-on: ubuntu-latest
     needs: check
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@v6
@@ -281,9 +282,18 @@ jobs:
       # A failed run leaves the stack up for this.
       - name: Capture logs on failure
         if: failure()
-        run: docker compose -p arkade logs --tail 300 || true
+        run: |
+          names=$(docker ps -a --filter label=com.docker.compose.project=arkade --format '{{.Names}}')
+          [ -n "$names" ] || echo "no containers of compose project arkade"
+          for c in $names; do
+            echo "===== logs: $c ====="
+            docker logs --tail 200 "$c" 2>&1
+          done
 
-      # The test's projects are gone by now, and `arkade node down` needs one and keeps volumes.
+      # The test's projects are gone by now; the committed stack files name the same services.
       - name: Cleanup
         if: always()
-        run: docker compose -p arkade down --volumes --remove-orphans || true
+        run: >-
+          docker compose -p arkade -f packages/cli/starters/stack/docker-compose.yml
+          --env-file packages/cli/starters/stack/.env.regtest --profile executor
+          down --volumes --remove-orphans
