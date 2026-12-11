@@ -10,13 +10,22 @@ import {
     type Identity,
     type NetworkName,
     RestEmulatorProvider,
+    RestIndexerProvider,
     RestOperatorProvider,
     scriptFromTapLeafScript,
     Transaction,
     type Wallet,
 } from "@arkade-os/sdk";
-import { submitTemplateSpend } from "@arkade-os/sdk/template";
+import {
+    buildTemplateSpend,
+    submitTemplateSpend,
+    TemplateError,
+    type TemplateSpend,
+    templateOnchainSources,
+    templateSources,
+} from "@arkade-os/sdk/template";
 import type { ScalarType } from "./args";
+import { liveCoin } from "./chain";
 import { UserError } from "./cli";
 import type { ArkadeContext } from "./context";
 import { confirmBroadcast } from "./guard";
@@ -30,6 +39,10 @@ export interface SpendBundle {
     function: string;
     kind: "virtual" | "onchain";
     covenant: boolean;
+    /** The template's variables the build used, canonical hex. */
+    variables: Record<string, string>;
+    /** The build's fee inputs: `dust` in sats, `onchainFeeRate` in sat/vB. */
+    fee: { dust: string; onchainFeeRate?: number };
     /** Base64 PSBTs. */
     arkTx: string;
     checkpoints: string[];
@@ -49,7 +62,11 @@ export async function readBundle(path: string): Promise<SpendBundle> {
     } catch (e) {
         throw new UserError(`${path}: ${(e as Error).message}`);
     }
-    if (b?.format !== "arkade-spend/v1") {
+    if (
+        b?.format !== "arkade-spend/v1" ||
+        typeof b.variables !== "object" ||
+        !/^\d+$/.test(b.fee?.dust)
+    ) {
         throw new UserError(`${path} is not an arkade-spend/v1 bundle`);
     }
     return b;
@@ -103,7 +120,7 @@ export function missingSigners(b: SpendBundle, program: arkade.Program, fn: stri
     return [...missing];
 }
 
-/** What `sign` and `submit` read back from the project for a bundle. */
+/** A contract function's deployment, artifacts and template, as the project holds them. */
 export interface Callable {
     record: DeploymentRecord;
     artifacts: arkade.CompilerArtifact[];
@@ -146,6 +163,71 @@ export async function callable(
         leaf: spend?.leaf ?? fn,
         file,
     };
+}
+
+/** Builds what `c`'s template describes from the contract's live coin, unsigned. */
+export async function buildBundle(
+    ctx: ArkadeContext,
+    c: Callable,
+    fn: string,
+    variables: Record<string, string>,
+    fee: SpendBundle["fee"],
+): Promise<SpendBundle> {
+    const indexer = new RestIndexerProvider(ctx.netConfig.operatorUrl);
+    const coin = await liveCoin(indexer, c.record);
+    if (coin.status === "spent") {
+        throw new UserError(`${c.record.contract} has been spent by ${coin.by}`);
+    }
+    const sources =
+        c.document.type === "onchain"
+            ? await templateOnchainSources(onchainProvider(ctx), [coin.outpoint])
+            : await templateSources(indexer, [coin.outpoint]);
+    let spend: TemplateSpend;
+    try {
+        spend = await buildTemplateSpend({
+            document: c.document,
+            artifacts: c.artifacts,
+            keys: { ...ctx.keys, exitDelay: ctx.operator.unilateralExitDelay },
+            variables: Object.fromEntries(
+                Object.entries(variables).map(([k, v]) => [k, Buffer.from(v, "hex")]),
+            ),
+            sources,
+            fee: { ...fee, dust: BigInt(fee.dust) },
+            checkpointTapscript: Buffer.from(ctx.operator.checkpointTapscript, "hex"),
+        });
+    } catch (e) {
+        if (e instanceof TemplateError) throw new UserError(`${c.file}: ${e.message}`);
+        throw e;
+    }
+    return {
+        format: "arkade-spend/v1",
+        network: ctx.network,
+        contract: c.record.contract,
+        function: fn,
+        kind: spend.kind,
+        covenant: spend.covenant,
+        variables,
+        fee,
+        arkTx: encodePsbt(spend.arkTx),
+        checkpoints: spend.checkpoints.map(encodePsbt),
+    };
+}
+
+// A txid leaves out every signature, so a signed bundle matches its unsigned rebuild.
+const built = (b: SpendBundle) =>
+    [b.kind, b.covenant, ...[b.arkTx, ...b.checkpoints].map((p) => decode(p).id)].join();
+
+/**
+ * Refuses a bundle whose transactions are not what its template builds from the live coin with the
+ * bundle's variables and fee, so a party never signs or submits a spend someone else rewrote.
+ */
+export async function verifyBundle(ctx: ArkadeContext, c: Callable, b: SpendBundle, file: string) {
+    const rebuilt = await buildBundle(ctx, c, b.function, b.variables, b.fee);
+    if (built(rebuilt) !== built(b)) {
+        throw new UserError(
+            `${file} is not the spend ${c.file} builds from ${b.contract}'s live coin with the bundle's variables: refusing it`,
+        );
+    }
 }
 
 /**
@@ -201,10 +283,13 @@ function feeOf(tx: Transaction): bigint {
     return fee;
 }
 
-/** What the bundle pays, to whom, and its fee. */
-export function summary(b: SpendBundle): string[] {
+/** What the bundle pays, to whom, its fee, and the variables it sets beyond the record's. */
+export function summary(b: SpendBundle, r: DeploymentRecord): string[] {
     const tx = decode(b.arkTx);
     const lines = [`${b.contract}.${b.function} on ${b.network}`];
+    for (const [name, value] of Object.entries(b.variables)) {
+        if (r.variables[name] !== value) lines.push(`  set  ${name} = ${value}`);
+    }
     for (let i = 0; i < tx.outputsLength; i++) {
         const { script, amount } = tx.getOutput(i);
         lines.push(`  to   ${hexOf(script!)}  ${amount} sats`);
@@ -213,8 +298,8 @@ export function summary(b: SpendBundle): string[] {
 }
 
 /** Confirms on mainnet, submits, and prints the txid. */
-export async function submitBundle(ctx: ArkadeContext, b: SpendBundle): Promise<void> {
-    await confirmBroadcast(ctx, summary(b));
+export async function submitBundle(ctx: ArkadeContext, c: Callable, b: SpendBundle): Promise<void> {
+    await confirmBroadcast(ctx, summary(b, c.record));
     const { emulatorUrl, operatorUrl } = ctx.netConfig;
     const arkTx = decode(b.arkTx);
     const txid = await submitTemplateSpend(

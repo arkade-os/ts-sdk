@@ -1,12 +1,14 @@
 import { resolve } from "node:path";
 import { type Command, UserError } from "../cli";
 import { contextAccount, withContext } from "../context";
+import { confirmBroadcast } from "../guard";
 import {
     callable,
     missingSigners,
     openBundle,
     signBundle,
     summary,
+    verifyBundle,
     who,
     writeBundle,
 } from "../spend";
@@ -20,8 +22,10 @@ export const run: Command["run"] = async (args, flags, io) => {
     const b = await openBundle(path, flags.network);
     await withContext(flags, io, async (ctx) => {
         const c = await callable(ctx, b.contract, b.function);
+        await verifyBundle(ctx, c, b, file);
+        for (const line of summary(b, c.record)) io.out(line);
+        await confirmBroadcast(ctx, [], "sign");
         const account = await contextAccount(ctx);
-        for (const line of summary(b)) io.out(line);
         const signed = await signBundle(b, c, account.wallet);
         const missing = missingSigners(b, c.program, c.leaf);
         if (signed.length === 0) {
