@@ -17,6 +17,7 @@ import {
     OperatorKeyTweak,
     ConditionWitness,
     getArkPsbtFields,
+    PrevArkTxField,
     setArkPsbtField,
     VtxoTaprootTree,
 } from "./unknownFields";
@@ -34,6 +35,10 @@ export type ArkTxInput = {
     tapLeafScript: TapLeafScript;
     // Set on the virtual transaction's input only: the operator reads none on a checkpoint.
     operatorKeyTweaks?: Uint8Array[];
+    // Raw tx that created the coin, set as the virtual transaction input's PrevArkTx.
+    prevArkTx?: Uint8Array;
+    // Set on the virtual transaction's input and on its checkpoint's.
+    conditionWitness?: Uint8Array[];
 } & EncodedVtxoScript &
     Pick<VirtualCoin, "txid" | "vout" | "value">;
 
@@ -90,6 +95,11 @@ export function buildOffchainTx(
     for (const [i, input] of inputs.entries()) {
         if (input.operatorKeyTweaks?.length)
             setArkPsbtField(arkTx, i, OperatorKeyTweak, input.operatorKeyTweaks);
+        if (input.prevArkTx) setArkPsbtField(arkTx, i, PrevArkTxField, input.prevArkTx);
+        if (input.conditionWitness?.length) {
+            setArkPsbtField(arkTx, i, ConditionWitness, input.conditionWitness);
+            setArkPsbtField(checkpoints[i].tx, 0, ConditionWitness, input.conditionWitness);
+        }
     }
 
     return {
