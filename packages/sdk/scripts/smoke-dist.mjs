@@ -23,9 +23,9 @@
 //   5. Public package-name resolution: build a consumer dir with
 //      node_modules/@arkade-os/sdk → symlink to repo root, spawn
 //      Node CJS and ESM probes for each Node-safe public subpath.
-//   6. compiler: the /compiler subpath compiles from CJS and ESM with the
+//   6. compiler and template: each subpath works from CJS and ESM with its
 //      optional peer, and with the peer unresolvable the root still loads
-//      while compile() rejects with the install hint.
+//      while the subpath's first call rejects with the install hint.
 //   7. wallet/expo/background is validated structurally only — it
 //      eagerly imports optional Expo peers so it cannot be Node-imported
 //      without them installed.
@@ -241,6 +241,7 @@ const nodeSafe = [
     "./worker/expo",
     "./wallet/expo",
     "./compiler",
+    "./template",
 ];
 
 const signerSessionProbe = `
@@ -308,26 +309,27 @@ if (failures.length) {
     }
 }
 
-// ── 6. compiler peer: present and absent ─────────────────────────────
-section("compiler: compiles with the peer, hints without it");
+// ── 6. optional peers: present and absent ────────────────────────────
+section("compiler and template: work with the peer, hint without it");
 
-// Resolve the peer from an empty directory, so Node fails to find it exactly as
-// it would in an application that never installed it.
-const noPeerDir = join(tmp, "no-compiler");
+// Resolve the peers from an empty directory, so Node fails to find them exactly
+// as it would in an application that never installed them.
+const noPeerDir = join(tmp, "no-peers");
 mkdirSync(noPeerDir);
 writeFileSync(
     join(tmp, "hooks.mjs"),
     `const parentURL = ${JSON.stringify(pathToFileURL(join(noPeerDir, "index.js")).href)};
+const peers = ["@arkade-os/compiler", "@arkade-os/template"];
 export function resolve(specifier, context, next) {
-    return next(specifier, specifier === "@arkade-os/compiler" ? { ...context, parentURL } : context);
+    return next(specifier, peers.includes(specifier) ? { ...context, parentURL } : context);
 }`,
 );
 writeFileSync(
-    join(tmp, "no-compiler.mjs"),
+    join(tmp, "no-peers.mjs"),
     `import { register } from "node:module";\nregister("./hooks.mjs", import.meta.url);`,
 );
 
-const noPeer = ["--import", pathToFileURL(join(tmp, "no-compiler.mjs")).href];
+const noPeer = ["--import", pathToFileURL(join(tmp, "no-peers.mjs")).href];
 
 const compilerProbe = (load, expected) => `
 (async () => {
@@ -357,6 +359,35 @@ for (const [label, args] of [
     const r = runNode(args, consumer);
     if (r.status === 0) ok(`compiler ${label}`);
     else fail(`compiler ${label}: ` + (r.stderr || r.stdout).trim());
+}
+
+const templateProbe = (load, expected) => `
+(async () => {
+    const { artifactId } = ${load}("@arkade-os/sdk/template");
+    const leaf = { name: "f", witness: [], asm: ["OP_TRUE"] };
+    const artifact = { contractName: "A", constructorInputs: [], functions: [{ name: "f", leaves: [leaf] }] };
+    const outcome = await artifactId(artifact).then(
+        (id) => (/^[0-9a-f]{64}$/.test(id) ? "built" : "bad id " + id),
+        (e) => (/npm install --save-exact @arkade-os\\/template/.test(e.message) ? "hinted" : e.stack),
+    );
+    if (outcome !== ${JSON.stringify(expected)}) throw new Error(outcome);
+})().catch((e) => {
+    console.error(e.message);
+    process.exit(1);
+});
+`;
+for (const [label, args] of [
+    ["CJS", ["-e", templateProbe("require", "built")]],
+    ["ESM", ["--input-type=module", "-e", templateProbe("await import", "built")]],
+    ["CJS without peer", [...noPeer, "-e", templateProbe("require", "hinted")]],
+    [
+        "ESM without peer",
+        [...noPeer, "--input-type=module", "-e", templateProbe("await import", "hinted")],
+    ],
+]) {
+    const r = runNode(args, consumer);
+    if (r.status === 0) ok(`template ${label}`);
+    else fail(`template ${label}: ` + (r.stderr || r.stdout).trim());
 }
 
 // ── 7. wallet/expo/background: structural only ────────────────────────

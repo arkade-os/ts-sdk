@@ -121,6 +121,9 @@ importers:
       '@arkade-os/compiler-0.1.0':
         specifier: npm:@arkade-os/compiler@0.1.0
         version: '@arkade-os/compiler@0.1.0'
+      '@arkade-os/template':
+        specifier: workspace:*
+        version: link:../template
       '@noble/secp256k1':
         specifier: 3.0.0
         version: 3.0.0
