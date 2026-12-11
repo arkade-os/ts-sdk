@@ -1,6 +1,6 @@
 import { UserError } from "./cli";
-import { context } from "./context";
-import type { ArkadeConfig } from "./project";
+import { type ArkadeContext, CONTEXT } from "./context";
+import { type ArkadeConfig, findProjectRoot } from "./project";
 import { fund as fundStack, mine as mineStack, type Stack } from "./stack/compose";
 import { realExec } from "./stack/exec";
 
@@ -15,16 +15,26 @@ export function defineConfig(c: ArkadeConfig): ArkadeConfig {
 }
 
 function stack(): Stack {
-    const ctx = context();
-    if (ctx.network !== "regtest") {
+    const ctx = (globalThis as { [CONTEXT]?: ArkadeContext })[CONTEXT];
+    // A test that `arkade test` runs has no context, only the network it sets in the environment.
+    if (!ctx && process.env.ARKADE_NETWORK !== "regtest") {
+        throw new UserError(
+            "mine and fund run in a script (`arkade run`) or a test (`arkade test`)",
+        );
+    }
+    if (ctx && ctx.network !== "regtest") {
         throw new UserError(`mine and fund drive the local regtest stack, not ${ctx.network}`);
     }
-    return { dir: ctx.project.root, executor: false, exec: realExec };
+    return {
+        dir: ctx?.project.root ?? findProjectRoot(process.cwd()),
+        executor: false,
+        exec: realExec,
+    };
 }
 
 /** Mines `n` blocks on the local regtest stack. */
-export const mine = (n = 1): Promise<void> => mineStack(stack(), n);
+export const mine = async (n = 1): Promise<void> => mineStack(stack(), n);
 
 /** Pays `sats` from the local stack's faucet: off-chain to an Arkade address, else on-chain. */
-export const fund = (address: string, sats: bigint): Promise<string> =>
+export const fund = async (address: string, sats: bigint): Promise<string> =>
     fundStack(stack(), address, sats);
