@@ -72,6 +72,9 @@ export async function openWallet(
             : undefined,
         // A one-shot command must not leave renewal timers keeping the process alive.
         settlementConfig: false,
+        // The local stack's batches are short-lived (1,024 seconds under `--executor`), below the
+        // SDK's floor; elsewhere that floor guards the coins.
+        ...(network === "regtest" && { minBatchExpirySeconds: 1n }),
         storage: {
             walletRepository: new SQLiteWalletRepository(db),
             contractRepository: new SQLiteContractRepository(db),

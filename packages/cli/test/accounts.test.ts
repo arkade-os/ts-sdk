@@ -75,6 +75,13 @@ describe("accounts", () => {
         expect(await sources.dev.list()).toHaveLength(10);
     });
 
+    it("accepts the short batches of a regtest stack, and only there", async () => {
+        await openAccount("dev:dev1", ctx());
+        process.env.ARKADE_PRIVATE_KEY = "11".repeat(32);
+        await openAccount("env:", ctx("signet"));
+        expect(created.map((c) => c.minBatchExpirySeconds)).toEqual([1n, undefined]);
+    });
+
     it("opens ARKADE_PRIVATE_KEY as a static wallet", async () => {
         process.env.ARKADE_PRIVATE_KEY = "11".repeat(32);
         const a = await openAccount("env:", ctx());
