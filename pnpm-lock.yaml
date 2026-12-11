@@ -67,7 +67,7 @@ importers:
   packages/cli:
     dependencies:
       '@arkade-os/compiler':
-        specifier: ^0.1.0 || ^0.2.0
+        specifier: 0.2.0
         version: 0.2.0
       '@arkade-os/sdk':
         specifier: workspace:*

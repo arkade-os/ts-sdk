@@ -51,7 +51,7 @@
     },
     "packageManager": "pnpm@10.25.0",
     "dependencies": {
-        "@arkade-os/compiler": "^0.1.0 || ^0.2.0",
+        "@arkade-os/compiler": "0.2.0",
         "@arkade-os/sdk": "workspace:*",
         "@arkade-os/template": "workspace:*",
         "@noble/ciphers": "2.1.1",
