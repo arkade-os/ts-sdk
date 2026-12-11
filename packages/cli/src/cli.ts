@@ -4,6 +4,7 @@ import { parseArgs } from "node:util";
 import type { NetworkName } from "@arkade-os/sdk";
 import * as account from "./commands/account";
 import * as build from "./commands/build";
+import * as node from "./commands/node";
 import * as builtins from "./commands/builtins";
 
 export interface Io {
@@ -26,7 +27,7 @@ export interface Command {
 /** An expected failure: printed without a stack, exit code 1. */
 export class UserError extends Error {}
 
-export const commands: Record<string, Command> = { account, build, builtins };
+export const commands: Record<string, Command> = { account, build, builtins, node };
 
 const NETWORKS = ["bitcoin", "testnet", "signet", "mutinynet", "regtest"];
 
