@@ -52,14 +52,20 @@ it("pays the coin out only to the pinned receiver, in full", { timeout: 120_000 
         const [coin] = await coinsAt(contract.pkScript);
         const pay = () => contract.functions.pay().from(coin);
 
-        const refused = { name: "INVALID_ARK_PSBT" };
-        await expect(pay().to(contract.pkScript, AMOUNT).send()).rejects.toMatchObject(refused);
+        // The operator names the opcode that failed: the payee check, then the value check.
+        const refusedAt = (opcode: string) => ({
+            name: "INVALID_ARK_PSBT",
+            message: expect.stringContaining(opcode),
+        });
+        await expect(pay().to(contract.pkScript, AMOUNT).send()).rejects.toMatchObject(
+            refusedAt("OP_EQUALVERIFY"),
+        );
         await expect(
             pay()
                 .to(receiver.pkScript, AMOUNT - 1_000n)
                 .change(contract.pkScript)
                 .send(),
-        ).rejects.toMatchObject(refused);
+        ).rejects.toMatchObject(refusedAt("OP_GREATERTHANOREQUAL"));
         const { txid } = await pay().to(receiver.pkScript, AMOUNT).send();
         expect(await coinsAt(receiver.pkScript)).toContainEqual(
             expect.objectContaining({ txid, value: Number(AMOUNT) }),

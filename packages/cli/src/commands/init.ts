@@ -42,6 +42,7 @@ export const run: Command["run"] = async (args, _flags, io) => {
     const dir = resolve(process.cwd(), folder);
     if (existsSync(dir) && readdirSync(dir).length > 0) throw new UserError(`${dir} is not empty`);
 
+    // A library gets the stack too: its e2e tests spend its fixture there.
     const layers = kind === "lib" ? ["common", "stack", "lib"] : ["common", "app", "stack", kind];
     for (const layer of layers) cpSync(join(STARTERS, layer), dir, { recursive: true });
     // npm never packs a .gitignore, so the starter ships it without the dot.
