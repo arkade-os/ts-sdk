@@ -31,7 +31,7 @@
         "prepack": "pnpm run build",
         "test": "vitest run --exclude test/e2e",
         "test:unit": "vitest run --exclude test/e2e",
-        "test:integration": "vitest run test/e2e",
+        "test:integration": "vitest run --bail 1 test/e2e",
         "gen:stack": "node scripts/gen-stack.mjs"
     },
     "engines": {
