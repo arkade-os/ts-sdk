@@ -1,0 +1,64 @@
+{
+    "format": "template/v1",
+    "type": "proof",
+    "variables": {
+        "buyer": "pubkey",
+        "seller": "pubkey",
+        "buyer_program": "bytes32",
+        "seller_program": "bytes32",
+        "refund_locktime": "int",
+        "refund_delay": "int",
+        "exit_delay": "int",
+        "renewal_window": "int"
+    },
+    "inputs": [
+        {
+            "name": "escrow",
+            "contract": {
+                "definition": {
+                    "artifact": "5408c3e889450b30016d6b7be8cd5e6adec180904f75183ba96fe914fb598419"
+                },
+                "arguments": {
+                    "buyer": "<buyer>",
+                    "seller": "<seller>",
+                    "buyer_program": "<buyer_program>",
+                    "seller_program": "<seller_program>",
+                    "refund_locktime": "<refund_locktime>",
+                    "refund_delay": "<refund_delay>",
+                    "exit_delay": "<exit_delay>",
+                    "renewal_window": "<renewal_window>"
+                }
+            },
+            "spend": {
+                "function": "renew",
+                "leaf": "renew"
+            }
+        }
+    ],
+    "outputs": [
+        {
+            "name": "renewed",
+            "value": {
+                "from": "escrow"
+            },
+            "locking": {
+                "from": "escrow"
+            },
+            "assets": [
+                {
+                    "from": "escrow"
+                }
+            ]
+        }
+    ],
+    "packets": {
+        "unmatched": "drop"
+    },
+    "delegation": {
+        "schedule": {
+            "escrow": {
+                "before_expiry_seconds": "<renewal_window>"
+            }
+        }
+    }
+}

@@ -1,0 +1,21 @@
+{
+    "operator": {
+        "signerPubkey": "02e35799157be4b37565bb5afe4d04e6a0fa0a4b6a4f4e48b0d904685d253cdbdb",
+        "forfeitPubkey": "02239df0fe120a0a438c6c8a38253a2006b93cdf1e7a9bb0047ac311700f128679",
+        "checkpointTapscript": "0114b27520239df0fe120a0a438c6c8a38253a2006b93cdf1e7a9bb0047ac311700f128679ac",
+        "network": "regtest",
+        "unilateralExitDelay": "20",
+        "dust": "330"
+    },
+    "params": {
+        "buyer": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+        "seller": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+        "buyer_program": "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
+        "seller_program": "e493dbf1c10d80f3581e4904930b1404cc6c13900ee0758474fa94abe8c4cd13",
+        "refund_locktime": 150,
+        "refund_delay": 20,
+        "exit_delay": 20,
+        "renewal_window": 512
+    },
+    "address": "tark1qr340xg400jtxat9hdd0ungyu6s05zjtdf85uj9smyzxshf98ndak4mx5269w5usrrahtj32h89ryjapqqh8fra7m8qs4pgn6yl44uzqu37k4s"
+}
