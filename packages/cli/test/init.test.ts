@@ -117,8 +117,20 @@ describe("init", () => {
             "@arkade-os/sdk": version("sdk"),
             "@arkade-os/template": version("template"),
         });
-        expect(pkg.dependencies["@arkade-os/compiler"]).toMatch(/^\d+\.\d+\.\d+$/);
         expect(pkg.devDependencies["@arkade-os/cli"]).toBe(version("cli"));
+    });
+
+    it("pins the compiler exactly, at the version that built the starter artifacts", async () => {
+        // `build --check` compares whole artifacts, compiler version included.
+        const pinned = readJson(join(packages, "cli", "package.json")).dependencies[
+            "@arkade-os/compiler"
+        ];
+        await init.run(["demo", "--kind", "stateless"], flags, capture().io);
+        const dir = join(cwd, "demo");
+        expect(readJson(join(dir, "package.json")).dependencies["@arkade-os/compiler"]).toBe(
+            pinned,
+        );
+        expect(readJson(join(dir, "artifacts/Escrow.json")).compiler.version).toBe(pinned);
     });
 
     it("makes a library that publishes dist and lib, and whose fixture imports it by name", async () => {
