@@ -1,0 +1,41 @@
+{
+    "name": "@arkade-os/template",
+    "version": "0.1.0",
+    "description": "The Arkade template/v1 builder compiled to WebAssembly.",
+    "license": "MIT",
+    "type": "module",
+    "sideEffects": false,
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "types": "./dist/index.d.ts",
+    "main": "./dist/index.js",
+    "files": ["dist", "README.md"],
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/arkade-os/ts-sdk.git",
+        "directory": "packages/template"
+    },
+    "bugs": {
+        "url": "https://github.com/arkade-os/ts-sdk/issues"
+    },
+    "homepage": "https://github.com/arkade-os/ts-sdk/tree/master/packages/template#readme",
+    "engines": {
+        "node": ">=22.12"
+    },
+    "scripts": {
+        "build": "node build.mjs",
+        "format": "biome format --write src build.mjs test.mjs tsconfig.json",
+        "lint": "biome format src build.mjs test.mjs tsconfig.json && pnpm run typecheck",
+        "test": "pnpm run test:unit",
+        "test:unit": "node --test test.mjs",
+        "typecheck": "node ../../node_modules/typescript/bin/tsc -p tsconfig.json --noEmit",
+        "prepack": "pnpm run build"
+    },
+    "publishConfig": {
+        "access": "public"
+    }
+}

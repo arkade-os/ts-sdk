@@ -1,0 +1,55 @@
+{
+    "format": "template/v1",
+    "type": "virtual",
+    "variables": {
+        "owner": "pubkey",
+        "exit_delay": "int",
+        "renewal_window": "int"
+    },
+    "inputs": [
+        {
+            "name": "counter",
+            "contract": {
+                "definition": {
+                    "artifact": "ef5a0eb3a5f2ac2fa1f7feca63a0920c61f2ab4e1c37d90238fb84a80fe033b3"
+                },
+                "arguments": {
+                    "owner": "<owner>",
+                    "exit_delay": "<exit_delay>",
+                    "renewal_window": "<renewal_window>"
+                }
+            },
+            "spend": {
+                "function": "increment",
+                "leaf": "increment"
+            }
+        }
+    ],
+    "outputs": [
+        {
+            "name": "next",
+            "value": {
+                "from": "counter"
+            },
+            "locking": {
+                "from": "counter"
+            },
+            "assets": [
+                {
+                    "from": "counter"
+                }
+            ]
+        }
+    ],
+    "packets": {
+        "unmatched": "drop",
+        "rules": [
+            {
+                "type": 2,
+                "action": "emit",
+                "from": "counter",
+                "data": "$(2 OP_PUSHCURRENTINPUTINDEX OP_INSPECTINPUTPACKET OP_VERIFY OP_BIN2NUM OP_1ADD 8 OP_NUM2BIN)"
+            }
+        ]
+    }
+}

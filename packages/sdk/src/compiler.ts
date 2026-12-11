@@ -15,6 +15,7 @@ import type {
 
 import { programFromArtifact, type ProgramFromArtifactOptions } from "./arkade/artifact";
 import type { Program } from "./arkade/program";
+import { optionalPeerError } from "./utils/optionalPeer";
 
 export type { CompileInput, CompilerArtifact, DebugInfo, Diagnostic };
 export type CompileOptions = CompilerOptions &
@@ -72,18 +73,7 @@ export async function compile(
     try {
         compiler = await import("@arkade-os/compiler");
     } catch (error) {
-        // Only a missing peer gets the install hint; anything else keeps its own error.
-        const code = (error as { code?: unknown } | null)?.code;
-        if (
-            (code === "ERR_MODULE_NOT_FOUND" || code === "MODULE_NOT_FOUND") &&
-            String((error as Error).message).includes(`'${PEER}'`)
-        ) {
-            throw new Error(
-                `@arkade-os/sdk/compiler needs the optional peer ${PEER}: npm install --save-exact ${PEER}`,
-                { cause: error },
-            );
-        }
-        throw error;
+        throw optionalPeerError(error, PEER, "compiler");
     }
     const { contracts: passed = [], singleOperatorKey = false, ...compilerOptions } = options ?? {};
     const result = await compiler.compile(input, compilerOptions);

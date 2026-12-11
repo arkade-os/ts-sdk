@@ -1,0 +1,3 @@
+Vectors copied from github.com/arkade-os/executor pkg/template/testdata at 3c20b8c (ids.json trimmed to the documents present here).
+onchain_request.json: minimal.json, keys 1/3/1, one 100000 sat coin on its contract, fee rate 5 (the executor's TestBuildOnchain setup).
+exit_delay_request.json: onchain_request.json with an `exit` leaf behind <OPERATOR_EXIT_DELAY> added to the contract, exit delay 144 blocks, and its coin on that contract (written here, not copied).

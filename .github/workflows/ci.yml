@@ -27,11 +27,21 @@ jobs:
           node-version-file: ".nvmrc"
           cache: "pnpm"
 
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: packages/template/go/go.mod
+          cache-dependency-path: packages/template/go/go.sum
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
       - name: Audit dependencies
         run: pnpm audit --audit-level high
+
+      # The sdk type-checks against the template builder's types, which its build writes.
+      - name: Build
+        run: pnpm run build
 
       - name: Lint
         run: pnpm run lint
@@ -41,9 +51,6 @@ jobs:
 
       - name: Type-check sdk type tests
         run: pnpm -C packages/sdk run typecheck:types
-
-      - name: Build
-        run: pnpm run build
 
       - name: Type-check swap (src and tests)
         run: pnpm -C packages/swap run typecheck
@@ -66,8 +73,20 @@ jobs:
       - name: Verify spellbook publish shape
         run: cd packages/spellbook && npm pack --dry-run --ignore-scripts
 
+      - name: Type-check cli
+        run: pnpm -C packages/cli run typecheck
+
+      - name: Verify cli publish shape
+        run: cd packages/cli && npm pack --dry-run --ignore-scripts
+
       - name: Verify solver-discovery publish shape
         run: cd packages/solver-discovery && npm pack --dry-run --ignore-scripts
+
+      - name: Verify template publish shape
+        run: cd packages/template && npm pack --dry-run --ignore-scripts
+
+      - name: Go tests (template)
+        run: cd packages/template/go && go test ./...
 
       - name: Unit tests
         run: pnpm run test:unit
@@ -157,10 +176,18 @@ jobs:
             node-version-file: ".nvmrc"
             cache: pnpm
 
+      - uses: actions/setup-go@v6
+        with:
+            go-version-file: packages/template/go/go.mod
+            cache-dependency-path: packages/template/go/go.sum
+
       - run: pnpm install --frozen-lockfile
 
       - name: Build sdk
-        run: pnpm -C packages/sdk build
+        run: pnpm -C packages/template build && pnpm -C packages/sdk build
+
+      - name: Check the cli's starter stack
+        run: pnpm -C packages/cli gen:stack --check
 
       - name: Make regtest controller executable
         run: chmod +x scripts/regtest.sh
@@ -213,3 +240,57 @@ jobs:
       - name: Cleanup
         if: always()
         run: pnpm run regtest:reset:${{ matrix.package }}
+
+  # The built `arkade` on its own stack (`arkade node up`, compose project `arkade`), whose files are
+  # committed under packages/cli/starters/stack: no regtest submodule.
+  integration-cli:
+    name: Integration (cli / lifecycle)
+    runs-on: ubuntu-latest
+    needs: check
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v6
+        with:
+            version: 10.25.0
+
+      - uses: actions/setup-node@v6
+        with:
+            node-version-file: ".nvmrc"
+            cache: pnpm
+
+      - uses: actions/setup-go@v6
+        with:
+            go-version-file: packages/template/go/go.mod
+            cache-dependency-path: packages/template/go/go.sum
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm run build
+
+      - name: Run the CLI lifecycle
+        run: pnpm -C packages/cli test:integration
+
+      # A failed run leaves the stack up for this.
+      - name: Capture logs on failure
+        if: failure()
+        run: |
+          names=$(docker ps -a --filter label=com.docker.compose.project=arkade --format '{{.Names}}')
+          [ -n "$names" ] || echo "no containers of compose project arkade"
+          for c in $names; do
+            echo "===== logs: $c ====="
+            docker logs --tail 200 "$c" 2>&1
+          done
+
+      # The test's projects are gone by now; the committed stack files name the same services.
+      - name: Cleanup
+        if: always()
+        run: >-
+          docker compose -p arkade -f packages/cli/starters/stack/docker-compose.yml
+          --env-file packages/cli/starters/stack/.env.regtest --profile executor
+          down --volumes --remove-orphans

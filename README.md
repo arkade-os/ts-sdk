@@ -10,6 +10,8 @@ TypeScript packages for the Arkade Bitcoin wallet ecosystem: onchain and offchai
 | [`@arkade-os/swap`](packages/swap/) | Client-side Arkade Intents asset swaps: state a route, get an outcome — pay, receive, exchange |
 | [`@arkade-os/solver-discovery`](packages/solver-discovery/) | Solver-card discovery from registries, pinned cards, and Nostr |
 | [`@arkade-os/spellbook`](packages/spellbook/) | Reusable Arkade Language spells to import into your own contracts |
+| [`@arkade-os/cli`](packages/cli/) | The `arkade` command line: build, test, deploy and spend Arkade Script contracts |
+| [`@arkade-os/template`](packages/template/) | The executor's `template/v1` builder compiled to WebAssembly |
 
 The [`regtest/`](regtest/) directory is a shared regtest environment, vendored as the
 [arkade-regtest](https://github.com/ArkLabsHQ/arkade-regtest) git submodule.
@@ -18,6 +20,7 @@ The [`regtest/`](regtest/) directory is a shared regtest environment, vendored a
 
 - Node.js >= 24.22.1 < 27 (LTS; see `.nvmrc`)
 - pnpm >= 10.25.0 < 11
+- Go, to build `@arkade-os/template`; the sdk's type checks and tests need its build
 
 ```bash
 corepack enable
@@ -28,7 +31,7 @@ pnpm install
 ## Commands
 
 ```bash
-pnpm run build            # Build all packages (sdk first, then the plugins)
+pnpm run build            # Build all packages (template and sdk first, then the plugins)
 pnpm test                 # Run all unit and integration tests
 pnpm run test:unit        # Run unit tests across packages
 pnpm run test:integration # Run integration tests across packages against regtest

@@ -21,7 +21,10 @@ pnpm run test:integration:sdk-executor  # sdk executor e2e, on its own stack
 pnpm run test:integration:swap         # swap only
 pnpm run test:integration:swap-rfq     # swap's RFQ corridor only
 pnpm run test:integration:spellbook    # spellbook only
+pnpm run test:integration:cli          # the built `arkade`, on its own stack
 ```
+
+`test:integration:cli` needs `pnpm run build` first. It drives `arkade` from `init` to an exit on chain on the stack `arkade node up` runs (compose project `arkade`, reset at the start), which shares ports with the regtest stack, so `test:integration` runs it first; a failed run leaves that stack up for `docker compose -p arkade logs`.
 
 Each package's stack is configured by its own env file — `packages/<pkg>/.env.regtest` — except
 `swap-rfq`, which is a second profile of the `swap` package configured by
@@ -77,14 +80,16 @@ Run `git submodule update --init` after cloning.
 
 ## Releasing
 
-The release script accepts `sdk`, `swap`, `solver-discovery`, and `all`. The `all` target releases SDK and Swap. Release solver discovery separately. Swap installs `@arkade-os/solver-discovery` from npm, not from the workspace: release discovery first, then bump Swap's exact pin in a separate change.
+The release script accepts `sdk`, `swap`, `solver-discovery`, `template`, `cli`, and `all`. The `all` target releases SDK, Swap and the CLI. Release solver discovery and the template builder separately; publishing the template builds its WebAssembly module, so Go must be installed. Swap installs `@arkade-os/solver-discovery` from npm, not from the workspace: release discovery first, then bump Swap's exact pin in a separate change.
 
 ```bash
 pnpm run release -- swap patch                # Swap bugfix only
-pnpm run release -- sdk patch                 # SDK + dependent swap patch
+pnpm run release -- sdk patch                 # SDK + dependent swap and cli patch
 pnpm run release -- sdk prepatch --preid beta # Mirrors prerelease into the dependents
-pnpm run release -- all patch                 # SDK and Swap
+pnpm run release -- all patch                 # SDK, Swap and CLI
 pnpm run release -- solver-discovery patch    # Discovery client only
+pnpm run release -- template patch            # Template builder only
+pnpm run release -- cli patch                 # CLI only
 pnpm run release:dry-run -- sdk patch         # Preview without changes
 pnpm run release:cleanup                      # Auto-detect dirty release artifacts
 ```
@@ -96,9 +101,11 @@ semver such as `0.5.0-beta.0`. Prerelease bumps require `--preid alpha|beta|rc|n
 under a matching npm dist-tag — never `latest`.
 
 Releasing SDK implies a dependent release of every package that depends on it via `workspace:*`
-(`swap`), because pnpm rewrites `workspace:*` to an exact version on publish, so a dependent left
+(`swap`, `cli`), because pnpm rewrites `workspace:*` to an exact version on publish, so a dependent left
 unreleased stays pinned to the previous SDK. Override an individual dependent's bump with
-`--swap-bump <bump-or-version>`.
+`--swap-bump` or `--cli-bump <bump-or-version>`.
+
+The CLI also depends on `@arkade-os/template` via `workspace:*`. Before anything is tagged or published, the script refuses a package whose `workspace:` dependency would pin a version that is neither in the same release nor on npm, naming it: release the template first.
 
 The script runs tests, builds, commits, tags, publishes to npm (requires local npm credentials),
 and pushes commit + tags to `origin`.

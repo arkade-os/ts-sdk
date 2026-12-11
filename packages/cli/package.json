@@ -1,0 +1,68 @@
+{
+    "name": "@arkade-os/cli",
+    "version": "0.1.0",
+    "type": "module",
+    "description": "The arkade command line: build, test, deploy and spend Arkade Script contracts.",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/arkade-os/ts-sdk.git",
+        "directory": "packages/cli"
+    },
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "bin": {
+        "arkade": "./dist/bin.js"
+    },
+    "files": [
+        "dist",
+        "starters"
+    ],
+    "scripts": {
+        "build": "tsup",
+        "typecheck": "tsc --noEmit",
+        "format": "biome format --write src test",
+        "lint": "biome format src test",
+        "prepack": "pnpm run build",
+        "test": "vitest run --exclude test/e2e",
+        "test:unit": "vitest run --exclude test/e2e",
+        "test:integration": "vitest run --bail 1 test/e2e",
+        "gen:stack": "node scripts/gen-stack.mjs"
+    },
+    "engines": {
+        "node": ">=22.18.0 <27"
+    },
+    "keywords": [
+        "arkade",
+        "arkade-script",
+        "cli",
+        "bitcoin"
+    ],
+    "author": "Ark Labs",
+    "license": "MIT",
+    "publishConfig": {
+        "access": "public",
+        "registry": "https://registry.npmjs.org/"
+    },
+    "packageManager": "pnpm@10.25.0",
+    "dependencies": {
+        "@arkade-os/compiler": "0.2.0",
+        "@arkade-os/sdk": "workspace:*",
+        "@arkade-os/template": "workspace:*",
+        "@noble/ciphers": "2.1.1",
+        "@noble/hashes": "2.4.0",
+        "@scure/bip39": "2.4.0",
+        "@scure/btc-signer": "2.4.1"
+    },
+    "devDependencies": {
+        "@types/node": "^22.0.0",
+        "tsup": "^8.5.0",
+        "typescript": "5.9.2",
+        "yaml": "^2.9.0"
+    }
+}

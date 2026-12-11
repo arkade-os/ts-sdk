@@ -1,0 +1,9 @@
+{
+  "counter.json": "1113fb48aab52aa0a07cfe802211f6b155aa335f0e81bf498fd3fdfb20eab20c",
+  "vhtlc_claim.json": "64f6bbd91a28cb42c260021bbbb0113a768f46be114116f111594f5f5f6281b0",
+  "vhtlc_refund.json": "23a52d5c8d93f3e9bca607140c2c8e7214a0e614bf0237c8a7613993de66b786",
+  "onchain_release.json": "463f33f43551b27e2962b66a6437cc09b301aae651c655f9c6ed80262f060650",
+  "counter_seed.json": "49d405b1453e8ba191ed56c8fed70470bae482e071c83dfb3924aa3d6baf4d05",
+  "claim.json": "1d96f5350f079c4da23eec920ebf680f509a2e6dd3f67ceb0a37034dd71b88b3",
+  "minimal.json": "5bb02727d649d0d12ba6a36e5355a77b531865199f8943e2c228dcc36ea2c412"
+}

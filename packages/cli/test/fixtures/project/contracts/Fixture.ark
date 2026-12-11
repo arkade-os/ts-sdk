@@ -1,0 +1,15 @@
+pragma arkade ^0.2.0;
+
+import { Limits } from "../lib/Limits.ark";
+
+contract Fixture(pubkey owner, int floor) {
+  @allow(unsigned-spend-path, "a test fixture: anyone may spend with a large enough value")
+  function spend(int value) {
+    Limits.atLeast(value, floor);
+  }
+
+  function exit(signature ownerSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(ownerSig, owner));
+  }
+}

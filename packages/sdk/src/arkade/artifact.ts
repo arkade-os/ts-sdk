@@ -650,6 +650,17 @@ function legacyOperatorLeaf(asm: string[]): string[] {
     );
 }
 
+/** `artifact` with every leaf spelled out as `singleOperatorKey: false` reads it. */
+export function withLegacyOperatorLeaves(artifact: CompilerArtifact): CompilerArtifact {
+    return {
+        ...artifact,
+        functions: artifact.functions.map((group) => ({
+            ...group,
+            leaves: group.leaves.map((leaf) => ({ ...leaf, asm: legacyOperatorLeaf(leaf.asm) })),
+        })),
+    };
+}
+
 /** `condition? · timelock? · N-of-N`. Anything else is refused. */
 function parseLeaf(
     leaf: ArtifactLeaf,

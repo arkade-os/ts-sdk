@@ -22,7 +22,7 @@ schemas, and published indexes. Swap consumes a published discovery version.
 ## Commands
 
 ```bash
-pnpm run build       # Build all packages — sdk must build before the plugins
+pnpm run build       # Build all packages — template (needs Go), then sdk, then the plugins
 pnpm run test:unit   # All unit tests
 pnpm run lint        # Check formatting (biome)
 pnpm -C packages/sdk vitest run test/wallet.test.ts   # Single test file
