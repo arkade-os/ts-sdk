@@ -29,8 +29,9 @@
         "format": "biome format --write src test",
         "lint": "biome format src test",
         "prepack": "pnpm run build",
-        "test": "vitest run",
-        "test:unit": "vitest run",
+        "test": "vitest run --exclude test/e2e",
+        "test:unit": "vitest run --exclude test/e2e",
+        "test:integration": "vitest run test/e2e",
         "gen:stack": "node scripts/gen-stack.mjs"
     },
     "engines": {
