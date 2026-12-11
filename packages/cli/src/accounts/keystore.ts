@@ -5,7 +5,10 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { gcm } from "@noble/ciphers/aes.js";
 import { scryptAsync } from "@noble/hashes/scrypt.js";
-import { UserError } from "../cli";
+import { MnemonicIdentity, SingleKey } from "@arkade-os/sdk";
+import { UserError, type Io } from "../cli";
+import type { AccountSource } from "./source";
+import { openWallet } from "./wallet";
 
 export interface KeystoreFile {
     version: 1;
@@ -131,3 +134,31 @@ export async function listKeystores(): Promise<string[]> {
         .map((f) => f.slice(0, -5))
         .sort();
 }
+
+/** `ARKADE_PASSWORD` for CI, else a hidden prompt (asked twice when `confirm` sets a new one). */
+export async function password(io: Io, confirm = false): Promise<string> {
+    if (process.env.ARKADE_PASSWORD !== undefined) return process.env.ARKADE_PASSWORD;
+    const pw = await io.prompt("password: ", { hidden: true });
+    if (confirm && pw !== (await io.prompt("repeat password: ", { hidden: true }))) {
+        throw new UserError("passwords do not match");
+    }
+    return pw;
+}
+
+export const keystoreSource: AccountSource = {
+    list: listKeystores,
+    async open(name, { network, netConfig, io }) {
+        const { kind, secret } = await readKeystore(name, await password(io));
+        const identity =
+            kind === "mnemonic"
+                ? MnemonicIdentity.fromMnemonic(secret, { isMainnet: network === "bitcoin" })
+                : SingleKey.fromHex(secret);
+        const wallet = await openWallet(identity, kind === "mnemonic", {
+            source: "keystore",
+            name,
+            network,
+            netConfig,
+        });
+        return { id: `keystore:${name}`, wallet, identity };
+    },
+};

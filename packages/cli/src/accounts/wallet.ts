@@ -1,0 +1,70 @@
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import {
+    ESPLORA_URL,
+    EsploraProvider,
+    type Identity,
+    type NetworkName,
+    RestEmulatorProvider,
+    RestIndexerProvider,
+    RestOperatorProvider,
+    Wallet,
+} from "@arkade-os/sdk";
+import {
+    SQLiteContractRepository,
+    SQLiteWalletRepository,
+    type SQLExecutor,
+} from "@arkade-os/sdk/repositories/sqlite";
+import type { NetworkConfig } from "../project";
+import { arkadeHome } from "./keystore";
+
+const bindable = (params?: unknown[]): SQLInputValue[] =>
+    (params ?? []).map((p) => (p === undefined ? null : (p as SQLInputValue)));
+
+function sqliteExecutor(path: string): SQLExecutor {
+    const db = new DatabaseSync(path);
+    return {
+        async run(sql, params) {
+            db.prepare(sql).run(...bindable(params));
+        },
+        async get<T>(sql: string, params?: unknown[]) {
+            return (db.prepare(sql).get(...bindable(params)) as T | undefined) ?? undefined;
+        },
+        async all<T>(sql: string, params?: unknown[]) {
+            return db.prepare(sql).all(...bindable(params)) as T[];
+        },
+    };
+}
+
+/**
+ * Opens the account's wallet over `<home>/accounts/<source>/<name>/<network>.sqlite`, where the
+ * HD allocation watermark persists between runs. `hd` is the identity's seed (mnemonic) case.
+ */
+export async function openWallet(
+    identity: Identity,
+    hd: boolean,
+    where: { source: string; name: string; network: NetworkName; netConfig: NetworkConfig },
+): Promise<Wallet> {
+    const { source, name, network, netConfig } = where;
+    const dir = join(arkadeHome(), "accounts", source, name);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const db = sqliteExecutor(join(dir, `${network}.sqlite`));
+    if (!netConfig.operatorUrl) throw new Error(`no operator URL for ${network}`);
+    return Wallet.create({
+        identity,
+        mode: hd ? "hd" : "static",
+        operatorProvider: new RestOperatorProvider(netConfig.operatorUrl),
+        indexerProvider: new RestIndexerProvider(netConfig.operatorUrl),
+        onchainProvider: new EsploraProvider(netConfig.esploraUrl ?? ESPLORA_URL[network]),
+        emulator: netConfig.emulatorUrl
+            ? new RestEmulatorProvider(netConfig.emulatorUrl)
+            : undefined,
+        // A one-shot command must not leave renewal timers keeping the process alive.
+        settlementConfig: false,
+        storage: {
+            walletRepository: new SQLiteWalletRepository(db),
+            contractRepository: new SQLiteContractRepository(db),
+        },
+    });
+}
