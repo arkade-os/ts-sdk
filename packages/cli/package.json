@@ -50,7 +50,10 @@
     "dependencies": {
         "@arkade-os/compiler": "^0.1.0 || ^0.2.0",
         "@arkade-os/sdk": "workspace:*",
-        "@arkade-os/template": "workspace:*"
+        "@arkade-os/template": "workspace:*",
+        "@noble/ciphers": "2.1.1",
+        "@noble/hashes": "2.4.0",
+        "@scure/bip39": "2.4.0"
     },
     "devDependencies": {
         "@types/node": "^22.0.0",
