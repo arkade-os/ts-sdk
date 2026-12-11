@@ -1,0 +1,33 @@
+{
+    "name": "{{name}}",
+    "version": "0.1.0",
+    "description": "An Arkade Language library.",
+    "type": "module",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "files": ["dist", "lib"],
+    "scripts": {
+        "build": "tsup src/index.ts --format esm --dts --clean --loader .ark=text",
+        "prepack": "npm run build",
+        "test": "arkade test",
+        "typecheck": "tsc --noEmit"
+    },
+    "engines": {
+        "node": ">=22.18.0"
+    },
+    "devDependencies": {
+        "@arkade-os/cli": "{{cliVersion}}",
+        "@arkade-os/compiler": "{{compilerVersion}}",
+        "@arkade-os/sdk": "{{sdkVersion}}",
+        "@types/node": "^22.18.0",
+        "tsup": "^8.5.0",
+        "typescript": "^5.9.2",
+        "vitest": "^4.1.12"
+    }
+}

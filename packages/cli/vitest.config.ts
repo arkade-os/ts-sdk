@@ -5,6 +5,8 @@ import base from "../../config/vitest.base";
 export default mergeConfig(
     base,
     defineConfig({
+        // The starters' tests belong to the projects `arkade init` makes.
+        test: { exclude: ["starters/**"] },
         plugins: [
             {
                 name: "ark-text",

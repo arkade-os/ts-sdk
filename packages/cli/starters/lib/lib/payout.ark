@@ -1,0 +1,13 @@
+pragma arkade ^0.2.0;
+
+library Payout {
+  // Fails the spend unless output i pays at least value sats to the taproot (segwit v1) output
+  // whose 32-byte witness program is program, the script 5120<program>. It checks sats only:
+  // a contract whose coins carry assets also checks where they go.
+  function pays(int i, bytes32 program, int value) {
+    let paid = tx.outputs[i].script;
+    require(paid.version == 1, "taproot output");
+    require(paid.program == program, "payee");
+    require(tx.outputs[i].value >= value, "value");
+  }
+}
