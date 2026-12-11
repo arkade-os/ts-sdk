@@ -32,7 +32,7 @@ const unit = exitDelay >= 512n ? "seconds" : "blocks";
 const tip = await new EsploraProvider(netConfig.esploraUrl ?? ESPLORA_URL[network]).getChainTip();
 // A time lock is checked against the chain's median time past, which `time` is.
 const now = BigInt(unit === "blocks" ? tip.height : tip.time);
-const untilRefund = unit === "seconds" ? 86_400n : network === "regtest" ? 10n : 144n;
+const untilRefund = unit === "seconds" ? 86_400n : network === "regtest" ? 30n : 144n;
 // An unroll confirms after this tip, so refund_delay counted from it ends after refund_locktime; a
 // time lock passes only once the clock is strictly past it, hence the extra second.
 const refundDelay = untilRefund + (unit === "seconds" ? 1n : 0n);
