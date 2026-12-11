@@ -1,11 +1,21 @@
-import { existsSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HDDescriptorProvider, resolveDescriptorSigner, Wallet } from "@arkade-os/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Io } from "../src/cli";
+import { type Io, run } from "../src/cli";
 import { writeKeystore } from "../src/accounts/keystore";
 import { type AccountContext, openAccount, sources } from "../src/accounts/source";
+
+// Cheap scrypt for the keystores the command writes.
+vi.mock("../src/accounts/keystore", async (orig) => {
+    const m = await orig<typeof import("../src/accounts/keystore")>();
+    return {
+        ...m,
+        writeKeystore: (n: string, s: string, k: "key" | "mnemonic", p: string) =>
+            m.writeKeystore(n, s, k, p, { N: 2 ** 10 }),
+    };
+});
 
 const MNEMONIC = "test test test test test test test test test test test junk";
 let home: string;
@@ -83,5 +93,72 @@ describe("accounts", () => {
 
     it("rejects an unknown source", async () => {
         await expect(openAccount("ledger:x", ctx())).rejects.toThrow(/unknown account source/);
+    });
+});
+
+describe("account command", () => {
+    const cli = async (args: string[], secret = "") => {
+        const out: string[] = [];
+        const err: string[] = [];
+        const io: Io = {
+            out: (s) => void out.push(s),
+            err: (s) => void err.push(s),
+            prompt: async () => secret,
+        };
+        const code = await run(["account", ...args], io);
+        return { code, out, err };
+    };
+
+    it("creates a keystore, prints the mnemonic once and never overwrites it", async () => {
+        const first = await cli(["new", "alice"]);
+        expect(first.code).toBe(0);
+        const mnemonic = first.out[1].split("\n")[1];
+        expect(mnemonic.split(" ")).toHaveLength(12);
+        const file = join(home, "keystore/alice.json");
+        const before = readFileSync(file);
+        const second = await cli(["new", "alice"]);
+        expect(second.code).toBe(1);
+        expect(second.err.join()).toMatch(/already exists/);
+        expect(readFileSync(file)).toEqual(before);
+        expect(readFileSync(file, "utf8")).not.toContain(mnemonic);
+    });
+
+    it("imports a private key or a mnemonic and rejects junk", async () => {
+        expect((await cli(["import", "k"], "ab".repeat(32))).code).toBe(0);
+        expect((await cli(["import", "m"], MNEMONIC)).code).toBe(0);
+        const bad = await cli(["import", "x"], "not a key");
+        expect(bad.code).toBe(1);
+        expect(existsSync(join(home, "keystore/x.json"))).toBe(false);
+        expect((await cli(["list"])).out).toContain("keystore:k");
+    });
+
+    it("allocates a fresh descriptor per call and recognizes it after reopening", async () => {
+        await cli(["new", "alice"]);
+        const a = (await cli(["key", "alice"])).out[0];
+        const b = (await cli(["key", "alice"])).out[0];
+        expect(a).toMatch(/^tr\(/);
+        expect(a).not.toBe(b);
+        const reopened = await openAccount("alice", ctx());
+        await expect(reopened.wallet.signerForDescriptor(a)).resolves.toBeDefined();
+        await expect(reopened.wallet.signerForDescriptor(b)).resolves.toBeDefined();
+    });
+
+    it("prints the balance", async () => {
+        await cli(["new", "alice"]);
+        vi.mocked(Wallet.create).mockImplementationOnce(
+            async () =>
+                ({
+                    getBalance: async () => ({
+                        available: 5,
+                        settled: 3,
+                        preconfirmed: 2,
+                        total: 6,
+                        boarding: { total: 1 },
+                    }),
+                    dispose: async () => {},
+                }) as unknown as Wallet,
+        );
+        const r = await cli(["balance", "alice"]);
+        expect(r.out.join("\n")).toMatch(/available\s+5[\s\S]*total\s+6[\s\S]*on-chain\s+1/);
     });
 });
