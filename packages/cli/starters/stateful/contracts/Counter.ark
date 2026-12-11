@@ -1,0 +1,61 @@
+pragma arkade ^0.2.0;
+
+// A counter whose count lives in packet 2 of the transaction that made its coin, as 8 bytes,
+// little-endian. Each increment spends the coin into the next one, at this address and of at least
+// its value, in a transaction whose packet 2 holds the count plus one. The owner signs it, and the
+// operator co-signs only once that script passes. The owner leaves through unilateralExit, after
+// `arkade unroll` and a delay.
+//
+// Two limits come with it. The operator enforces the script off chain only: once unrolled, the coin
+// leaves the state machine through unilateralExit, where nothing checks a count. And anyone can pay
+// this address with any packet, so a count means something only along the chain of spends from the
+// funding outpoint that deployments/ records.
+//
+// Trust: renew needs no party's signature, so that an executor can move the coin into a new batch
+// before it expires while nobody is online: the operator signs it alone, or with the emulator where
+// the network has one. They sign only when renew's script passes, which keeps the address, the
+// value, the assets and the count; but they hold the keys, so a dishonest operator (with its
+// emulator) could spend the coin through renew, off chain or after an unroll. To rule that out,
+// delete renew, its template and renewal_window, here and in scripts/deploy.ts. Nothing can renew
+// the coin then, so unroll it before its batch expires (see README.md).
+contract Counter(
+  pubkey owner,
+  // A BIP68 sequence, at least the operator's exit delay.
+  int exit_delay,
+  // Seconds before its batch expires from which the coin may be renewed.
+  int renewal_window
+) {
+  // The count's packet type.
+  const int COUNT = 2;
+
+  // The output at this input's own index continues the counter, so two counters spent together
+  // cannot both count one output.
+  function increment() {
+    int i = this.activeInputIndex;
+    require(tx.outputs[i].script == tx.input.current.script, "same address");
+    require(tx.outputs[i].value >= tx.input.current.value, "same value");
+    require(tx.packet(COUNT) == int2bytes(bytes2int(tx.inputs[i].packet(COUNT)) + 1, 8), "count + 1");
+  }
+
+  function increment(signature ownerSig, signature operatorSig) tapscript {
+    require(checkMultisig([owner, tweak(operator, increment)], [ownerSig, operatorSig]));
+  }
+
+  // Into the next batch, at this address, with the same value, assets and count, within
+  // renewal_window of the expiry. The operator copies the renewal's packets to the transaction
+  // that makes the renewed coin.
+  function renew() {
+    requireRenewal(renewal_window);
+    require(tx.packet(COUNT) == tx.inputs[this.activeInputIndex].packet(COUNT), "same count");
+  }
+
+  function renew(signature operatorSig) tapscript {
+    require(checkSig(operatorSig, tweak(operator, renew)));
+  }
+
+  // On chain no script reads a packet: the owner's signature alone decides where the coin goes.
+  function unilateralExit(signature ownerSig) tapscript {
+    require(older(exit_delay));
+    require(checkSig(ownerSig, owner));
+  }
+}
