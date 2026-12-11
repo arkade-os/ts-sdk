@@ -32,7 +32,6 @@
 import { hex } from "@scure/base";
 import { stableStringify } from "@arkade-os/solver-discovery";
 import {
-    asset,
     getAllNormalizedVtxos,
     SendDeadlineExceededError,
     type ExtendedVirtualCoin,
@@ -41,7 +40,6 @@ import {
     type SendParams,
 } from "@arkade-os/sdk";
 import {
-    createOffer,
     encodeOffer,
     OFFER_PACKET_TYPE,
     offerFromBinding,
@@ -53,7 +51,6 @@ import { promoteOfferContract } from "../coverage";
 import { registerLockupContract } from "../lockupContract";
 import { onchainSendProfile } from "../rfqCorridors";
 import { rfqSecretsProfile } from "../rfqProfileParts";
-import { BTC_ASSET_ID } from "../store";
 import { collectSwapRecords, type AssetSwapRepository } from "../repository";
 import { isBtcAsset, isBtcAssetLenient } from "./assetId";
 import { toDiscoveryLeg } from "./aliases";
@@ -71,11 +68,11 @@ import { AcceptConflict, InsufficientFunds, MissingCorridorDep, QuoteExpired } f
 import { fromAtomicDecimal } from "./amount";
 import { toSafeNumber } from "./rfqAmount";
 import type { Quote, QuoteId } from "./quote";
-import type { OfferPreparation } from "./quoteOffer";
 import type { AssetRfqPreparation, CorridorRfqPreparation, RfqPreparation } from "./quoteRfq";
 import {
     fundsFromWallet,
     fundingWasNotSubmitted,
+    isCurrentContractVersion,
     recordArtifact,
     recordEndpoint,
     recordLeg,
@@ -95,7 +92,7 @@ import {
 } from "./offlineClaim";
 
 /** What a quote derived, kept in memory for the accept that may follow. */
-export type QuotePreparation = RfqPreparation | OfferPreparation;
+export type QuotePreparation = RfqPreparation;
 
 /**
  * The per-quote safety lock. `accept` is idempotent only *sequentially*: two concurrent calls
@@ -158,8 +155,8 @@ const storageOf = (repository: AssetSwapRepository | undefined): AssetSwapReposi
 
 /**
  * The fields on which a stored record and an incoming quote disagree (§3.2's list, as dotted
- * paths). Only **material** differences count: absent on both sides is agreement (a feed-priced
- * quote has no `solver`/`lock`). `fundingTxid` is never compared; its appearance is a benign
+ * paths). Only **material** differences count: absent on both sides is agreement (an asset
+ * quote has no `lock`). `fundingTxid` is never compared; its appearance is a benign
  * resume. Compared in the stored encoding, so amounts are one canonical decimal string.
  */
 type RecordedFacts = {
@@ -441,6 +438,8 @@ const acceptQuoteBody = async (input: AcceptInput): Promise<Swap> => {
                     await retireNeverSent({ wallet, drive: input.drive }, repository, stored),
                 );
             }
+            // This build cannot cancel or recover a removed covenant, so it never funds one.
+            if (!isCurrentContractVersion(stored)) return answer(stored);
             if (
                 stored.fundingConstraints !== undefined &&
                 stableStringify(stored.fundingConstraints) !== stableStringify(fundingConstraints)
@@ -496,11 +495,9 @@ const acceptQuoteBody = async (input: AcceptInput): Promise<Swap> => {
 
     const offline = await sealForExecutor(input, preparation);
     const built =
-        preparation.backend === "feed"
-            ? await registeredOfferRecord(input, preparation)
-            : preparation.route === "arkade->arkade"
-              ? await registeredAssetRecord(input, preparation)
-              : await registeredCorridorRecord(input, preparation, offline?.claim);
+        preparation.route === "arkade->arkade"
+            ? await registeredAssetRecord(input, preparation)
+            : await registeredCorridorRecord(input, preparation, offline?.claim);
     const record: SwapRecord = {
         ...built,
         ...(built.family === "offer" && input.attachOfferPacket === false
@@ -545,7 +542,6 @@ const sealForExecutor = async (input: AcceptInput, preparation: QuotePreparation
 
 /** The unified lockup this client claims, and the Executor configured for its rail. */
 const claimTarget = (input: AcceptInput, preparation: QuotePreparation) => {
-    if (preparation.backend !== "rfq") return;
     if (preparation.route === "lightning->arkade") {
         const { executor } = input.corridors.get("lightning").deps;
         const lockup = preparation.unifiedLockup;
@@ -566,51 +562,9 @@ const claimTarget = (input: AcceptInput, preparation: QuotePreparation) => {
     return { executor, lockup, preimage: preparation.secrets.preimage };
 };
 
-/** The offer covenant, derived and registered by `createOffer`, and the record keeping its TLV. */
-const registeredOfferRecord = async (
-    input: AcceptInput,
-    preparation: OfferPreparation,
-): Promise<OfferSwapRecord> => {
-    const { quote, wallet, corridors, now } = input;
-    const { plan } = preparation;
-    const arkade = corridors.get("arkade").deps;
-    // The quote's legs, not the card's ids: a current card spells its assets in CAIP-19.
-    const depositAssetId = toDiscoveryLeg(quote.give.asset).assetId;
-    const receiveAssetId = toDiscoveryLeg(quote.take.asset).assetId;
-    const receiveIsBtc = receiveAssetId === BTC_ASSET_ID;
-    const offer = await createOffer(
-        wallet,
-        {
-            // Keyed on the receive side: the covenant binds what the fill delivers.
-            wantAmount: plan.receive.atomic,
-            ...(receiveIsBtc
-                ? { offerAsset: asset.AssetId.fromString(depositAssetId) }
-                : { wantAsset: asset.AssetId.fromString(receiveAssetId) }),
-            emulatorPubkey: arkade.emulatorPubkey,
-        },
-        { coverageId: quote.id },
-    );
-    return {
-        ...commonOf(quote, now),
-        family: "offer",
-        status: "pending",
-        offerHex: offer.offerHex,
-        swapAddress: offer.address,
-        swapPkScript: hex.encode(offer.swapPkScript),
-        ...(preparation.carrierSats === undefined
-            ? {}
-            : { carrierSats: preparation.carrierSats.toString() }),
-    };
-};
-
 /**
  * A negotiated asset swap's covenant, registered, and the record that describes
  * it.
- *
- * The record is an `offer` record, identical in family to the feed-priced one:
- * what differed was how the terms were reached, and the terms are already on the
- * quote by the time this runs. Everything downstream — cancel, the restore scan,
- * the classifier, the drive — therefore needs no arm of its own for this route.
  *
  * What registers is the derivation the quote was verified against, not a second
  * one built from the same terms: `createOffer` would re-derive, and two
@@ -652,9 +606,7 @@ const registeredAssetRecord = async (
         status: "pending",
         // a directed covenant is kept as its binding alone, which an older reader drops whole
         // rather than half-reads
-        ...(preparation.offer.offerBinding.taker === undefined
-            ? { offerHex: preparation.offer.offerHex }
-            : { binding: recordOfferBinding(preparation.offer.offerBinding) }),
+        binding: recordOfferBinding(preparation.offer.offerBinding),
         swapAddress: preparation.offer.address,
         swapPkScript: hex.encode(preparation.offer.swapPkScript),
         ...(preparation.carrierSats === undefined

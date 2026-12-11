@@ -21,7 +21,7 @@ call that needs one does it.
 It never publishes an invoice, payout address or wallet identity. Replies carry signed
 solver cards and sealed indicative amounts; a discovered card stays local to this auction.
 Open RFQ uses one version-1 wire shape with exact atomic amounts and signed-card bids.
-Open offers require a usable directed Nostr rendezvous; feed-only routing remains separate.
+Open offers require a usable directed Nostr rendezvous.
 
 ```ts
 import { generateSecretKey } from "nostr-tools";
@@ -229,13 +229,11 @@ boundaries and mean different things at each: display decimals (`"0.001"`) belon
 decimals (`"100000"`) belong to records and RFQ payloads. `Amount.parse` and `Amount.format` cross
 the first; the client crosses the second itself.
 
-### Asset swap contract preference
+### Asset swap contract version
 
-Asset RFQs list `asset-swap-directed-nonce-v2` after the existing directed versions. A solver
-selects the first version from the client list that it serves, so promoting nonce-v2 requires
-changing the order in a future client release after a funded fill and cancel have been verified
-on an operator that runs Arkade Script in its signer. Funded offers continue to use their deposit
-script to select the contract for settlement and recovery.
+Asset RFQs advertise only `asset-swap-directed-nonce-v2`, and a quote that names no version is
+refused. A funded offer's record holds its binding, which names its version; an offer record
+without one is an earlier version this release no longer drives (see `MIGRATION.md`).
 
 ## Watching, history and cancelling
 

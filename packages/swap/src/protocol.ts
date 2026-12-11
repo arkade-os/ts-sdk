@@ -84,13 +84,9 @@ export {
     offerContract,
     OfferCovenantMismatchError,
     offerFromBinding,
-    swapPrograms,
 } from "./offer";
 export {
-    ASSET_SWAP_BASELINE,
     ASSET_SWAP_CONTRACT_VERSIONS,
-    ASSET_SWAP_DERIVABLE_VERSIONS,
-    ASSET_SWAP_V2,
     ASSET_SWAP_DIRECTED_NONCE_V2,
     type AssetSwapContractVersion,
     assetRfqNonce,
@@ -115,13 +111,6 @@ export {
     type OnchainNetwork,
     paymentHashOf,
 } from "./onchainHtlc";
-export {
-    CROSS_ASSET_RAIL,
-    type CrossAssetPhase,
-    crossAssetRail,
-    type CrossAssetRailDeps,
-    type CrossAssetSwap,
-} from "./payment/crossAsset";
 export {
     awaitRfqResolution,
     findLockupVtxos,

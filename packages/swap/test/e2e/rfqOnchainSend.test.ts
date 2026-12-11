@@ -8,7 +8,6 @@ import {
     EsploraProvider,
     InMemoryContractRepository,
     InMemoryWalletRepository,
-    REGTEST_EMULATOR_PUBKEY,
     RestOperatorProvider,
     SingleKey,
     Wallet,
@@ -71,7 +70,6 @@ const clientOn = (): SwapClient => {
         wallet,
         repository,
         // This RFQ stack uses the standalone emulator for covenant spends.
-        emulatorPubkey: REGTEST_EMULATOR_PUBKEY,
         discovery: { snapshot: [market] },
         corridors: { onchain: { chain: { esploraUrl: ESPLORA_API_URL } } },
         transportFor: () => attesting(httpTransport(SOLVER_URL), responder),

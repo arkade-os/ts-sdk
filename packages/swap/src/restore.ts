@@ -25,6 +25,7 @@ import {
     offerFromBinding,
     recordOfferBinding,
     storedOffer,
+    swapProgramBinding,
     type LegacyOfferBinding,
     type OfferBinding,
 } from "./offer";
@@ -63,7 +64,6 @@ type Found = {
     offer: Offer;
     /** What classifies the spend: the binding when the record has one, which pins its own key. */
     source: Offer | OfferBinding | LegacyOfferBinding;
-    offerHex?: string;
     existing?: AssetSwap;
 };
 
@@ -308,6 +308,8 @@ export async function restoreAssetSwaps(
     for (const swap of reopen) {
         try {
             const source = storedOffer(swap);
+            // throws on a removed version, which restore leaves as it is, as the scan does
+            if (!("version" in source)) swapProgramBinding(source, operatorPubkey);
             reopened.push({
                 fundingTx: { type: "sent", redeemTxid: swap.fundingTxid },
                 offer: "version" in source ? offerFromBinding(source) : source,
@@ -349,15 +351,13 @@ export async function restoreAssetSwaps(
                 console.warn(`[swap] ${recovery.name} sent a binding that does not compile`, error);
                 continue;
             }
-            // Only the binding is proven, by the deposit at its script, so packet bytes are kept
-            // only if they encode exactly that covenant; else they are derived from it.
+            // The deposit proves the binding only; a packet naming another covenant is suspect.
             if (offerHex !== undefined && !encodesOffer(offerHex, offer)) {
                 console.warn(`[swap] ${recovery.name} sent a packet its binding does not match`);
                 continue;
             }
             claimed.add(fundingTxid);
-            const packet = offerHex ?? hex.encode(encodeOffer(offer));
-            found.push({ fundingTx, offer, source: binding, offerHex: packet });
+            found.push({ fundingTx, offer, source: binding });
         }
     }
     const answered = [...claimed, ...[...declined].filter((txid) => !claimed.has(txid))];
@@ -390,7 +390,7 @@ export async function restoreAssetSwaps(
 
     const restored: AssetSwap[] = [];
     const unresolved = new Set<string>();
-    for (const { fundingTx, offer, source, offerHex, existing } of found) {
+    for (const { fundingTx, offer, source, existing } of found) {
         const swapPkScript = hex.encode(offer.swapPkScript);
         const vtxo = vtxoByScriptAndTxid.get(`${swapPkScript}:${fundingTx.redeemTxid}`);
         if (!vtxo) {
@@ -484,10 +484,7 @@ export async function restoreAssetSwaps(
             continue;
         }
         // a directed record holds its binding alone, as accept() writes one
-        const covenant =
-            source.taker === undefined
-                ? { offerHex: offerHex ?? hex.encode(encodeOffer(offer)) }
-                : { binding: recordOfferBinding(source) };
+        const covenant = { binding: recordOfferBinding(source) };
 
         restored.push({
             id: fundingTx.redeemTxid,

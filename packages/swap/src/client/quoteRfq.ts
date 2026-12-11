@@ -27,7 +27,6 @@ import type { SwapLockupScript } from "../lockupContract";
 import { QUOTE_OPTIONS } from "../markets";
 import {
     ASSET_CARRIER_SATS,
-    assertOperatorCosigner,
     deriveOffer,
     resolveReceivePkScript,
     type DerivedOffer,
@@ -344,7 +343,6 @@ const quoteArkadeAsset = async (
     if (payment !== undefined && sides.wantAsset === undefined)
         throw new Error("assetPayment requires an Arkade asset payout");
     const twoAssetSwap = sides.offerAsset !== undefined && sides.wantAsset !== undefined;
-    assertOperatorCosigner(input.info, input.corridors.get("arkade").deps.emulatorPubkey);
     // The fee is measured against the card's own feed, so a card without one is refused before the
     // request discloses anything, not after the solver has already answered.
     if (input.candidate.card.price_feed === undefined) {

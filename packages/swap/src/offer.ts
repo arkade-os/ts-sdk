@@ -4,8 +4,7 @@
  * The user funds the contract; a solver fills it through `fulfill`, or `cancel` refunds it. The
  * `maker*` fields name the funding side's position in the script, not a product role (see the
  * README's Roles section). `fulfill` pays the receiver at least the wanted amount and never
- * inspects the deposit: at output 0 on `asset-swap-v2`, and on `asset-swap-directed` at the output
- * with the spending input's index. `program.ts` loads both.
+ * inspects the deposit, at the output with the spending input's index.
  */
 import { hex } from "@scure/base";
 import { concatBytes } from "@scure/btc-signer/utils.js";
@@ -28,13 +27,10 @@ import {
 } from "@arkade-os/sdk";
 
 import {
-    ASSET_SWAP_BASELINE,
     ASSET_SWAP_CONTRACTS,
     ASSET_SWAP_DIRECTED_NONCE_V2,
     type AssetSwapContractVersion,
     assetSwapContractVersion,
-    bindsNonce,
-    swapPrograms,
 } from "./program";
 import {
     promoteOfferContract,
@@ -50,8 +46,6 @@ import {
     updateAssetSwap,
     updateAssetSwapBestEffort,
 } from "./store";
-
-export { swapPrograms };
 
 // ── Offer ────────────────────────────────────────────────────────────────────
 
@@ -114,7 +108,7 @@ export function withExitClosure(
     exit: RelativeTimelock | undefined,
 ): ReturnType<typeof arkade.parseProgram> {
     if (!exit) return program;
-    // Spread, never mutate: `swapPrograms` is shared module state, so appending in place would give
+    // Spread, never mutate: the programs are shared module state, so appending in place would give
     // later exit-less offers a third leaf and an unbound `$exitDelay`.
     return {
         ...program,
@@ -132,44 +126,26 @@ export function withExitClosure(
 
 /** Exported for the asset-id vector tests (the args are the only place both asset-id forms are
  * visible). Deliberately absent from the package index -- not public API.
- * A carried `swapPkScript` selects the version that compiles to it; without one,
- * `contractVersion` picks, defaulting to the version implied by the `nonce` and `taker` fields.
+ * An offer with no nonce names a removed version and throws.
  */
 export function swapProgramBinding(
-    offer: Omit<Offer, "swapPkScript"> & { swapPkScript?: Uint8Array },
+    offer: Omit<Offer, "swapPkScript">,
     operatorPubkey: Uint8Array,
-    contractVersion?: AssetSwapContractVersion,
+    contractVersion: AssetSwapContractVersion = ASSET_SWAP_DIRECTED_NONCE_V2,
 ): SwapProgramBinding {
     // a wrong-width script would bind a truncated makerWP into the covenant and
     // only surface as an unspendable address once the user funds it
     if (offer.makerPkScript.length !== FIELDS.makerPkScript.width) {
         throw new Error("makerPkScript is not a 34-byte taproot scriptPubKey");
     }
-    const nonced = offer.nonce !== undefined;
-    if (contractVersion === undefined && !nonced && offer.taker !== undefined) {
-        throw new Error("an offer with a taker and no nonce uses the removed asset-swap-directed");
-    }
-    const candidate: AssetSwapContractVersion = nonced
-        ? ASSET_SWAP_DIRECTED_NONCE_V2
-        : ASSET_SWAP_BASELINE;
-    const version = contractVersion ?? candidate;
-    const expected = offer.swapPkScript;
-    if (!expected?.length) return bindSwapProgram(offer, operatorPubkey, version);
-    const binding = bindSwapProgram(offer, operatorPubkey, candidate);
-    // No match (usually a rotated operator key): callers throw with that diagnosis.
-    if (pkOf(binding) === hex.encode(expected) || (nonced && !bindsNonce(version))) return binding;
-    return bindSwapProgram(offer, operatorPubkey, version);
-}
-
-function bindSwapProgram(
-    offer: Omit<Offer, "swapPkScript">,
-    operatorPubkey: Uint8Array,
-    contractVersion: AssetSwapContractVersion,
-): SwapProgramBinding {
-    if (offer.nonce !== undefined && !bindsNonce(contractVersion)) {
-        throw new Error(`${contractVersion} binds no nonce`);
-    }
     const { programs, args } = ASSET_SWAP_CONTRACTS[assetSwapContractVersion(contractVersion)];
+    if (offer.nonce === undefined) {
+        throw new Error(
+            offer.taker === undefined
+                ? "an offer with no taker and no nonce uses the removed asset-swap-v2"
+                : "an offer with a taker and no nonce uses the removed asset-swap-directed",
+        );
+    }
     const user = offer.makerPublicKey;
     const assetId = offer.wantAsset;
     return {
@@ -369,7 +345,6 @@ const decimal = (value: string, name: string): bigint => {
 };
 
 export const offerBindingOf = (recorded: RecordedOfferBinding): OfferBinding => {
-    // an absent version would read as the baseline and rebuild a covenant nobody funded
     if (
         typeof recorded.version !== "string" ||
         !Object.hasOwn(ASSET_SWAP_CONTRACTS, recorded.version)
@@ -377,7 +352,7 @@ export const offerBindingOf = (recorded: RecordedOfferBinding): OfferBinding => 
         throw new Error(`recorded binding names no known contract version (${recorded.version})`);
     }
     const { exitDelay, wantAsset, offerAsset, taker, nonce } = recorded;
-    if (bindsNonce(recorded.version) !== (nonce !== undefined)) {
+    if (nonce === undefined) {
         throw new Error(
             `recorded binding nonce does not match contract version ${recorded.version}`,
         );
@@ -708,7 +683,7 @@ function offerContractParams(
     const { program, args, keys } =
         "version" in binding
             ? bindingProgram(binding)
-            : swapProgramBinding({ ...binding, swapPkScript: expectedPkScript }, operatorPubkey);
+            : swapProgramBinding(binding, operatorPubkey);
     const contract = new arkade.ArkadeContract(client, program, args, keys);
     // the row is keyed by script: registering any other script would leave the real deposit
     // unwatched and unmarked
@@ -862,7 +837,6 @@ export interface OfferParams {
     wantAmount: bigint;
     wantAsset?: asset.AssetId;
     offerAsset?: asset.AssetId;
-    emulatorPubkey?: string;
     /** Override the exit closure's delay. Defaults to the operator's own
      * `unilateralExitDelay`, which is the delay solverd uses too. */
     exitDelay?: RelativeTimelock;
@@ -945,33 +919,6 @@ export function resolveReceivePkScript(
     return address.pkScript;
 }
 
-/** X-only emulator key for a swap contract's Arkade Script: `override`, else the operator's. */
-export function emulatorPubkeyFor(
-    info: Pick<OperatorInfo, "signerPubkey">,
-    override?: string,
-): Uint8Array {
-    return hex.decode(
-        toXOnlySignerHex(
-            override === undefined ? info.signerPubkey : arkade.validateEmulatorPubkey(override),
-        ),
-    );
-}
-
-/** An RFQ asset swap settles under {@link ASSET_SWAP_DIRECTED_NONCE_V2}, which the operator co-signs
- * alone, so a co-signer the caller named would otherwise be dropped without a word. */
-export function assertOperatorCosigner(
-    info: Pick<OperatorInfo, "signerPubkey">,
-    override: string | undefined,
-): void {
-    if (override === undefined) return;
-    const named = hex.encode(emulatorPubkeyFor(info, override));
-    if (named !== hex.encode(emulatorPubkeyFor(info))) {
-        throw new Error(
-            `${ASSET_SWAP_DIRECTED_NONCE_V2} is co-signed by the operator alone, not by ${named}`,
-        );
-    }
-}
-
 /** Derive and encode an offer. Writes nothing, locally or remotely. */
 export async function deriveOffer(wallet: IWallet, params: OfferParams): Promise<DerivedOffer> {
     if (Boolean(params.wantAsset) === Boolean(params.offerAsset)) {
@@ -995,7 +942,6 @@ export async function deriveOffer(wallet: IWallet, params: OfferParams): Promise
     ]);
     const operatorPubKey = hex.decode(toXOnlySignerHex(info.signerPubkey));
     const network = networkFromOperatorInfo(info);
-    const emuKey = emulatorPubkeyFor(info, params.emulatorPubkey);
 
     // the script derives from every other field, so build the binding first — an Offer value never
     // exists with an empty swapPkScript
@@ -1010,7 +956,8 @@ export async function deriveOffer(wallet: IWallet, params: OfferParams): Promise
             operatorPubKey,
         ),
         makerPublicKey: maker.publicKey,
-        emulatorPubkey: emuKey,
+        // TLV 0x08: the operator co-signs nonce-v2 alone
+        emulatorPubkey: operatorPubKey,
         // checked before registration below. @see assertExitDelay
         exitDelay: params.noExit
             ? undefined
@@ -1333,10 +1280,8 @@ export async function fillOffer(
 
         assetCarrierSats?: bigint;
 
-        /** Not needed when the operator holds the offer's emulator key: it cosigns the fill. */
+        /** @deprecated Unused, no replacement: the operator co-signs every offer now. */
         emulator?: EmulatorProvider | string;
-
-        emulatorPubkey?: string;
     },
 ): Promise<string> {
     const {
@@ -1347,13 +1292,11 @@ export async function fillOffer(
         swapAddress,
         assetCarrierSats = ASSET_CARRIER_SATS,
         emulator,
-        emulatorPubkey,
     } = opts;
     const target = typeof offerHex === "string" ? decodeOffer(hex.decode(offerHex)) : offerHex;
     const contract = await connectFillContract(wallet, operatorUrl, target, {
         swapAddress,
         emulator,
-        emulatorPubkey,
     });
     const [vtxos, takerAddress] = await Promise.all([contract.getUtxos(), wallet.getAddress()]);
     const vtxo = resolveDeposit(vtxos, { fundingTxid, fundingOutpoint });
@@ -1375,11 +1318,11 @@ export async function connectFillContract(
     offer: Offer | OfferBinding | LegacyOfferBinding,
     opts: {
         swapAddress?: string;
+        /** @deprecated Unused, no replacement: the operator co-signs every offer now. */
         emulator?: EmulatorProvider | string;
-        emulatorPubkey?: string;
     } = {},
 ): Promise<arkade.ArkadeContract> {
-    const { swapAddress, emulator, emulatorPubkey } = opts;
+    const { swapAddress, emulator } = opts;
     const contractManager = await wallet.getContractManager();
     const client = await arkade.Arkade.connect({
         arkade: new RestOperatorProvider(operatorUrl),
@@ -1392,7 +1335,6 @@ export async function connectFillContract(
                       typeof emulator === "string" ? new RestEmulatorProvider(emulator) : emulator,
               }
             : {}),
-        ...(emulatorPubkey ? { emulatorPubkey } : {}),
     });
 
     const pinned = swapAddress ? ArkAddress.decode(swapAddress) : undefined;

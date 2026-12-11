@@ -31,7 +31,15 @@ import {
 } from "@arkade-os/sdk";
 import { unilateralRefundWithoutReceiverDelay } from "../../src/rfq";
 import { UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
-import { encodeOffer, offerContract, OFFER_PACKET_TYPE, type Offer } from "../../src/offer";
+import {
+    bindingFromOffer,
+    encodeOffer,
+    offerContract,
+    OFFER_PACKET_TYPE,
+    recordOfferBinding,
+    type Offer,
+} from "../../src/offer";
+import { ASSET_SWAP_DIRECTED_NONCE_V2, assetRfqNonce } from "../../src/program";
 import type { LockupSpendIndexer } from "../../src/refund";
 import { InMemoryAssetSwapRepository } from "../../src/repository";
 import { SWAP_LOCKUP_CONTRACT_KIND, lockupSpendPath } from "../../src/lockupContract";
@@ -181,29 +189,36 @@ export const corridorRecord = (over: Partial<CorridorSwapRecord> = {}): Corridor
  * short-circuited either would prove the wiring exists and nothing about
  * whether it can answer.
  */
+/** Quoted to the solver, as a real RFQ record binds it. */
 const OFFER_BINDING: Omit<Offer, "swapPkScript"> = {
     wantAmount: 5_000n,
     wantAsset: asset.AssetId.fromString("f1".repeat(34)),
     makerPkScript: PAYOUT,
     makerPublicKey: key(22),
-    emulatorPubkey: key(9),
+    emulatorPubkey: OPERATOR,
+    taker: SOLVER,
+    nonce: assetRfqNonce("ab".repeat(32)),
 };
+const CONTRACT = offerContract(OFFER_BINDING, OPERATOR, ASSET_SWAP_DIRECTED_NONCE_V2);
 
-export const OFFER: Offer = {
-    ...OFFER_BINDING,
-    swapPkScript: offerContract(OFFER_BINDING, OPERATOR).pkScript,
-};
+export const OFFER: Offer = { ...OFFER_BINDING, swapPkScript: CONTRACT.pkScript };
 
 export const OFFER_SCRIPT = hex.encode(OFFER.swapPkScript);
-export const OFFER_ADDRESS = offerContract(OFFER_BINDING, OPERATOR).address(HRP, OPERATOR).encode();
+export const OFFER_ADDRESS = CONTRACT.address(HRP, OPERATOR).encode();
+
+const QUOTED_RECORD = {
+    binding: recordOfferBinding(bindingFromOffer(OFFER, OPERATOR)),
+    swapAddress: OFFER_ADDRESS,
+    swapPkScript: OFFER_SCRIPT,
+};
 
 /** The funding transaction: the covenant output plus the offer packet. */
-export const offerFunding = (): { psbt: string; txid: string } => {
+export const offerFunding = (offer: Offer = OFFER): { psbt: string; txid: string } => {
     const tx = new Transaction({ allowUnknownOutputs: true });
     tx.addInput({ txid: new Uint8Array(32), index: 0 });
-    tx.addOutput({ script: OFFER.swapPkScript, amount: 100_000n });
+    tx.addOutput({ script: offer.swapPkScript, amount: 100_000n });
     const ext = Extension.create([
-        new UnknownPacket(OFFER_PACKET_TYPE, encodeOffer(OFFER)),
+        new UnknownPacket(OFFER_PACKET_TYPE, encodeOffer(offer)),
     ]).txOut();
     tx.addOutput({ script: ext.script, amount: ext.amount });
     return { psbt: base64.encode(tx.toPSBT()), txid: tx.id };
@@ -266,13 +281,14 @@ export const offerSpend = (
     tx.addInput({
         txid: hex.decode(deposit.txid),
         index: deposit.vout,
-        tapLeafScript: [offerContract(OFFER_BINDING, OPERATOR).functionByName(via)!.tapLeafScript],
+        tapLeafScript: [CONTRACT.functionByName(via)!.tapLeafScript],
     });
     tx.addOutput({ script: PAYOUT, amount: 90_000n });
     return { psbt: base64.encode(tx.toPSBT()), txid: tx.id };
 };
 
-/** A v2 offer record. `offerHex` is never decoded by anything under test here —
+/** A v2 offer record, bound like an accepted RFQ offer unless `over` names a covenant field.
+ * The placeholder `offerHex` is never decoded by anything under test here —
  * only the watcher's spend classifier reads it, and these tests drive the
  * restore path instead. */
 export const offerRecord = (over: Partial<OfferSwapRecord> = {}): OfferSwapRecord =>
@@ -289,9 +305,9 @@ export const offerRecord = (over: Partial<OfferSwapRecord> = {}): OfferSwapRecor
         market: { ...MARKET, backend: "feed" },
         expiresAt: REFUND_LOCKTIME,
         status: "pending",
-        offerHex: "00",
-        swapAddress: WALLET_ADDRESS,
-        swapPkScript: OFFER_SCRIPT,
+        ...("offerHex" in over || "binding" in over || "swapPkScript" in over
+            ? { offerHex: "00", swapAddress: WALLET_ADDRESS, swapPkScript: OFFER_SCRIPT }
+            : QUOTED_RECORD),
         createdAt: 1_000,
         updatedAt: 1_000,
         ...over,

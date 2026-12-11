@@ -18,7 +18,6 @@ import type { SwapUpdate } from "../../src/client/outcome";
 import type { QuoteInput } from "../../src/client/quote";
 import { quoteIdOfSwapId, type CorridorSwapRecord } from "../../src/client/record";
 import {
-    EMULATOR_PUBKEY_HEX,
     PAYMENT_HASH,
     acceptWallet,
     clockAt,
@@ -63,7 +62,6 @@ const harness = async (
         wallet: wallet.wallet,
         ...(over.omitRepository ? {} : { repository }),
         discovery: { snapshot: [lightningCard, onchainCard, spotCard] },
-        emulatorPubkey: EMULATOR_PUBKEY_HEX,
         transportFor: () => solverTransport(solverFor(CLOCK)),
         fetchImpl: feedServing().fetch,
         ...(over.drive === undefined ? {} : { policy: { drive: over.drive } }),

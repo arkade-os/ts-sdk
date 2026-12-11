@@ -36,7 +36,6 @@ import { InMemoryAssetSwapRepository } from "../../src/repository";
 import {
     HRP,
     OFFER,
-    OFFER_ADDRESS,
     OFFER_SCRIPT,
     OPERATOR,
     PAYOUT,
@@ -117,7 +116,7 @@ const spentDeposit = (spentTxid: string): FakeVtxo => ({
 });
 
 const record = (over: Partial<OfferSwapRecord> = {}): OfferSwapRecord =>
-    offerRecord({ offerHex: OFFER_HEX, fundingTxid: FUNDING_TXID, ...over });
+    offerRecord({ fundingTxid: FUNDING_TXID, ...over });
 
 interface Harness {
     readonly drive: SwapDrive;
@@ -199,16 +198,19 @@ const build = async (
 };
 
 describe("cancel() — a removed contract version", () => {
-    it("refuses before the cancelling gate", async () => {
-        const legacy = (legacyFixture.records as unknown as OfferSwapRecord[]).find(
-            (r) => r.id === "asset-swap-directed-pending",
-        )!;
-        const h = await build({ record: { ...legacy, fundingTxid: FUNDING_TXID } });
+    it.each(["asset-swap-directed-pending", "asset-swap-v2-pending"])(
+        "refuses %s before the cancelling gate",
+        async (id) => {
+            const legacy = (legacyFixture.records as unknown as OfferSwapRecord[]).find(
+                (r) => r.id === id,
+            )!;
+            const h = await build({ record: { ...legacy, fundingTxid: FUNDING_TXID } });
 
-        await expect(h.cancel()).rejects.toBeInstanceOf(NotCancellable);
-        expect((await h.stored()).status).toBe("pending");
-        expect(state.sends).toBe(0);
-    });
+            await expect(h.cancel()).rejects.toBeInstanceOf(NotCancellable);
+            expect((await h.stored()).status).toBe("pending");
+            expect(state.sends).toBe(0);
+        },
+    );
 });
 
 describe("cancel() — the ordering", () => {
@@ -276,33 +278,6 @@ describe("cancel() — the ordering", () => {
         await expect(h.cancel({ status: "cancelling" })).resolves.toEqual({ outcome: "cancelled" });
         expect((await h.stored()).spentTxid).toBe(CANCEL_TXID);
         expect(state.sends).toBe(1);
-        await h.drive.dispose();
-    });
-});
-
-describe("cancel() — a record that carries only its binding", () => {
-    const bound = (): OfferSwapRecord =>
-        offerRecord({
-            offerHex: undefined,
-            binding: recordOfferBinding(bindingFromOffer(OFFER, OPERATOR)),
-            swapAddress: OFFER_ADDRESS,
-            fundingTxid: FUNDING_TXID,
-        });
-
-    it("cancels from the binding's own operator key across a rotation", async () => {
-        const h = await build({ record: bound() });
-        state.operatorKey = key(4);
-        await expect(h.cancel()).resolves.toEqual({ outcome: "cancelled" });
-        expect(state.sends).toBe(1);
-        await h.drive.dispose();
-    });
-
-    it("reads a fill that won the race off the binding's leaves", async () => {
-        const spend = spendPsbt("fulfill");
-        const h = await build({ record: bound(), vtxos: [spentDeposit(spend.txid)], txs: [spend] });
-        state.utxos = [];
-        await expect(h.cancel()).resolves.toEqual({ outcome: "filled" });
-        expect((await h.stored()).status).toBe("fulfilled");
         await h.drive.dispose();
     });
 });
@@ -397,9 +372,8 @@ describe("cancel() — answering from the record", () => {
 });
 
 describe("cancel() — the pinned operator key", () => {
-    it("cancels across a rotation, because the record pins the funded address", async () => {
-        // The client's CURRENT key is the rotated one. The v2 record carries
-        // `swapAddress` as a required field pinned at accept, so #680's
+    it("cancels across a rotation, because the binding pins the funded key", async () => {
+        // The client's CURRENT key is the rotated one, so #680's
         // fall-back-to-the-current-key case cannot arise here.
         const h = await build();
         state.operatorKey = key(4);
@@ -437,27 +411,6 @@ describe("cancel() — the pinned operator key", () => {
         await expect(h.cancel({ swapAddress: corrupt })).rejects.toBeInstanceOf(
             OfferCovenantMismatchError,
         );
-        expect(state.sends).toBe(0);
-        expect((await h.stored()).status).toBe("pending");
-        await h.drive.dispose();
-    });
-});
-
-describe("cancel() — a deposit funded on the removed asset-swap-v3", () => {
-    // OFFER's terms as a 0.1.8 client stored them on v3, which this build no longer compiles.
-    const v3 = {
-        offerHex:
-            "0100225120ef465a053b7f0ad8e1c6f7099cccbf0f3853274d6949775e6d7c7d37a98971860200080000000000001388030022f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1050022512062c0a046dacce86ddd0343c6d3c7c79c2208ba0d9c9cf24a6d046d21d21f90f7070020a8397a935f0dfceba6ba9618f6451ef4d80637abf4e6af2669fbc9de6a8fd2ac08002056b328b30c8bf5839e24058747879408bdb36241dc9c2e7c619faa12b2920967",
-        swapAddress:
-            "tark1qpf3lesxsy69q0f8yvfnyf7gv7kglfkg83fhaxjyc0zmm0wtrl3n0m6xtgznklc2mrsudacfnnxt7rec2vn5662fwa0x6lrax75cjuvxqqnp78",
-        swapPkScript: "5120ef465a053b7f0ad8e1c6f7099cccbf0f3853274d6949775e6d7c7d37a9897186",
-    };
-
-    it("still lists it, and names the mismatch before any broadcast", async () => {
-        const h = await build({ record: record(v3) });
-        expect(h.drive.swap("o1")?.outcome).toBe("open");
-
-        await expect(h.cancel()).rejects.toBeInstanceOf(OfferCovenantMismatchError);
         expect(state.sends).toBe(0);
         expect((await h.stored()).status).toBe("pending");
         await h.drive.dispose();

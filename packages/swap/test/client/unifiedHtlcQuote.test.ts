@@ -11,7 +11,6 @@ import {
     BITCOIN_REFUND_DELAY,
     BOARDING_ADDRESS,
     CLAIM_DELAY,
-    EMULATOR_PUBKEY_HEX,
     PAYMENT_HASH,
     RECEIVER_PK_SCRIPT,
     clockAt,
@@ -47,7 +46,6 @@ const clientWith = async (
     const client = createSwapClient({
         wallet: await hdWallet(),
         discovery: { snapshot: [lightningCard, onchainCard] },
-        emulatorPubkey: EMULATOR_PUBKEY_HEX,
         transportFor: () => transport,
         fetchImpl: feedServing().fetch,
         ...(options.feeCap === undefined

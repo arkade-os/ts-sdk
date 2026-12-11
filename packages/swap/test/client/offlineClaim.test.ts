@@ -25,7 +25,6 @@ import {
 } from "../../src/repository";
 import {
     BITCOIN_PAYOUT_ADDRESS,
-    EMULATOR_PUBKEY_HEX,
     OPERATOR_PUBKEY,
     acceptWallet,
     clockAt,
@@ -113,7 +112,6 @@ const clientOn = (
         wallet: wallet.wallet,
         repository,
         discovery: { snapshot: [lightningCard] },
-        emulatorPubkey: EMULATOR_PUBKEY_HEX,
         transportFor: () => solverTransport(solverFor(CLOCK)),
         fetchImpl: feedServing().fetch,
         ...(provider === undefined
@@ -438,7 +436,6 @@ describe("accept() with an Executor on a Bitcoin withdrawal", () => {
             wallet: wallet.wallet,
             repository,
             discovery: { snapshot: [lightningCard, onchainCard] },
-            emulatorPubkey: EMULATOR_PUBKEY_HEX,
             transportFor: () => solverTransport(answering(() => depth)),
             fetchImpl: feedServing().fetch,
             corridors: {

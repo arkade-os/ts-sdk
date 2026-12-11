@@ -12,7 +12,6 @@ import { solverDirectionKey, solverId } from "@arkade-os/solver-discovery";
 import { collectSwapRecords, InMemoryAssetSwapRepository } from "../../src/repository";
 import { swapOf, type SwapRecord } from "../../src/client/record";
 import {
-    EMULATOR_PUBKEY_HEX,
     PAYMENT_HASH,
     arkadeAssetAnswer,
     clockAt,
@@ -24,8 +23,6 @@ import {
     rivalLightningCard,
     solverFor,
     solverTransport,
-    spotCard,
-    USD_ASSET_ID,
     assetCard,
 } from "./fixtures";
 
@@ -60,7 +57,6 @@ const setup = async (
     const client = createSwapClient({
         wallet,
         discovery: { snapshot: [first, second] },
-        emulatorPubkey: EMULATOR_PUBKEY_HEX,
         policy: {
             drive: "manual",
             ...(options.enabled === false ? {} : { solverRouting: options.routing ?? {} }),
@@ -85,7 +81,6 @@ describe("solver quote failover", () => {
             const client = createSwapClient({
                 wallet: await hdWallet(),
                 discovery: { snapshot: [first, second] },
-                emulatorPubkey: EMULATOR_PUBKEY_HEX,
                 policy: {
                     drive: "manual",
                     solverRouting: {
@@ -253,7 +248,6 @@ describe("solver quote failover", () => {
                         { ...first, fee_bps: 600 },
                     ],
                 },
-                emulatorPubkey: EMULATOR_PUBKEY_HEX,
                 policy: {
                     drive: "manual",
                     solverRouting: {
@@ -422,7 +416,6 @@ describe("solver quote failover", () => {
             wallet: wallet.wallet,
             repository,
             discovery: { snapshot: [first, second] },
-            emulatorPubkey: EMULATOR_PUBKEY_HEX,
             policy: {
                 drive: "manual",
                 solverRouting: { preferences: () => ({ disabled, preferFirst }) },
@@ -450,32 +443,6 @@ describe("solver quote failover", () => {
         await client[Symbol.asyncDispose]();
     });
 
-    it("tries the next feed when the first advertised price is unavailable", async () => {
-        const wallet = await hdWallet();
-        const feed = feedServing();
-        const client = createSwapClient({
-            wallet,
-            discovery: {
-                snapshot: [
-                    { ...spotCard, solver: "offline", price_feed: "https://offline.example/price" },
-                    { ...spotCard, solver: "working" },
-                ],
-            },
-            policy: { solverRouting: {} },
-            fetchImpl: (url, init) =>
-                String(url).includes("offline")
-                    ? Promise.reject(new TypeError("network unavailable"))
-                    : feed.fetch(url, init),
-        });
-        const quote = await client.quote({
-            give: "BTC",
-            take: `arkade:regtest/asset:${USD_ASSET_ID}`,
-            amount: 100_000n,
-            amountOn: "give",
-        });
-        expect(quote.market).toMatchObject({ solver: "working" });
-    });
-
     it("counts durable round-trip IDs once across card spellings and separates directions and networks", async () => {
         const wallet = await acceptWallet();
         const repository = new InMemoryAssetSwapRepository();
@@ -483,7 +450,6 @@ describe("solver quote failover", () => {
             wallet: wallet.wallet,
             repository,
             discovery: { snapshot: [second] },
-            emulatorPubkey: EMULATOR_PUBKEY_HEX,
             policy: { drive: "manual", solverRouting: {} },
             transportFor: () =>
                 solverTransport(solverFor(CLOCK), {
@@ -554,20 +520,21 @@ describe("solver quote failover", () => {
         expect(attempted).toEqual(["first", "second"]);
     });
 
-    it("preserves cancellation rather than returning another feed quote", async () => {
+    it("preserves a cancelled reference feed rather than failing over", async () => {
         const error = new DOMException("cancelled", "AbortError");
         const feeds: string[] = [];
+        const attempts: string[] = [];
         const feed = feedServing();
         const client = createSwapClient({
             wallet: await hdWallet(),
             discovery: {
                 snapshot: [
                     {
-                        ...spotCard,
+                        ...assetCard,
                         solver: "cancelled",
                         price_feed: "https://cancelled.example/price",
                     },
-                    { ...spotCard, solver: "working" },
+                    { ...assetCard, solver: "working", discovery_pubkey: second.discovery_pubkey },
                 ],
             },
             policy: { solverRouting: {} },
@@ -577,11 +544,22 @@ describe("solver quote failover", () => {
                     ? Promise.reject(error)
                     : feed.fetch(url, init);
             },
+            transportFor: ({ card }) => {
+                attempts.push(card.solver);
+                return solverTransport(
+                    (payload) =>
+                        arkadeAssetAnswer(payload, CLOCK, {
+                            taker: hex.decode(card.discovery_pubkey!),
+                        }),
+                    { attestedResponder: card.discovery_pubkey },
+                );
+            },
         });
         await expect(
-            client.quote({ give: "BTC", take: "USD", amount: 100_000n, amountOn: "give" }),
+            client.quote({ give: "BTC", take: "USD", amount: 10_000n, amountOn: "give" }),
         ).rejects.toBe(error);
         expect(feeds).toEqual(["https://cancelled.example/price"]);
+        expect(attempts).not.toContain("working");
     });
 
     it("fails over when a negotiated asset solver's reference feed is unavailable", async () => {
@@ -628,7 +606,6 @@ describe("solver quote failover", () => {
         const client = createSwapClient({
             wallet: await hdWallet(),
             discovery: { snapshot: [first] },
-            emulatorPubkey: EMULATOR_PUBKEY_HEX,
             policy: { solverRouting: {} },
             transportFor: () =>
                 new Promise((resolve) => {

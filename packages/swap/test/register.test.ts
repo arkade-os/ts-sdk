@@ -94,21 +94,23 @@ const wallet = {
     getContractManager: async () => contractManager,
 } as unknown as IWallet;
 
-// overridden so the golden expectations don't move with the pinned constants
-const emulatorPubkey = "02466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27";
 const testAsset = asset.AssetId.fromString("aa".repeat(32) + "0000");
 const TAKER = hex.encode(schnorr.getPublicKey(new Uint8Array(32).fill(7)));
+const DIRECTED = {
+    taker: hex.decode(TAKER),
+    contractVersion: ASSET_SWAP_DIRECTED_NONCE_V2,
+    nonce: assetRfqNonce("22".repeat(32)),
+} as const;
 const create = (maker: IWallet = wallet) =>
     createOffer(maker, {
         wantAmount: BigInt(50_000),
         wantAsset: testAsset,
-        emulatorPubkey,
+        ...DIRECTED,
     });
 const createDirected = (rfqId: string) =>
     createOffer(wallet, {
         wantAmount: BigInt(50_000),
         wantAsset: testAsset,
-        emulatorPubkey,
         taker: hex.decode(TAKER),
         contractVersion: ASSET_SWAP_DIRECTED_NONCE_V2,
         nonce: assetRfqNonce(rfqId),
@@ -292,7 +294,6 @@ describe("offer contract registration", () => {
         const expected = await createOffer(wallet, {
             wantAmount: BigInt(50_000),
             offerAsset,
-            emulatorPubkey,
             taker: hex.decode(TAKER),
             contractVersion: ASSET_SWAP_DIRECTED_NONCE_V2,
             nonce: assetRfqNonce(rfqId),
@@ -385,7 +386,7 @@ describe("offer contract registration", () => {
 
     it("refuses a zero want before registering anything", async () => {
         await expect(
-            createOffer(wallet, { wantAmount: BigInt(0), wantAsset: testAsset, emulatorPubkey }),
+            createOffer(wallet, { wantAmount: BigInt(0), wantAsset: testAsset, ...DIRECTED }),
         ).rejects.toThrow("wantAmount must be positive");
         expect(state.created).toEqual([]);
     });
@@ -427,7 +428,7 @@ describe("a new offer's unilateral exit", () => {
         const created = await createOffer(wallet, {
             wantAmount: BigInt(50_000),
             wantAsset: testAsset,
-            emulatorPubkey,
+            ...DIRECTED,
             exitDelay: { type: "blocks", value: BigInt(10) },
         });
         expect(decodeOffer(hex.decode(created.offerHex)).exitDelay).toEqual({
@@ -441,7 +442,7 @@ describe("a new offer's unilateral exit", () => {
         const without = await createOffer(wallet, {
             wantAmount: BigInt(50_000),
             wantAsset: testAsset,
-            emulatorPubkey,
+            ...DIRECTED,
             noExit: true,
         });
         expect(decodeOffer(hex.decode(without.offerHex)).exitDelay).toBeUndefined();
@@ -453,7 +454,7 @@ describe("a new offer's unilateral exit", () => {
         createOffer(wallet, {
             wantAmount: BigInt(50_000),
             wantAsset: testAsset,
-            emulatorPubkey,
+            ...DIRECTED,
             exitDelay,
         });
 

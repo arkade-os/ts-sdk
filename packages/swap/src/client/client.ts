@@ -54,7 +54,7 @@ import {
 } from "./record";
 import type { CorridorId } from "./corridor";
 import type { SwapPolicy } from "./policy";
-import { feedFetch, quoteFromFeed, type FeedFetch } from "./quoteOffer";
+import { feedFetch, type FeedFetch } from "./quoteOffer";
 import { captureAssetPayment } from "./assetPayment";
 import { quoteViaRfq, solverFacingAmount } from "./quoteRfq";
 import { verifyQuoteTtl } from "./verify";
@@ -116,9 +116,6 @@ export interface SwapClientConfig {
     /** Dependency overrides only: they never enable a route or pick a solver. */
     readonly corridors?: CorridorOverrides;
     readonly policy?: SwapPolicy;
-    /** Override for the key of the operator's cosigner that emulates Arkade Script, 33-byte
-     * compressed hex. */
-    readonly emulatorPubkey?: string;
     /** Overrides the wallet's own connection; for tests and a second operator. */
     readonly operator?: SwapOperator;
     readonly fetchImpl?: typeof fetch;
@@ -374,9 +371,6 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
             const base = await resolveCorridorBase({
                 wallet,
                 operator,
-                ...(config.emulatorPubkey === undefined
-                    ? {}
-                    : { emulatorPubkey: config.emulatorPubkey }),
                 ...(config.fetchImpl === undefined ? {} : { fetchImpl: config.fetchImpl }),
                 requireLive: false,
             });
@@ -438,44 +432,6 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                 });
         };
 
-        // The card decides, and `marketBackendOf` is where it decided: an
-        // asset card naming a rendezvous is negotiated like every other
-        // route, and one advertising a feed and no rendezvous is priced from
-        // the formula it advertises. Never a client switch — see
-        // `marketBackendOf`.
-        if (market.backend === "feed") {
-            if (assetPayment !== undefined)
-                throw new Error("assetPayment requires a negotiated quote");
-            const operatorDust = async (): Promise<bigint> => {
-                const { dust } = await liveOperatorInfo(wallet);
-                if (
-                    typeof dust !== "bigint" ||
-                    dust <= 0n ||
-                    dust > BigInt(Number.MAX_SAFE_INTEGER)
-                )
-                    throw new Error(
-                        `the Arkade operator reports dust ${String(dust)}, which cannot carry an asset deposit`,
-                    );
-                return dust;
-            };
-            const { quote, preparation } = await quoteFromFeed({
-                quoteId,
-                candidate: market,
-                market: marketRef,
-                legs: resolvedRoute.legs,
-                endpoints: { give: resolvedRoute.give, take: resolvedRoute.take },
-                operatorDust,
-                ...(resolvedRoute.amount === undefined ? {} : { amount: resolvedRoute.amount }),
-                feed,
-                ...(config.policy === undefined ? {} : { policy: config.policy }),
-                now,
-            });
-            ensureLive("quote");
-            const issued = auction === undefined ? quote : { ...quote, auction };
-            remember(quoteId, preparation);
-            return issued;
-        }
-
         // live: a snapshot could bind the tree to a signer key the operator no longer co-signs
         // for; an unreachable operator is `OperatorUnreachable` here, before funding
         const info = await liveOperatorInfo(wallet, { requireLive: true });
@@ -483,7 +439,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
             throw new UnsupportedRoute("Arkade network changed during asset payment preparation");
         const rendezvous = market.card.discovery_pubkey;
         if (rendezvous === undefined) {
-            // unreachable: `eligibleMarkets` drops a corridor card with no rendezvous, and an asset card without one prices from its feed
+            // unreachable: `eligibleMarkets` drops a card with no rendezvous
             throw new Error(`card ${market.card.solver} names no discovery key to address`);
         }
         checkAuctionTtl();
@@ -945,8 +901,8 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
             // comes back and the check refuses it (fail closed).
             if (
                 (solverId === undefined && config.policy?.solverRouting === undefined
-                    ? resolvedRoute.market?.backend === "rfq"
-                    : resolvedRoute.candidates.some((candidate) => candidate.backend === "rfq")) &&
+                    ? resolvedRoute.market !== undefined
+                    : resolvedRoute.candidates.length > 0) &&
                 !resolvedRoute.snapshot.ref.live
             ) {
                 await discovery.load({ refresh: true });

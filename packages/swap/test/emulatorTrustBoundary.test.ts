@@ -1,9 +1,8 @@
 /**
- * The maker-flow entrypoint that needs the emulator's key — `createOffer`
+ * The maker-flow entrypoint — `createOffer`
  * (offer.ts) — must never reach the emulator over the network: per policy,
  * clients have no network path to it, only the solver and covclaimd do. The
- * emulator's x-only key is instead a caller-supplied parameter, sourced out
- * of band from the solver's signed registry/corridor card.
+ * co-signer key is the operator's own.
  */
 import { describe, expect, it, vi } from "vitest";
 import { hex } from "@scure/base";
@@ -29,12 +28,11 @@ vi.mock("@arkade-os/sdk", async (importOriginal) => {
 });
 
 import { createOffer, decodeOffer } from "../src/offer";
+import { assetRfqNonce } from "../src/program";
 
 const key = (fill: number): Uint8Array => schnorr.getPublicKey(new Uint8Array(32).fill(fill));
 
 const OPERATOR_PUBKEY = key(3);
-const EMULATOR_PUBKEY = key(9);
-const EMULATOR_PUBKEY_HEX = "02" + hex.encode(EMULATOR_PUBKEY);
 const REFUND_ADDRESS = new ArkAddress(OPERATOR_PUBKEY, key(21), "tark").encode();
 
 /** What this wallet answers for the server it is connected to. `createOffer`
@@ -69,13 +67,14 @@ const wallet = {
 } as unknown as IWallet;
 
 describe("createOffer never touches the emulator", () => {
-    it("embeds the caller-supplied emulatorPubkey, without constructing RestEmulatorProvider", async () => {
+    it("embeds the operator's key, without constructing RestEmulatorProvider", async () => {
         const wantAsset = asset.AssetId.fromString("aa".repeat(32) + "0000");
         const offer = await createOffer(wallet, {
             wantAmount: 1000n,
             wantAsset,
-            emulatorPubkey: EMULATOR_PUBKEY_HEX,
+            taker: key(5),
+            nonce: assetRfqNonce("ab".repeat(32)),
         });
-        expect(decodeOffer(hex.decode(offer.offerHex)).emulatorPubkey).toEqual(EMULATOR_PUBKEY);
+        expect(decodeOffer(hex.decode(offer.offerHex)).emulatorPubkey).toEqual(OPERATOR_PUBKEY);
     });
 });

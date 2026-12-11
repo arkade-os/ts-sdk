@@ -136,7 +136,6 @@ export const openBidCandidates = (
         route.legs,
         policy,
     ).filter((candidate) => {
-        if (candidate.backend !== "rfq") return false;
         const takeSide = candidate.give === "base" ? "quote" : "base";
         const to = sideLimits(candidate.card, takeSide);
         return to !== null && bid.toAmount >= to.min && bid.toAmount <= to.max;

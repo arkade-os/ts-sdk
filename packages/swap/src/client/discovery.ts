@@ -42,7 +42,6 @@ import { isIndexedNetwork } from "./aliases";
 import { isAssetId } from "./assetId";
 import { CORRIDORS } from "./corridor";
 import { DiscoverySnapshotUnavailable } from "./errors";
-import { marketBackendOf } from "./market";
 import type { SnapshotRef } from "./quote";
 
 /**
@@ -350,8 +349,8 @@ export const discoveryIndex = (input: DiscoveryIndexInput): DiscoveryIndex => {
             source: "live" | "nostr",
             retryMs: number,
             kept: readonly DiscoveredMarket[] = [],
-            now = Date.now(),
         ): DiscoverySnapshot => {
+            const now = Date.now();
             const usable = [...result.markets, ...kept].filter((market) => isUsable(market, now));
             revalidateAt = fetchedAt + retryMs;
             return hold({
@@ -396,28 +395,8 @@ export const discoveryIndex = (input: DiscoveryIndexInput): DiscoveryIndex => {
         }
 
         if (nostrReport?.ok) {
-            // Cached feed-priced markets stay quotable, as they name no responder to pin. Cached
-            // negotiated ones never were, so they stay out of a live snapshot.
-            // A solver's signed relay card supersedes its cached listing while it is still usable.
-            const cached = await fromCache();
-            const now = Date.now();
-            const onRelays = new Set(
-                result.markets
-                    .filter((market) => market.sourceType === "transport" && isUsable(market, now))
-                    .map((market) => market.discovery_pubkey),
-            );
-            const offline = cached?.markets.filter(
-                (market) =>
-                    market.sourceType === "registry" &&
-                    marketBackendOf(market) === "feed" &&
-                    !onRelays.has(market.discovery_pubkey),
-            );
-            return holdLive(
-                "nostr",
-                registry ? DEGRADED_RETRY_MS : MARKETS_CACHE_TTL_MS,
-                offline,
-                now,
-            );
+            // Cached cards stay out of a live snapshot: their responder key is unvalidated.
+            return holdLive("nostr", registry ? DEGRADED_RETRY_MS : MARKETS_CACHE_TTL_MS);
         }
 
         const cached = await fromCache();

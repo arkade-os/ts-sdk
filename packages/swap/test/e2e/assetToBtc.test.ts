@@ -1,8 +1,8 @@
 /**
  * The other offer direction: the maker deposits an ASSET and wants sats.
  *
- * `swap.test.ts` and `offerCancel.test.ts` both fund BTC and want an asset, so
- * `offerAsset` — the `swap-want-btc` program, the asset-carrying deposit, and
+ * `swap.test.ts` funds BTC and wants an asset, so
+ * `offerAsset` — the `sats-swap-directed-nonce` program, the asset-carrying deposit, and
  * the `fromAsset`/`toAsset` pair the restore scan reads off it — had no e2e
  * anywhere. Everything below the encoder is different on this side: the deposit
  * rides a dust-sat carrier rather than being the value itself, so what a
@@ -11,7 +11,7 @@
  *
  * The asset is minted here rather than assumed: an offer binds an asset id, and
  * an id nothing holds cannot be deposited. The want side stays notional for the
- * usual reason — no solver runs in this stack, so nothing fills — which leaves
+ * usual reason — it is directed at a key no one holds, so nothing fills — which leaves
  * fund, restore and cancel, and those are the whole maker loop.
  */
 import { beforeAll, describe, expect, it } from "vitest";
@@ -30,7 +30,16 @@ import {
     Wallet,
 } from "@arkade-os/sdk";
 import { InMemoryAssetSwapRepository } from "../../src";
-import { cancelOffer, createOffer, restoreAssetSwaps, type Tx } from "../../src/protocol";
+import {
+    assetRfqNonce,
+    cancelOffer,
+    createOffer,
+    encodeOffer,
+    offerFromBinding,
+    restoreAssetSwaps,
+    type Tx,
+} from "../../src/protocol";
+import { offerBindingOf } from "../../src/offer";
 
 const OPERATOR_URL = "http://localhost:7070";
 const ESPLORA_API_URL = "http://localhost:3000/api";
@@ -112,6 +121,8 @@ describe("the asset -> BTC offer direction (regtest)", () => {
         offer = await createOffer(wallet, {
             wantAmount: WANT_SATS,
             offerAsset: asset.AssetId.fromString(assetId),
+            taker: hex.decode("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"),
+            nonce: assetRfqNonce("ab".repeat(32)),
         });
 
         // No `amount`: an asset deposit rides the SDK's dust-sat carrier, and
@@ -157,7 +168,8 @@ describe("the asset -> BTC offer direction (regtest)", () => {
             swapPkScript: script,
             status: "pending",
         });
-        expect(restored[0].offerHex).toBe(offer.offerHex);
+        const binding = offerBindingOf(restored[0].binding!);
+        expect(hex.encode(encodeOffer(offerFromBinding(binding)))).toBe(offer.offerHex);
     }, 240_000);
 
     it("cancels it, restores the cancel, and returns every unit", async () => {
