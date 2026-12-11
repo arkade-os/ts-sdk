@@ -1,0 +1,22 @@
+{
+    "format": "template/v1",
+    "type": "virtual",
+    "variables": { "buyer": "pubkey", "seller": "pubkey" },
+    "inputs": [
+        {
+            "name": "funds",
+            "contract": {
+                "definition": { "artifact": "unbuilt" },
+                "arguments": { "buyer": "<buyer>", "seller": "<seller>" }
+            },
+            "spend": { "function": "release", "leaf": "release" }
+        }
+    ],
+    "outputs": [
+        {
+            "name": "payout",
+            "value": { "from": "funds" },
+            "locking": "5120f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9"
+        }
+    ]
+}

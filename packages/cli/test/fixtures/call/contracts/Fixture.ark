@@ -1,0 +1,7 @@
+pragma arkade ^0.2.0;
+
+contract Fixture(pubkey buyer, pubkey seller) {
+  function release(signature buyerSig, signature sellerSig, signature operatorSig) tapscript {
+    require(checkMultisig([buyer, seller, operator], [buyerSig, sellerSig, operatorSig]));
+  }
+}

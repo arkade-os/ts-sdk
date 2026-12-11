@@ -1,0 +1,179 @@
+import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+    ArkAddress,
+    arkade,
+    ForeignDescriptorError,
+    getArkPsbtFields,
+    type Identity,
+    PrevArkTxField,
+    RestIndexerProvider,
+    RestOperatorProvider,
+    Transaction,
+    VtxoTaprootTree,
+    Wallet,
+} from "@arkade-os/sdk";
+import { submitTemplateSpend } from "@arkade-os/sdk/template";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildProject } from "../src/build";
+import type { Io } from "../src/cli";
+import * as call from "../src/commands/call";
+import { CONTEXT, createContext } from "../src/context";
+import { account, deploy } from "../src/index";
+import { loadProject } from "../src/project";
+import { missingSigners, readBundle } from "../src/spend";
+
+vi.mock("@arkade-os/sdk/template", async (original) => ({
+    ...(await original<typeof import("@arkade-os/sdk/template")>()),
+    submitTemplateSpend: vi.fn(async () => "cd".repeat(32)),
+}));
+
+const SIGNER = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+const INFO = {
+    signerPubkey: SIGNER,
+    forfeitPubkey: SIGNER,
+    network: "regtest",
+    unilateralExitDelay: 144n,
+    boardingExitDelay: 604672n,
+    dust: 330n,
+    forfeitAddress: "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080",
+    checkpointTapscript:
+        "039d0440b2752079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ac",
+    deprecatedSigners: [],
+    digest: "d",
+    fees: { intentFee: {}, txFeeRate: "0" },
+    serviceStatus: {},
+    sessionDuration: 3600n,
+    utxoMaxAmount: -1n,
+    utxoMinAmount: 0n,
+    vtxoMaxAmount: -1n,
+    vtxoMinAmount: 330n,
+    version: "1",
+};
+
+const io: Io = { out() {}, err() {}, prompt: async () => "" };
+const flags = (account?: string) => ({ network: "regtest" as const, yes: true, account });
+const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
+
+let built: string;
+beforeAll(async () => {
+    built = mkdtempSync(join(tmpdir(), "arkade-call-"));
+    cpSync(fileURLToPath(new URL("fixtures/call", import.meta.url)), built, { recursive: true });
+    await buildProject(await loadProject(built), { check: false });
+});
+
+let root: string;
+let funding: Transaction;
+let spentBy: string | undefined;
+const keys = new Map<string, string>();
+beforeEach(async () => {
+    process.env.ARKADE_HOME = mkdtempSync(join(tmpdir(), "arkade-home-"));
+    root = mkdtempSync(join(tmpdir(), "arkade-call-"));
+    cpSync(built, root, { recursive: true });
+    vi.spyOn(process, "cwd").mockReturnValue(root);
+    spentBy = undefined;
+    vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(INFO as never);
+    // Each account is a static wallet over its identity's key.
+    vi.spyOn(Wallet, "create").mockImplementation(async (config) => {
+        const identity = config.identity as Identity;
+        const own = `tr(${hex(await identity.xOnlyPublicKey())})`;
+        return {
+            getNextSigningDescriptor: async () => own,
+            signerForDescriptor: async (d: string) => {
+                if (d !== own) throw new ForeignDescriptorError(d);
+                return identity;
+            },
+            send: async ({ address, amount }: { address: string; amount: number }) => {
+                funding = new Transaction({ version: 3 });
+                funding.addInput({ txid: new Uint8Array(32).fill(7), index: 0 });
+                funding.addOutput({
+                    script: ArkAddress.decode(address).pkScript,
+                    amount: BigInt(amount),
+                });
+                return funding.id;
+            },
+            dispose: async () => {},
+        } as unknown as Wallet;
+    });
+    vi.spyOn(RestIndexerProvider.prototype, "getVtxos").mockImplementation(async () => ({
+        vtxos: [{ txid: funding.id, vout: 0, value: 10_000, spentBy } as never],
+    }));
+    vi.spyOn(RestIndexerProvider.prototype, "getVirtualTxs").mockImplementation(async () => ({
+        txs: [Buffer.from(funding.toPSBT()).toString("base64")],
+    }));
+
+    await deployFixture("dev:dev2");
+});
+
+/** Deploys Fixture with dev1 as the buyer. */
+async function deployFixture(seller: string) {
+    const ctx = await createContext(flags(), io, root);
+    (globalThis as { [CONTEXT]?: unknown })[CONTEXT] = ctx;
+    const buyerKey = await (await account("dev:dev1")).nextKey();
+    const sellerKey = await (await account(seller)).nextKey();
+    await deploy("Fixture", { buyer: buyerKey, seller: sellerKey }, { fund: 10_000n });
+    delete (globalThis as { [CONTEXT]?: unknown })[CONTEXT];
+    keys.set("dev1", buyerKey.descriptor.slice(3, -1));
+    keys.set(seller.slice(4), sellerKey.descriptor.slice(3, -1));
+}
+
+afterEach(() => {
+    vi.restoreAllMocks();
+    vi.mocked(submitTemplateSpend).mockClear();
+});
+
+const program = () =>
+    arkade.programFromArtifact(
+        JSON.parse(readFileSync(join(root, "artifacts/Fixture.json"), "utf8")),
+        { singleOperatorKey: true },
+    );
+
+describe("call", () => {
+    it("writes a bundle missing the keys the account does not hold", async () => {
+        const out = join(root, "spend.json");
+        await call.run(["Fixture", "release", "-o", out], flags("dev:dev1"), io);
+        expect(missingSigners(await readBundle(out), program(), "release")).toEqual([
+            keys.get("dev2"),
+        ]);
+        expect(submitTemplateSpend).not.toHaveBeenCalled();
+    });
+
+    it("keeps the Ark fields of every PSBT in the bundle", async () => {
+        const out = join(root, "spend.json");
+        await call.run(["Fixture", "release", "-o", out], flags("dev:dev1"), io);
+        const b = await readBundle(out);
+        for (const psbt of [b.arkTx, ...b.checkpoints]) {
+            const tx = Transaction.fromPSBT(Buffer.from(psbt, "base64"));
+            expect(Buffer.from(tx.toPSBT()).toString("base64")).toBe(psbt);
+        }
+        const arkTx = Transaction.fromPSBT(Buffer.from(b.arkTx, "base64"));
+        expect(getArkPsbtFields(arkTx, 0, VtxoTaprootTree)).toHaveLength(1);
+        expect(getArkPsbtFields(arkTx, 0, PrevArkTxField)).toEqual([funding.toBytes()]);
+    });
+
+    it("submits once the account holds every key, unless --sign-only", async () => {
+        rmSync(join(root, "deployments"), { recursive: true });
+        await deployFixture("dev:dev1");
+        const out = join(root, "spend.json");
+        await call.run(["Fixture", "release", "--sign-only", "-o", out], flags("dev:dev1"), io);
+        expect(missingSigners(await readBundle(out), program(), "release")).toEqual([]);
+        expect(submitTemplateSpend).not.toHaveBeenCalled();
+        await call.run(["Fixture", "release"], flags("dev:dev1"), io);
+        expect(submitTemplateSpend).toHaveBeenCalledOnce();
+    });
+
+    it("refuses a spent contract", async () => {
+        spentBy = "ef".repeat(32);
+        await expect(call.run(["Fixture", "release"], flags("dev:dev1"), io)).rejects.toThrow(
+            /has been spent by/,
+        );
+    });
+
+    it("names the missing template", async () => {
+        await expect(call.run(["Fixture", "nope"], flags("dev:dev1"), io)).rejects.toThrow(
+            /no template .*templates\/Fixture\/nope\.json/,
+        );
+    });
+});
