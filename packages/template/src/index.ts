@@ -16,7 +16,8 @@ export interface TemplateSource {
 export interface BuildInput {
     document: string;
     artifacts: string[];
-    keys: { server: string; emulator?: string; cosigner?: string };
+    /** `exitDelay` is the operator's unilateral exit delay: blocks below 512, else seconds. */
+    keys: { server: string; emulator?: string; cosigner?: string; exitDelay?: bigint };
     /** Variable values as hex. */
     variables: Record<string, string>;
     sources: TemplateSource[];
@@ -87,6 +88,7 @@ async function call(op: keyof Api, request: string): Promise<Record<string, unkn
 export async function build(input: BuildInput): Promise<BuildResult> {
     const request = {
         ...input,
+        keys: { ...input.keys, exitDelay: input.keys.exitDelay?.toString() },
         sources: input.sources.map((s) => ({
             ...s,
             amount: s.amount.toString(),

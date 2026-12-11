@@ -43,3 +43,16 @@ test("concurrent builds share one initialization", async () => {
     assert.equal(a.fee, 645n);
     assert.equal(b.fee, 645n);
 });
+
+test("build binds the operator's exit delay", async () => {
+    const r = JSON.parse(data("exit_delay_request.json"));
+    const req = {
+        ...r,
+        keys: { ...r.keys, exitDelay: 144n },
+        sources: r.sources.map((s) => ({ ...s, amount: BigInt(s.amount) })),
+        fee: { onchainFeeRate: r.fee.onchainFeeRate, dust: BigInt(r.fee.dust) },
+    };
+    assert.ok((await build(req)).psbt.length > 0);
+    const { exitDelay, ...keys } = req.keys;
+    await assert.rejects(build({ ...req, keys }), /missing operator exit delay/);
+});

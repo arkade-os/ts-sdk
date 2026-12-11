@@ -9,14 +9,14 @@ const id = await templateId(documentJson);
 const { psbt, fee, extension, onchain } = await build({
     document: documentJson,
     artifacts: [artifactJson],
-    keys: { server: serverPubkeyHex, emulator: emulatorPubkeyHex },
+    keys: { server: serverPubkeyHex, emulator: emulatorPubkeyHex, exitDelay: 144n },
     variables: { owner: ownerPubkeyHex },
     sources: [{ txid, vout, tx: rawTxHex, amount: 100_000n }],
     fee: { onchainFeeRate: 5, dust: 330n },
 });
 ```
 
-Amounts are `bigint`, keys and variables are hex, `psbt` is base64. A rejected template, variable or source throws `TemplateError`. The WebAssembly module loads on first use and is shared by every call.
+Amounts are `bigint`, keys and variables are hex, `psbt` is base64. `keys.exitDelay` is the operator's unilateral exit delay (`OperatorInfo.unilateralExitDelay`: blocks below 512, else seconds), which a contract with `<OPERATOR_EXIT_DELAY>` in any leaf needs. A rejected template, variable or source throws `TemplateError`. The WebAssembly module loads on first use and is shared by every call.
 
 ## Building
 

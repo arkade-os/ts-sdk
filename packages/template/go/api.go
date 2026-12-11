@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	arklib "github.com/arkade-os/arkd/pkg/ark-lib"
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
@@ -20,6 +21,8 @@ type keysJSON struct {
 	Server   string `json:"server"`
 	Emulator string `json:"emulator"`
 	Cosigner string `json:"cosigner"`
+	// The operator's unilateral exit delay, as arkd reports it: blocks below 512, else seconds.
+	ExitDelay string `json:"exitDelay"`
 }
 
 type assetJSON struct {
@@ -103,6 +106,21 @@ func pubkey(name, h string) (*btcec.PublicKey, error) {
 		return nil, fmt.Errorf("%s key: %w", name, err)
 	}
 	return k, nil
+}
+
+func exitDelay(s string) (arklib.RelativeLocktime, error) {
+	if s == "" {
+		return arklib.RelativeLocktime{}, nil
+	}
+	n, err := strconv.ParseUint(s, 10, 32)
+	if err != nil {
+		return arklib.RelativeLocktime{}, fmt.Errorf("exit delay must be a decimal string")
+	}
+	delay, rounded := arklib.ParseRelativeLocktime(uint32(n))
+	if rounded {
+		return delay, fmt.Errorf("exit delay %d is in seconds, so it must be a multiple of 512", n)
+	}
+	return delay, nil
 }
 
 func uint(name, s string) (uint64, error) {
@@ -194,6 +212,9 @@ func build(raw []byte) (any, error) {
 		if *k.dst, err = pubkey(k.name, k.hex); err != nil {
 			return nil, err
 		}
+	}
+	if keys.ExitDelay, err = exitDelay(r.Keys.ExitDelay); err != nil {
+		return nil, err
 	}
 	vars := map[string][]byte{}
 	for name, h := range r.Variables {

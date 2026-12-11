@@ -58,3 +58,21 @@ func TestBuildRejectsUnknownVariable(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, call(t, "build", string(raw))["error"])
 }
+
+// exit_delay_request.json adds an exit leaf behind <OPERATOR_EXIT_DELAY>, which the builder binds
+// even though the spend takes another leaf.
+func TestBuildBindsOperatorExitDelay(t *testing.T) {
+	require.Nil(t, call(t, "build", read(t, "exit_delay_request.json"))["error"])
+
+	for delay, want := range map[string]string{
+		"":     "missing operator exit delay",
+		"1000": "must be a multiple of 512",
+	} {
+		var req map[string]any
+		require.NoError(t, json.Unmarshal([]byte(read(t, "exit_delay_request.json")), &req))
+		req["keys"].(map[string]any)["exitDelay"] = delay
+		raw, err := json.Marshal(req)
+		require.NoError(t, err)
+		require.Contains(t, call(t, "build", string(raw))["error"], want, delay)
+	}
+}
