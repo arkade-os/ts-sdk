@@ -17,6 +17,7 @@ const FIXED_BYTES: Partial<Record<ScalarType, number>> = {
     signature: 64,
     bytes20: 20,
     bytes32: 32,
+    asset: 34,
 };
 
 /** A number as its minimal script number in hex; zero is empty. */
@@ -39,6 +40,7 @@ function canonical(name: string, type: ScalarType, value: unknown): string {
     if (typeof value !== "string" || !/^([0-9a-f]{2})*$/i.test(value)) throw bad();
     const hex = value.toLowerCase();
     const size = FIXED_BYTES[type];
+    if (type === "signature" && hex === "") return hex;
     if (size !== undefined && hex.length !== size * 2) throw bad();
     return hex;
 }
@@ -76,12 +78,12 @@ export function parseVariables(
         given[v.slice(0, eq)] = v.slice(eq + 1);
     }
     for (const name of Object.keys(given)) {
-        if (!(name in declared)) throw new UserError(`unknown variable ${name}`);
+        if (!Object.hasOwn(declared, name)) throw new UserError(`unknown variable ${name}`);
     }
     const out: Record<string, string> = {};
     for (const [name, type] of Object.entries(declared)) {
-        if (name in given) out[name] = canonical(name, type, given[name]);
-        else if (name in base) out[name] = base[name];
+        if (Object.hasOwn(given, name)) out[name] = canonical(name, type, given[name]);
+        else if (Object.hasOwn(base, name)) out[name] = base[name];
         else throw new UserError(`missing variable ${name} (${type})`);
     }
     return out;
