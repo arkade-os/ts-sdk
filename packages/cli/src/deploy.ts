@@ -10,7 +10,6 @@ import {
     type Wallet,
 } from "@arkade-os/sdk";
 import { artifactId } from "@arkade-os/sdk/template";
-import { ScriptNum } from "@scure/btc-signer";
 import { type Account, openAccount } from "./accounts/source";
 import { buildProject } from "./build";
 import { UserError } from "./cli";
@@ -102,7 +101,7 @@ function bind(artifact: arkade.CompilerArtifact, params: Record<string, DeployPa
         } else {
             args[name] = value;
             variables[name] = hexOf(
-                value instanceof Uint8Array ? value : ScriptNum().encode(BigInt(value)),
+                value instanceof Uint8Array ? value : arkade.BigNum.encode(BigInt(value)),
             );
         }
     }
