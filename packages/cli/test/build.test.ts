@@ -67,4 +67,27 @@ describe("buildProject", () => {
         ).toEqual({ artifact: id });
         await buildProject(project, { check: true });
     });
+
+    it("keeps a template reference to another contract's artifact", async () => {
+        await buildProject(project, { check: false });
+        const other = await artifactId(read("artifacts/Packaged.json"));
+        const path = join(root, "templates/Fixture/spend.json");
+        const doc = JSON.parse(readFileSync(path, "utf8"));
+        doc.inputs.push({ contract: { definition: { artifact: other } } });
+        writeFileSync(path, JSON.stringify(doc, null, 2));
+        await buildProject(project, { check: false });
+        const after = JSON.parse(readFileSync(path, "utf8"));
+        expect(after.inputs[1].contract.definition.artifact).toBe(other);
+        expect(after.inputs[0].contract.definition.artifact).not.toBe(other);
+    });
+
+    it("rejects an empty artifact reference, naming the file", async () => {
+        writeFileSync(
+            join(root, "templates/Fixture/spend.json"),
+            JSON.stringify({ inputs: [{ contract: { definition: { artifact: "" } } }] }),
+        );
+        await expect(buildProject(project, { check: false })).rejects.toThrow(
+            /templates\/Fixture\/spend\.json/,
+        );
+    });
 });
