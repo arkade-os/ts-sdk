@@ -1,6 +1,7 @@
 /**
  * Build and submit spends from `template/v1` documents, with the Executor's own builder. Needs the
- * optional peer `@arkade-os/template`, which is loaded on first use.
+ * optional peer `@arkade-os/template`, which is loaded on first use. Node only: the peer reads its
+ * WebAssembly through `node:fs`.
  *
  * @module template
  */
