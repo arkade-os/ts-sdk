@@ -19,6 +19,11 @@ if (network === "regtest") {
     }
     seller = { key: SELLER_KEY, address: SELLER_ADDRESS };
 }
+// An address under another operator's key would be paid a coin this operator cannot co-sign.
+const { serverPubKey } = ArkAddress.decode(seller.address);
+if (Buffer.from(serverPubKey).toString("hex") !== operator.signerPubkey.slice(2)) {
+    throw new Error(`${seller.address} is not an address of the ${network} operator`);
+}
 
 // The timelocks count in the operator's unit: it states a delay of 512 or more in seconds, else in
 // blocks, and refuses a unilateral exit in the other unit.
