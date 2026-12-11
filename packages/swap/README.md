@@ -337,16 +337,16 @@ are adopted the same way, with `backend: "rfq"`.
 The one global the core requires is `crypto.getRandomValues`. Node and browsers have it; React
 Native does not, so install `react-native-get-random-values` (or `expo-crypto`) and import it
 before this package. `crypto.subtle` is unused. `EventSource` and `WebSocket` are needed only by
-the watch and relay transports, each of which takes an injected implementation. `structuredClone`
+the watch and relay transports, each of which takes an injected implementation, and `WebSocket` by
+the onchain corridor's default Electrum reads (see below). `structuredClone`
 is needed only by `accept()` with `selectedVtxos`; React Native without it needs a polyfill.
 
 The client takes no operator URL. Operator info, Arkade chain reads and broadcast are all derived
 from the wallet, which is the single place that knows which operator it speaks to. The onchain
-corridor is the exception: `IWallet` carries no L1 provider, so it reads bitcoin from Esplora at
-`ESPLORA_URL[network]`. Point it elsewhere with
-`corridors: { onchain: { chain: { esploraUrl } } }`, or pass `{ provider }` to read through your
-own `OnchainProvider` — an Electrum-backed wallet then watches and claims the HTLC over its own
-backend.
+corridor is the exception: `IWallet` carries no L1 provider, so it reads bitcoin through the SDK's
+shared Electrum provider for the network, `defaultOnchainProvider(network)`. Read Esplora instead
+with `corridors: { onchain: { chain: { esploraUrl } } }`, or pass `{ provider }` to read through
+your own `OnchainProvider`: the wallet then watches and claims the HTLC over its own backend.
 
 ## Subpaths
 

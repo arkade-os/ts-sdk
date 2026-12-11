@@ -9,6 +9,7 @@
  * differently depending on which form it arrived in.
  */
 import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
+import { ESPLORA_URL } from "@arkade-os/sdk";
 import { AmbiguousDestination, MissingCorridorDep } from "../../../src/client/errors";
 import { corridorSet } from "../../../src/client/corridors/registry";
 import { encodeInvoice } from "../../helpers/bolt11";
@@ -35,8 +36,14 @@ const BC1 = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
 /** Base58 P2PKH, mixed case on purpose: it is what a lowercasing parse ate. */
 const TESTNET_P2PKH = "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn";
 
+// Testnet has no default chain source.
 const claimOn = (network: Parameters<typeof corridorBaseFor>[0], raw: string) =>
-    corridorSet(corridorBaseFor(network)).claim(raw);
+    corridorSet(
+        corridorBaseFor(network),
+        network === "testnet"
+            ? { onchain: { chain: { esploraUrl: ESPLORA_URL.testnet } } }
+            : undefined,
+    ).claim(raw);
 
 describe("the parsing matrix", () => {
     beforeAll(() => {

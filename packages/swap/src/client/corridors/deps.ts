@@ -8,8 +8,8 @@
  * anchors and deliberately NOT overridable.
  */
 import {
-    ESPLORA_URL,
     arkade,
+    defaultOnchainProvider,
     getNetwork,
     signerSetFromInfo,
     type ExecutorProvider,
@@ -85,8 +85,9 @@ export interface CorridorOverrides {
          * would reveal the preimage before the depth the quote asked for.
          */
         executor?: { provider: ExecutorProvider };
-        /** Default: Esplora at `ESPLORA_URL[network]`. `{ provider }` reads L1 through the caller's
-         * own `OnchainProvider` instead, e.g. Electrum: `IWallet` carries none to borrow. */
+        /** Default: the SDK's shared Electrum provider for the network (`defaultOnchainProvider`).
+         * `{ esploraUrl }` reads Esplora there; `{ provider }` reads through the caller's own
+         * `OnchainProvider`: `IWallet` carries none to borrow. */
         chain?: { esploraUrl: string } | { provider: OnchainProvider } | null;
         /** How the trader's L1 claim is built and broadcast. Default: synthesized from
          * {@link claimFeeRateSatVb} when resolvable (see {@link OnchainCorridorDeps.claim}). */
@@ -258,13 +259,16 @@ export function resolveCorridorDeps(
             return {
                 networkName: base.networkName,
                 chain:
-                    chain && "provider" in chain
-                        ? chainSourceFrom(chain.provider, l1Network)
-                        : esploraChainSource({
-                              esploraUrl: chain?.esploraUrl ?? ESPLORA_URL[base.networkName],
+                    chain && "esploraUrl" in chain
+                        ? esploraChainSource({
+                              esploraUrl: chain.esploraUrl,
                               network: L1_NETWORKS[l1Network],
                               fetchImpl: base.fetchImpl,
-                          }),
+                          })
+                        : chainSourceFrom(
+                              chain?.provider ?? defaultOnchainProvider(base.networkName),
+                              l1Network,
+                          ),
                 ...(claim === undefined ? {} : { claim }),
                 ...(claimFeeRateSatVb === undefined ? {} : { claimFeeRateSatVb }),
                 claimVsize,
