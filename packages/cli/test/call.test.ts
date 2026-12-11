@@ -170,6 +170,16 @@ describe("call", () => {
         expect(submitTemplateSpend).toHaveBeenCalledOnce();
     });
 
+    it("never overwrites a bundle file", async () => {
+        const out = join(root, "spend.json");
+        await call.run([...release(), "-o", out], flags("dev:dev1"), io);
+        const first = readFileSync(out, "utf8");
+        await expect(call.run([...release(), "-o", out], flags("dev:dev1"), io)).rejects.toThrow(
+            /spend\.json already exists; it may hold other parties' signatures/,
+        );
+        expect(readFileSync(out, "utf8")).toBe(first);
+    });
+
     it("refuses a spent contract", async () => {
         spentBy = "ef".repeat(32);
         await expect(call.run(release(), flags("dev:dev1"), io)).rejects.toThrow(
