@@ -73,11 +73,12 @@ function compose() {
     ].join("\n");
 }
 
-function envFile(composeText, overridesPath, title) {
+function envFile(composeText, overridesPath, title, extra = {}) {
     const env = parseEnv(read(regtest, ".env.defaults"));
     for (const [k, v] of parseEnv(read(overridesPath))) env.set(k, v);
     env.delete("REGTEST_PROFILES");
     env.set("AUTOMINE_INTERVAL", "0");
+    for (const [k, v] of Object.entries(extra)) env.set(k, v);
     const lines = [...env]
         .filter(([k]) => composeText.includes(`\${${k}`))
         .map(([k, v]) => `${k}=${/[\s#*"']/.test(v) ? JSON.stringify(v) : v}`);
@@ -94,6 +95,10 @@ function generate() {
                 yml,
                 join(repo, "packages/spellbook/.env.regtest"),
                 "Default profile: block-typed timelocks, auto-miner off.",
+                // arkd's indexer reports a block-typed tree expiry of N as N seconds after the
+                // commitment, though its sweeper waits N blocks, so 20 lapses coins within seconds.
+                // 511 is the largest block-typed value (arkd refuses a mix with seconds-typed delays).
+                { ARKD_VTXO_TREE_EXPIRY: "511" },
             ),
         ],
         [
