@@ -57,6 +57,7 @@ contract Escrow(pubkey buyer, pubkey seller, int refundDelay) {
 `;
 const BUYER = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
 const SELLER = "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+const THIRD = "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
 const TXID = "ab".repeat(32);
 
 const io: Io = { out() {}, err() {}, prompt: async () => "" };
@@ -199,8 +200,63 @@ describe("deploy", () => {
         await deploy("Escrow", await params(), { fund: 10_000n }).catch(() => {});
         send.mockClear();
         await expect(deploy("Escrow", await params(145), { fund: 10_000n })).rejects.toThrow(
-            /unfinished deploy to tark1\w+, which holds no coin/,
+            /unfinished deploy to tark1\w+, which holds no coin; this run changes refundDelay\./,
         );
+        expect(send).not.toHaveBeenCalled();
+    });
+
+    it("resumes a pending deploy under the key the HD account allocated for it", async () => {
+        const { record } = await start();
+        const allocated: string[] = [];
+        walletCreate.mockImplementation(
+            async () =>
+                ({
+                    getNextSigningDescriptor: async () => {
+                        allocated.push(`tr(${[BUYER, THIRD][allocated.length]})`);
+                        return allocated.at(-1);
+                    },
+                    signerForDescriptor: async (d: string) => {
+                        if (!allocated.includes(d)) throw new Error("foreign descriptor");
+                        return {};
+                    },
+                    send,
+                    dispose,
+                }) as unknown as Wallet,
+        );
+        send.mockRejectedValueOnce(new Error("connection lost"));
+        await deploy("Escrow", await params(), { fund: 10_000n }).catch(() => {});
+        const pending = record();
+        getVtxos.mockResolvedValue({ vtxos: [{ txid: TXID, vout: 0, value: 10_000 }] });
+        const r = await deploy("Escrow", await params(), { fund: 10_000n });
+        expect(allocated).toEqual([`tr(${BUYER})`, `tr(${THIRD})`]);
+        expect(send).toHaveBeenCalledOnce();
+        expect(r).toMatchObject({
+            address: pending.address,
+            descriptors: { buyer: `tr(${BUYER})` },
+            funding: { status: "confirmed", txid: TXID, vout: 0 },
+        });
+    });
+
+    it("refuses a pending deploy whose key the account does not hold", async () => {
+        await start();
+        send.mockRejectedValueOnce(new Error("boom"));
+        await deploy("Escrow", await params(), { fund: 10_000n }).catch(() => {});
+        send.mockClear();
+        walletCreate.mockImplementation(
+            async () =>
+                ({
+                    getNextSigningDescriptor: async () => `tr(${THIRD})`,
+                    signerForDescriptor: async () => {
+                        throw new Error("foreign descriptor");
+                    },
+                    send,
+                    dispose,
+                }) as unknown as Wallet,
+        );
+        const buyer = await (await account("dev:dev1")).nextKey();
+        await expect(
+            deploy("Escrow", { ...(await params()), buyer }, { fund: 10_000n }),
+        ).rejects.toThrow(/this run changes buyer\./);
         expect(send).not.toHaveBeenCalled();
     });
 

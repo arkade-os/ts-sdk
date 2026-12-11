@@ -7,6 +7,7 @@ import {
     type ExtensionPacket,
     RestExecutorProvider,
     RestIndexerProvider,
+    type Wallet,
 } from "@arkade-os/sdk";
 import { artifactId } from "@arkade-os/sdk/template";
 import { ScriptNum } from "@scure/btc-signer";
@@ -25,6 +26,11 @@ export interface KeyRef {
 /** A descriptor string stands for its key, as a KeyRef does; any other string is hex bytes. */
 export type DeployParam = KeyRef | string | bigint | number | boolean | Uint8Array;
 
+// The wallet that allocated a KeyRef, kept off its public shape: a symbol key survives a spread and
+// stays out of JSON, and Symbol.for reaches it from another copy of this package.
+const HOLDER = Symbol.for("arkade.keyref.wallet");
+type HeldKey = KeyRef & { [HOLDER]?: Pick<Wallet, "signerForDescriptor"> };
+
 /** Opens an account once per script: `spec`, else `--account`, else `dev:dev0` on regtest. */
 export async function account(spec?: string): Promise<Account & { nextKey(): Promise<KeyRef> }> {
     const ctx = context();
@@ -41,7 +47,8 @@ export async function account(spec?: string): Promise<Account & { nextKey(): Pro
         async nextKey() {
             const descriptor = await a.wallet.getNextSigningDescriptor();
             if (!descriptor) throw new UserError(`${a.id} has no signing key`);
-            return { descriptor };
+            const key: HeldKey = { descriptor, [HOLDER]: a.wallet };
+            return key;
         },
     };
 }
@@ -132,6 +139,29 @@ async function instantiate(
     }
 }
 
+/**
+ * An HD account allocates a fresh key on every run, so a rerun swaps each fresh key for the pending
+ * record's key of that param when the same account holds it; any other param must match as given.
+ */
+async function adoptPendingKeys(
+    r: DeploymentRecord,
+    params: Record<string, DeployParam>,
+): Promise<Record<string, DeployParam>> {
+    const adopted = { ...params };
+    for (const [name, p] of Object.entries(params)) {
+        const pending = r.descriptors[name];
+        const wallet =
+            typeof p === "object" && !(p instanceof Uint8Array) && (p as HeldKey)[HOLDER];
+        if (!pending || !wallet || (p as KeyRef).descriptor === pending) continue;
+        const holds = await wallet.signerForDescriptor(pending).then(
+            () => true,
+            () => false,
+        );
+        if (holds) adopted[name] = { descriptor: pending, [HOLDER]: wallet } as HeldKey;
+    }
+    return adopted;
+}
+
 // Anyone may pay the address: only a coin of the recorded amount is taken for the funding.
 async function fundingCoin(ctx: ArkadeContext, r: DeploymentRecord) {
     const indexer = new RestIndexerProvider(ctx.netConfig.operatorUrl as string);
@@ -196,13 +226,16 @@ export async function deploy(
     await buildProject(project, { check: true });
     const text = readArtifact(ctx, contract);
     const artifact: arkade.CompilerArtifact = JSON.parse(text);
-    const { args, variables, descriptors } = bind(artifact, params);
-    const instance = await instantiate(ctx, artifact, args);
-    const address = instance.address;
     const file = relative(project.root, recordPath(ctx, contract));
-
     const previous = await loadRecord(ctx, contract);
     const resumed = previous?.funding.status === "pending" ? previous : undefined;
+    const { args, variables, descriptors } = bind(
+        artifact,
+        resumed ? await adoptPendingKeys(resumed, params) : params,
+    );
+    const instance = await instantiate(ctx, artifact, args);
+    const address = instance.address;
+
     if (resumed) {
         const coin = await fundingCoin(ctx, resumed);
         if (coin) {
@@ -210,11 +243,31 @@ export async function deploy(
             resumed.funding = { status: "confirmed", amount, txid: coin.txid, vout: coin.vout };
             await writeRecord(ctx, resumed);
         }
-        if (resumed.address !== address) {
+        const names = new Set([
+            ...Object.keys(resumed.variables),
+            ...Object.keys(variables),
+            ...Object.keys(resumed.descriptors),
+            ...Object.keys(descriptors),
+        ]);
+        const changed = [...names].filter(
+            (n) =>
+                resumed.variables[n] !== variables[n] || resumed.descriptors[n] !== descriptors[n],
+        );
+        if (resumed.artifact.codeHash !== (artifact.codeHash ?? "")) changed.push("the artifact");
+        if (
+            resumed.operator.signerPubkey !== hexOf(ctx.keys.server) ||
+            resumed.operator.emulatorPubkey !== hexOf(ctx.keys.emulator) ||
+            resumed.singleOperatorKey !== ctx.singleOperatorKey
+        ) {
+            changed.push("the operator keys");
+        }
+        if (changed.length === 0 && resumed.address !== address) changed.push("the address");
+        if (changed.length > 0) {
+            const what = changed.join(", ");
             throw new UserError(
                 coin
-                    ? `${file}: the interrupted deploy to ${resumed.address} was funded (${coin.txid}:${coin.vout}) and is now recorded; this run derives ${address}, so it deployed nothing. Rerun to deploy ${contract} anew, replacing that record`
-                    : `${file} records an unfinished deploy to ${resumed.address}, which holds no coin; this run derives ${address}. If that deploy's funding never went out, delete ${file} and rerun`,
+                    ? `${file}: the interrupted deploy to ${resumed.address} was funded (${coin.txid}:${coin.vout}) and is now recorded; this run changes ${what}, so it deployed nothing. Rerun to deploy ${contract} anew, replacing that record`
+                    : `${file} records an unfinished deploy to ${resumed.address}, which holds no coin; this run changes ${what}. If that deploy's funding never went out, delete ${file} and rerun`,
             );
         }
         if (coin) {
