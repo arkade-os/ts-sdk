@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { OnchainWallet } from "@arkade-os/sdk";
@@ -61,6 +62,11 @@ export const run: Command["run"] = async (args, flags, io) => {
             return submitBundle(ctx, c, b);
         }
         const out = resolve(values.o ?? "spend.json");
+        if (existsSync(out)) {
+            throw new UserError(
+                `${out} already exists; it may hold other parties' signatures: choose another -o or remove it`,
+            );
+        }
         await writeBundle(out, b);
         io.out(`wrote ${out}`);
         if (missing.length > 0) io.out(`missing signatures from ${who(c.record, missing)}`);
