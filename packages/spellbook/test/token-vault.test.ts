@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
     MAX_TOKEN_VAULT_FEE_BPS,
+    assertVaultActivityTotals,
     quoteVaultDeposit,
     quoteVaultWithdrawal,
     summarizeVaultActivity,
@@ -178,5 +179,40 @@ describe("token vault activity", () => {
             [idle, funded, state(100_000n, 100_000n, 2000n)],
         ])
             expect(() => summarizeVaultActivity(history, fees)).toThrow();
+    });
+});
+
+describe("vault activity reconciliation", () => {
+    const totals = {
+        initialSats: 100_000n,
+        depositsSats: 10_000n,
+        withdrawalsSats: 4_970n,
+        feesSats: 80n,
+        stakedSats: 500n,
+        paidSats: 990n,
+        gamePnlSats: -490n,
+        lockedStakeSats: 2_000n,
+    };
+
+    it("counts net withdrawals once and excludes pending stakes", () => {
+        assertVaultActivityTotals(totals, 104_540n);
+        for (const wrongNav of [104_620n, 106_540n, 104_539n])
+            expect(() => assertVaultActivityTotals(totals, wrongNav)).toThrow("equity");
+    });
+
+    it("rejects inconsistent results even when reported profit reconciles", () => {
+        for (const change of [{ paidSats: 989n }, { stakedSats: 0n, paidSats: 490n }])
+            expect(() => assertVaultActivityTotals({ ...totals, ...change }, 104_540n)).toThrow(
+                "profit",
+            );
+    });
+
+    it("validates amount types, signs and large values without rounding", () => {
+        const large = 1n << 65n;
+        assertVaultActivityTotals({ ...totals, depositsSats: large }, 94_540n + large);
+        for (const change of [{ feesSats: -1n }, { lockedStakeSats: -1n }, { depositsSats: 10000 }])
+            expect(() =>
+                assertVaultActivityTotals({ ...totals, ...change } as typeof totals, 104_540n),
+            ).toThrow("amounts");
     });
 });

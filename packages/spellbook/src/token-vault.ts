@@ -212,3 +212,34 @@ export function summarizeVaultActivity(
         events,
     };
 }
+
+export type TokenVaultActivityTotals = Omit<ReturnType<typeof summarizeVaultActivity>, "events">;
+
+/**
+ * Check a remote summary against the NAV of the same active vault output.
+ * The caller must match the output identity and check the history separately.
+ * Fees already affect cash flows. Pending stakes do not contribute to profits.
+ */
+export function assertVaultActivityTotals(totals: TokenVaultActivityTotals, navSats: bigint): void {
+    const { initialSats, depositsSats, withdrawalsSats, stakedSats, paidSats, gamePnlSats } =
+        totals;
+    if (
+        [
+            initialSats,
+            depositsSats,
+            withdrawalsSats,
+            stakedSats,
+            paidSats,
+            totals.feesSats,
+            totals.lockedStakeSats,
+            navSats,
+        ].some((amount) => typeof amount !== "bigint" || amount < 0n) ||
+        initialSats === 0n ||
+        navSats === 0n
+    )
+        throw new Error("Invalid vault activity amounts");
+    if (gamePnlSats !== stakedSats - paidSats || (stakedSats === 0n && paidSats > 0n))
+        throw new Error("Vault profit does not match settled stakes and payouts");
+    if (initialSats + depositsSats - withdrawalsSats + gamePnlSats !== navSats)
+        throw new Error("Vault activity does not match current equity");
+}

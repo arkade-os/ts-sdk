@@ -76,6 +76,8 @@ Pass `summarizeVaultActivity(states, fees)` from `@arkade-os/spellbook/token-vau
 
 The summary reports initial capital, gross deposits, net withdrawals, fees retained in the vault, and realized game profit or loss. The stake and payout totals count settled batches. Fees already enter NAV through gross deposits and net withdrawals, so add only game profit or loss when reconciling those flows to current equity. An identical consecutive state records a renewal. The helper validates the arithmetic and assumes callers have already verified transaction identity, ancestry, and contract rules for each position.
 
+For a remote summary, first match its transaction ID to the active vault output. Convert each decimal amount to bigint and call `assertVaultActivityTotals(totals, navSats)` from the same entry point. It checks the signed game result against settled stakes and payouts, then reconciles equity without adding fees or pending stakes twice. These aggregate checks cannot establish transaction ancestry, the individual fees or the locked amount.
+
 ### Finding feasible odds and equity
 
 Use `fixedOddsEquityRange` to find the inclusive equity bounds for a ticket. The lower bound covers the ticket's reserve at the given exposure rate in basis points. The upper bound leaves room for the incoming stake below the maximum equity. Use `minFixedOddsWins` to pick the highest-paying odds that fit a fixed stake, reserve budget and remaining capacity. Both return `undefined` when no safe whole-sat payout exceeds the stake under those constraints.
