@@ -1054,6 +1054,7 @@ describe("assemble", () => {
         ({
             n: { type: "int", raw: encodeInt(16) },
             long: { type: "bytes", raw: new Uint8Array(521) },
+            big: { type: "bytes", raw: new Uint8Array(520) },
             loose: { type: "int", raw: hex.decode("0100") },
             s: { type: "bytes", raw: hex.decode("7693") },
         })[name] ?? { type: "bytes", raw: new Uint8Array() };
@@ -1066,6 +1067,11 @@ describe("assemble", () => {
 
     it.each([
         ["a push above 520 bytes", ["<long>"], /<long>: push of 521 bytes exceeds 520/],
+        [
+            "a script above 10,000 bytes",
+            Array<string>(20).fill("<big>"),
+            /<big>: adding 523 bytes would exceed the maximum allowed canonical script length of 10000/,
+        ],
         ["a decimal beyond 2^53-1", ["9007199254740992"], /number "9007199254740992" out of range/],
         ["a non-minimal int", ["<loose>"], /<loose>: bad number of 2 bytes/],
         ["a push opcode", ["OP_PUSHDATA1"], /push opcode "OP_PUSHDATA1"/],

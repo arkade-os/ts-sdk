@@ -26,6 +26,7 @@ export interface Value {
 const SPLICE = /^<!([^<>!]+)>$/;
 export const MAX_SCRIPT_NUM = 2 ** 53 - 1;
 const MAX_PUSH = 520;
+const MAX_SCRIPT = 10_000;
 const INT = ScriptNum(8, true);
 
 const bad = (message: string): never => fail("compile", "invalid_template", message);
@@ -221,8 +222,9 @@ function pushData(token: string, raw: Uint8Array): Uint8Array {
 }
 
 /**
- * Assembles opcodes, decimals, `0x` pushes, `<name>` pushes and `<!name>` splices into a script,
- * as the Executor's assembler does. Throws a plain Error naming the token that fails.
+ * Assembles opcodes, decimals, `0x` pushes, `<name>` pushes and `<!name>` splices into a script of
+ * at most 10,000 bytes, as the Executor's assembler does. Throws a plain Error naming the token
+ * that fails.
  */
 export function assemble(tokens: string[], lookup: (name: string) => Value): Uint8Array {
     const resolve = (token: string, name: string): Value => {
@@ -257,5 +259,17 @@ export function assemble(tokens: string[], lookup: (name: string) => Value): Uin
         if (n === undefined) throw new Error(`${token}: bad number of ${value.raw.length} bytes`);
         return ArkadeScript.encode([BigInt(n)]);
     };
-    return concatBytes(...tokens.map(encode));
+    let size = 0;
+    return concatBytes(
+        ...tokens.map((token) => {
+            const part = encode(token);
+            size += part.length;
+            if (size > MAX_SCRIPT) {
+                throw new Error(
+                    `${token}: adding ${part.length} bytes would exceed the maximum allowed canonical script length of ${MAX_SCRIPT}`,
+                );
+            }
+            return part;
+        }),
+    );
 }
