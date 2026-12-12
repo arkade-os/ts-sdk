@@ -631,7 +631,16 @@ class Instance {
             const rate = fee.onchainFeeRate;
             if (rate === undefined) return ineligible("no on-chain fee estimate");
             if (!Number.isFinite(rate) || rate < 0) ineligible(`bad on-chain fee rate ${rate}`);
-            charged = BigInt(Math.floor(vsize(tx, spends) * rate));
+            const vbytes = vsize(tx, spends);
+            const sats = Math.floor(vbytes * rate);
+            if (!Number.isSafeInteger(sats)) {
+                fail(
+                    "build",
+                    "unaffordable",
+                    `on-chain fee of ${vbytes} vB at ${rate} sat/vB is out of range`,
+                );
+            }
+            charged = BigInt(sats);
             a = await this.allocate(charged, fee.dust);
             t.outputs.forEach((_, k) => tx.updateOutput(pos[k], { amount: a.sats[k] }));
         }

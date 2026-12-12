@@ -1663,18 +1663,27 @@ describe("build", () => {
         );
     });
 
+    const cap = { from: "a", max: 1000 };
     it.each([
+        ["an output below dust", cap, 20_000n, 1, /"to_a" holds \d+, minimum 20000/],
+        ["a fee above the cap", { from: "a", max: 1 }, 0n, 1, /fee \d+ exceeds the cap 1/],
         [
-            "an output below dust",
-            { from: "a", max: 1000 },
-            20_000n,
-            /"to_a" holds \d+, minimum 20000/,
+            "a fee the template does not pay",
+            undefined,
+            0n,
+            1,
+            /the template pays no fee, asked \d+/,
         ],
-        ["a fee above the cap", { from: "a", max: 1 }, 0n, /fee \d+ exceeds the cap 1/],
-        ["a fee the template does not pay", undefined, 0n, /the template pays no fee, asked \d+/],
-    ])("refuses %s", async (_, fees, dust, reason) => {
+        [
+            "a fee rate whose fee is no safe integer",
+            cap,
+            0n,
+            1e300,
+            /on-chain fee of \d+ vB at 1e\+300 sat\/vB is out of range/,
+        ],
+    ])("refuses %s", async (_, fees, dust, onchainFeeRate, reason) => {
         const d = doc("onchain", [input("a", multisig)], fees && { fees });
-        await refused(build(d, { onchainFeeRate: 1, dust }), "unaffordable", reason);
+        await refused(build(d, { onchainFeeRate, dust }), "unaffordable", reason);
     });
 
     it("refuses a source asset id that is not 34 bytes", async () => {
