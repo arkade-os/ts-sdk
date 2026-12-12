@@ -3,6 +3,7 @@ import { hex } from "@scure/base";
 import { generateSecretKey } from "nostr-tools/pure";
 import {
     answerPairing,
+    ConnectError,
     hostEmbedded,
     parsePairing,
     parseBrowse,
@@ -99,6 +100,11 @@ function granted(name: string, compare: boolean) {
     element<HTMLDetailsElement>("payout").open = true;
 }
 function approve(request: Approval, signal: AbortSignal) {
+    if (request.method === "ark_pay" && request.payment.amount > available) {
+        const message = "Not enough simulated sats. No payment was sent.";
+        notice(message);
+        throw new ConnectError("INSUFFICIENT_BALANCE", message);
+    }
     element("idle").hidden = true;
     element("approval").hidden = false;
     element("facts").replaceChildren();

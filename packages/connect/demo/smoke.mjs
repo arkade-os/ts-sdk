@@ -85,6 +85,18 @@ try {
         assert.ok((await entries.textContent()).includes(receipt));
         assert.ok((await entries.textContent()).includes(recipient));
         if (game === app) await checkReconnect(wallet);
+        else {
+            // Spend the remaining simulated balance through the embedded wallet.
+            for (let remaining = 12250; remaining > 0; remaining -= 250) {
+                await game.locator("#pay").click();
+                await wallet.locator("#approve").click();
+            }
+            await game.getByText("0 sats", { exact: true }).waitFor();
+            await game.getByText(/A glider costs 250 sats/).waitFor();
+            assert.equal(await game.locator("#pay").isVisible(), false);
+            assert.equal(await game.locator("#check-payment").isVisible(), false);
+            await shot(wallet, "empty-balance");
+        }
         await game.locator("#refund").click();
         await wallet.getByText("Sign a return?").waitFor();
         await wallet.locator("#approve").click();
@@ -96,7 +108,7 @@ try {
         await wallet.locator("#revoke").click();
         await game.locator("#refresh").click();
         await game.getByText(/revoked/).waitFor();
-        assert.equal(await entries.count(), 1);
+        assert.equal(await entries.count(), game === app ? 1 : 50);
     }
     await app.locator("#browse").click();
     const frame = app.frameLocator("#app");

@@ -280,7 +280,33 @@ it("refuses an unavailable payment method or wrong-network recipient before prom
     expect(approve).toHaveBeenCalledOnce();
 });
 
-it.each(["failed", "missing txid", "array txid", "USER_REJECTED", "RESTRICTED", "RATE_LIMITED"])(
+it("reports insufficient balance before dispatch without ending the grant", async () => {
+    const pay = vi.fn(async () => txid);
+    const app = await wallet({
+        pay,
+        approve: async (request) => {
+            if (request.method === "ark_pay" && request.payment.amount > 550)
+                throw new ConnectError("INSUFFICIENT_BALANCE", "Not enough sats");
+            return true;
+        },
+    }).connect();
+    await expect(app.pay({ ...payment, amount: 551 })).rejects.toMatchObject({
+        code: "INSUFFICIENT_BALANCE",
+    });
+    expect(pay).not.toHaveBeenCalled();
+    await expect(app.pay({ ...payment, amount: 550 })).resolves.toBe(txid);
+    expect(pay).toHaveBeenCalledOnce();
+});
+
+it.each([
+    "failed",
+    "missing txid",
+    "array txid",
+    "USER_REJECTED",
+    "RESTRICTED",
+    "RATE_LIMITED",
+    "INSUFFICIENT_BALANCE",
+])(
     "reports an uncertain outcome without retries or leaking provider errors (%s)",
     async (outcome) => {
         const pay = vi.fn(() => {

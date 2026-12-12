@@ -20,6 +20,8 @@ Open [Skyvault](http://127.0.0.1:4173/) and choose a route.
 
 Try declining the purchase, then approve it. The simulated balance should go from 12,500 to 12,250 sats exactly once.
 
+Skyvault only offers the glider when the last balance check shows at least 250 sats and any previous purchase is resolved. The wallet checks its own balance again before asking for approval. If the balance changed, choose **Refresh** in Skyvault. You can still sign a pass or return with an empty demo balance.
+
 Choose **Sign sky pass**. The app calls this message “Sky pass”. That label stays unsigned. The wallet compares the 32-byte value with its own payout program. Open **Inspect 44 bytes and digest** to see the 11 bytes of `skyvault-v1`, one byte `02` and the 32-byte program in order. After approval, compare the digest under **Inspect wallet checks** with the one under **Verified pass signature** in Skyvault.
 
 Sign the return and expand the assembled transaction. Revoke in the wallet and refresh in the app to see the refusal.
@@ -103,7 +105,9 @@ This is an experimental Arkade extension. [NIP-47](https://github.com/nostr-prot
 
 Requests carry `{method, params}`. Replies carry `{result_type, result, error}` with the inactive field null. Readers also accept an omitted inactive field. `USER_REJECTED`, `RESTRICTED`, `RATE_LIMITED` and `UNEXPLAINED` distinguish decline, lack of authority, overlap and failed checks. Treat `INTERNAL` as an uncertain outcome.
 
-For `ark_pay`, the wallet can refuse before it calls `WalletOptions.pay`. Once it invokes that callback, a debit may already have occurred. Return the transaction ID as a string of 64 lowercase hex characters. Any exception, including a provider's `ConnectError`, or a malformed ID produces a generic `INTERNAL` reply. Check the wallet's payment history before retrying. A balance refresh alone cannot identify a particular payment.
+For `ark_pay`, the wallet can refuse before it calls `WalletOptions.pay`. The demo uses [NIP-47's `INSUFFICIENT_BALANCE`](https://github.com/nostr-protocol/nips/blob/master/47.md#error-codes) during approval if the wallet cannot cover the amount. A production wallet also needs to account for fees.
+
+Once `pay` starts, a debit may already have occurred. Return the transaction ID as a string of 64 lowercase hex characters. Any exception, including a provider's `ConnectError`, or a malformed ID produces a generic `INTERNAL` reply. Check the wallet's payment history before retrying. A balance refresh alone cannot identify a particular payment.
 
 **Frames.** [Request envelopes](src/embedded.ts) carry `{arkadeConnect: 1, id, expiresAtMs, payload}`. The sender's 60-second deadline bounds approval. Both parties check source, origin and response correlation. Use a known parent origin. A browse link opens a page and grants nothing. After connecting, echo the returned `arkade.grantId` alongside the request method and params. A replacement grant invalidates older callers. Identical grants retain the same ID.
 

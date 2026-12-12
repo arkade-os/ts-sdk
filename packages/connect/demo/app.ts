@@ -57,13 +57,27 @@ let connection: Connection | undefined;
 let bus: Awaited<ReturnType<typeof openBus>> | undefined;
 const storage = "skyvault.connection";
 const purchase = "skyvault.purchase";
+const gliderPrice = 250;
+let availableSats: number | undefined;
 let purchaseTime = embedded ? null : sessionStorage.getItem(purchase);
 function clearPurchase() {
     purchaseTime = null;
     if (!embedded) sessionStorage.removeItem(purchase);
 }
-function renderPurchaseReminder() {
-    element("pay").hidden = purchaseTime !== null;
+function showBalance(value: number | string) {
+    availableSats = typeof value === "number" ? value : undefined;
+    element("total").textContent =
+        typeof value === "number" ? value.toLocaleString("en-US") + " sats" : value;
+}
+function renderPurchase() {
+    const canBuy = availableSats !== undefined && availableSats >= gliderPrice;
+    element("pay").hidden = purchaseTime !== null || !canBuy;
+    const hint = element("glider-hint");
+    hint.hidden = purchaseTime !== null || canBuy;
+    hint.textContent =
+        availableSats === undefined
+            ? "Refresh your balance to check if you can buy a glider."
+            : "A glider costs " + gliderPrice + " sats. You can still sign a pass or return.";
     element("check-payment").hidden = purchaseTime === null;
     element("purchase-time").textContent = purchaseTime;
 }
@@ -100,18 +114,19 @@ function action(id: string, run: () => Promise<void>) {
                 (error instanceof ConnectError && error.code === "RESTRICTED")
             )
                 disconnect();
-            if (
-                id === "pay" &&
-                error instanceof ConnectError &&
-                ["USER_REJECTED", "RESTRICTED", "RATE_LIMITED"].includes(error.code)
-            )
-                clearPurchase();
+            if (id === "pay" && error instanceof ConnectError) {
+                if (error.code === "INSUFFICIENT_BALANCE") {
+                    clearPurchase();
+                    showBalance("Balance changed");
+                } else if (["USER_REJECTED", "RESTRICTED", "RATE_LIMITED"].includes(error.code))
+                    clearPurchase();
+            }
             if (id === "pay" && purchaseTime !== null) {
-                element("total").textContent = "Balance unconfirmed";
+                showBalance("Balance unconfirmed");
                 notice("Payment outcome unknown. Check the wallet before retrying.");
             } else notice(error instanceof Error ? error.message : "No wallet reply.");
         } finally {
-            renderPurchaseReminder();
+            renderPurchase();
             for (const b of buttons) b.disabled = false;
         }
     };
@@ -210,13 +225,17 @@ async function pair() {
 }
 
 async function refresh() {
-    const { available } = await connection!.balance();
-    element("total").textContent = available.toLocaleString("en-US") + " sats";
+    showBalance("Checking balance…");
+    try {
+        showBalance((await connection!.balance()).available);
+    } catch (error) {
+        showBalance("Balance unavailable");
+        throw error;
+    }
 }
 action("connect", async () => {
     connection = embedded ? await connectEmbedded(wallet, request()) : await pair();
     if (!connection) return;
-    element("total").textContent = "Checking balance…";
     page("actions");
     showDetails("Approved wallet and methods", connection.info);
     await refresh();
@@ -256,21 +275,20 @@ action("pay", async () => {
     // Reloading the app can lose a reply even when the wallet completed the purchase.
     purchaseTime = new Date().toLocaleTimeString();
     if (!embedded) sessionStorage.setItem(purchase, purchaseTime);
-    const receipt = await connection!.pay({ amount: 250, address: merchant.encode() });
+    const receipt = await connection!.pay({ amount: gliderPrice, address: merchant.encode() });
     clearPurchase();
     showDetails("Simulated receipt", { receipt });
-    const success = "Glider purchased for 250 simulated sats.";
+    const success = "Glider purchased for " + gliderPrice + " simulated sats.";
     notice(success);
     try {
         await refresh();
     } catch {
-        element("total").textContent = "Balance unavailable";
         notice(success + " Refresh the balance when the wallet is available.");
     }
 });
 element("checked").onclick = () => {
     clearPurchase();
-    renderPurchaseReminder();
+    renderPurchase();
     if (connection && !connect.disabled) notice("Purchase reminder cleared.");
 };
 action("refund", async () => {
@@ -283,6 +301,6 @@ action("refund", async () => {
 });
 const connect = element<HTMLButtonElement>("connect");
 element("retry").onclick = () => connect.click();
-renderPurchaseReminder();
+renderPurchase();
 connect.disabled = false;
 if (!embedded && sessionStorage.getItem(storage)) connect.click();
