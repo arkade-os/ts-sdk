@@ -126,7 +126,7 @@ export function templateNames(b: ByteTemplate): string[] {
 
 /**
  * Refuses a splice of a variable that is not `bytes`, an unknown or push opcode, and an opcode
- * that reads the transaction being built. Compute limits are the VM's to enforce (R13).
+ * that reads the transaction being built. Compute limits are the VM's to enforce when the expression runs.
  */
 export function checkExpression(tokens: string[], variables: Record<string, ScalarType>): void {
     for (const token of tokens) {

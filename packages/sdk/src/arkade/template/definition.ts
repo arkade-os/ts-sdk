@@ -266,7 +266,7 @@ function checkAsm(
         } else if (HEX.test(token)) {
             continue;
         } else if (CHILD_PROGRAM.test(token)) {
-            // ponytail: a child program is only parsed here; building one is refused at compile (R7).
+            // ponytail: a child program is only parsed here; building one is refused at compile.
             if (!covenant || names.has(token.slice(1, -1))) {
                 invalid(stage, `unsupported child program "${token}"`);
             }

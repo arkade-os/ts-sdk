@@ -25,7 +25,11 @@ const files = readdirSync(dir)
 const vectors: Vector[] = files.map((file) => JSON.parse(readFileSync(new URL(file, dir), "utf8")));
 const document = (v: Vector) => (v.template_text ?? v.template) as string | object;
 
-/** Each SDK outcome that differs from the vector's own (R3, R9, R16). Later tiers reuse it. */
+/**
+ * Each SDK outcome that differs from the vector's own: the SDK reads a trigger in the spec's form
+ * only, builds a leaf a party signs when there is no delegation, and takes sealed values as
+ * plaintext. Later tiers reuse it.
+ */
 export const OUTCOME: Record<string, string> = {
     "supplied-taptree": "decode/invalid_template",
     "reject-trigger-capture-variable": "decode/invalid_template",
@@ -68,7 +72,7 @@ const outcome = (v: Vector) =>
     OUTCOME[v.name] ??
     (v.expected.error ? `${v.expected.error.stage}/${v.expected.error.code}` : "ok");
 
-/** The ids the pinned Executor computes where the spec's `unmatched` default differs (R1). */
+/** The ids the pinned Executor computes where the spec's `unmatched` default differs. */
 const EXECUTOR_IDS: Record<string, { template_id: string; spend_id: string }> = {
     "splice-locking": {
         template_id: "640f8d73f89c908eba7caac2f37dcf12d6ca77c1c6c8516b5192ea0e43f2f473",

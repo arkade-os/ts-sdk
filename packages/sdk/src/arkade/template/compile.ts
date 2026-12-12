@@ -332,8 +332,8 @@ class Compiler {
     private construction(c: Construction): CompiledConstruction {
         const definition = this.definition(c.definition);
         requireKeys(definition, this.t.requires);
-        // ponytail: a child program is refused (R7); upgrade = build the child from its artifact
-        // in `artifacts`, as the spec says.
+        // ponytail: a contract that builds a child contract is refused; upgrade = build the child
+        // from its artifact in `artifacts`, as the spec says.
         if (definition.functions.some((fn) => fn.arkade?.asm.some((t) => CHILD_PROGRAM.test(t)))) {
             unsupported(`contract "${definition.contractName}" builds a child contract`);
         }
@@ -401,7 +401,7 @@ class Compiler {
         const witness = new Map<string, ByteTemplate>();
         for (const item of leaf.witness) {
             if (item.type === "signature") {
-                // A delegation runs unattended; without one the parties sign the built tx (R9).
+                // A delegation runs unattended; without one, the parties sign the built tx.
                 if (!item.injected && this.doc.delegation) {
                     bad(`leaf "${leaf.name}" needs signature "${item.name}", which nobody injects`);
                 }
@@ -754,8 +754,8 @@ class Compiler {
 
 /**
  * Checks a decoded document against its contract definitions as the Executor compiles it. Every
- * artifact is indexed by the id the SDK computes (R20). With `singleOperatorKey: false` each
- * definition reads `<OPERATOR_KEY:f>` beside an emulator (R18); the ids stay the document's.
+ * artifact is indexed by the id the SDK computes. With `singleOperatorKey: false` each definition
+ * reads `<OPERATOR_KEY:f>` beside an emulator; the ids stay the document's.
  */
 export function compileTemplate(
     decoded: DecodedTemplate,
