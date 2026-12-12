@@ -1,0 +1,204 @@
+import { secp256k1 } from "@noble/curves/secp256k1.js";
+import { hex } from "@scure/base";
+import { ScriptNum } from "@scure/btc-signer";
+import { getOpcodeValue, OPCODE_VALUES } from "../opcodes.js";
+import { DECIMAL, HEX, PLACEHOLDER } from "./definition.js";
+import { NAME, type ScalarType } from "./document.js";
+import { fail } from "./types.js";
+
+/** One piece of a byte template; `program` is the position of an output in the template's outputs. */
+export type Piece =
+    | { hex: Uint8Array }
+    | { name: string }
+    | { expr: string[] }
+    | { program: number };
+/** A bound value: its pieces concatenated once the names and expressions resolve. */
+export type ByteTemplate = Piece[];
+
+const SPLICE = /^<!([^<>!]+)>$/;
+const MAX_SCRIPT_NUM = 2 ** 53 - 1;
+const INT = ScriptNum(8, true);
+
+const bad = (message: string): never => fail("compile", "invalid_template", message);
+
+const isHex = (c: string) => (c >= "0" && c <= "9") || (c >= "a" && c <= "f");
+const tokenName = (token: string) => token.slice(1, -1).replace(/^!/, "");
+
+const opcodes = (match: (name: string) => boolean): ReadonlySet<number> =>
+    new Set(
+        Object.entries(OPCODE_VALUES)
+            .filter(([name]) => name.startsWith("OP_") && match(name))
+            .map(([, value]) => value),
+    );
+
+const opcode = (token: string) => (token.startsWith("OP_") ? getOpcodeValue(token) : undefined);
+
+/** Opcodes that read the transaction being built, or sign: never in a binding expression. */
+export const FORBIDDEN = opcodes(
+    (name) =>
+        [
+            "OP_INSPECTOUTPUT",
+            "OP_INSPECTOUTASSET",
+            "OP_INSPECTASSETGROUP",
+            "OP_INSPECTINPUTARKADE",
+        ].some((prefix) => name.startsWith(prefix)) ||
+        [
+            "OP_INSPECTNUMOUTPUTS",
+            "OP_TUNNEL",
+            "OP_INSPECTPACKET",
+            "OP_INSPECTNUMASSETGROUPS",
+            "OP_FINDASSETGROUPBYASSETID",
+            "OP_INSPECTINTENTMESSAGE",
+            "OP_TXID",
+            "OP_TXWEIGHT",
+            "OP_SIGHASH",
+            "OP_CHECKSIG",
+            "OP_CHECKSIGVERIFY",
+            "OP_CHECKSIGADD",
+        ].includes(name),
+);
+
+/** Opcodes that read a coin, the transaction's own fields, an expiry or the clock. */
+export const CONTEXT = opcodes(
+    (name) =>
+        name.startsWith("OP_INSPECTINPUT") ||
+        name.startsWith("OP_INSPECTINASSET") ||
+        [
+            "OP_PUSHCURRENTINPUTINDEX",
+            "OP_PUSHEXPIRY",
+            "OP_CHECKTIME",
+            "OP_INSPECTVERSION",
+            "OP_INSPECTLOCKTIME",
+            "OP_INSPECTNUMINPUTS",
+            "OP_CHECKLOCKTIMEVERIFY",
+            "OP_CHECKSEQUENCEVERIFY",
+        ].includes(name),
+);
+
+/** Lowercase hex, `<name>` and `$(tokens)` pieces; an expression's tokens are one space apart. */
+export function parseByteTemplate(text: string): ByteTemplate {
+    const out: ByteTemplate = [];
+    for (let i = 0; i < text.length; ) {
+        if (text[i] === "<") {
+            const end = text.indexOf(">", i);
+            const name = text.slice(i + 1, end);
+            if (end < 0 || !NAME.test(name)) bad(`bad placeholder at ${i}`);
+            out.push({ name });
+            i = end + 1;
+        } else if (text.startsWith("$(", i)) {
+            const end = text.indexOf(")", i);
+            if (end < 0) bad(`unclosed expression at ${i}`);
+            const body = text.slice(i + 2, end);
+            if (body === "" || /[$(]|^ | $| {2}/.test(body)) bad(`bad expression at ${i}`);
+            const expr = body.split(" ");
+            for (const token of expr) {
+                if (
+                    token.startsWith("<") &&
+                    (!token.endsWith(">") || !NAME.test(tokenName(token)))
+                ) {
+                    bad(`bad placeholder "${token}"`);
+                }
+            }
+            out.push({ expr });
+            i = end + 1;
+        } else if (isHex(text[i])) {
+            let j = i;
+            while (j < text.length && isHex(text[j])) j++;
+            if ((j - i) % 2 !== 0) bad(`odd number of hex digits at ${i}`);
+            out.push({ hex: hex.decode(text.slice(i, j)) });
+            i = j;
+        } else {
+            bad(`unexpected "${text[i]}" at ${i}`);
+        }
+    }
+    return out;
+}
+
+/** The variables a template names, in expressions too, once each in order of appearance. */
+export function templateNames(b: ByteTemplate): string[] {
+    const names = new Set<string>();
+    for (const piece of b) {
+        if ("name" in piece) names.add(piece.name);
+        if ("expr" in piece) {
+            for (const token of piece.expr) if (token.startsWith("<")) names.add(tokenName(token));
+        }
+    }
+    return [...names];
+}
+
+/**
+ * Refuses a splice of a variable that is not `bytes`, an unknown or push opcode, and an opcode
+ * that reads the transaction being built. Compute limits are the VM's to enforce (R13).
+ */
+export function checkExpression(tokens: string[], variables: Record<string, ScalarType>): void {
+    for (const token of tokens) {
+        const splice = SPLICE.exec(token)?.[1];
+        if (splice !== undefined) {
+            if (variables[splice] !== "bytes") bad(`spliced variable "${splice}" is not bytes`);
+            continue;
+        }
+        if (DECIMAL.test(token) || HEX.test(token) || PLACEHOLDER.test(token)) continue;
+        const op = opcode(token);
+        if (op === undefined) return bad(`expression: unknown opcode "${token}"`);
+        if (op >= 0x01 && op <= 0x4e) bad(`expression: push opcode "${token}"`);
+        if (FORBIDDEN.has(op)) bad(`expression: forbidden opcode ${token}`);
+    }
+}
+
+/** Whether tokens read neither the transaction, a coin, an expiry nor the clock. */
+export function isContextFree(tokens: string[]): boolean {
+    return !tokens.some((token) => {
+        const op = opcode(token);
+        return op !== undefined && (FORBIDDEN.has(op) || CONTEXT.has(op));
+    });
+}
+
+/** A minimal Script number of at most 8 bytes and magnitude up to 2^53-1. */
+export function readInt(raw: Uint8Array): number | undefined {
+    try {
+        const n = Number(INT.decode(raw));
+        return Math.abs(n) <= MAX_SCRIPT_NUM ? n : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+export const encodeInt = (n: number): Uint8Array => INT.encode(BigInt(n));
+
+function isPoint(raw: Uint8Array): boolean {
+    try {
+        secp256k1.Point.fromBytes(raw);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/** Why `raw` is not a canonical value of `type`, or undefined when it is. */
+export function valueError(type: string, raw: Uint8Array): string | undefined {
+    switch (type) {
+        case "pubkey":
+            return raw.length === 33 && isPoint(raw)
+                ? undefined
+                : "pubkey must be a valid 33-byte key";
+        case "signature":
+            return raw.length === 0 || raw.length === 64
+                ? undefined
+                : "signature must be 64 bytes or empty";
+        case "bytes":
+            return undefined;
+        case "bytes20":
+            return raw.length === 20 ? undefined : "bytes20 must be 20 bytes";
+        case "bytes32":
+            return raw.length === 32 ? undefined : "bytes32 must be 32 bytes";
+        case "asset":
+            return raw.length === 34 ? undefined : "asset must be 34 bytes";
+        case "int":
+            return readInt(raw) === undefined ? `bad number of ${raw.length} bytes` : undefined;
+        case "bool":
+            return raw.length === 0 || (raw.length === 1 && raw[0] === 1)
+                ? undefined
+                : "bool must be empty or 01";
+    }
+    return `unknown type "${type}"`;
+}

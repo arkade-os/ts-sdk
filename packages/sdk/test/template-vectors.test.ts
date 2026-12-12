@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { hex } from "@scure/base";
+import { compileTemplate } from "../src/arkade/template/compile";
 import { decodeTemplate } from "../src/arkade/template/document";
 import { TemplateError } from "../src/arkade/template/types";
 
@@ -8,6 +9,7 @@ interface Vector {
     name: string;
     template?: object;
     template_text?: string;
+    artifacts: Record<string, object>;
     expected: {
         error?: { stage: string; code: string };
         template_id?: string;
@@ -67,8 +69,8 @@ const EXECUTOR_IDS: Record<string, { template_id: string; spend_id: string }> = 
     },
 };
 
-// Vectors whose tier no task has wired yet: every vector whose SDK outcome is compile/*, bind/*,
-// build/* or ok. A vector may also be in the ids tier, its id checked now and its outcome later.
+// Vectors whose tier no task has wired yet: every vector whose SDK outcome is bind/*, build/* or
+// ok. A vector may also be in the ids tier, its id checked now and its outcome later.
 // Each later task removes the vectors it wires; the last one deletes the set.
 const LATER = new Set([
     "boarding",
@@ -83,18 +85,12 @@ const LATER = new Set([
     "mixed-fees",
     "onchain",
     "proof-plain-leaf",
-    "reject-artifact-identity",
     "reject-duplicate-source",
-    "reject-example-boarding-exit",
     "reject-example-boarding-forfeit",
     "reject-example-burnable-burn",
-    "reject-example-burnable-exit",
-    "reject-example-burnable-forfeit",
-    "reject-example-vhtlc-claim",
     "reject-example-vhtlc-non-interactive-refund",
     "reject-example-vhtlc-refund-without-receiver",
     "reject-example-vhtlc-refund",
-    "reject-example-vhtlc-unilateral-claim",
     "reject-example-vhtlc-unilateral-refund-without-receiver",
     "reject-example-vhtlc-unilateral-refund",
     "reject-example-vtxo-exit",
@@ -102,23 +98,16 @@ const LATER = new Set([
     "reject-example-vtxo-renew-unrouted-asset",
     "reject-fee-cap",
     "reject-fee-program",
-    "reject-fees-virtual",
-    "reject-missing-artifact",
     "reject-missing-fee",
     "reject-missing-service-key",
     "reject-missing-variable",
     "reject-plain-uninjected-signature",
-    "reject-schedule-slot",
     "reject-sealed-plaintext",
-    "reject-sealed-undeclared",
-    "reject-sealed-unhashed",
     "reject-source-index",
     "reject-source-txid",
     "reject-source-value",
-    "reject-splice-int",
     "reject-splice-non-minimal",
     "reject-splice-terms",
-    "reject-unknown-function",
     "renew-assets",
     "renew-fee",
     "renew-immediate",
@@ -132,6 +121,7 @@ const LATER = new Set([
 ]);
 
 const decodeTier = vectors.filter((v) => outcome(v).startsWith("decode/"));
+const compileTier = vectors.filter((v) => outcome(v).startsWith("compile/"));
 const idsTier = vectors.filter((v) => v.expected.template_id && v.name !== "supplied-taptree");
 
 describe("decode", () => {
@@ -157,6 +147,24 @@ describe("ids", () => {
     });
 });
 
+const compile = (v: Vector) =>
+    compileTemplate(decodeTemplate(document(v)), Object.values(v.artifacts) as never, {
+        singleOperatorKey: true,
+    });
+
+describe("compile", () => {
+    it.each(compileTier.map((v) => [v.name, v] as const))("%s", (_, v) => {
+        const [stage, code] = outcome(v).split("/");
+        expect(() => compile(v)).toThrow(TemplateError);
+        expect(() => compile(v)).toThrow(expect.objectContaining({ stage, code }));
+    });
+
+    const later = vectors.filter((v) => /^(bind|build)\/|^ok$/.test(outcome(v)));
+    it.each(later.map((v) => [v.name, v] as const))("%s compiles", (_, v) => {
+        expect(() => compile(v)).not.toThrow();
+    });
+});
+
 describe("classification", () => {
     it("classifies every vector", () => {
         expect(vectors).toHaveLength(80);
@@ -164,10 +172,10 @@ describe("classification", () => {
         for (const name of LATER) expect(names.has(name), name).toBe(true);
         const ids = new Set(idsTier.map((v) => v.name));
         for (const v of vectors) {
-            const decode = decodeTier.includes(v);
+            const failed = decodeTier.includes(v) || compileTier.includes(v);
             const later = LATER.has(v.name);
-            expect(decode && (later || ids.has(v.name)), v.name).toBe(false);
-            expect(decode || later || ids.has(v.name), v.name).toBe(true);
+            expect(failed && (later || ids.has(v.name)), v.name).toBe(false);
+            expect(failed || later || ids.has(v.name), v.name).toBe(true);
         }
     });
 });

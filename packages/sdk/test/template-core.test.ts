@@ -1,8 +1,16 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { hex } from "@scure/base";
 import { canonicalJson, parseJson, toJson } from "../src/arkade/template/json";
 import { parseDefinition, readArtifact } from "../src/arkade/template/definition";
 import { decodeTemplate } from "../src/arkade/template/document";
+import { compileTemplate } from "../src/arkade/template/compile";
+import {
+    checkExpression,
+    isContextFree,
+    parseByteTemplate,
+    templateNames,
+} from "../src/arkade/template/expression";
 import { TemplateError } from "../src/arkade/template/types";
 import { artifactId, templateId } from "../src/template";
 import {
@@ -411,5 +419,275 @@ describe("document", () => {
     it("tells a missing format from an unknown one", () => {
         refused({ ...doc(), format: "" });
         refused({ ...doc(), format: "template/v2" }, "unsupported_version");
+    });
+});
+
+describe("compile", () => {
+    const sig = (injected?: true) => ({
+        name: "sig",
+        type: "signature",
+        encoding: "schnorr-64",
+        ...(injected && { injected }),
+    });
+    const definition = () => ({
+        contractName: "C",
+        constructorInputs: [
+            { name: "owner", type: "pubkey" },
+            { name: "next", type: "bytes32" },
+        ],
+        functions: [
+            {
+                name: "spend",
+                leaves: [{ name: "spend", asm: ["<owner>", "OP_CHECKSIG"], witness: [sig()] }],
+            },
+            {
+                name: "lock",
+                leaves: [
+                    {
+                        name: "lock",
+                        asm: ["100", "OP_CHECKLOCKTIMEVERIFY", "OP_DROP", "<owner>", "OP_CHECKSIG"],
+                        witness: [sig()],
+                    },
+                ],
+            },
+            {
+                name: "cov",
+                arkade: { inputs: [], asm: ["1"] },
+                leaves: [
+                    {
+                        name: "cov",
+                        asm: ["<OPERATOR_KEY:cov>", "OP_CHECKSIG"],
+                        witness: [sig(true)],
+                    },
+                ],
+            },
+        ],
+    });
+    type Doc = Record<string, any>;
+    const input = (name: string): Doc => ({
+        name,
+        contract: { definition: definition(), arguments: { owner: "<owner>", next: "<next>" } },
+        spend: { function: "spend", leaf: "spend" },
+    });
+    const base = (): Doc => ({
+        format: "template/v1",
+        type: "proof",
+        variables: { owner: "pubkey", next: "bytes32" },
+        inputs: [input("a")],
+        outputs: [{ name: "o", value: { from: "a" }, locking: { from: "a" } }],
+    });
+    const compile = (doc: object, singleOperatorKey = true, artifacts: string[] = []) =>
+        compileTemplate(decodeTemplate(doc), artifacts, { singleOperatorKey });
+    const refused = (run: () => unknown, code = "invalid_template") => {
+        expect(run).toThrow(TemplateError);
+        expect(run).toThrow(expect.objectContaining({ stage: "compile", code }));
+    };
+    const mutated = (mutate: (d: Doc) => void) => {
+        const doc = base();
+        mutate(doc);
+        return () => compile(doc);
+    };
+    const emit = { type: 2, action: "emit", from: "a", data: "01" };
+
+    it("compiles the base document", () => {
+        expect(mutated(() => {})).not.toThrow();
+    });
+
+    it.each<[string, (d: Doc) => void]>([
+        [
+            "a locktime in a virtual template",
+            (d) => Object.assign(d, { type: "virtual", locktime: 1 }),
+        ],
+        [
+            "a sequence in a virtual template",
+            (d) => {
+                d.type = "virtual";
+                d.inputs[0].sequence = 1;
+            },
+        ],
+        ["a locktime in a proof", (d) => (d.locktime = 1)],
+        [
+            "a CLTV leaf on an onchain input of a proof",
+            (d) => {
+                d.inputs[0].type = "onchain";
+                d.inputs[0].spend = { function: "lock", leaf: "lock" };
+            },
+        ],
+        [
+            "a child program in a covenant",
+            (d) => d.inputs[0].contract.definition.functions[2].arkade.asm.push("<CONTRACT:K(a)>"),
+        ],
+        [
+            "17 covenants tweaking the operator key besides the spent function",
+            (d) => {
+                for (let i = 0; i < 16; i++) {
+                    d.inputs[0].contract.definition.functions.push({
+                        name: `c${i}`,
+                        arkade: { inputs: [], asm: ["1"] },
+                        leaves: [{ name: "l", asm: [`<OPERATOR_KEY:c${i}>`], witness: [] }],
+                    });
+                }
+            },
+        ],
+    ])("refuses %s as unsupported", (_, mutate) => {
+        refused(mutated(mutate), "unsupported");
+    });
+
+    it.each<[string, (d: Doc) => void]>([
+        [
+            "an each output that also draws from another input",
+            (d) => {
+                d.inputs.push(input("b"));
+                d.outputs[0] = {
+                    name: "o",
+                    each: "a",
+                    value: [{ from: "a" }, { from: "b" }],
+                    locking: { from: "a" },
+                };
+            },
+        ],
+        [
+            "an input with two remainder draws",
+            (d) => d.outputs.push({ name: "p", value: { from: "a" }, locking: { from: "a" } }),
+        ],
+        ["an input with no remainder draw", (d) => (d.outputs[0].value = { from: "a", amount: 1 })],
+        [
+            "two remainder routes of one asset",
+            (d) => {
+                d.outputs[0].assets = [{ from: "a" }];
+                d.outputs.push({
+                    name: "p",
+                    value: { from: "a", amount: 1 },
+                    locking: { from: "a" },
+                    assets: [{ from: "a" }],
+                });
+            },
+        ],
+        ["an issue routed nowhere", (d) => (d.issues = [{ name: "x" }])],
+        [
+            "a control naming its own issue",
+            (d) => (d.issues = [{ name: "x", control: { issue: "x" } }]),
+        ],
+        [
+            "a control naming an issue of an existing asset",
+            (d) => {
+                d.variables.token = "asset";
+                d.issues = [
+                    { name: "x", control: { issue: "y" } },
+                    { name: "y", asset: "<token>" },
+                ];
+            },
+        ],
+        [
+            "assets on an onchain output",
+            (d) => Object.assign(d.outputs[0], { type: "onchain", assets: [{ from: "a" }] }),
+        ],
+        [
+            "indexed outputs that do not fill 0..n-1 with output_index",
+            (d) => {
+                d.outputs[0].index = 0;
+                d.packets = { output_index: 2 };
+            },
+        ],
+        [
+            "a proof listing an onchain output before an offchain one",
+            (d) =>
+                d.outputs.unshift({
+                    name: "p",
+                    type: "onchain",
+                    value: { from: "a", amount: 1 },
+                    locking: `5120${"00".repeat(32)}`,
+                }),
+        ],
+        [
+            "indexed outputs without output_index while an input runs a covenant",
+            (d) => {
+                d.inputs[0].spend = { function: "cov", leaf: "cov" };
+                d.outputs[0].index = 0;
+            },
+        ],
+        ["two emit rules for one type", (d) => (d.packets = { rules: [emit, emit] })],
+        [
+            "copy with emit of the same type",
+            (d) => (d.packets = { rules: [{ type: 2, action: "copy", from: "a" }, emit] }),
+        ],
+        [
+            "an output advertised twice",
+            (d) =>
+                (d.packets = { advertise: [{ template: "ab".repeat(32), outputs: ["o", "o"] }] }),
+        ],
+        [
+            "advertise self in a template with variables",
+            (d) => (d.packets = { advertise: [{ template: "self", outputs: ["o"] }] }),
+        ],
+        [
+            "a program of an output not locked by a contract",
+            (d) => (d.inputs[0].contract.arguments.next = { program: "o" }),
+        ],
+        [
+            "a program filling a field that is not bytes32",
+            (d) => (d.inputs[0].contract.arguments.owner = { program: "o" }),
+        ],
+        [
+            "a contract output whose own arguments name a program",
+            (d) =>
+                (d.outputs[0].locking = {
+                    contract: {
+                        definition: definition(),
+                        arguments: { owner: "<owner>", next: { program: "o" } },
+                    },
+                }),
+        ],
+        [
+            "a taptree variable used outside the taptree field",
+            (d) => {
+                d.variables.tree = "bytes";
+                d.inputs[0].contract.taptree = "<tree>";
+                d.outputs[0].locking = "<tree>";
+            },
+        ],
+    ])("refuses %s", (_, mutate) => {
+        refused(mutated(mutate));
+    });
+
+    it("reads delegated_vtxo.json beside an emulator when singleOperatorKey is false", () => {
+        const artifact = read("../src/script/executor/delegated_vtxo.json");
+        const doc = JSON.parse(read("../src/script/executor/renew.json"));
+        delete doc.delegation;
+        doc.inputs[0].spend = { function: "forfeit", leaf: "forfeit" };
+        const single = compile(doc, true, [artifact]);
+        expect(single.requires.emulator).toBe(false);
+        expect(single.inputs[0].unspentCovenants).toEqual(["renew"]);
+        const legacy = compile(doc, false, [artifact]);
+        expect(legacy.requires.emulator).toBe(true);
+        expect(legacy.inputs[0].unspentCovenants).toEqual([]);
+        expect(legacy.id).toBe(single.id);
+    });
+
+    it.each(["<Bad>", "<a", "$(1", "$( 1)", "$(1  2)", "$(<A>)", "$($(1))", "abc", "AB", "x"])(
+        "parseByteTemplate refuses %j",
+        (text) => refused(() => parseByteTemplate(text)),
+    );
+
+    it("parseByteTemplate reads hex, names and expressions; templateNames lists each once", () => {
+        const b = parseByteTemplate("5120<p>$(<p> <!q> OP_CAT)");
+        expect(b).toEqual([
+            { hex: hex.decode("5120") },
+            { name: "p" },
+            { expr: ["<p>", "<!q>", "OP_CAT"] },
+        ]);
+        expect(templateNames(b)).toEqual(["p", "q"]);
+    });
+
+    it.each(["OP_INSPECTOUTPUTVALUE", "OP_CHECKSIG", "OP_FOO", "OP_PUSHDATA1", "DUP", "<!n>"])(
+        "checkExpression refuses %s",
+        (token) => refused(() => checkExpression(["1", token], { n: "int" })),
+    );
+
+    it("isContextFree refuses what reads a coin, the transaction or the clock", () => {
+        expect(isContextFree(["<x>", "1", "OP_ADD", "OP_SHA256"])).toBe(true);
+        for (const op of ["OP_PUSHCURRENTINPUTINDEX", "OP_INSPECTINPUTVALUE", "OP_CHECKTIME"]) {
+            expect(isContextFree([op]), op).toBe(false);
+        }
     });
 });

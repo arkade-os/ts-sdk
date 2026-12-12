@@ -52,13 +52,14 @@ const KEY_ALIASES: Record<string, string> = {
     SERVER_EXIT_DELAY: "OPERATOR_EXIT_DELAY",
 };
 const ARRAY_TYPE = /^([a-z0-9]+)\[([1-9][0-9]*)\]$/;
-const DECIMAL = /^(0|-?[1-9][0-9]*)$/;
-const HEX = /^0x([0-9a-f]{2})+$/;
-const PLACEHOLDER = /^<([^<>]+)>$/;
-const CHILD_PROGRAM = /^<(CONTRACT:[A-Za-z_][A-Za-z0-9_]*\([^()\s]*\))>$/;
+export const DECIMAL = /^(0|-?[1-9][0-9]*)$/;
+export const HEX = /^0x([0-9a-f]{2})+$/;
+export const PLACEHOLDER = /^<([^<>]+)>$/;
+export const CHILD_PROGRAM = /^<(CONTRACT:[A-Za-z_][A-Za-z0-9_]*\([^()\s]*\))>$/;
 
 const isScalar = (type: string) => Object.hasOwn(ARKADE_TYPE_ENCODINGS, type);
-const serviceKey = (name: string) => (Object.hasOwn(KEY_ALIASES, name) ? KEY_ALIASES[name] : name);
+export const serviceKey = (name: string) =>
+    Object.hasOwn(KEY_ALIASES, name) ? KEY_ALIASES[name] : name;
 
 const invalid = (stage: TemplateStage, message: string): never =>
     fail(stage, "invalid_artifact", message);
