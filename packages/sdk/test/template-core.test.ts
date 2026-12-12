@@ -1,24 +1,56 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { hex } from "@scure/base";
+import { secp256k1 } from "@noble/curves/secp256k1.js";
+import { hex, utf8 } from "@scure/base";
+import { TAP_LEAF_VERSION } from "@scure/btc-signer/payment.js";
+import { concatBytes } from "@scure/btc-signer/utils.js";
+import {
+    type CompilerArtifact,
+    programFromArtifact,
+    withLegacyOperatorLeaves,
+} from "../src/arkade/artifact";
+import { exitDelaySequence } from "../src/arkade/contract";
+import { ArkadeProgramScript, type ArkadeParamValue, type Program } from "../src/arkade/program";
 import { canonicalJson, parseJson, toJson } from "../src/arkade/template/json";
-import { parseDefinition, readArtifact } from "../src/arkade/template/definition";
+import {
+    type Definition,
+    flatFields,
+    parseDefinition,
+    readArtifact,
+} from "../src/arkade/template/definition";
 import { decodeTemplate } from "../src/arkade/template/document";
 import { compileTemplate } from "../src/arkade/template/compile";
+import { bindTemplate } from "../src/arkade/template/build";
+import { deriveContract } from "../src/arkade/template/contract";
 import {
+    assemble,
     checkExpression,
+    encodeInt,
     isContextFree,
     parseByteTemplate,
+    readInt,
     templateNames,
+    type Value,
 } from "../src/arkade/template/expression";
 import { TemplateError } from "../src/arkade/template/types";
 import { artifactId, templateId } from "../src/template";
+import { TapTreeCoder, VtxoScript } from "../src/script/base";
+import { UnifiedHTLC } from "../src/script/contracts/unifiedHtlc";
+import unifiedHtlc from "../src/script/contracts/unified-htlc.json";
 import {
     DEFAULT_TEMPLATE_IDS,
     UNIFIED_CLAIM_TEMPLATE_ID,
     UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
+    defaultContract,
     defaultTemplateId,
+    defaultVariables,
 } from "../src/script/executor/executorTemplate";
+import boardDocument from "../src/script/executor/board.json";
+import delegatedBoarding from "../src/script/executor/delegated_boarding.json";
+import delegatedVtxo from "../src/script/executor/delegated_vtxo.json";
+import emulatorDelegatedVtxo from "../src/script/executor/emulator/delegated_vtxo.json";
+import emulatorRenewDocument from "../src/script/executor/emulator/renew.json";
+import renewDocument from "../src/script/executor/renew.json";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -1014,5 +1046,421 @@ describe("delegation", () => {
         doc.delegation.schedule = { htlc: { before_expiry_seconds: 60 } };
         const run = () => compile(doc);
         expect(run).toThrow(/the schedule of input "htlc" does not fit its slot/);
+    });
+});
+
+describe("assemble", () => {
+    const lookup = (name: string): Value =>
+        ({
+            n: { type: "int", raw: encodeInt(16) },
+            long: { type: "bytes", raw: new Uint8Array(521) },
+            loose: { type: "int", raw: hex.decode("0100") },
+            s: { type: "bytes", raw: hex.decode("7693") },
+        })[name] ?? { type: "bytes", raw: new Uint8Array() };
+
+    it("pushes data minimally, an int as a number, and splices raw bytes", () => {
+        expect(hex.encode(assemble(["0x00", "0x05", "<n>", "<!s>", "-1", "OP_TRUE"], lookup))).toBe(
+            "0100" + "55" + "60" + "7693" + "4f" + "51",
+        );
+    });
+
+    it.each([
+        ["a push above 520 bytes", ["<long>"], /<long>: push of 521 bytes exceeds 520/],
+        ["a decimal beyond 2^53-1", ["9007199254740992"], /number "9007199254740992" out of range/],
+        ["a non-minimal int", ["<loose>"], /<loose>: bad number of 2 bytes/],
+        ["a push opcode", ["OP_PUSHDATA1"], /push opcode "OP_PUSHDATA1"/],
+        ["an unknown token", ["nope"], /unsupported token "nope"/],
+    ])("refuses %s", (_, tokens, reason) => {
+        expect(() => assemble(tokens, lookup)).toThrow(reason);
+    });
+});
+
+describe("contract", () => {
+    const pub = (n: number) => secp256k1.getPublicKey(new Uint8Array(32).fill(n), true);
+    const SERVER = pub(1);
+    const EMULATOR = pub(2);
+    const COSIGNER = pub(3);
+    const owner = pub(4);
+    const params = { exitDelay: 144, renewalWindow: 86_400, maxFee: 1000, boardingExitDelay: 288 };
+    const executor = {
+        operatorPubkey: hex.encode(SERVER),
+        batchCosignerPubkey: hex.encode(COSIGNER),
+    };
+    const definitionOf = (artifact: object): Definition =>
+        readArtifact(artifact as never, "build").definition;
+
+    /** A bundled document's arguments: each `<variable>` hex-decoded, typed by its field. */
+    const argsOf = (
+        def: Definition,
+        construction: { arguments: Record<string, unknown> },
+        variables: Record<string, string>,
+        programs: Record<string, Uint8Array> = {},
+    ) =>
+        new Map<string, Value>(
+            flatFields(def, def.constructorInputs).map(({ name, type }) => {
+                const binding = construction.arguments[name];
+                const raw =
+                    typeof binding === "string"
+                        ? hex.decode(variables[binding.slice(1, -1)])
+                        : programs[name];
+                return [name, { type, raw }];
+            }),
+        );
+
+    /** `args` as ArkadeProgramScript takes them: keys x-only, ints as bigints. */
+    const programArgs = (program: Program, args: Map<string, Value>, exitDelay?: bigint) =>
+        Object.fromEntries(
+            (program.params ?? []).map(({ name, type }): [string, ArkadeParamValue] => {
+                if (name === "operatorKey") return [name, SERVER.subarray(1)];
+                if (name === "OPERATOR_EXIT_DELAY") return [name, exitDelaySequence(exitDelay)];
+                const { raw } = args.get(name)!;
+                if (type === "pubkey") return [name, raw.subarray(1)];
+                return [name, type === "int" ? BigInt(readInt(raw)!) : raw];
+            }),
+        );
+
+    const renewal = defaultVariables("renewal", owner, params);
+    const renewalArgs = (def: Definition) => argsOf(def, renewDocument.inputs[0].contract, renewal);
+
+    it("derives the default renewal contract", () => {
+        const def = definitionOf(delegatedVtxo);
+        expect(hex.encode(deriveContract(def, renewalArgs(def), { server: SERVER }).pkScript)).toBe(
+            hex.encode(defaultContract("renewal", executor, owner, params).pkScript),
+        );
+    });
+
+    it("derives the default boarding contract", () => {
+        const def = definitionOf(delegatedBoarding);
+        const renewalProgram = defaultContract("renewal", executor, owner, params).pkScript;
+        const args = argsOf(
+            def,
+            boardDocument.inputs[0].contract,
+            defaultVariables("boarding", owner, params),
+            { renewalProgram: renewalProgram.subarray(2) },
+        );
+        expect(hex.encode(deriveContract(def, args, { server: SERVER }).pkScript)).toBe(
+            hex.encode(defaultContract("boarding", executor, owner, params).pkScript),
+        );
+    });
+
+    it("derives the emulator's default renewal contract", () => {
+        const def = definitionOf(emulatorDelegatedVtxo);
+        const args = argsOf(def, emulatorRenewDocument.inputs[0].contract, renewal);
+        const keys = { server: SERVER, emulator: EMULATOR };
+        const withEmulator = { ...executor, emulatorPubkey: hex.encode(EMULATOR) };
+        expect(hex.encode(deriveContract(def, args, keys).pkScript)).toBe(
+            hex.encode(defaultContract("renewal", withEmulator, owner, params).pkScript),
+        );
+    });
+
+    it("derives the legacy operator leaves as programFromArtifact reads them", () => {
+        const def = definitionOf(withLegacyOperatorLeaves(delegatedVtxo as CompilerArtifact));
+        const args = renewalArgs(def);
+        const program = programFromArtifact(delegatedVtxo, { singleOperatorKey: false });
+        const expected = new ArkadeProgramScript(program, programArgs(program, args), {
+            operatorKey: SERVER.subarray(1),
+            emulatorKey: EMULATOR,
+        });
+        const derived = deriveContract(def, args, { server: SERVER, emulator: EMULATOR });
+        expect(hex.encode(derived.pkScript)).toBe(hex.encode(expected.pkScript));
+    });
+
+    it("derives the unified HTLC with its struct fields", () => {
+        const xonly = (n: number) => pub(n).subarray(1);
+        const seconds = (value: bigint) => ({ type: "seconds" as const, value });
+        const lockup = {
+            rail: "arkade",
+            sender: xonly(5),
+            receiver: xonly(6),
+            operatorKey: SERVER.subarray(1),
+            preimageHash: new Uint8Array(20).fill(7),
+            refundLocktime: 1_800_000_000n,
+            claimDelay: seconds(1024n),
+            jointRefundDelay: seconds(1024n),
+            soloRefundDelay: seconds(2048n),
+            senderScript: new Uint8Array(32).fill(8),
+            receiverScript: new Uint8Array(32).fill(9),
+            minClaimSat: 102_000n,
+            claimFeeCapSat: 0n,
+        } satisfies UnifiedHTLC.Options;
+        const sdk = UnifiedHTLC.args(lockup);
+        const def = definitionOf(unifiedHtlc);
+        const args = new Map<string, Value>(
+            flatFields(def, def.constructorInputs).map(({ name, type }) => {
+                const v = sdk[name];
+                const raw =
+                    type === "pubkey"
+                        ? concatBytes(Uint8Array.of(2), v as Uint8Array)
+                        : type === "int"
+                          ? encodeInt(Number(v))
+                          : (v as Uint8Array);
+                return [name, { type, raw }];
+            }),
+        );
+        expect([...args.keys()]).toContain("asset.gidx");
+        expect(hex.encode(deriveContract(def, args, { server: SERVER }).pkScript)).toBe(
+            hex.encode(UnifiedHTLC.script(lockup).pkScript),
+        );
+    });
+
+    const arkadec = new URL("./fixtures/arkadec/", import.meta.url);
+    const fixtures = readdirSync(arkadec)
+        .filter((file) => file.endsWith(".artifact.json"))
+        .map((file) => [file, readFileSync(new URL(file, arkadec), "utf8")] as const)
+        .filter(([, text]) => !text.includes("<CONTRACT:"));
+
+    it.each(fixtures)("derives arkadec's %s as ArkadeProgramScript does", (_, text) => {
+        const artifact: CompilerArtifact = JSON.parse(text);
+        const def = definitionOf(artifact);
+        const sample = (type: string, i: number) =>
+            type === "pubkey"
+                ? pub(10 + i)
+                : type === "int"
+                  ? encodeInt(100 + i)
+                  : new Uint8Array(type === "bytes20" ? 20 : 32).fill(i + 1);
+        const args = new Map<string, Value>(
+            flatFields(def, def.constructorInputs).map(({ name, type }, i) => [
+                name,
+                { type, raw: sample(type, i) },
+            ]),
+        );
+        const keys = { server: SERVER, emulator: EMULATOR, exitDelay: 1024n };
+        const program = programFromArtifact(artifact, { singleOperatorKey: true });
+        const expected = new ArkadeProgramScript(program, programArgs(program, args, 1024n), {
+            operatorKey: SERVER.subarray(1),
+            emulatorKey: EMULATOR,
+        });
+        expect(hex.encode(deriveContract(def, args, keys).pkScript)).toBe(
+            hex.encode(expected.pkScript),
+        );
+    });
+
+    const definition = (functions: object[]) =>
+        parseDefinition(
+            toJson({
+                contractName: "T",
+                constructorInputs: [{ name: "owner", type: "pubkey" }],
+                functions,
+            }),
+            "build",
+        );
+    const leaf = (name: string, asm: string[]) => ({ name, leaves: [{ name, asm, witness: [] }] });
+    const three = definition([
+        {
+            ...leaf("cov", ["<OPERATOR_KEY:cov>", "OP_CHECKSIG"]),
+            arkade: { inputs: [], asm: ["<COSIGNER_KEY>", "OP_DROP", "OP_1"] },
+        },
+        leaf("spend", ["<owner>", "OP_CHECKSIGVERIFY", "<OPERATOR_KEY>", "OP_CHECKSIG"]),
+        leaf("exit", ["144", "OP_CHECKSEQUENCEVERIFY", "OP_DROP", "<owner>", "OP_CHECKSIG"]),
+    ]);
+    const ownerArgs = new Map<string, Value>([["owner", { type: "pubkey", raw: owner }]]);
+    const keys = { server: SERVER, cosigner: COSIGNER };
+    const derived = deriveContract(three, ownerArgs, keys);
+    const tree = (scripts: Uint8Array[]) =>
+        TapTreeCoder.encode(
+            scripts.map((script) => ({
+                depth: 1,
+                version: TAP_LEAF_VERSION,
+                script: script as Uint8Array<ArrayBuffer>,
+            })),
+        );
+
+    it("pushes the cosigner key in a covenant as the ASCII of its compressed hex", () => {
+        const ascii = utf8.decode(hex.encode(COSIGNER));
+        expect(ascii).toHaveLength(66);
+        expect(derived.covenants.get("cov")!.subarray(0, 67)).toEqual(
+            concatBytes(Uint8Array.of(66), ascii),
+        );
+    });
+
+    it("encodes the tap tree with arkd's depths", () => {
+        expect(TapTreeCoder.decode(derived.tapTree).map((l) => l.depth)).toEqual([1, 2, 2]);
+        expect(TapTreeCoder.decode(derived.tapTree).map((l) => l.script)).toEqual(
+            derived.tapscripts,
+        );
+    });
+
+    it("takes a given tree's leaves in its order", () => {
+        const given = [...derived.tapscripts].reverse();
+        const taken = deriveContract(three, ownerArgs, keys, tree(given));
+        expect(taken.tapscripts).toEqual(given);
+        expect(taken.pkScript).toEqual(new VtxoScript(given).pkScript);
+        expect(taken.leaf("spend", "spend")[1].subarray(0, -1)).toEqual(derived.tapscripts[1]);
+    });
+
+    it.each([
+        [
+            "a given tree without a declared leaf",
+            () => deriveContract(three, ownerArgs, keys, tree(derived.tapscripts.slice(1))),
+            "ineligible",
+            /leaf cov\/cov is not in the taptree/,
+        ],
+        [
+            "a given tree with a leaf that is no ark closure",
+            () =>
+                deriveContract(
+                    three,
+                    ownerArgs,
+                    keys,
+                    tree([...derived.tapscripts, Uint8Array.of(0x51)]),
+                ),
+            "ineligible",
+            /bad taptree: .*not a valid tapscript/,
+        ],
+        [
+            "a duplicate leaf",
+            () =>
+                deriveContract(
+                    definition([
+                        leaf("a", ["<owner>", "OP_CHECKSIG"]),
+                        leaf("b", ["<owner>", "OP_CHECKSIG"]),
+                    ]),
+                    ownerArgs,
+                    keys,
+                ),
+            "invalid_template",
+            /duplicate leaf b\/b/,
+        ],
+    ])("refuses %s", (_, run, code, reason) => {
+        expect(run).toThrow(TemplateError);
+        expect(run).toThrow(expect.objectContaining({ stage: "build", code }));
+        expect(run).toThrow(reason);
+    });
+});
+
+describe("bind", () => {
+    type Doc = Record<string, any>;
+    const pub = (n: number) => secp256k1.getPublicKey(new Uint8Array(32).fill(n), true);
+    const sig = { name: "sig", type: "signature", encoding: "schnorr-64", injected: true };
+    const base = (
+        spend: string[] = ["<owner>", "OP_CHECKSIGVERIFY", "<OPERATOR_KEY>", "OP_CHECKSIG"],
+    ): Doc => ({
+        format: "template/v1",
+        type: "proof",
+        variables: { owner: "pubkey" },
+        inputs: [
+            {
+                name: "a",
+                contract: {
+                    definition: {
+                        contractName: "C",
+                        constructorInputs: [{ name: "owner", type: "pubkey" }],
+                        functions: [
+                            {
+                                name: "spend",
+                                leaves: [{ name: "spend", asm: spend, witness: [sig] }],
+                            },
+                            {
+                                name: "cov",
+                                arkade: { inputs: [], asm: ["OP_1"] },
+                                leaves: [
+                                    {
+                                        name: "cov",
+                                        asm: ["<OPERATOR_KEY:cov>", "OP_CHECKSIG"],
+                                        witness: [sig],
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                    arguments: { owner: "<owner>" },
+                },
+                spend: { function: "spend", leaf: "spend" },
+            },
+        ],
+        outputs: [{ name: "o", value: { from: "a" }, locking: { from: "a" } }],
+    });
+    const compile = (doc: Doc, singleOperatorKey = true) =>
+        compileTemplate(decodeTemplate(doc), [], { singleOperatorKey });
+    const server = { server: pub(1) };
+    const owner = pub(4);
+    const refused = (run: () => unknown, code: string, reason: RegExp) => {
+        expect(run).toThrow(TemplateError);
+        expect(run).toThrow(expect.objectContaining({ stage: "bind", code }));
+        expect(run).toThrow(reason);
+    };
+
+    it("binds canonical values", () => {
+        const bound = bindTemplate(compile(base()), server, { owner });
+        expect(bound.variables.owner).toBe(owner);
+        expect(Object.getPrototypeOf(bound.variables)).toBeNull();
+    });
+
+    const typed = (): Doc => {
+        const doc = base();
+        Object.assign(doc.variables, { n: "int", b: "bool", k: "pubkey", s: "signature" });
+        return doc;
+    };
+    const valid = { owner, n: encodeInt(5), b: Uint8Array.of(1), k: pub(5), s: new Uint8Array(64) };
+
+    it("binds canonical values of every type", () => {
+        expect(() => bindTemplate(compile(typed()), server, valid)).not.toThrow();
+    });
+
+    it.each([
+        ["an int as non-minimal bytes", "n", "0100", /bad number of 2 bytes/],
+        ["an int beyond 2^53-1", "n", "00000000000020", /bad number of 7 bytes/],
+        ["a bool of 2", "b", "02", /bool must be empty or 01/],
+        ["a 32-byte pubkey", "k", "11".repeat(32), /pubkey must be a valid 33-byte key/],
+        ["a 63-byte signature", "s", "00".repeat(63), /signature must be 64 bytes or empty/],
+    ])("refuses %s", (_, name, value, reason) => {
+        const run = () =>
+            bindTemplate(compile(typed()), server, { ...valid, [name]: hex.decode(value) });
+        refused(run, "invalid_variables", new RegExp(`variable "${name}": ${reason.source}`));
+    });
+
+    it("refuses a missing emulator key when the legacy operator leaves name it", () => {
+        expect(() => bindTemplate(compile(base(), true), server, { owner })).not.toThrow();
+        refused(
+            () => bindTemplate(compile(base(), false), server, { owner }),
+            "unsupported",
+            /missing emulator key/,
+        );
+    });
+
+    it("refuses a missing operator exit delay", () => {
+        const exit = [
+            "<OPERATOR_EXIT_DELAY>",
+            "OP_CHECKSEQUENCEVERIFY",
+            "OP_DROP",
+            "<owner>",
+            "OP_CHECKSIG",
+        ];
+        refused(
+            () => bindTemplate(compile(base(exit)), server, { owner }),
+            "unsupported",
+            /missing operator exit delay/,
+        );
+    });
+
+    it("refuses a service key that is not a compressed key", () => {
+        refused(
+            () => bindTemplate(compile(base()), { server: pub(1).subarray(1) }, { owner }),
+            "unsupported",
+            /operator key: pubkey must be a valid 33-byte key/,
+        );
+    });
+
+    it.each([
+        [
+            "an expiry lead of 0",
+            { lead: encodeInt(0), fee: encodeInt(1) },
+            /"lead" must be in 1\.\.4294967295/,
+        ],
+        [
+            "a negative fee cap",
+            { lead: encodeInt(60), fee: encodeInt(-1) },
+            /"fee" must be in 0\.\.9007199254740991/,
+        ],
+    ])("refuses %s", (_, values, reason) => {
+        const doc = base();
+        Object.assign(doc.variables, { lead: "int", fee: "int" });
+        doc.fees = { from: "a", max: "<fee>" };
+        doc.delegation = { schedule: { a: { before_expiry_seconds: "<lead>" } } };
+        refused(
+            () => bindTemplate(compile(doc), server, { owner, ...values }),
+            "invalid_variables",
+            reason,
+        );
     });
 });

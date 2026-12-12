@@ -1567,8 +1567,11 @@ function witnessBytes(
     return witnessRefToBytes(ref, args[segment], contract.args);
 }
 
-/** The operator's exit delay as the BIP68 sequence `<OPERATOR_EXIT_DELAY>` binds. */
-function exitDelaySequence(delay: bigint | undefined): bigint {
+/**
+ * The operator's exit delay as the BIP68 sequence `<OPERATOR_EXIT_DELAY>` binds.
+ * @internal
+ */
+export function exitDelaySequence(delay: bigint | undefined): bigint {
     if (delay === undefined || delay <= 0n)
         throw new Error("compiler artifact: the operator must provide a positive exit delay");
     const typed = toTimelock(delay);

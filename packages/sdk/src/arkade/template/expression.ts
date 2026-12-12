@@ -1,7 +1,9 @@
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { hex } from "@scure/base";
 import { ScriptNum } from "@scure/btc-signer";
+import { concatBytes } from "@scure/btc-signer/utils.js";
 import { OPCODE_VALUES } from "../opcodes.js";
+import { ArkadeScript } from "../script.js";
 import { DECIMAL, HEX, opcodeValue, PLACEHOLDER } from "./definition.js";
 import { NAME, type ScalarType } from "./document.js";
 import { fail } from "./types.js";
@@ -15,8 +17,15 @@ export type Piece =
 /** A bound value: its pieces concatenated once the names and expressions resolve. */
 export type ByteTemplate = Piece[];
 
+/** A resolved scalar; an `int` pushes as a Script number. */
+export interface Value {
+    type: string;
+    raw: Uint8Array;
+}
+
 const SPLICE = /^<!([^<>!]+)>$/;
-const MAX_SCRIPT_NUM = 2 ** 53 - 1;
+export const MAX_SCRIPT_NUM = 2 ** 53 - 1;
+const MAX_PUSH = 520;
 const INT = ScriptNum(8, true);
 
 const bad = (message: string): never => fail("compile", "invalid_template", message);
@@ -199,4 +208,54 @@ export function valueError(type: string, raw: Uint8Array): string | undefined {
                 : "bool must be empty or 01";
     }
     return `unknown type "${type}"`;
+}
+
+export const errorText = (error: unknown) =>
+    error instanceof Error ? error.message : String(error);
+
+function pushData(token: string, raw: Uint8Array): Uint8Array {
+    if (raw.length > MAX_PUSH) {
+        throw new Error(`${token}: push of ${raw.length} bytes exceeds ${MAX_PUSH}`);
+    }
+    return ArkadeScript.encode([raw]);
+}
+
+/**
+ * Assembles opcodes, decimals, `0x` pushes, `<name>` pushes and `<!name>` splices into a script,
+ * as the Executor's assembler does. Throws a plain Error naming the token that fails.
+ */
+export function assemble(tokens: string[], lookup: (name: string) => Value): Uint8Array {
+    const resolve = (token: string, name: string): Value => {
+        try {
+            return lookup(name);
+        } catch (error) {
+            throw new Error(`${token}: ${errorText(error)}`);
+        }
+    };
+    const encode = (token: string): Uint8Array => {
+        if (token.startsWith("OP_")) {
+            const op = opcodeValue(token);
+            if (op === undefined) throw new Error(`unknown opcode "${token}"`);
+            if (op >= 0x01 && op <= 0x4e) throw new Error(`push opcode "${token}"`);
+            return Uint8Array.of(op);
+        }
+        if (DECIMAL.test(token)) {
+            const n = BigInt(token);
+            if (n > MAX_SCRIPT_NUM || n < -MAX_SCRIPT_NUM) {
+                throw new Error(`number "${token}" out of range`);
+            }
+            return ArkadeScript.encode([n]);
+        }
+        if (HEX.test(token)) return pushData(token, hex.decode(token.slice(2)));
+        const splice = SPLICE.exec(token)?.[1];
+        if (splice !== undefined) return resolve(token, splice).raw;
+        const name = PLACEHOLDER.exec(token)?.[1];
+        if (name === undefined) throw new Error(`unsupported token "${token}"`);
+        const value = resolve(token, name);
+        if (value.type !== "int") return pushData(token, value.raw);
+        const n = readInt(value.raw);
+        if (n === undefined) throw new Error(`${token}: bad number of ${value.raw.length} bytes`);
+        return ArkadeScript.encode([BigInt(n)]);
+    };
+    return concatBytes(...tokens.map(encode));
 }

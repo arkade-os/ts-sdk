@@ -2,15 +2,21 @@ import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { hex } from "@scure/base";
 import type { CompilerArtifact } from "../src/compiler";
-import { compileTemplate } from "../src/arkade/template/compile";
+import { bindTemplate } from "../src/arkade/template/build";
+import { type CompiledTemplate, compileTemplate } from "../src/arkade/template/compile";
 import { decodeTemplate } from "../src/arkade/template/document";
-import { TemplateError } from "../src/arkade/template/types";
+import { type TemplateKeys, TemplateError } from "../src/arkade/template/types";
 
 interface Vector {
     name: string;
     template?: object;
     template_text?: string;
     artifacts: Record<string, object>;
+    bindings: {
+        keys: { server: string; emulator?: string; cosigner?: string };
+        variables: Record<string, string>;
+    };
+    request: { decryption: Record<string, string> | null };
     expected: {
         error?: { stage: string; code: string };
         template_id?: string;
@@ -50,7 +56,7 @@ export const OUTCOME: Record<string, string> = {
     "reject-sealed-plaintext": "bind/invalid_variables",
 };
 
-/** The SDK's reason for each vector refused at compile. */
+/** The SDK's reason for each vector refused at compile or bind. */
 const REASON: Record<string, RegExp> = {
     "reject-artifact-identity": /artifact e3c0fa05[0-9a-f]+ not provided/,
     "reject-example-boarding-exit":
@@ -67,6 +73,17 @@ const REASON: Record<string, RegExp> = {
     "reject-sealed-unhashed": /sealed "receiver_program" must be hashed in a contract argument/,
     "reject-splice-int": /spliced variable "refund_locktime" is not bytes/,
     "reject-unknown-function": /unknown function "missing"/,
+    "reject-example-burnable-burn": /missing "holder"/,
+    "reject-example-vhtlc-non-interactive-refund": /missing "preimage_hash"/,
+    "reject-example-vhtlc-refund-without-receiver": /missing "preimage_hash"/,
+    "reject-example-vhtlc-refund": /missing "preimage_hash"/,
+    "reject-example-vhtlc-unilateral-refund-without-receiver": /9 values for 10 variables/,
+    "reject-example-vhtlc-unilateral-refund": /9 values for 10 variables/,
+    "reject-example-vtxo-exit": /4 values for 5 variables/,
+    "reject-example-vtxo-forfeit": /4 values for 5 variables/,
+    "reject-missing-service-key": /missing batch cosigner key/,
+    "reject-missing-variable": /3 values for 4 variables/,
+    "reject-sealed-plaintext": /variable "preimage": bytes32 must be 32 bytes/,
 };
 
 const outcome = (v: Vector) =>
@@ -93,8 +110,8 @@ const EXECUTOR_IDS: Record<string, { template_id: string; spend_id: string }> = 
     },
 };
 
-// Vectors whose tier no task has wired yet: every vector whose SDK outcome is bind/*, build/* or
-// ok. A vector may also be in the ids tier, its id checked now and its outcome later.
+// Vectors whose tier no task has wired yet: every vector whose SDK outcome is build/* or ok. A
+// vector may also be in the ids tier, its id checked now and its outcome later.
 // Each later task removes the vectors it wires; the last one deletes the set.
 const LATER = new Set([
     "boarding",
@@ -111,22 +128,11 @@ const LATER = new Set([
     "proof-plain-leaf",
     "reject-duplicate-source",
     "reject-example-boarding-forfeit",
-    "reject-example-burnable-burn",
-    "reject-example-vhtlc-non-interactive-refund",
-    "reject-example-vhtlc-refund-without-receiver",
-    "reject-example-vhtlc-refund",
-    "reject-example-vhtlc-unilateral-refund-without-receiver",
-    "reject-example-vhtlc-unilateral-refund",
-    "reject-example-vtxo-exit",
-    "reject-example-vtxo-forfeit",
     "reject-example-vtxo-renew-unrouted-asset",
     "reject-fee-cap",
     "reject-fee-program",
     "reject-missing-fee",
-    "reject-missing-service-key",
-    "reject-missing-variable",
     "reject-plain-uninjected-signature",
-    "reject-sealed-plaintext",
     "reject-source-index",
     "reject-source-txid",
     "reject-source-value",
@@ -146,6 +152,7 @@ const LATER = new Set([
 
 const decodeTier = vectors.filter((v) => outcome(v).startsWith("decode/"));
 const compileTier = vectors.filter((v) => outcome(v).startsWith("compile/"));
+const bindTier = vectors.filter((v) => outcome(v).startsWith("bind/"));
 const idsTier = vectors.filter((v) => v.expected.template_id && v.name !== "supplied-taptree");
 
 describe("decode", () => {
@@ -191,6 +198,44 @@ describe("compile", () => {
     });
 });
 
+const keysOf = (v: Vector): TemplateKeys => {
+    const { server, emulator, cosigner } = v.bindings.keys;
+    return {
+        server: hex.decode(server),
+        ...(emulator && { emulator: hex.decode(emulator) }),
+        ...(cosigner && { cosigner: hex.decode(cosigner) }),
+    };
+};
+
+/** Each value hex-decoded, a sealed one through the vector's decryption stub. */
+const variablesOf = (v: Vector, t: CompiledTemplate): Record<string, Uint8Array> =>
+    Object.fromEntries(
+        Object.entries(v.bindings.variables).map(([name, value]) => [
+            name,
+            hex.decode(t.sealed.has(name) ? (v.request.decryption?.[value] ?? value) : value),
+        ]),
+    );
+
+const bind = (v: Vector) => {
+    const compiled = compile(v);
+    return bindTemplate(compiled, keysOf(v), variablesOf(v, compiled));
+};
+
+describe("bind", () => {
+    it.each(bindTier.map((v) => [v.name, v] as const))("%s", (_, v) => {
+        const [stage, code] = outcome(v).split("/");
+        expect(() => bind(v)).toThrow(TemplateError);
+        expect(() => bind(v)).toThrow(expect.objectContaining({ stage, code }));
+        expect(REASON[v.name]).toBeDefined();
+        expect(() => bind(v)).toThrow(REASON[v.name]);
+    });
+
+    const later = vectors.filter((v) => /^build\/|^ok$/.test(outcome(v)));
+    it.each(later.map((v) => [v.name, v] as const))("%s binds", (_, v) => {
+        expect(() => bind(v)).not.toThrow();
+    });
+});
+
 describe("classification", () => {
     it("classifies every vector", () => {
         expect(vectors).toHaveLength(80);
@@ -198,7 +243,7 @@ describe("classification", () => {
         for (const name of LATER) expect(names.has(name), name).toBe(true);
         const ids = new Set(idsTier.map((v) => v.name));
         for (const v of vectors) {
-            const failed = decodeTier.includes(v) || compileTier.includes(v);
+            const failed = [decodeTier, compileTier, bindTier].some((tier) => tier.includes(v));
             const later = LATER.has(v.name);
             expect(failed && (later || ids.has(v.name)), v.name).toBe(false);
             expect(failed || later || ids.has(v.name), v.name).toBe(true);
