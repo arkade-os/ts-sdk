@@ -200,6 +200,8 @@ Lookups queued before the next microtask share requests of up to the supplied ba
 
 The `renewal` subpath provides `buildExecutorRenewalTemplate` for a zero-fee `renew` leaf that preserves the script, assets, amount and specified packets. Use a packet guard for state-dependent packet sets and verify both operator identity and the returned registration before relying on an Executor. A template alone provides no uptime guarantee.
 
+Use `renewalSchedule({ expiresAt, expiresAtHeight, beforeExpirySeconds, fallbackDelaySeconds })` with the expiry of a specific indexed output. For time-based expiry, it returns `expiresAt`, `opensAt` and `fallbackAt` in Unix milliseconds. Pass the renewal lead time and the delay from opening to fallback in whole seconds. A height-based expiry returns only the height. Missing, invalid or conflicting expiry values produce `kind: "unknown"`. Invalid policy values throw a `RangeError`. A schedule describes when renewal is eligible and when fallback can begin. Confirm actual renewal through the indexed successor.
+
 An operator can register a set of watches through the SDK providers. Bind the contract locally and use the network and x-only key from the Arkade connection you already trust.
 
 ```ts

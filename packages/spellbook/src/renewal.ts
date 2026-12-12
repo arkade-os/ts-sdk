@@ -1,5 +1,51 @@
 import { bytesToHex } from "@noble/hashes/utils.js";
 
+export type RenewalSchedule =
+    | { kind: "time"; expiresAt: number; opensAt: number; fallbackAt: number }
+    | { kind: "height"; expiresAtHeight: number }
+    | { kind: "unknown" };
+
+export function renewalSchedule({
+    expiresAt,
+    expiresAtHeight,
+    beforeExpirySeconds,
+    fallbackDelaySeconds,
+}: {
+    expiresAt: number | null;
+    expiresAtHeight?: number | null;
+    beforeExpirySeconds: number;
+    fallbackDelaySeconds: number;
+}): RenewalSchedule {
+    const leadMs = beforeExpirySeconds * 1000;
+    if (
+        !Number.isSafeInteger(beforeExpirySeconds) ||
+        beforeExpirySeconds <= 0 ||
+        !Number.isSafeInteger(leadMs) ||
+        !Number.isSafeInteger(fallbackDelaySeconds) ||
+        fallbackDelaySeconds < 0 ||
+        fallbackDelaySeconds >= beforeExpirySeconds
+    ) {
+        throw new RangeError("Invalid renewal timing policy");
+    }
+
+    if (expiresAtHeight != null) {
+        return expiresAt === null && Number.isSafeInteger(expiresAtHeight) && expiresAtHeight > 0
+            ? { kind: "height", expiresAtHeight }
+            : { kind: "unknown" };
+    }
+    if (
+        expiresAt === null ||
+        !Number.isSafeInteger(expiresAt) ||
+        expiresAt <= 0 ||
+        expiresAt > 8_640_000_000_000_000 ||
+        expiresAt < leadMs
+    ) {
+        return { kind: "unknown" };
+    }
+    const opensAt = expiresAt - leadMs;
+    return { kind: "time", expiresAt, opensAt, fallbackAt: opensAt + fallbackDelaySeconds * 1000 };
+}
+
 export interface RenewalArtifact {
     constructorInputs: readonly { name: string }[];
     functions: readonly {
