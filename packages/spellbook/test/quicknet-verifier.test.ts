@@ -1,6 +1,6 @@
 import { bls12_381 } from "@noble/curves/bls12-381.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createQuicknetVerifier, verifyQuicknet } from "../src/quicknet";
+import { createQuicknetVerifier, QUICKNET, verifyQuicknet } from "../src/quicknet";
 
 vi.mock(import("@noble/curves/bls12-381.js"), async (load) => {
     const actual = await load();
@@ -31,6 +31,23 @@ const third = {
     signature:
         "895e6079542bfbb395bae4503629a51ae989495c90fdd126768af77f6f8d7a7de8284ed756b8f1775c813cd418de3ce2",
 };
+const storedFirst = {
+    version: 1 as const,
+    chainHash: QUICKNET.chainHash,
+    round: first.round,
+    signature: first.signature,
+};
+const relays = ["https://relay.example"];
+
+function proofStorage(initial?: unknown) {
+    let record = initial;
+    return {
+        load: vi.fn(async (_round: number) => record),
+        save: vi.fn(async (proof: typeof storedFirst) => {
+            record = structuredClone(proof);
+        }),
+    };
+}
 
 describe("Quicknet verifier", () => {
     beforeEach(() => {
@@ -153,5 +170,115 @@ describe("Quicknet verifier", () => {
             expect(() => createQuicknetVerifier(n)).toThrow(RangeError);
         }
         expect(() => createQuicknetVerifier(256)).not.toThrow();
+    });
+
+    it("reverifies a stored proof with a fresh verifier and derives randomness from its signature", async () => {
+        const proofStore = proofStorage();
+        const fetch = vi.fn(async () => Response.json(first));
+        const options = { relays, fetch, proofStore };
+        expect(await createQuicknetVerifier().readRound(first.round, options)).toEqual(first);
+        expect(proofStore.save).toHaveBeenCalledExactlyOnceWith(storedFirst);
+        // Simulate stale or edited metadata in a durable record.
+        proofStore.load.mockResolvedValueOnce({ ...storedFirst, randomness: "00".repeat(32) });
+        fetch.mockResolvedValue(new Response(null, { status: 503 }));
+        const restarted = createQuicknetVerifier();
+        expect(await restarted.readRound(first.round, options)).toEqual(first);
+        expect(await restarted.readRound(first.round, options)).toEqual(first);
+        expect(proofStore.load).toHaveBeenLastCalledWith(first.round);
+        expect(proofStore.save).toHaveBeenCalledTimes(1);
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(check).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+        ["unreadable record", "{not JSON"],
+        ["other schema", { ...storedFirst, version: 2 }],
+        ["other chain", { ...storedFirst, chainHash: "00".repeat(32) }],
+        ["other round", { ...storedFirst, round: second.round }],
+        ["malformed signature", { ...storedFirst, signature: "01" }],
+        ["valid signature for a different round", { ...storedFirst, signature: second.signature }],
+    ])("falls back to the relay after a stored %s", async (_case, record) => {
+        const proofStore = proofStorage(record);
+        const fetch = vi.fn(async () => Response.json(first));
+        const options = { relays, fetch, proofStore };
+        expect(await createQuicknetVerifier().readRound(first.round, options)).toEqual(first);
+        expect(proofStore.load).toHaveBeenCalledExactlyOnceWith(first.round);
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(proofStore.save).toHaveBeenCalledExactlyOnceWith(storedFirst);
+    });
+
+    it("never persists an unverified proof when the relay is offline", async () => {
+        const proofStore = proofStorage({ ...storedFirst, signature: second.signature });
+        await expect(
+            createQuicknetVerifier().readRound(first.round, {
+                relays,
+                proofStore,
+                fetch: async () => new Response(null, { status: 503 }),
+            }),
+        ).rejects.toThrow("No verified Quicknet proof");
+        expect(proofStore.save).not.toHaveBeenCalled();
+    });
+
+    it("persists a warm proof to each independent store once", async () => {
+        const verifier = createQuicknetVerifier();
+        const fetch = vi.fn(async () => Response.json(first));
+        for (const proofStore of [proofStorage(), proofStorage()]) {
+            for (let i = 0; i < 2; i++) {
+                expect(
+                    await verifier.readRound(first.round, { relays, fetch, proofStore }),
+                ).toEqual(first);
+            }
+            expect(proofStore.save).toHaveBeenCalledExactlyOnceWith(storedFirst);
+        }
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(check).toHaveBeenCalledOnce();
+    });
+
+    it.each(["throws", "never settles"])(
+        "recovers when storage %s",
+        async (failure) => {
+            function brokenStorage() {
+                return failure === "throws"
+                    ? Promise.reject(new Error("storage offline"))
+                    : new Promise<never>(() => {});
+            }
+            const proofStore = { load: vi.fn(brokenStorage), save: vi.fn(brokenStorage) };
+            const fetch = vi.fn(async () => Response.json(first));
+            expect(
+                await createQuicknetVerifier().readRound(first.round, {
+                    relays,
+                    fetch,
+                    proofStore,
+                }),
+            ).toEqual(first);
+            expect(proofStore.load).toHaveBeenCalledExactlyOnceWith(first.round);
+            expect(proofStore.save).toHaveBeenCalledExactlyOnceWith(storedFirst);
+            expect(fetch).toHaveBeenCalledOnce();
+        },
+        1_500,
+    );
+
+    it("preserves the caller's abort reason during storage reads", async () => {
+        const controller = new AbortController();
+        const reason = new Error("cancelled while loading stored proof");
+        const proofStore = {
+            load: vi.fn(async () => {
+                controller.abort(reason);
+                return storedFirst;
+            }),
+            save: vi.fn(),
+        };
+        const fetch = vi.fn(async () => Response.json(first));
+        await expect(
+            createQuicknetVerifier().readRound(first.round, {
+                relays,
+                proofStore,
+                fetch,
+                signal: controller.signal,
+            }),
+        ).rejects.toBe(reason);
+        expect(proofStore.load).toHaveBeenCalledExactlyOnceWith(first.round);
+        expect(proofStore.save).not.toHaveBeenCalled();
+        expect(fetch).not.toHaveBeenCalled();
     });
 });

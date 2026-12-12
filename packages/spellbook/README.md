@@ -57,6 +57,28 @@ if (!verifier.verify(committedRound, proof.signature)) throw new Error("Invalid 
 
 The verifier reuses the BLS check only when the round and all 48 proof bytes match a successful check. It copies byte inputs, evicts the least recently used entry and never stores failures. Every `fetchRound` call still contacts the selected relays and honors cancellation. A verified proof authenticates the published round. Check each application's committed round, ticket, draw, payout and settlement separately. Use the standalone `verifyQuicknet` for a fresh BLS check on every call.
 
+### Retain an outstanding round across restarts
+
+`readRound` accepts a caller-owned `QuicknetProofStore`. Store a public signature alongside its chain hash, schema version and round. A new verifier checks the record against the requested round and pinned Quicknet key, then derives randomness from the signature. A missing, corrupt or incompatible record falls back to the configured relays. To check a record directly without fetching, use `verifyStoredQuicknetProof(committedRound, record)`. It returns a verified beacon or `undefined`.
+
+```ts
+import { createQuicknetVerifier, type QuicknetProofStore } from "@arkade-os/spellbook/quicknet";
+
+const proofStore: QuicknetProofStore = {
+    async load(round) {
+        const value = localStorage.getItem("quicknet/v1/" + round);
+        return value === null ? undefined : JSON.parse(value);
+    },
+    async save(record) {
+        localStorage.setItem("quicknet/v1/" + record.round, JSON.stringify(record));
+    },
+};
+
+const proof = await createQuicknetVerifier().readRound(committedRound, { proofStore });
+```
+
+Choose a retention policy for the application's outstanding rounds. A single outstanding draw can use one row per pool. Stores should handle repeated and out-of-order writes. A local read or write failure does not invalidate a good proof. The verifier waits up to 250 ms for each asynchronous store operation, independently of relay timeouts. A timed-out write may still finish later. Keep the underlying storage fast and check durability separately when it matters. The proof does not establish that a payment succeeded.
+
 ## Token vault and batches
 
 | Import | Purpose |

@@ -92,11 +92,88 @@ export function verifyQuicknet(round: number, signature: string | Uint8Array): b
     }
 }
 
+/** Versioned public proof for an untrusted, caller-owned store. */
+export interface QuicknetProofRecord {
+    version: 1;
+    chainHash: string;
+    round: number;
+    signature: string;
+}
+
+export interface QuicknetProofStore {
+    load(round: number): Promise<unknown>;
+    save(record: QuicknetProofRecord): Promise<void>;
+}
+
+export interface QuicknetReadOptions extends QuicknetFetchOptions {
+    /** Optional local persistence. Each asynchronous operation has a 250 ms budget. */
+    proofStore?: QuicknetProofStore;
+}
+
+function readRecord(
+    round: number,
+    stored: unknown,
+    verify: typeof verifyQuicknet,
+): QuicknetBeacon | undefined {
+    if (!stored || typeof stored !== "object") return;
+    try {
+        const {
+            version,
+            chainHash,
+            round: recorded,
+            signature,
+        } = stored as Partial<QuicknetProofRecord>;
+        if (
+            version !== 1 ||
+            chainHash !== QUICKNET.chainHash ||
+            recorded !== round ||
+            typeof signature !== "string" ||
+            !verify(round, signature)
+        )
+            return;
+        return {
+            round,
+            signature: signature.toLowerCase(),
+            randomness: bytesToHex(quicknetRandomness(signature)),
+        };
+    } catch {
+        return;
+    }
+}
+
+/** Check the record against a separately committed round, without consulting any cache or relay. */
+export function verifyStoredQuicknetProof(
+    round: number,
+    stored: unknown,
+): QuicknetBeacon | undefined {
+    return readRecord(round, stored, verifyQuicknet);
+}
+
+// Persistence is optional. A stalled store must not prevent a relay read or hold settlement open.
+async function useStore<T>(action: () => Promise<T>, signal?: AbortSignal): Promise<T | undefined> {
+    let timer: ReturnType<typeof setTimeout>;
+    let cancel: () => void;
+    const timeout = new Promise<undefined>((resolve) => {
+        cancel = () => resolve(undefined);
+        timer = setTimeout(cancel, 250);
+        signal?.addEventListener("abort", cancel, { once: true });
+    });
+    try {
+        return await Promise.race([action(), timeout]);
+    } catch {
+        return;
+    } finally {
+        clearTimeout(timer!);
+        signal?.removeEventListener("abort", cancel!);
+        signal?.throwIfAborted();
+    }
+}
+
 export interface QuicknetVerifier {
     verify: typeof verifyQuicknet;
     fetchRound: typeof fetchRound;
     /** Return a verified round from this instance, or fetch and verify it on a miss. */
-    readRound: typeof fetchRound;
+    readRound(round: number, options?: QuicknetReadOptions): Promise<QuicknetBeacon>;
 }
 
 /** Reuse successful BLS checks for the same pinned round and proof within this instance. */
@@ -105,6 +182,7 @@ export function createQuicknetVerifier(capacity = 32): QuicknetVerifier {
         throw new RangeError("Quicknet verifier capacity must be between 1 and 256");
 
     const recent = new Map<number, Uint8Array>();
+    const persisted = new WeakMap<QuicknetProofStore, number>();
     function remember(round: number, proof: Uint8Array) {
         recent.delete(round);
         recent.set(round, proof);
@@ -130,15 +208,43 @@ export function createQuicknetVerifier(capacity = 32): QuicknetVerifier {
         verify,
         fetchRound: (round, options = {}) => fetchVerifiedRound(round, options, verify),
         async readRound(round, options = {}) {
-            options.signal?.throwIfAborted();
+            const { proofStore, signal } = options;
+            signal?.throwIfAborted();
+            timeOfRound(round);
             const known = recent.get(round);
-            if (!known) return fetchVerifiedRound(round, options, verify);
-            remember(round, known);
-            return {
-                round,
-                signature: bytesToHex(known),
-                randomness: bytesToHex(quicknetRandomness(known)),
-            };
+            let result: QuicknetBeacon | undefined;
+            if (known) {
+                remember(round, known);
+                result = {
+                    round,
+                    signature: bytesToHex(known),
+                    randomness: bytesToHex(quicknetRandomness(known)),
+                };
+            } else if (proofStore) {
+                const stored = await useStore(() => proofStore.load(round), signal);
+                result = readRecord(round, stored, verify);
+                if (result) persisted.set(proofStore, round);
+                else persisted.delete(proofStore);
+            }
+            result ??= await fetchVerifiedRound(round, options, verify);
+            signal?.throwIfAborted();
+            if (proofStore && persisted.get(proofStore) !== round) {
+                const record: QuicknetProofRecord = {
+                    version: 1,
+                    chainHash: QUICKNET.chainHash,
+                    round,
+                    signature: result.signature,
+                };
+                if (
+                    await useStore(async () => {
+                        await proofStore.save(record);
+                        return true;
+                    }, signal)
+                ) {
+                    persisted.set(proofStore, round);
+                }
+            }
+            return result;
         },
     };
 }
