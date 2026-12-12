@@ -832,11 +832,11 @@ function artifactIdsOf(doc: TemplateDocument): string[] {
  */
 export function decodeTemplate(document: string | object): DecodedTemplate {
     let json: Json;
+    if (typeof document === "string" && new TextEncoder().encode(document).length > MAX_BYTES) {
+        return bad("document exceeds 1 MiB");
+    }
     try {
         if (typeof document === "string") {
-            if (new TextEncoder().encode(document).length > MAX_BYTES) {
-                return bad("document exceeds 1 MiB");
-            }
             json = parseJson(document);
         } else {
             json = toJson(document);

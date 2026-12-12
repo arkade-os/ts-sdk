@@ -379,27 +379,32 @@ describe("document", () => {
         expect(Object.getPrototypeOf({})).toBe(Object.prototype);
     });
 
-    it.each(["__proto__", "raw", "valueOf"])("refuses a variable named %s", (name) => {
-        refused(
-            `{"format":"template/v1","type":"virtual","variables":{"${name}":"int"},"inputs":[],"outputs":[]}`,
-        );
+    it.each(["__proto__", "raw", "valueOf", "Upper"])("refuses a variable named %s", (name) => {
+        const text = `{"variables":{"${name}":"int"},` + JSON.stringify(doc()).slice(1);
+        expect(() => decodeTemplate(text)).toThrow(`bad variable name "${name}"`);
+        expect(() => decodeTemplate(JSON.parse(text))).toThrow(`bad variable name "${name}"`);
     });
 
     it.each([
-        ["undefined", { a: undefined }],
-        ["NaN", { a: Number.NaN }],
-        ["a fraction", { a: 1.5 }],
-        ["2 ** 53", { a: 2 ** 53 }],
-        ["a bigint", { a: 1n }],
-        ["a Date", { a: new Date() }],
-        ["a cycle", Object.assign({} as Record<string, unknown>, { self: null }, { a: 1 })],
+        ["undefined", { locktime: undefined }],
+        ["NaN", { locktime: Number.NaN }],
+        ["a fraction", { locktime: 1.5 }],
+        ["2 ** 53", { locktime: 2 ** 53 }],
+        ["a bigint", { locktime: 1n }],
+        ["a Date", { locktime: new Date() }],
+        ["a cycle", { locktime: 1, packets: { rules: [] as unknown[], self: null as unknown } }],
     ])("refuses an object document holding %s", (label, extra) => {
-        if (label === "a cycle") (extra as { self: unknown }).self = extra;
-        refused({ ...doc(), extra });
+        if (label === "a cycle") (extra.packets as { self: unknown }).self = extra.packets;
+        const run = () => decodeTemplate(doc(extra));
+        expect(run).toThrow(TemplateError);
+        expect(run).toThrow(expect.objectContaining({ stage: "decode", code: "invalid_template" }));
+        expect(run).not.toThrow(/unknown field/);
     });
 
     it("refuses a string over 1 MiB", () => {
-        refused(" ".repeat(1 << 20) + JSON.stringify(doc()));
+        expect(() => decodeTemplate(" ".repeat(1 << 20) + JSON.stringify(doc()))).toThrow(
+            /^decode: document exceeds 1 MiB$/,
+        );
     });
 
     it("tells a missing format from an unknown one", () => {
