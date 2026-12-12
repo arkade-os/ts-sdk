@@ -5,6 +5,7 @@ import {
     deriveQuicknetDraw,
     fetchRound,
     futureRound,
+    quicknetOrderTiming,
     quicknetRandomness,
     roundAt,
     timeOfRound,
@@ -26,6 +27,54 @@ const rounds = [
     },
 ];
 const beacon = rounds[0];
+
+describe("Quicknet order timing", () => {
+    const round = 34757129;
+    const drawAt = 1797074751;
+    const at = (offset: number) => new Date((drawAt + offset) * 1000);
+
+    it("separates indexed admission and scheduled draw from pending settlement", () => {
+        expect(quicknetOrderTiming(round, { order: at(-9), admission: at(-5) })).toEqual({
+            orderedAt: drawAt - 9,
+            admittedAt: drawAt - 5,
+            drawAt,
+            settledAt: null,
+            orderToAdmissionSec: 4,
+            admissionToDrawSec: 5,
+            drawToSettlementSec: null,
+            orderToSettlementSec: null,
+        });
+    });
+
+    it("preserves same-second observations and distinguishes time before and after the draw", () => {
+        expect(
+            quicknetOrderTiming(round, { order: at(-4), admission: at(-4), settlement: at(1) }),
+        ).toMatchObject({
+            orderToAdmissionSec: 0,
+            admissionToDrawSec: 4,
+            drawToSettlementSec: 1,
+            orderToSettlementSec: 5,
+        });
+    });
+
+    it("omits unavailable and reversed intervals without inferring timestamps", () => {
+        for (const order of [new Date(0), new Date(NaN), at(-0.5), null, undefined])
+            expect(quicknetOrderTiming(round, { order, admission: at(-1) })).toMatchObject({
+                orderedAt: null,
+                orderToAdmissionSec: null,
+                admissionToDrawSec: 1,
+            });
+        expect(
+            quicknetOrderTiming(round, { order: at(2), admission: at(1), settlement: at(-1) }),
+        ).toMatchObject({
+            orderToAdmissionSec: null,
+            admissionToDrawSec: null,
+            drawToSettlementSec: null,
+            orderToSettlementSec: null,
+        });
+        expect(() => quicknetOrderTiming(0, {})).toThrow("Invalid Quicknet round");
+    });
+});
 
 describe("Quicknet", () => {
     it("converts Unix seconds using the pinned schedule and picks a strictly future round", () => {

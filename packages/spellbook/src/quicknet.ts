@@ -58,6 +58,39 @@ export function timeOfRound(round: number): number {
     return unixSeconds;
 }
 
+/**
+ * Describe one Quicknet order from verified indexer observations, in whole Unix seconds.
+ * Use original order and admission times even if the funded outputs were renewed.
+ * The scheduled draw does not establish when the proof first became available.
+ * A missing timestamp does not determine the order's settlement status.
+ */
+export function quicknetOrderTiming(
+    round: number,
+    indexed: { order?: Date | null; admission?: Date | null; settlement?: Date | null },
+) {
+    const seconds = (value: Date | null | undefined) => {
+        if (!(value instanceof Date)) return null;
+        const timestamp = value.getTime() / 1000;
+        return Number.isSafeInteger(timestamp) && timestamp > 0 ? timestamp : null;
+    };
+    const elapsed = (a: number | null, b: number | null) =>
+        a !== null && b !== null && b >= a ? b - a : null;
+    const orderedAt = seconds(indexed.order);
+    const admittedAt = seconds(indexed.admission);
+    const drawAt = timeOfRound(round);
+    const settledAt = seconds(indexed.settlement);
+    return {
+        orderedAt,
+        admittedAt,
+        drawAt,
+        settledAt,
+        orderToAdmissionSec: elapsed(orderedAt, admittedAt),
+        admissionToDrawSec: elapsed(admittedAt, drawAt),
+        drawToSettlementSec: elapsed(drawAt, settledAt),
+        orderToSettlementSec: elapsed(orderedAt, settledAt),
+    };
+}
+
 export function roundAt(unixSeconds: number): number {
     if (!Number.isSafeInteger(unixSeconds) || unixSeconds < 0)
         throw new RangeError("Invalid Unix time");
