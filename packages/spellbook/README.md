@@ -133,6 +133,8 @@ const chosen = await selectWagerBatchFromPages(pages(), {
 
 Only fetched pages are checked for invalid or duplicate offers. Recheck deadlines and spendability before submitting a transaction. If an order expired during a slow scan, refresh the queue.
 
+Use `summarizeWagerBatch(selected, limits)` with trusted gross payout quotes to report the stake total and payout if every ticket wins. Maximum pool loss is that payout minus the stakes. The admission reserve sums the greater of each ticket's stake or its net win. The helper checks the slot, stake and reserve limits. Applications still need to verify admission and settlement proofs.
+
 ### Order and renewal helpers
 
 Use `encodeBeaconBatch` and `decodeBeaconBatch` with the application's maximum number of tickets. The application supplies valid selections, spendable inputs, minimum amounts, capacities and risk limits. The quotes do not authorize a spend.

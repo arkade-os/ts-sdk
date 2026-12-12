@@ -34,6 +34,10 @@ function payoutNumerator(stake: bigint, odds: Pick<FixedOdds, "outcomes" | "edge
     return stake * BigInt(odds.outcomes) * BigInt(10000 - odds.edgeBps);
 }
 
+function wagerExposure(stakeSats: number, payoutSats: number) {
+    return Math.max(stakeSats, payoutSats - stakeSats);
+}
+
 /** Integer gross payout and conservative reserve for one fixed-odds ticket. */
 export function quoteFixedOdds(stakeSats: number, odds: FixedOdds) {
     checkOdds(odds);
@@ -42,7 +46,7 @@ export function quoteFixedOdds(stakeSats: number, odds: FixedOdds) {
         payoutNumerator(BigInt(stakeSats), odds) / (10000n * BigInt(odds.wins)),
     );
     if (!Number.isSafeInteger(payoutSats)) throw new RangeError("Unsafe payout");
-    return { payoutSats, exposureSats: Math.max(stakeSats, payoutSats - stakeSats) };
+    return { payoutSats, exposureSats: wagerExposure(stakeSats, payoutSats) };
 }
 
 /** Largest positive-return stake fitting both the liability budget and remaining capacity. */
@@ -123,8 +127,7 @@ export interface WagerBatchLimits {
     exposureSats: number;
 }
 
-function batchSelector<T extends WagerCandidate>(limits: WagerBatchLimits) {
-    const { maxOrders, capacitySats, exposureSats } = limits;
+function checkedBatchLimits({ maxOrders, capacitySats, exposureSats }: WagerBatchLimits) {
     if (
         !Number.isSafeInteger(maxOrders) ||
         maxOrders < 1 ||
@@ -135,6 +138,49 @@ function batchSelector<T extends WagerCandidate>(limits: WagerBatchLimits) {
     ) {
         throw new RangeError("Invalid batch limits");
     }
+    return { maxOrders, capacitySats, exposureSats };
+}
+
+/**
+ * Check trusted fixed-odds quotes against batch limits and report the all-win upper bound.
+ * The caller still checks funding, admission and proofs.
+ */
+export function summarizeWagerBatch(
+    tickets: readonly { stakeSats: number; payoutSats: number }[],
+    limits: WagerBatchLimits,
+) {
+    const { maxOrders, capacitySats, exposureSats: budgetSats } = checkedBatchLimits(limits);
+    if (tickets.length === 0 || tickets.length > maxOrders) {
+        throw new RangeError("Invalid batch size");
+    }
+
+    let stakeSats = 0;
+    let maxPayoutSats = 0;
+    let exposureSats = 0;
+    for (const { stakeSats: stake, payoutSats: payout } of tickets) {
+        checkStake(stake);
+        if (!Number.isSafeInteger(payout) || payout <= stake) {
+            throw new RangeError("Invalid winning payout");
+        }
+        maxPayoutSats += payout;
+        // Both running totals are bounded above by the gross payout.
+        if (!Number.isSafeInteger(maxPayoutSats)) throw new RangeError("Unsafe batch payout");
+        stakeSats += stake;
+        exposureSats += wagerExposure(stake, payout);
+        if (stakeSats > capacitySats) throw new RangeError("Batch exceeds stake capacity");
+        if (exposureSats > budgetSats) throw new RangeError("Batch exceeds exposure budget");
+    }
+    return {
+        count: tickets.length,
+        stakeSats,
+        maxPayoutSats,
+        maxLossSats: maxPayoutSats - stakeSats,
+        exposureSats,
+    };
+}
+
+function batchSelector<T extends WagerCandidate>(limits: WagerBatchLimits) {
+    const { maxOrders, capacitySats, exposureSats } = checkedBatchLimits(limits);
 
     function accumulator() {
         let capacity = capacitySats,

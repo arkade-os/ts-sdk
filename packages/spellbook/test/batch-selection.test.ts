@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { selectWagerBatch } from "../src/odds";
+import { selectWagerBatch, summarizeWagerBatch } from "../src/odds";
 
 type Order = { id: string; stakeSats: number; exposureSats: number };
 type Limits = { maxOrders: number; capacitySats: number; exposureSats: number };
@@ -126,5 +126,75 @@ describe("selectWagerBatch", () => {
         ]) {
             expect(() => selectWagerBatch([candidate], bad)).toThrow();
         }
+    });
+});
+
+describe("summarizeWagerBatch", () => {
+    const evenOdds = { stakeSats: 500, payoutSats: 990 };
+    const highMultiplier = { stakeSats: 500, payoutSats: 31_680 };
+    const limits = { maxOrders: 2, capacitySats: 1_000, exposureSats: 31_680 };
+
+    it("keeps the conservative reserve separate from the maximum pool loss", () => {
+        expect(summarizeWagerBatch([evenOdds], limits)).toEqual({
+            count: 1,
+            stakeSats: 500,
+            maxPayoutSats: 990,
+            maxLossSats: 490,
+            exposureSats: 500,
+        });
+    });
+
+    it("sums mixed payouts and accepts each limit at equality", () => {
+        expect(summarizeWagerBatch([evenOdds, highMultiplier], limits)).toEqual({
+            count: 2,
+            stakeSats: 1_000,
+            maxPayoutSats: 32_670,
+            maxLossSats: 31_670,
+            exposureSats: 31_680,
+        });
+    });
+
+    it("rejects empty or oversized batches and excess stake or exposure", () => {
+        const tickets = [evenOdds, highMultiplier];
+        expect(() => summarizeWagerBatch([], limits)).toThrow(/batch size/);
+        expect(() => summarizeWagerBatch(tickets, { ...limits, maxOrders: 1 })).toThrow(
+            /batch size/,
+        );
+        expect(() => summarizeWagerBatch(tickets, { ...limits, capacitySats: 999 })).toThrow(
+            /stake capacity/,
+        );
+        expect(() => summarizeWagerBatch(tickets, { ...limits, exposureSats: 31_679 })).toThrow(
+            /exposure budget/,
+        );
+    });
+
+    it("rejects invalid limits, stake and payout", () => {
+        for (const bad of [
+            { ...limits, maxOrders: 0 },
+            { ...limits, maxOrders: Number.POSITIVE_INFINITY },
+            { ...limits, capacitySats: -1 },
+            { ...limits, exposureSats: 1.5 },
+        ]) {
+            expect(() => summarizeWagerBatch([evenOdds], bad)).toThrow(/batch limits/);
+        }
+        for (const stakeSats of [-1, 0, 500.5, Number.MAX_SAFE_INTEGER + 1]) {
+            expect(() => summarizeWagerBatch([{ ...evenOdds, stakeSats }], limits)).toThrow(
+                /Invalid stake/,
+            );
+        }
+        for (const payoutSats of [-1, 499, 500, 989.5, Number.MAX_SAFE_INTEGER + 1]) {
+            expect(() => summarizeWagerBatch([{ ...evenOdds, payoutSats }], limits)).toThrow(
+                /winning payout/,
+            );
+        }
+    });
+
+    it("rejects an unsafe gross sum even when stake and exposure fit", () => {
+        const payoutSats = Number.MAX_SAFE_INTEGER;
+        const large = { stakeSats: 2, payoutSats };
+        const small = { stakeSats: 1, payoutSats: 2 };
+        expect(() =>
+            summarizeWagerBatch([large, small], { ...limits, exposureSats: payoutSats }),
+        ).toThrow(/Unsafe batch payout/);
     });
 });
