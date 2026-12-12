@@ -1,5 +1,5 @@
-import { concatBytes } from "@scure/btc-signer/utils.js";
-import { hex } from "@scure/base";
+import { compareBytes, concatBytes } from "@scure/btc-signer/utils.js";
+import { hex, utf8 } from "@scure/base";
 import type { CompilerArtifact } from "../../compiler.js";
 import { withLegacyOperatorLeaves } from "../artifact.js";
 import {
@@ -446,7 +446,8 @@ class Compiler {
             } else if (s.control !== undefined) {
                 issue.control = { asset: this.bind(s.control, "asset"), issue: -1 };
             }
-            for (const key of Object.keys(s.metadata).sort()) {
+            const keys = Object.keys(s.metadata);
+            for (const key of keys.sort((a, b) => compareBytes(utf8.decode(a), utf8.decode(b)))) {
                 issue.metadata.push({ key, value: this.bind(s.metadata[key], "") });
             }
             this.t.issues.push(issue);

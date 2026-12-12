@@ -684,6 +684,14 @@ describe("compile", () => {
         refused(mutated(mutate), reason);
     });
 
+    it("orders issue metadata by the UTF-8 bytes of its keys", () => {
+        const run = mutated((d) => {
+            d.issues = [{ name: "x", metadata: { "\u{1F600}": "01", "\uE000": "02" } }];
+            d.outputs[0].assets = [{ issue: "x", amount: 1 }];
+        });
+        expect(run().issues[0].metadata.map((m) => m.key)).toEqual(["\uE000", "\u{1F600}"]);
+    });
+
     it("reads delegated_vtxo.json beside an emulator when singleOperatorKey is false", () => {
         const artifact = read("../src/script/executor/delegated_vtxo.json");
         const doc = JSON.parse(read("../src/script/executor/renew.json"));
