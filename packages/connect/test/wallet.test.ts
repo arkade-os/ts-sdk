@@ -1,0 +1,231 @@
+import { DefaultVtxo, SingleKey } from "@arkade-os/sdk";
+import { hex } from "@scure/base";
+import { afterEach, expect, it, vi } from "vitest";
+import { call, client } from "../src/client.js";
+import { checkInfo, type ConnectParams } from "../src/protocol.js";
+import { session, type WalletOptions } from "../src/wallet.js";
+
+const origin = "https://game.example";
+const signer = SingleKey.fromHex("01".repeat(32));
+const pubKey = await signer.xOnlyPublicKey();
+const serverPubKey = await SingleKey.fromHex("02".repeat(32)).xOnlyPublicKey();
+const script = new DefaultVtxo.Script({
+    pubKey,
+    serverPubKey,
+    csvTimelock: DefaultVtxo.Script.DEFAULT_TIMELOCK,
+});
+const address = script.address("tark", serverPubKey).encode();
+const meta = { network: "regtest", operatorPubkey: hex.encode(serverPubKey) };
+const grant: ConnectParams = {
+    name: "Heroes",
+    request_methods: ["get_info", "get_balance", "ark_pay", "ark_sign_message"],
+    metadata: { arkade: { ...meta, prefix: "arkade-heroes" } },
+};
+const payment = { address, amount: 330 };
+const txid = "ab".repeat(32);
+
+function wallet(overrides: Partial<WalletOptions> = {}, appOrigin = origin) {
+    const options: WalletOptions = {
+        ...meta,
+        signer,
+        alias: "Home",
+        payoutAddress: address,
+        prefixes: new Map(),
+        approve: async () => true,
+        balance: async () => ({
+            available: 550,
+            settled: 500,
+            preconfirmed: 50,
+            recoverable: 0,
+            assets: [],
+        }),
+        pay: async () => txid,
+        ...overrides,
+    };
+    const { handle, revoke } = session(options, { origin: appOrigin });
+    const transport = { request: handle, close: revoke };
+    const send = (method: string, params: unknown = {}) => call(transport, method, params);
+    async function connect(params = grant) {
+        const info = checkInfo(await send("connect", params), params);
+        return client(transport, params, info);
+    }
+    return { send, connect, revoke, handle };
+}
+
+afterEach(() => {
+    vi.useRealTimers();
+});
+
+it("discloses only discovery data until the user grants access", async () => {
+    const approve = vi.fn(async () => true);
+    const { send, connect } = wallet({ approve });
+    expect(await send("get_info")).toEqual({
+        alias: "Home",
+        network: "regtest",
+        methods: ["connect"],
+        arkade: meta,
+    });
+    await expect(send("get_balance")).rejects.toMatchObject({ code: "RESTRICTED" });
+    for (const mismatch of [
+        { url: "https://other.example" },
+        { network: "signet" },
+        { operatorPubkey: hex.encode(pubKey) },
+    ]) {
+        await expect(
+            connect({ ...grant, metadata: { arkade: { ...grant.metadata.arkade, ...mismatch } } }),
+        ).rejects.toMatchObject({ code: "UNEXPLAINED" });
+    }
+    expect(approve).not.toHaveBeenCalled();
+});
+
+it("reuses identical grants and retains the narrower grant after a declined upgrade", async () => {
+    const approve = vi.fn(async () => false).mockResolvedValueOnce(true);
+    const { connect, send } = wallet({ approve });
+    const readOnly = { ...grant, request_methods: ["get_info", "get_balance"] };
+    await connect(readOnly);
+    const app = await connect(readOnly);
+    await expect(connect()).rejects.toMatchObject({ code: "USER_REJECTED" });
+    expect(approve).toHaveBeenCalledTimes(2);
+    await expect(app.pay(payment)).rejects.toMatchObject({ code: "RESTRICTED" });
+    await expect(send("ark_pay", { recipients: [payment] })).rejects.toMatchObject({
+        code: "RESTRICTED",
+    });
+    expect(await app.balance()).toMatchObject({ available: 550 });
+    expect(await send("get_balance")).toMatchObject({ balance: 550_000 });
+});
+
+it("rechecks prefix ownership if another origin claimed and revoked it during approval", async () => {
+    const prefixes = new Map<string, string>();
+    const other = wallet({ prefixes }, "https://other.example");
+    const first = wallet({
+        prefixes,
+        approve: async () => {
+            await other.connect();
+            other.revoke();
+            return true;
+        },
+    });
+    await expect(first.connect()).rejects.toMatchObject({ code: "UNEXPLAINED" });
+    expect(prefixes.get("arkade-heroes")).toBe("https://other.example");
+});
+
+it("only signs locally reconstructed messages, with fresh Schnorr randomness", async () => {
+    const approve = vi.fn(async () => true);
+    const { connect, send } = wallet({ approve });
+    const app = await connect();
+    const fields = [{ type: "uint" as const, size: 1, name: "move", value: "2" }];
+    await expect(send("ark_sign_message", { fields, digest: txid })).rejects.toMatchObject({
+        code: "UNEXPLAINED",
+    });
+    expect(approve).toHaveBeenCalledOnce();
+    const first = await app.signMessage({ fields });
+    const second = await app.signMessage({ fields });
+    expect(first.digest).toBe(second.digest);
+    expect(first.signature).not.toBe(second.signature);
+});
+
+it.each(["revoke", "expire", "decline"])(
+    "stops a payment during approval on %s",
+    async (action) => {
+        vi.useFakeTimers();
+        const pay = vi.fn(async () => txid);
+        const { connect, revoke } = wallet({
+            pay,
+            approve: async ({ method }) => {
+                if (method === "connect") return true;
+                if (action === "revoke") revoke();
+                if (action === "expire") vi.advanceTimersByTime(10_000);
+                return action !== "decline";
+            },
+        });
+        const app = await connect({ ...grant, expires_at: Math.floor(Date.now() / 1000) + 10 });
+        await expect(app.pay(payment)).rejects.toMatchObject({
+            code: action === "decline" ? "USER_REJECTED" : "RESTRICTED",
+        });
+        expect(pay).not.toHaveBeenCalled();
+    },
+);
+
+it("honors the original relay deadline even when a payment arrived late", async () => {
+    vi.useFakeTimers();
+    const pay = vi.fn(async () => txid);
+    const { connect, handle } = wallet({
+        pay,
+        approve: async ({ method }) => {
+            if (method === "ark_pay") vi.advanceTimersByTime(1500);
+            return true;
+        },
+    });
+    await connect();
+    const response = await handle(
+        { method: "ark_pay", params: { recipients: [payment] } },
+        Date.now() + 1000,
+    );
+    expect(response.error?.code).toBe("RESTRICTED");
+    expect(pay).not.toHaveBeenCalled();
+});
+
+it("refuses an invalid genesis id in a balance", async () => {
+    const app = await wallet({
+        balance: async () => ({
+            available: 1,
+            settled: 1,
+            preconfirmed: 0,
+            recoverable: 0,
+            assets: [{ assetId: "00".repeat(34), amount: "10" }],
+        }),
+    }).connect();
+    await expect(app.balance()).rejects.toThrow();
+});
+
+it("dispatches the reviewed payment once and refuses overlapping requests", async () => {
+    const pay = vi.fn(async () => txid);
+    const app = await wallet({ pay }).connect();
+    const mutable = { ...payment };
+    const pending = app.pay(mutable);
+    mutable.amount++;
+    await expect(app.pay(payment)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    expect(await pending).toBe(txid);
+    expect(pay).toHaveBeenCalledExactlyOnceWith(payment);
+});
+
+it("closes a stalled approval before the request times out and releases the session", async () => {
+    vi.useFakeTimers();
+    const app = await wallet({
+        approve: async ({ method }) => method === "connect" || new Promise<boolean>(() => {}),
+    }).connect();
+    const refused = expect(app.pay(payment)).rejects.toMatchObject({ code: "USER_REJECTED" });
+    await vi.advanceTimersByTimeAsync(55_000);
+    await refused;
+    expect((await app.balance()).available).toBe(550);
+});
+
+it("refuses an unavailable payment method or wrong-network recipient before prompting", async () => {
+    const approve = vi.fn(async () => true);
+    await expect(wallet({ pay: undefined, approve }).connect()).rejects.toMatchObject({
+        code: "RESTRICTED",
+    });
+    const { connect, send } = wallet({ approve });
+    await connect();
+    const wrong = { ...payment, address: script.address("ark", serverPubKey).encode() };
+    await expect(send("ark_pay", { recipients: [wrong] })).rejects.toMatchObject({
+        code: "UNEXPLAINED",
+    });
+    expect(approve).toHaveBeenCalledOnce();
+});
+
+it.each(["failed", "missing txid"])(
+    "reports an uncertain outcome without retries or leaking provider errors (%s)",
+    async (outcome) => {
+        const pay = vi.fn(async () => {
+            if (outcome === "failed") throw new Error("private provider details");
+            return "";
+        });
+        const app = await wallet({ pay }).connect();
+        await expect(app.pay(payment)).rejects.toMatchObject({
+            code: "INTERNAL",
+            message: "Wallet request failed",
+        });
+        expect(pay).toHaveBeenCalledOnce();
+    },
+);

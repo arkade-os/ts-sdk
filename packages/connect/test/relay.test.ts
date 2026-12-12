@@ -1,0 +1,164 @@
+import { v2 as nip44 } from "nostr-tools/nip44";
+import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from "nostr-tools/pure";
+import { afterEach, expect, test, vi } from "vitest";
+import type { Handler } from "../src/protocol.js";
+import { type EventBus, relayTransport, serveRelay } from "../src/relay.js";
+
+const request = { method: "get_info", params: {} };
+
+function setup(handler?: Handler) {
+    const app = generateSecretKey();
+    const wallet = generateSecretKey();
+    const listeners = new Set<(event: Event) => void>();
+    const sent: Event[] = [];
+    const bus: EventBus = {
+        async publish(event) {
+            sent.push(event);
+        },
+        subscribe(_filter, receive) {
+            listeners.add(receive);
+            return () => listeners.delete(receive);
+        },
+    };
+    const calls: unknown[] = [];
+    const close = serveRelay(
+        bus,
+        wallet,
+        getPublicKey(app),
+        handler ??
+            (async ({ method, params }) => {
+                calls.push(params);
+                return { result_type: method, result: params, error: null };
+            }),
+    );
+    const client = relayTransport(bus, app, getPublicKey(wallet));
+    function deliver(event: Event) {
+        for (const listener of listeners) listener(event);
+    }
+    return { client, bus, sent, deliver, calls, app, wallet, listeners, close };
+}
+
+afterEach(() => {
+    vi.useRealTimers();
+});
+
+test("reassembles encrypted UTF-8 parts in either direction and replies to part zero once", async () => {
+    const { client, sent, deliver, calls, app, wallet, close } = setup();
+    const start = JSON.stringify({ ...request, params: { label: "!" } }).indexOf("!");
+    const params = { label: "x".repeat(60_000 - start) + "\uFEFF" + "🙂".repeat(15_001) };
+    const result = client.request({ ...request, params });
+    await vi.waitFor(() => expect(sent).toHaveLength(3));
+    const key = nip44.utils.getConversationKey(app, getPublicKey(wallet));
+    for (const [i, event] of sent.entries()) {
+        expect(event.tags).toContainEqual(["chunk", String(i), "3"]);
+        expect(event.tags).toContainEqual(["encryption", "nip44_v2"]);
+        expect(Buffer.byteLength(nip44.decrypt(event.content, key))).toBeLessThanOrEqual(60_000);
+    }
+    for (const index of [1, 2, 2, 0, 1, 2, 0]) deliver(sent[index]);
+    expect(calls).toEqual([params]);
+    await vi.waitFor(() => expect(sent).toHaveLength(6));
+    for (const response of sent.slice(3).reverse()) {
+        expect(response.tags).toContainEqual(["e", sent[0].id]);
+        deliver(response);
+    }
+    await expect(result).resolves.toEqual({
+        result_type: request.method,
+        result: params,
+        error: null,
+    });
+    client.close();
+    close();
+});
+
+test("ignores an invalid signature, duplicate recipients, expired requests and other peers", async () => {
+    const { client, sent, deliver, calls, app, close } = setup();
+    const result = client.request(request);
+    const event = sent[0];
+    deliver({ ...event, sig: "00".repeat(64) });
+    deliver(finalizeEvent({ ...event, tags: [...event.tags, ["p", getPublicKey(app)]] }, app));
+    deliver(
+        finalizeEvent(
+            {
+                ...event,
+                tags: event.tags.map((t) => (t[0] === "expiration" ? ["expiration", "1"] : t)),
+            },
+            app,
+        ),
+    );
+    deliver(finalizeEvent({ ...event }, generateSecretKey()));
+    expect(calls).toHaveLength(0);
+    deliver(event);
+    deliver(event);
+    expect(calls).toHaveLength(1);
+    client.close();
+    await expect(result).rejects.toThrow("closed");
+    close();
+});
+
+test("matches concurrent responses by request ID and result type, even with missing relay filters", async () => {
+    const { client, sent, deliver, app, wallet, close } = setup();
+    const one = client.request(request);
+    const two = client.request({ method: "get_balance", params: { balance: 123 } });
+    deliver(sent[0]);
+    deliver(sent[1]);
+    await vi.waitFor(() => expect(sent).toHaveLength(4));
+    const replay = (target: string) =>
+        finalizeEvent(
+            {
+                ...sent[2],
+                tags: sent[2].tags.map((t) => (t[0] === "e" ? ["e", target] : t)),
+            },
+            wallet,
+        );
+    deliver(replay(sent[1].id));
+    deliver(replay(getPublicKey(app)));
+    deliver(sent[3]);
+    deliver(sent[2]);
+    await expect(two).resolves.toMatchObject({ result: { balance: 123 } });
+    await expect(one).resolves.toMatchObject({ result: {} });
+    client.close();
+    close();
+});
+
+test("drops partial messages, limits size and cleans up pending requests on close", async () => {
+    vi.useFakeTimers();
+    const { client, sent, deliver, calls, close, listeners } = setup();
+    await expect(
+        client.request({ ...request, params: { value: "x".repeat(960_000) } }),
+    ).rejects.toThrow("too large");
+    const abandoned = client.request({ ...request, params: { value: "x".repeat(60_000) } });
+    deliver(sent[0]);
+    const timeout = expect(abandoned).rejects.toThrow("timed out");
+    await vi.advanceTimersByTimeAsync(120_000);
+    await timeout;
+    expect(vi.getTimerCount()).toBe(0);
+    deliver(sent[1]);
+    expect(calls).toHaveLength(0);
+    const pending = client.request(request);
+    client.close();
+    close();
+    await expect(pending).rejects.toThrow("closed");
+    await expect(client.request(request)).rejects.toThrow("closed");
+    expect(listeners.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+});
+
+test("keeps internal handler errors in the wallet and surfaces relay failures without retry", async () => {
+    const { client, sent, deliver, close, bus } = setup(async () => {
+        throw new Error("wallet-only details");
+    });
+    const result = client.request(request);
+    deliver(sent[0]);
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    deliver(sent[1]);
+    await expect(result).resolves.toEqual({
+        result_type: request.method,
+        result: null,
+        error: { code: "INTERNAL", message: "Wallet request failed" },
+    });
+    const publish = vi.spyOn(bus, "publish").mockRejectedValue(new Error("Relay offline"));
+    await expect(client.request(request)).rejects.toThrow("Relay offline");
+    expect(publish).toHaveBeenCalledTimes(1);
+    client.close();
+    close();
+});

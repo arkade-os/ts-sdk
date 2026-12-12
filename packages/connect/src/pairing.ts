@@ -1,0 +1,178 @@
+import { finalizeEvent, getPublicKey, verifyEvent, type Event } from "nostr-tools/pure";
+import { tag } from "./chunks.js";
+import { client, call, type Connection } from "./client.js";
+import { parsePairing } from "./links.js";
+import { checkInfo, ConnectError, requireThat, type Info } from "./protocol.js";
+import { relayTransport, serveRelay, type EventBus } from "./relay.js";
+import { session, type WalletOptions } from "./wallet.js";
+
+const INFO = 13194;
+
+/** Save this binding only after explicit confirmation. Keep it with the original app key. */
+export interface RelayBinding {
+    service: string;
+    key: string;
+    payoutProgram: string;
+}
+
+/** Re-open a confirmed session on the same wallet without accepting a new discovery event. */
+export async function resumeRelay(
+    bus: EventBus,
+    secret: Uint8Array,
+    link: string,
+    saved: RelayBinding,
+): Promise<Connection> {
+    const { pubkey, state, relays, ...params } = parsePairing(link);
+    requireThat(getPublicKey(secret) === pubkey, "Pairing key mismatch");
+    const { service, key, payoutProgram } = saved;
+    const transport = relayTransport(bus, secret, service);
+    try {
+        const info = checkInfo(await call(transport, "get_info"), params);
+        requireThat(
+            info.arkade.key === key && info.arkade.payoutProgram === payoutProgram,
+            "Wallet changed. Confirm a fresh pairing.",
+        );
+        return client(transport, params, info);
+    } catch (error) {
+        transport.close();
+        throw error;
+    }
+}
+
+/** Wallet side. Use a fresh service key per pairing, since info events are replaceable by author. */
+export async function answerPairing(
+    bus: EventBus,
+    secret: Uint8Array,
+    link: string,
+    wallet: WalletOptions,
+) {
+    const { pubkey, state, relays, ...params } = parsePairing(link);
+    const connection = session(wallet, { pubkey });
+    const info = await connection.grantAccess(params);
+    const close = serveRelay(bus, secret, pubkey, connection.handle);
+    try {
+        await bus.publish(
+            finalizeEvent(
+                {
+                    kind: INFO,
+                    created_at: Math.floor(Date.now() / 1000),
+                    tags: [
+                        ["p", pubkey],
+                        ["state", state],
+                        ["extensions", "08 ark"],
+                        ["encryption", "nip44_v2"],
+                    ],
+                    content: info.methods.join(" "),
+                },
+                secret,
+            ),
+        );
+        return {
+            info,
+            revoke: connection.revoke,
+            close() {
+                connection.revoke();
+                close();
+            },
+        };
+    } catch (error) {
+        connection.revoke();
+        close();
+        throw error;
+    }
+}
+
+/** Resume with the original start time in milliseconds. Use a trusted bus for the selected relays. */
+export async function pairWallet(
+    bus: EventBus,
+    secret: Uint8Array,
+    link: string,
+    startedAt: number,
+    confirm: (info: Info, signal: AbortSignal) => Promise<boolean>,
+    signal?: AbortSignal,
+): Promise<Connection & { binding: RelayBinding }> {
+    const { pubkey, state, relays, ...params } = parsePairing(link);
+    requireThat(getPublicKey(secret) === pubkey, "Pairing key mismatch");
+    const deadline = Math.min(startedAt + 600_000, (params.expires_at ?? Infinity) * 1000);
+    requireThat(
+        Number.isSafeInteger(startedAt) && startedAt <= Date.now() && deadline > Date.now(),
+        "Expired pairing",
+    );
+    signal?.throwIfAborted();
+    return new Promise((resolve, reject) => {
+        let author: string | undefined;
+        let transport: ReturnType<typeof relayTransport> | undefined;
+        let unsubscribe: (() => void) | undefined;
+        const stop = new AbortController();
+        const timer = setTimeout(() => fail(new Error("Pairing timed out")), deadline - Date.now());
+        const cancel = () => fail(signal?.reason);
+        signal?.addEventListener("abort", cancel, { once: true });
+        function done() {
+            clearTimeout(timer);
+            signal?.removeEventListener("abort", cancel);
+            stop.abort();
+            unsubscribe?.();
+        }
+        function fail(error: unknown) {
+            if (stop.signal.aborted) return;
+            done();
+            transport?.close();
+            reject(error);
+        }
+        async function check(event: Event) {
+            requireThat(!event.tags.some((t) => t[0] === "relay"), "Relay redirection unsupported");
+            requireThat(
+                tag(event, "encryption")?.[1].split(" ").includes("nip44_v2") &&
+                    params.request_methods.every((method) =>
+                        event.content.split(" ").includes(method),
+                    ),
+                "Unsupported wallet",
+            );
+            const transportForWallet = relayTransport(bus, secret, event.pubkey);
+            transport = transportForWallet;
+            const info = checkInfo(await call(transportForWallet, "get_info"), params);
+            if (stop.signal.aborted) return;
+            if ((await confirm(structuredClone(info), stop.signal)) !== true)
+                throw new ConnectError("USER_REJECTED", "Payout address declined");
+            if (stop.signal.aborted) return;
+            requireThat(Date.now() < deadline, "Pairing expired");
+            done();
+            const { key, payoutProgram } = info.arkade;
+            resolve({
+                ...client(transportForWallet, params, info),
+                binding: { service: event.pubkey, key, payoutProgram },
+            });
+        }
+        function onInfo(event: Event) {
+            if (stop.signal.aborted) return;
+            try {
+                if (
+                    event.kind !== INFO ||
+                    !Number.isSafeInteger(event.created_at) ||
+                    event.created_at * 1000 < startedAt - 30_000 ||
+                    event.created_at * 1000 > Date.now() + 30_000 ||
+                    tag(event, "p")?.[1] !== pubkey ||
+                    tag(event, "state")?.[1] !== state ||
+                    !tag(event, "extensions")?.[1].split(" ").includes("ark") ||
+                    !verifyEvent(structuredClone(event))
+                )
+                    return;
+                if (author && author !== event.pubkey) {
+                    fail(new Error("Two wallets answered. Pair again with a fresh key and state."));
+                    return;
+                }
+                if (author) return;
+                author = event.pubkey;
+                check(event).catch(fail);
+            } catch {
+                /* Ignore malformed public relay events. */
+            }
+        }
+        try {
+            unsubscribe = bus.subscribe({ kinds: [INFO], "#p": [pubkey] }, onInfo);
+            if (stop.signal.aborted) unsubscribe();
+        } catch (error) {
+            fail(error);
+        }
+    });
+}

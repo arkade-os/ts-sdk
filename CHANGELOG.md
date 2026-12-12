@@ -64,6 +64,8 @@ style and have not been backfilled.
 
 ### Features
 
+- **`@arkade-os/connect` lets an app ask a separate wallet for approval.** The experimental workspace package pairs over an origin-bound frame or an encrypted Nostr relay. The wallet checks typed messages and a single registered covenant return before signing. The local demo uses disposable keys and simulated payments. The package is private while the protocol is under review.
+
 - **`createArkadeBatchHandler` boards with no signer when the operator runs the Arkade Script.** With no emulator, a boarding input with an Arkade script whose leaf the signer's key is not in (every one, with no signer) goes to arkd unsigned, and arkd's signer signs it, as on the DelegatedBoarding `board()` path. A service can board a deposit it holds no key for, and in the same batch the coins it does hold a key for. The handler does not read the leaf's keys: arkd signs only a leaf whose keys are the operator's, so a leaf that also names a key nobody signs for reaches arkd unsigned, the round times out, and arkd can convict the deposit's script and ban it. Such an input must spend the leaf its proof spends, control block included, or the handler throws before confirming the registration: arkd refuses any other leaf. With an emulator, boarding inputs still need a signer. Pass `DELEGATED_BOARDING_PROGRAM` to `ArkadeProgramScript` to build an operator-signed deposit. `DELEGATED_BOARDING_ARTIFACT` exposes a read-only copy of the raw artifact and its `codeHash` for callers that pin the contract.
 
 - **Opt-in aezeed recovery phrases.** `AezeedIdentity.generate()` mints, and

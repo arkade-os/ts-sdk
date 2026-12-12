@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo wallet | Arkade Connect</title>
+<link rel="stylesheet" href="/style.css"><script type="module" src="/wallet.js"></script></head>
+<body class="wallet"><main>
+<header class="brand"><strong>Arkade Connect</strong><span>Local demo · No real funds</span></header>
+<div class="stage">
+<iframe id="app" title="Skyvault app" sandbox="allow-scripts allow-same-origin"></iframe>
+<section class="paper">
+<header><strong>Demo wallet</strong><span id="mode">Embedded</span></header>
+<h1 id="amount"></h1><p>Simulated sats on regtest</p>
+<details id="payout"><summary>Wallet payout address</summary><code id="address"></code></details>
+<hr>
+<div id="idle">
+<h2 id="heading">Ready to connect</h2>
+<p id="hint">Select Connect wallet in Skyvault. Review each request here before anything is signed.</p>
+<button id="revoke" hidden class="secondary">Revoke access</button>
+</div>
+<div id="approval" hidden>
+<h2 id="title"></h2>
+<p id="source"></p>
+<dl id="facts"></dl>
+<div class="row"><button id="reject" class="secondary">Decline</button><button id="approve">Approve</button></div>
+</div>
+<p id="notice" role="status"></p>
+<details id="details" hidden><summary id="description"></summary><pre id="payload"></pre></details>
+<footer id="switch"><a href="http://127.0.0.1:4173/">Pair through the relay</a>
+<details><summary>Have a pairing link?</summary>
+<label for="link">Paste a public Arkade pairing link</label>
+<textarea id="link" rows="3" maxlength="8192" autocomplete="off" spellcheck="false"></textarea>
+<button id="review" class="secondary">Review in a new wallet tab</button>
+</details></footer>
+</section></div></main></body></html>
