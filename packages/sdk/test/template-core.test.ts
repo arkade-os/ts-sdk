@@ -19,7 +19,7 @@ import {
 } from "../src/arkade/template/definition";
 import { decodeTemplate } from "../src/arkade/template/document";
 import { compileTemplate } from "../src/arkade/template/compile";
-import { bindTemplate } from "../src/arkade/template/build";
+import { bindTemplate, buildTemplate } from "../src/arkade/template/build";
 import { deriveContract } from "../src/arkade/template/contract";
 import {
     assemble,
@@ -33,9 +33,11 @@ import {
 } from "../src/arkade/template/expression";
 import { TemplateError } from "../src/arkade/template/types";
 import { artifactId, templateId } from "../src/template";
-import { computeArkadeScriptPublicKey } from "../src/arkade/tweak";
+import { arkadeScriptHash, computeArkadeScriptPublicKey } from "../src/arkade/tweak";
 import { TapTreeCoder, VtxoScript } from "../src/script/base";
 import { exitDelaySequence } from "../src/utils/timelock";
+import { Transaction } from "../src/utils/transaction";
+import { getArkPsbtFields, OperatorKeyTweak } from "../src/utils/unknownFields";
 import { UnifiedHTLC } from "../src/script/contracts/unifiedHtlc";
 import unifiedHtlc from "../src/script/contracts/unified-htlc.json";
 import {
@@ -1513,6 +1515,181 @@ describe("bind", () => {
             () => bindTemplate(compile(doc), server, { owner, ...values }),
             "invalid_variables",
             reason,
+        );
+    });
+});
+
+describe("build", () => {
+    type Doc = Record<string, any>;
+    const pub = (n: number) => secp256k1.getPublicKey(new Uint8Array(32).fill(n), true);
+    const server = pub(1);
+    const owner = pub(4);
+    const multisig = ["<owner>", "OP_CHECKSIGVERIFY", "<OPERATOR_KEY>", "OP_CHECKSIG"];
+    const input = (name: string, asm: string[], extra: Doc = {}): Doc => ({
+        name,
+        contract: {
+            definition: {
+                contractName: "C",
+                constructorInputs: [{ name: "owner", type: "pubkey" }],
+                functions: [
+                    {
+                        name: "f",
+                        leaves: [
+                            {
+                                name: "l",
+                                asm,
+                                witness: [
+                                    { name: "sig", type: "signature", encoding: "schnorr-64" },
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            },
+            arguments: { owner: "<owner>" },
+        },
+        spend: { function: "f", leaf: "l" },
+        ...extra,
+    });
+    /** Each input pays its own output back to its contract. */
+    const doc = (type: string, inputs: Doc[], extra: Doc = {}): Doc => ({
+        format: "template/v1",
+        type,
+        variables: { owner: "pubkey" },
+        inputs,
+        outputs: inputs.map((i) => ({
+            name: `to_${i.name}`,
+            value: { from: i.name },
+            locking: { from: i.name },
+        })),
+        ...extra,
+    });
+    /** A source paying `amount` to the contract of input `slot`. */
+    const fund = (d: Doc, slot: number, amount = 10_000n) => {
+        const t = compileTemplate(decodeTemplate(d), [], { singleOperatorKey: true });
+        const args = new Map([["owner", { type: "pubkey", raw: owner }]]);
+        const { pkScript } = deriveContract(t.inputs[slot].contract.definition, args, { server });
+        const tx = new Transaction();
+        tx.addInput({ txid: new Uint8Array(32).fill(slot + 1), index: 0 });
+        tx.addOutput({ script: pkScript, amount });
+        return { txid: tx.id, vout: 0, tx: hex.encode(tx.unsignedTx), amount };
+    };
+    const build = (
+        d: Doc,
+        fee: { dust?: bigint; onchainFeeRate?: number } = {},
+        sources = d.inputs.map((_: Doc, slot: number) => fund(d, slot)),
+    ) =>
+        buildTemplate({
+            document: d,
+            artifacts: [],
+            keys: { server },
+            variables: { owner },
+            sources,
+            fee: { dust: 0n, ...fee },
+            singleOperatorKey: true,
+        });
+    const refused = (run: Promise<unknown>, code: string, reason: RegExp) =>
+        expect(run).rejects.toMatchObject({
+            name: "TemplateError",
+            stage: "build",
+            code,
+            message: expect.stringMatching(reason),
+        });
+
+    it("sequences only the input a virtual spend takes through a CLTV multisig leaf", async () => {
+        const cltv = ["800000", "OP_CHECKLOCKTIMEVERIFY", "OP_DROP", ...multisig];
+        const { tx } = await build(doc("virtual", [input("a", cltv), input("b", multisig)]));
+        expect(tx.lockTime).toBe(800_000);
+        expect([0, 1].map((i) => tx.getInput(i).sequence)).toEqual([0xfffffffe, 0xffffffff]);
+    });
+
+    it("reveals the covenant that tweaks the operator key in a leaf the spend does not take", async () => {
+        const d = doc("virtual", [input("a", multisig)]);
+        d.inputs[0].contract.definition.functions.push({
+            name: "cov",
+            arkade: { inputs: [], asm: ["OP_1"] },
+            leaves: [{ name: "cov", asm: ["<OPERATOR_KEY:cov>", "OP_CHECKSIG"], witness: [] }],
+        });
+        const { tx } = await build(d);
+        expect(getArkPsbtFields(tx, 0, OperatorKeyTweak)).toEqual([
+            [arkadeScriptHash(Uint8Array.of(0x51))],
+        ]);
+    });
+
+    it("refuses a stated locktime below the spent leaf's", async () => {
+        const cltv = ["100", "OP_CHECKLOCKTIMEVERIFY", "OP_DROP", "<owner>", "OP_CHECKSIG"];
+        const d = doc("onchain", [input("a", cltv)], { locktime: 99 });
+        await refused(build(d), "ineligible", /locktime 99 is not accepted by the spent leaves/);
+    });
+
+    it("refuses a stated sequence the spent leaf's CSV rejects", async () => {
+        const csv = ["144", "OP_CHECKSEQUENCEVERIFY", "OP_DROP", "<owner>", "OP_CHECKSIG"];
+        const d = doc("onchain", [input("a", csv, { sequence: 100 })]);
+        await refused(
+            build(d),
+            "ineligible",
+            /input "a": sequence 100 is not accepted by its leaf/,
+        );
+    });
+
+    it("leaves nothing for the fee once an each output takes its input's remainder", async () => {
+        const d = doc("onchain", [input("a", multisig)], { fees: { from: "a", max: 1000 } });
+        d.outputs[0].each = "a";
+        await refused(
+            build(d, { onchainFeeRate: 1 }),
+            "unaffordable",
+            /input "a" cannot pay fee \d+/,
+        );
+    });
+
+    it.each([
+        [
+            "an output below dust",
+            { from: "a", max: 1000 },
+            20_000n,
+            /"to_a" holds \d+, minimum 20000/,
+        ],
+        ["a fee above the cap", { from: "a", max: 1 }, 0n, /fee \d+ exceeds the cap 1/],
+        ["a fee the template does not pay", undefined, 0n, /the template pays no fee, asked \d+/],
+    ])("refuses %s", async (_, fees, dust, reason) => {
+        const d = doc("onchain", [input("a", multisig)], fees && { fees });
+        await refused(build(d, { onchainFeeRate: 1, dust }), "unaffordable", reason);
+    });
+
+    it("refuses a source asset id that is not 34 bytes", async () => {
+        const d = doc("virtual", [input("a", multisig)]);
+        const source = { ...fund(d, 0), assets: [{ id: "00".repeat(33), amount: 1n }] };
+        await refused(
+            build(d, {}, [source]),
+            "ineligible",
+            /input "a" holds an asset id of 33 bytes/,
+        );
+    });
+
+    it("refuses a contract argument that resolves to a non-canonical value", async () => {
+        const d = doc("virtual", [input("a", multisig)]);
+        d.variables.half = "bytes";
+        d.inputs[0].contract.definition.constructorInputs.push({ name: "next", type: "bytes32" });
+        d.inputs[0].contract.arguments.next = "<half>00";
+        const run = buildTemplate({
+            document: d,
+            artifacts: [],
+            keys: { server },
+            variables: { owner, half: new Uint8Array(30) },
+            sources: [fund(doc("virtual", [input("a", multisig)]), 0)],
+            fee: { dust: 0n },
+            singleOperatorKey: true,
+        });
+        await refused(run, "ineligible", /input "a": argument "next": bytes32 must be 32 bytes/);
+    });
+
+    it("refuses a source paying another script", async () => {
+        const d = doc("virtual", [input("a", multisig)]);
+        const other = fund(doc("virtual", [input("a", ["<owner>", "OP_CHECKSIG"])]), 0);
+        await refused(
+            build(d, {}, [other]),
+            "ineligible",
+            /input "a": source script differs from the contract/,
         );
     });
 });

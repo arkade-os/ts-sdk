@@ -166,7 +166,7 @@ function psbtInputsCount(global: PsbtKeyValue[]): number {
 }
 
 /** Split a PSBT into its raw key-value maps (global, inputs, outputs) without decoding fields. */
-function readPsbtMaps(psbt: Bytes): PsbtKeyValue[][] {
+export function readPsbtMaps(psbt: Bytes): PsbtKeyValue[][] {
     for (let i = 0; i < PSBT_MAGIC.length; i++) {
         if (psbt[i] !== PSBT_MAGIC[i]) throw new Error("PSBT: invalid magic");
     }

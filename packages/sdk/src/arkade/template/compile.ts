@@ -140,7 +140,7 @@ const variable = (text: string): string =>
     NAMED_VAR.exec(text)?.[1] ?? bad(`"${text}" names no variable`);
 
 /** The function in `<key:fn>`, when `token` is `key` tweaked by that function's covenant. */
-const tweakedBy = (token: string, key: string): string | undefined =>
+export const tweakedBy = (token: string, key: string): string | undefined =>
     token.startsWith(`<${key}:`) && token.endsWith(">")
         ? token.slice(key.length + 2, -1)
         : undefined;

@@ -2,10 +2,15 @@ import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { hex } from "@scure/base";
 import type { CompilerArtifact } from "../src/compiler";
-import { bindTemplate } from "../src/arkade/template/build";
+import { bindTemplate, buildTemplate } from "../src/arkade/template/build";
 import { type CompiledTemplate, compileTemplate } from "../src/arkade/template/compile";
 import { decodeTemplate } from "../src/arkade/template/document";
-import { type TemplateKeys, TemplateError } from "../src/arkade/template/types";
+import {
+    type TemplateKeys,
+    TemplateError,
+    type TemplateSource,
+} from "../src/arkade/template/types";
+import { readPsbtMaps } from "../src/utils/transaction";
 
 interface Vector {
     name: string;
@@ -16,12 +21,37 @@ interface Vector {
         keys: { server: string; emulator?: string; cosigner?: string };
         variables: Record<string, string>;
     };
-    request: { decryption: Record<string, string> | null };
+    request: {
+        decryption: Record<string, string> | null;
+        sources: {
+            tx_hex: string;
+            txid: string;
+            vout: number;
+            amount: string;
+            assets: { id: string; amount: string }[];
+            expiry: string;
+            created_at: string;
+            confirmations: number;
+            swept: boolean;
+        }[];
+        fee: {
+            dust: string;
+            onchain_sat_per_vbyte?: string;
+            intent: Record<
+                "offchain_input" | "onchain_input" | "offchain_output" | "onchain_output",
+                string
+            >;
+        };
+    };
     expected: {
         error?: { stage: string; code: string };
         template_id?: string;
         spend_id?: string;
         canonical_hex?: string;
+        unsigned_tx_hex?: string;
+        psbt_hex?: string;
+        fee?: string;
+        extension?: number;
     };
 }
 
@@ -110,32 +140,13 @@ const EXECUTOR_IDS: Record<string, { template_id: string; spend_id: string }> = 
     },
 };
 
-// Vectors whose tier no task has wired yet: every vector whose SDK outcome is build/* or ok. A
-// vector may also be in the ids tier, its id checked now and its outcome later.
+// Vectors whose tier no task has wired yet: those that run an expression or route assets. A vector
+// may also be in the ids tier, its id checked now and its outcome later.
 // Each later task removes the vectors it wires; the last one deletes the set.
 const LATER = new Set([
-    "boarding",
     "counter",
-    "default-board",
-    "default-renew",
-    "example-boarding-board",
     "example-vhtlc-non-interactive-claim",
-    "example-vhtlc-non-interactive-refund-without-receiver",
-    "example-vtxo-renew",
-    "locktime",
-    "mixed-fees",
-    "onchain",
-    "proof-plain-leaf",
-    "reject-duplicate-source",
-    "reject-example-boarding-forfeit",
     "reject-example-vtxo-renew-unrouted-asset",
-    "reject-fee-cap",
-    "reject-fee-program",
-    "reject-missing-fee",
-    "reject-plain-uninjected-signature",
-    "reject-source-index",
-    "reject-source-txid",
-    "reject-source-value",
     "reject-splice-non-minimal",
     "reject-splice-terms",
     "renew-assets",
@@ -146,14 +157,13 @@ const LATER = new Set([
     "supplied-taptree-undelegated",
     "vhtlc-claim-plaintext",
     "vhtlc-claim",
-    "virtual-plain-leaf",
-    "witness-order",
 ]);
 
 const decodeTier = vectors.filter((v) => outcome(v).startsWith("decode/"));
 const compileTier = vectors.filter((v) => outcome(v).startsWith("compile/"));
 const bindTier = vectors.filter((v) => outcome(v).startsWith("bind/"));
 const idsTier = vectors.filter((v) => v.expected.template_id && v.name !== "supplied-taptree");
+const buildTier = vectors.filter((v) => /^build\/|^ok$/.test(outcome(v)) && !LATER.has(v.name));
 
 describe("decode", () => {
     it.each(decodeTier.map((v) => [v.name, v] as const))("%s", (_, v) => {
@@ -236,6 +246,85 @@ describe("bind", () => {
     });
 });
 
+const ZERO_TIME = "0001-01-01T00:00:00Z";
+const unix = (time: string) => (time === ZERO_TIME ? undefined : Date.parse(time) / 1000);
+
+const sourcesOf = (v: Vector): TemplateSource[] =>
+    v.request.sources.map((s) => ({
+        txid: s.txid,
+        vout: s.vout,
+        tx: s.tx_hex,
+        amount: BigInt(s.amount),
+        assets: s.assets.map((a) => ({ id: a.id, amount: BigInt(a.amount) })),
+        expiry: unix(s.expiry),
+        createdAt: unix(s.created_at),
+        confirms: s.confirmations,
+        swept: s.swept,
+    }));
+
+const feeOf = ({ request: { fee } }: Vector) => ({
+    dust: BigInt(fee.dust),
+    intent: Object.fromEntries(
+        [
+            ["offchainInput", fee.intent.offchain_input],
+            ["onchainInput", fee.intent.onchain_input],
+            ["offchainOutput", fee.intent.offchain_output],
+            ["onchainOutput", fee.intent.onchain_output],
+        ].filter(([, program]) => program !== ""),
+    ),
+    ...(fee.onchain_sat_per_vbyte && { onchainFeeRate: Number(fee.onchain_sat_per_vbyte) }),
+});
+
+const build = (v: Vector) =>
+    buildTemplate({
+        document: document(v),
+        artifacts: Object.values(v.artifacts) as CompilerArtifact[],
+        keys: keysOf(v),
+        variables: variablesOf(v, compile(v)),
+        sources: sourcesOf(v),
+        fee: feeOf(v),
+        singleOperatorKey: true,
+    });
+
+/** Each PSBT map, key to value in hex. */
+const psbtMaps = (psbt: Uint8Array) =>
+    readPsbtMaps(psbt).map((map) =>
+        Object.fromEntries(map.map(({ key, value }) => [hex.encode(key), hex.encode(value)])),
+    );
+
+/** The SDK's reason for each vector refused at build; a plain Error counts as build/internal. */
+const BUILD_REASON: Record<string, RegExp> = {
+    "reject-duplicate-source": /source 1 repeats an outpoint/,
+    "reject-fee-cap": /fee 12900 exceeds the cap 1000/,
+    "reject-fee-program": /Unexpected token/,
+    "reject-missing-fee": /no on-chain fee estimate/,
+    "reject-source-index": /source 0 is not the output of its transaction/,
+    "reject-source-txid": /source 0 is not the output of its transaction/,
+    "reject-source-value": /source 0 is not the output of its transaction/,
+};
+
+describe("build", () => {
+    it.each(buildTier.map((v) => [v.name, v] as const))("%s", async (_, v) => {
+        if (outcome(v) !== "ok") {
+            const error = await build(v).catch((e: unknown) => e);
+            expect(error).toBeInstanceOf(Error);
+            const got =
+                error instanceof TemplateError ? `${error.stage}/${error.code}` : "build/internal";
+            expect(got).toBe(outcome(v));
+            expect(BUILD_REASON[v.name]).toBeDefined();
+            expect((error as Error).message).toMatch(BUILD_REASON[v.name]);
+            return;
+        }
+        const built = await build(v);
+        // A vector that refuses a leaf a party signs has no transaction to compare.
+        if (!v.expected.psbt_hex) return;
+        expect(hex.encode(built.tx.unsignedTx)).toBe(v.expected.unsigned_tx_hex);
+        expect(psbtMaps(built.tx.toPSBT())).toEqual(psbtMaps(hex.decode(v.expected.psbt_hex)));
+        expect(built.fee).toBe(BigInt(v.expected.fee as string));
+        expect(built.extension).toBe(v.expected.extension ?? 0);
+    });
+});
+
 describe("classification", () => {
     it("classifies every vector", () => {
         expect(vectors).toHaveLength(80);
@@ -246,7 +335,7 @@ describe("classification", () => {
             const failed = [decodeTier, compileTier, bindTier].some((tier) => tier.includes(v));
             const later = LATER.has(v.name);
             expect(failed && (later || ids.has(v.name)), v.name).toBe(false);
-            expect(failed || later || ids.has(v.name), v.name).toBe(true);
+            expect(failed || later || buildTier.includes(v), v.name).toBe(true);
         }
     });
 });
