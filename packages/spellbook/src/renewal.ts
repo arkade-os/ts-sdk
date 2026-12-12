@@ -168,12 +168,15 @@ export function buildExecutorRenewalTemplate(
 }
 
 interface RenewalEndpoint {
-    getInfo(): Promise<{ network: string; operatorPubkey: string }>;
+    getInfo(options?: {
+        signal?: AbortSignal;
+    }): Promise<{ network: string; operatorPubkey: string }>;
 }
 
 /** Pass the SDK's RestExecutorProvider for each endpoint, or one shared provider. */
 export interface ExecutorRenewalConfig {
     network: string;
+    signal?: AbortSignal;
     /** Expected x-only Arkade operator key. */
     operatorKey: Uint8Array;
     registry: RenewalEndpoint & {
@@ -215,13 +218,35 @@ export interface ExecutorRenewalRegistration {
     address: string;
 }
 
+async function registrationStep<T>(
+    parent: AbortSignal | undefined,
+    request: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+    parent?.throwIfAborted();
+    const timeout = AbortSignal.timeout(10_000);
+    const signal = parent ? AbortSignal.any([parent, timeout]) : timeout;
+    signal.throwIfAborted();
+    let cancel!: () => void;
+    const aborted = new Promise<never>((_, reject) => {
+        cancel = () => reject(signal.reason);
+        signal.addEventListener("abort", cancel, { once: true });
+    });
+    try {
+        const result = await Promise.race([aborted, request(signal)]);
+        signal.throwIfAborted();
+        return result;
+    } finally {
+        signal.removeEventListener("abort", cancel);
+    }
+}
+
 /**
  * Provision permanent proof renewals. Both endpoints must match the pinned operator
  * before any upload. Reuse an artifact object for multiple guarded templates.
  * Registration is idempotent on Executor, not atomic. Retry the full set on failure.
  */
 export async function registerExecutorRenewals<K extends string>(
-    { network, operatorKey, registry, executor }: ExecutorRenewalConfig,
+    { network, operatorKey, registry, executor, signal }: ExecutorRenewalConfig,
     watches: Readonly<Record<K, ExecutorRenewalWatch>>,
 ): Promise<Record<K, ExecutorRenewalRegistration>> {
     const expected = bytesToHex(operatorKey);
@@ -230,7 +255,9 @@ export async function registerExecutorRenewals<K extends string>(
     const providers = new Set<RenewalEndpoint>([registry, executor]);
     await Promise.all(
         Array.from(providers, async (provider) => {
-            const info = await provider.getInfo();
+            const info = await registrationStep(signal, (step) =>
+                provider.getInfo({ signal: step }),
+            );
             const key = /^(?:0[23])?([a-f0-9]{64})$/i.exec(info.operatorPubkey)?.[1];
             if (info.network !== network || key?.toLowerCase() !== expected) {
                 throw new Error("Executor network or operator mismatch");
@@ -240,31 +267,28 @@ export async function registerExecutorRenewals<K extends string>(
 
     const artifacts = new Map<RenewalArtifact, string>();
     const registrations: [K, ExecutorRenewalRegistration][] = [];
-    // Serialize writes so a failed watch never leaves other uploads racing a retry.
+    // Validate each response before starting the next idempotent write.
     for (const name of Object.keys(watches) as K[]) {
         const watch = watches[name];
         const { artifact, contract } = watch;
         let id = artifacts.get(artifact);
         if (!id) {
             id = (
-                await registry.registerArtifact(artifact, { signal: AbortSignal.timeout(10_000) })
+                await registrationStep(signal, (step) =>
+                    registry.registerArtifact(artifact, { signal: step }),
+                )
             ).id;
             artifacts.set(artifact, id);
         }
         const document = buildExecutorRenewalTemplate(artifact, id, contract.args, watch);
-        const template = await registry.registerTemplate(document, {
-            signal: AbortSignal.timeout(10_000),
-        });
+        const template = await registrationStep(signal, (step) =>
+            registry.registerTemplate(document, { signal: step }),
+        );
         if (!/^[a-f0-9]{64}$/.test(template.id) || template.status !== "active") {
             throw new Error("Executor renewal template is unavailable");
         }
-        const delegation = await executor.registerDelegation(
-            template.id,
-            {},
-            {
-                expiresAt: 0,
-                signal: AbortSignal.timeout(10_000),
-            },
+        const delegation = await registrationStep(signal, (step) =>
+            executor.registerDelegation(template.id, {}, { expiresAt: 0, signal: step }),
         );
         const [input] = delegation.inputs;
         if (

@@ -31,7 +31,9 @@ type RenewalTemplate = ReturnType<typeof buildExecutorRenewalTemplate>;
 function fakeExecutor() {
     const registry = {
         getInfo: vi.fn(async () => ({ network, operatorPubkey: "03" + pubkey })),
-        registerArtifact: vi.fn(async (_document: object) => ({ id: artifactId })),
+        registerArtifact: vi.fn(async (_document: object, _options?: { signal?: AbortSignal }) => ({
+            id: artifactId,
+        })),
         registerTemplate: vi.fn(async (document: object) => {
             const guard = (document as RenewalTemplate).packets.rules[0];
             const id =
@@ -107,6 +109,54 @@ describe("registerExecutorRenewals", () => {
             { id: dormantTemplate, variables: {}, expiresAt: 0 },
             { id: activeTemplate, variables: {}, expiresAt: 0 },
         ]);
+    });
+
+    it("bounds a stalled operator check even if its provider ignores cancellation", async () => {
+        const config = fakeExecutor();
+        const deadline = new AbortController();
+        const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+        let release!: () => void;
+        config.registry.getInfo.mockImplementationOnce(async () => {
+            await new Promise<void>((resolve) => {
+                release = resolve;
+            });
+            return { network, operatorPubkey: pubkey };
+        });
+        try {
+            const attempt = registerExecutorRenewals(config, watches);
+            expect(timeout).toHaveBeenCalledWith(10_000);
+            deadline.abort(new Error("endpoint timeout"));
+            await expect(attempt).rejects.toThrow("endpoint timeout");
+            release();
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(config.registry.registerArtifact).not.toHaveBeenCalled();
+        } finally {
+            timeout.mockRestore();
+        }
+        await expect(registerExecutorRenewals(config, watches)).resolves.toHaveProperty("active");
+    });
+
+    it("honors cancellation before connecting and stops a late write from starting more work", async () => {
+        const controller = new AbortController();
+        const config = { ...fakeExecutor(), signal: controller.signal };
+        let finish!: (result: { id: string }) => void;
+        config.registry.registerArtifact.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    finish = resolve;
+                }),
+        );
+        const attempt = registerExecutorRenewals(config, watches);
+        await vi.waitFor(() => expect(config.registry.registerArtifact).toHaveBeenCalledOnce());
+        const [, options] = config.registry.registerArtifact.mock.calls[0];
+        controller.abort(new Error("keeper stopped"));
+        await expect(attempt).rejects.toThrow("keeper stopped");
+        expect(options?.signal?.aborted).toBe(true);
+        finish({ id: artifactId });
+        await expect(registerExecutorRenewals(config, watches)).rejects.toThrow("keeper stopped");
+        expect(config.registry.getInfo).toHaveBeenCalledOnce();
+        expect(config.registry.registerTemplate).not.toHaveBeenCalled();
+        expect(config.executor.registerDelegation).not.toHaveBeenCalled();
     });
 
     it("checks a provider shared by the registry and Executor only once", async () => {

@@ -249,7 +249,7 @@ The `renewal` subpath provides `buildExecutorRenewalTemplate` for a zero-fee `re
 
 Use `renewalSchedule({ expiresAt, expiresAtHeight, beforeExpirySeconds, fallbackDelaySeconds })` with the expiry of a specific indexed output. For time-based expiry, it returns `expiresAt`, `opensAt` and `fallbackAt` in Unix milliseconds. Pass the renewal lead time and the delay from opening to fallback in whole seconds. A height-based expiry returns only the height. Missing, invalid or conflicting expiry values produce `kind: "unknown"`. Invalid policy values throw a `RangeError`. A schedule describes when renewal is eligible and when fallback can begin. Confirm actual renewal through the indexed successor.
 
-An operator can register a set of watches through the SDK providers. Bind the contract locally and use the network and x-only key from the Arkade connection you already trust.
+An operator can register a set of watches through the SDK providers. Each network request, including the operator identity check, has a ten-second deadline. Pass `signal: AbortSignal.timeout(45_000)` in the first argument of `registerExecutorRenewals` to limit the entire attempt to 45 seconds. A timeout ends the caller's wait and prevents subsequent writes. Earlier requests may already have reached the server. Retry the full idempotent set and only report registration after checking every returned delegation. Bind the contract locally and use the network and x-only key from the Arkade connection you already trust.
 
 ```ts
 import { RestExecutorProvider } from "@arkade-os/sdk";
