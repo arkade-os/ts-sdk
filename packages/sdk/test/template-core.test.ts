@@ -1419,9 +1419,14 @@ describe("bind", () => {
         expect(run).toThrow(reason);
     };
 
-    it("binds canonical values", () => {
-        const bound = bindTemplate(compile(base()), server, { owner });
-        expect(bound.variables.owner).toBe(owner);
+    it("binds copies of the keys and values it checked", () => {
+        const keys = { server: pub(1) };
+        const value = pub(4);
+        const bound = bindTemplate(compile(base()), keys, { owner: value });
+        keys.server.fill(0);
+        value.fill(0);
+        expect(bound.keys.server).toEqual(pub(1));
+        expect(bound.variables.owner).toEqual(pub(4));
         expect(Object.getPrototypeOf(bound.variables)).toBeNull();
     });
 

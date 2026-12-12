@@ -44,7 +44,7 @@ function checkKeys({ requires }: CompiledTemplate, keys: TemplateKeys): void {
     }
 }
 
-/** A value for each declared variable, canonical for its type. */
+/** A copy of each declared variable's value, canonical for its type. */
 function checkVariables(
     t: CompiledTemplate,
     variables: Record<string, Uint8Array>,
@@ -55,9 +55,10 @@ function checkVariables(
     const out: Record<string, Uint8Array> = Object.create(null);
     for (const name of names) {
         if (!Object.hasOwn(variables, name)) invalid(`missing "${name}"`);
-        const error = valueError(t.variables[name], variables[name]);
+        const value = variables[name].slice();
+        const error = valueError(t.variables[name], value);
         if (error) invalid(`variable "${name}": ${error}`);
-        out[name] = variables[name];
+        out[name] = value;
     }
     return out;
 }
@@ -88,8 +89,15 @@ export function bindTemplate(
     keys: TemplateKeys,
     variables: Record<string, Uint8Array>,
 ): BoundTemplate {
-    checkKeys(t, keys);
+    // Copies, so a caller's later write cannot undo a check.
+    const copied = {
+        server: keys.server?.slice(),
+        emulator: keys.emulator?.slice(),
+        cosigner: keys.cosigner?.slice(),
+        exitDelay: keys.exitDelay,
+    } as TemplateKeys;
+    checkKeys(t, copied);
     const checked = checkVariables(t, variables);
     checkRanges(t, checked);
-    return { template: t, keys, variables: checked };
+    return { template: t, keys: copied, variables: checked };
 }
