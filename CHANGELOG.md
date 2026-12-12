@@ -206,6 +206,7 @@ style and have not been backfilled.
 
 ### Performance
 
+- **`@arkade-os/spellbook/quicknet` can reuse a verified round during a relay outage.** A verifier's `readRound` returns the exact verified signature and locally derived randomness from its bounded cache. A miss queries the relays. `fetchRound` continues to request a fresh proof.
 - **`@arkade-os/spellbook/quicknet-clock` provides draw schedules without loading cryptography.** Browsers can display the pinned chain, relay links and indexed order timing before loading the verifier. The existing `quicknet` exports use the same clock.
 
 - **`@arkade-os/spellbook/quicknet` can retry a round during publication.** Set `retryNotFound: true` on `fetchRound` to retry a relay's HTTP 404 up to three times within the original timeout. A verified proof or caller cancellation stops the remaining attempts. Relay exhaustion raises `QuicknetProofUnavailableError` with the round and underlying cause.

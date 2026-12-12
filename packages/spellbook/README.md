@@ -26,6 +26,17 @@ const digest = deriveQuicknetDraw(signature, domain, ticket, 0);
 
 `fetchRound` verifies the signature and derives the randomness locally. For an offline proof call `verifyQuicknet` before deriving a draw. Hash input is the fixed domain, proof, ticket and one byte for the zero-based slot. Keep field boundaries unambiguous. Choose a uniform mapping for your outcome count.
 
+For a retrying consumer, keep one `createQuicknetVerifier()` instance. Its `readRound(round, options)` returns a new copy of a proof already verified by that instance or fetches and verifies the exact round on a miss. The same bounded cache holds successful online and offline checks. The default capacity is 32 rounds. A caller's abort signal still applies on a hit. Relay settings apply only to misses. Use `fetchRound` when you need a fresh observation of relay availability.
+
+```ts
+import { createQuicknetVerifier } from "@arkade-os/spellbook/quicknet";
+
+const verifier = createQuicknetVerifier(8);
+const proof = await verifier.readRound(round, { retryNotFound: true });
+// A later retry can recover the same verified proof during a relay outage.
+const retry = await verifier.readRound(round);
+```
+
 At publication time, a relay can return HTTP 404 while it waits for the proof. Set `retryNotFound: true` to retry that same round on that relay after delays of 200, 400 and 800 ms. The first verified reply cancels the other requests and timers. All attempts share the original timeout (2,500 ms by default) and caller signal. Other HTTP errors and invalid proofs receive no retry. Without this option, each relay receives one request.
 
 Pages that display the schedule or relay links can import `QUICKNET`, `QUICKNET_RELAYS`, `timeOfRound`, `roundAt`, `futureRound` and `quicknetOrderTiming` from `@arkade-os/spellbook/quicknet-clock`. This entry has no cryptography dependencies and performs no network requests. Import `@arkade-os/spellbook/quicknet` when you need to verify a proof.

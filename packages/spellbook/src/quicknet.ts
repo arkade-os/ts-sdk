@@ -95,6 +95,8 @@ export function verifyQuicknet(round: number, signature: string | Uint8Array): b
 export interface QuicknetVerifier {
     verify: typeof verifyQuicknet;
     fetchRound: typeof fetchRound;
+    /** Return a verified round from this instance, or fetch and verify it on a miss. */
+    readRound: typeof fetchRound;
 }
 
 /** Reuse successful BLS checks for the same pinned round and proof within this instance. */
@@ -103,6 +105,11 @@ export function createQuicknetVerifier(capacity = 32): QuicknetVerifier {
         throw new RangeError("Quicknet verifier capacity must be between 1 and 256");
 
     const recent = new Map<number, Uint8Array>();
+    function remember(round: number, proof: Uint8Array) {
+        recent.delete(round);
+        recent.set(round, proof);
+        if (recent.size > capacity) recent.delete(recent.keys().next().value!);
+    }
     const verify: typeof verifyQuicknet = (round, signature) => {
         if (!isRound(round)) return false;
         try {
@@ -113,9 +120,7 @@ export function createQuicknetVerifier(capacity = 32): QuicknetVerifier {
             if (!known || !equalBytes(known, proof)) {
                 if (!verifyQuicknet(round, proof)) return false;
             }
-            recent.delete(round);
-            recent.set(round, proof);
-            if (recent.size > capacity) recent.delete(recent.keys().next().value!);
+            remember(round, proof);
             return true;
         } catch {
             return false;
@@ -124,6 +129,17 @@ export function createQuicknetVerifier(capacity = 32): QuicknetVerifier {
     return {
         verify,
         fetchRound: (round, options = {}) => fetchVerifiedRound(round, options, verify),
+        async readRound(round, options = {}) {
+            options.signal?.throwIfAborted();
+            const known = recent.get(round);
+            if (!known) return fetchVerifiedRound(round, options, verify);
+            remember(round, known);
+            return {
+                round,
+                signature: bytesToHex(known),
+                randomness: bytesToHex(quicknetRandomness(known)),
+            };
+        },
     };
 }
 
