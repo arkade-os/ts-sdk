@@ -68,6 +68,8 @@ style and have not been backfilled.
 
 - **`@arkade-os/spellbook/beacon-order` plans and checks settlement outputs.** Given the committed ticket order and verified payout amounts, the helpers reconcile the continuation and each payout against the funded balance and ticket scripts.
 
+- **`@arkade-os/spellbook/beacon-order` combines concurrent reads by transaction ID.** The reader groups lookups into bounded requests, shares reads for identical IDs and validates the returned IDs. A later lookup fetches fresh indexer data.
+
 - **`@arkade-os/spellbook/renewal` registers named proof watches.** `registerExecutorRenewals` checks both providers against the expected network and operator before uploading artifacts. It checks each active delegation against the bound contract and shares artifact uploads between guarded watches.
 
 - **`@arkade-os/spellbook` adds Quicknet draws, tokenized vaults and renewable orders.** Contracts can import the verifier, authenticated member and order stages, and Arkade 0.3 vault bases. Independent TypeScript entry points provide proof verification, ticket and batch encoding, vault quotes, fixed odds, funding selection, bounded wager batching over arrays or lazy pages, Executor templates and bidirectional renewal history.

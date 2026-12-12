@@ -1,5 +1,7 @@
 import { equalBytes } from "@noble/curves/utils.js";
 
+export { createTxidBatchReader } from "./txid-reader";
+
 export const BEACON_TICKET_SIZE = 58;
 
 const PROGRAM_SIZE = 32;

@@ -132,6 +132,17 @@ assertBeaconSettlement(funded, slots, 6, indexedValueOutputs);
 
 Amounts are bigint satoshis. The first output retains the funded script and the funded amount after payouts. Each positive payout has its own output to the script committed in the ticket. The assertion checks the exact count, script, amount and position of those outputs. Verify the proof, application rules, transaction inputs and any trailing metadata separately. Pass only the continuation and payout outputs to the assertion.
 
+Use `createTxidBatchReader` for several receipt lookups against the same network and provider.
+
+```ts
+import { createTxidBatchReader } from "@arkade-os/spellbook/beacon-order";
+
+const read = createTxidBatchReader(fetchIndexedTransactions, (tx) => tx.id, 12);
+const transactions = await Promise.all(orderIds.map(read));
+```
+
+Lookups queued before the next microtask share requests of up to the supplied batch size, which must be between 1 and 100. Pass lowercase 64-character hex IDs. Results are matched by ID. Missing rows yield `undefined`. A duplicate or unrequested row rejects the affected batch. Concurrent lookups of the same ID share a read. Calling the reader again after it completes fetches fresh data, including after a missing result or an error. Verify transaction inclusion and spent state in your receipt logic.
+
 The `renewal` subpath provides `buildExecutorRenewalTemplate` for a zero-fee `renew` leaf that preserves the script, assets, amount and specified packets. Use a packet guard for state-dependent packet sets and verify both operator identity and the returned registration before relying on an Executor. A template alone provides no uptime guarantee.
 
 An operator can register a set of watches through the SDK providers. Bind the contract locally and use the network and x-only key from the Arkade connection you already trust.
