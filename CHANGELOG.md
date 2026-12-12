@@ -64,6 +64,8 @@ style and have not been backfilled.
 
 ### Features
 
+- **`@arkade-os/spellbook` adds Quicknet draws, tokenized vaults and renewable orders.** Contracts can import the verifier, authenticated member and order stages, and Arkade 0.3 vault bases. Independent TypeScript entry points provide proof verification, ticket and batch encoding, vault quotes, fixed odds, funding selection, bounded wager batching over arrays or lazy pages, Executor templates and bidirectional renewal history.
+
 - **`createArkadeBatchHandler` boards with no signer when the operator runs the Arkade Script.** With no emulator, a boarding input with an Arkade script whose leaf the signer's key is not in (every one, with no signer) goes to arkd unsigned, and arkd's signer signs it, as on the DelegatedBoarding `board()` path. A service can board a deposit it holds no key for, and in the same batch the coins it does hold a key for. The handler does not read the leaf's keys: arkd signs only a leaf whose keys are the operator's, so a leaf that also names a key nobody signs for reaches arkd unsigned, the round times out, and arkd can convict the deposit's script and ban it. Such an input must spend the leaf its proof spends, control block included, or the handler throws before confirming the registration: arkd refuses any other leaf. With an emulator, boarding inputs still need a signer. Pass `DELEGATED_BOARDING_PROGRAM` to `ArkadeProgramScript` to build an operator-signed deposit. `DELEGATED_BOARDING_ARTIFACT` exposes a read-only copy of the raw artifact and its `codeHash` for callers that pin the contract.
 
 - **Opt-in aezeed recovery phrases.** `AezeedIdentity.generate()` mints, and
@@ -182,6 +184,8 @@ style and have not been backfilled.
 - **`@arkade-os/solver-discovery` declares `react` as an optional peer dependency.** The `/react` entry imports it, so a package manager can now check the app's version against `>=16.8.0`, and an app that skips the entry still needs no React.
 
 ### Performance
+
+- **`@arkade-os/spellbook/quicknet` reuses verified round proofs.** `createQuicknetVerifier` lets relay reads, batch settlement and receipt checks share a bounded in-memory cache. Only a previously verified round and matching proof bytes can skip a BLS check. Standalone `verifyQuicknet` remains uncached.
 
 - **Unfiltered contract reads no longer sync `retained` contracts (#787, #870).** `getContractsWithVtxos()` and `getStoredContractsWithVtxos()` queried the indexer for every row ever written, although `retained` is documented as not polled, so retiring a contract never cut the request count. The wallet's `getBalance`, `getVtxos`, `getStoredBalance` and `getStoredVtxos` read through them. They now sync only the watched rows and still return every row with its stored VTXOs, so balance and history don't change, and a retained row no longer holds `vtxoSyncMaxAgeMs` unsatisfied. Any filter field means exactly those rows: pass `watch`, `script`, `type`, `state` or `scope` to refresh a retained row. The spend path filters by `script`, so it still syncs generically spendable retained rows.
 

@@ -1,0 +1,146 @@
+import { createHash } from "node:crypto";
+import { describe, expect, it, vi } from "vitest";
+import {
+    QUICKNET,
+    deriveQuicknetDraw,
+    fetchRound,
+    futureRound,
+    quicknetRandomness,
+    roundAt,
+    timeOfRound,
+    verifyQuicknet,
+} from "../src/quicknet";
+
+const rounds = [
+    {
+        round: 34739869,
+        signature:
+            "b4e8d7936bbd0a2b935855bc4bff29855c95ad2e4ec86d19474f959e518af12227cbf88be4cdd70c22d7752ed4e22438",
+        randomness: "b094366724aaa3f95d3d5ece2e7734615fed4a115bf3ba75510cdada9e30d6ce",
+    },
+    {
+        round: 34740468,
+        signature:
+            "8479b599b87c4313dce6768e8a04a84710a0f15091ef6f452790f39d43427cf3a088217f15c7a8dec98cd675747ccc35",
+        randomness: "45b4da8373d1efa946021d6d501f6896e3f0f0b16e8e098f7e70fbeae6824d7b",
+    },
+];
+const beacon = rounds[0];
+
+describe("Quicknet", () => {
+    it("converts Unix seconds using the pinned schedule and picks a strictly future round", () => {
+        expect(timeOfRound(1)).toBe(1692803367);
+        expect(roundAt(1692803366)).toBe(0);
+        const scheduled = timeOfRound(beacon.round);
+        expect(roundAt(scheduled - 1)).toBe(beacon.round - 1);
+        expect(roundAt(scheduled)).toBe(beacon.round);
+        expect(roundAt(scheduled + 2)).toBe(beacon.round);
+        expect(futureRound(scheduled - 2, 1)).toBe(beacon.round);
+        expect(futureRound(scheduled - 2, 2)).toBe(beacon.round + 1);
+        expect(() => timeOfRound(0)).toThrow(RangeError);
+        expect(() => timeOfRound(Number.MAX_SAFE_INTEGER)).toThrow(RangeError);
+        expect(() => roundAt(-1)).toThrow(RangeError);
+        expect(() => futureRound(scheduled, -1)).toThrow(RangeError);
+    });
+
+    it.each(rounds)("verifies the published signature for round $round", (known) => {
+        const bytes = Buffer.from(known.signature, "hex");
+        expect(verifyQuicknet(known.round, bytes)).toBe(true);
+        expect(verifyQuicknet(known.round, known.signature.toUpperCase())).toBe(true);
+        expect(Buffer.from(quicknetRandomness(bytes)).toString("hex")).toBe(known.randomness);
+        expect(verifyQuicknet(known.round + 1, bytes)).toBe(false);
+        bytes[30] ^= 1;
+        expect(verifyQuicknet(known.round, bytes)).toBe(false);
+    });
+
+    it("rejects malformed, truncated and zero proofs", () => {
+        const bytes = Buffer.from(beacon.signature, "hex");
+        bytes[0] ^= 0x80;
+        expect(verifyQuicknet(0, beacon.signature)).toBe(false);
+        expect(verifyQuicknet(beacon.round, bytes)).toBe(false);
+        expect(verifyQuicknet(beacon.round, "c0" + "00".repeat(47))).toBe(false);
+        expect(verifyQuicknet(beacon.round, "g0".repeat(48))).toBe(false);
+        expect(verifyQuicknet(beacon.round, beacon.signature.slice(2))).toBe(false);
+    });
+
+    it("derives the exact digest across the supported slot range", () => {
+        const proof = Buffer.from(beacon.signature, "hex");
+        const domain = Buffer.from("coinflip/quicknet/v1");
+        const ticket = Buffer.from(
+            "0ac7bd9e1b9eb861ce57ec8d911d91142db33b2e7abc1d3e1933a7c3e8ca916ee803000001256c1c6b0086db974319aae26057295fea485ba31d",
+            "hex",
+        );
+        const base = Buffer.concat([domain, proof, ticket]);
+        for (const slot of [0, 5, 255]) {
+            const expected = createHash("sha256")
+                .update(Buffer.concat([base, Buffer.of(slot)]))
+                .digest();
+            expect(Buffer.from(deriveQuicknetDraw(proof, domain, ticket, slot))).toEqual(expected);
+            expect(Buffer.from(deriveQuicknetDraw(beacon.signature, domain, ticket, slot))).toEqual(
+                expected,
+            );
+        }
+        expect(deriveQuicknetDraw(proof, Buffer.from("another-app/v1"), ticket, 0)).not.toEqual(
+            deriveQuicknetDraw(proof, domain, ticket, 0),
+        );
+        for (const slot of [-1, 0.5, 256, NaN]) {
+            expect(() => deriveQuicknetDraw(proof, domain, ticket, slot)).toThrow(RangeError);
+        }
+        expect(() => deriveQuicknetDraw(proof, new Uint8Array(), ticket, 0)).toThrow(RangeError);
+        expect(() => deriveQuicknetDraw(new Uint8Array(), domain, ticket, 0)).toThrow(RangeError);
+    });
+
+    it("uses the first verified relay response, derives randomness and cancels slower relays", async () => {
+        const stopped = vi.fn();
+        const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
+            if (String(url).startsWith("https://slow.example")) {
+                return new Promise((_resolve, reject) => {
+                    const signal = init?.signal;
+                    signal?.addEventListener(
+                        "abort",
+                        () => {
+                            stopped();
+                            reject(signal.reason);
+                        },
+                        { once: true },
+                    );
+                });
+            }
+            if (String(url).startsWith("https://wrong.example")) {
+                return Response.json({ ...beacon, round: beacon.round + 1 });
+            }
+            return Response.json({
+                ...beacon,
+                signature: beacon.signature.toUpperCase(),
+                randomness: "supplied by relay",
+            });
+        });
+        await expect(
+            fetchRound(beacon.round, {
+                fetch,
+                relays: ["https://slow.example", "https://wrong.example", "https://valid.example/"],
+            }),
+        ).resolves.toEqual(beacon);
+        expect(fetch).toHaveBeenCalledTimes(3);
+        expect(fetch.mock.calls[2][0]).toBe(
+            `https://valid.example/${QUICKNET.chainHash}/public/${beacon.round}`,
+        );
+        expect(stopped).toHaveBeenCalledOnce();
+    });
+
+    it("fails closed when the relay proof is unrelated and propagates caller cancellation", async () => {
+        const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+            Response.json({ ...beacon, signature: rounds[1].signature }),
+        );
+        await expect(
+            fetchRound(beacon.round, { fetch, relays: ["https://relay.example"] }),
+        ).rejects.toThrow(`No verified Quicknet proof for round ${beacon.round}`);
+        await expect(fetchRound(beacon.round, { fetch, relays: [] })).rejects.toThrow(
+            /at least one/i,
+        );
+        await expect(
+            fetchRound(beacon.round, { fetch, signal: AbortSignal.abort(new Error("stopped")) }),
+        ).rejects.toThrow("stopped");
+        expect(fetch).toHaveBeenCalledTimes(1);
+    });
+});

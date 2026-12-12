@@ -6,6 +6,123 @@ Reusable Arkade Language spells to import into your own contracts. Each spell is
 
 Write `import { DIA } from "@arkade-os/spellbook/lib/dia.ark";` in your contract and compile with `...DIA.files` in `files`. With the command line compiler, resolve the same import line from disk: `arkadec --include-path node_modules my.ark`.
 
+## Quicknet
+
+The `Quicknet` spell pins the drand Quicknet group key. Fix a future round and an ordered set of tickets in a prior spend. Use `Quicknet.requireFuture(round)` at admission, then `Quicknet.verify(round, proof)` at settlement with that same committed round. The contract checks a compressed 48-byte G1 proof. The operator clock and the beacon's publication and threshold assumptions remain part of the application.
+
+```ts
+import { fetchRound, futureRound, deriveQuicknetDraw } from "@arkade-os/spellbook/quicknet";
+import { encodeBeaconTicket } from "@arkade-os/spellbook/beacon-order";
+
+const round = futureRound(Math.floor(Date.now() / 1000), 4);
+const ticket = encodeBeaconTicket(payoutScript, 1000, 3, deadline, ticketId);
+// Submit the commitment and wait until the committed round is published.
+const { signature } = await fetchRound(round);
+const domain = new TextEncoder().encode("raffle/v1");
+const digest = deriveQuicknetDraw(signature, domain, ticket, 0);
+```
+
+`fetchRound` verifies the signature and derives the randomness locally. For an offline proof call `verifyQuicknet` before deriving a draw. Hash input is the fixed domain, proof, ticket and one byte for the zero-based slot. Keep field boundaries unambiguous. Choose a uniform mapping for your outcome count.
+
+For a batch or a receipt history, share a verifier within one consumer. The optional capacity is the number of recently verified rounds to retain in memory. It defaults to 32 and accepts integers from 1 to 256.
+
+```ts
+import { createQuicknetVerifier } from "@arkade-os/spellbook/quicknet";
+
+const verifier = createQuicknetVerifier(16);
+const proof = await verifier.fetchRound(committedRound);
+if (!verifier.verify(committedRound, proof.signature)) throw new Error("Invalid proof");
+```
+
+The verifier reuses the BLS check only when the round and all 48 proof bytes match a successful check. It copies byte inputs, evicts the least recently used entry and never stores failures. Every `fetchRound` call still contacts the selected relays and honors cancellation. A verified proof authenticates the published round. Check each application's committed round, ticket, draw, payout and settlement separately. Use the standalone `verifyQuicknet` for a fresh BLS check on every call.
+
+## Token vault and batches
+
+| Import | Purpose |
+| --- | --- |
+| `lib/token_vault.ark` | `TokenVault` is an abstract vault with owner-authorized subscriptions and redemptions. It retains both fees for shareholders. |
+| `lib/beacon_batch.ark` | `BeaconBatch` extends the vault with helpers for control-asset continuity, zero-value tails and pending packet preservation. |
+| `contracts/beacon_member.ark` | `BeaconMember` stages a wallet contribution or share lot. A signed digest authorizes the transition or refund. |
+| `contracts/beacon_order.ark` | `BeaconOrder` stages a deadline-bound order. The control input must accept the identical ticket or the committed recipient can receive a refund after expiry. |
+
+Prefix these imports with `@arkade-os/spellbook/`. The Quicknet library and the two concrete contracts compile with Arkade 0.2 and 0.3. Inheritance requires **Arkade 0.3**. Compile the two base classes through a concrete application contract with a compatible compiler. A derived vault must constrain every asset and output of each additional transition. Use `requireRenewal` before `preserveBatch(this.activeInputIndex)`. Pin the operator signing mode and original artifact set for every funded address.
+
+Packet 32 holds outstanding integer share units. Packets 33 and 34 are reserved. Packet 35 is idle (00) or funded (01). Funded vaults preserve ordered tickets and round in packets 36 and 37. Member packets 42 and 43 bind the owner key and payout. Order packet 44 has 32 Taproot program bytes, four stake bytes, one application code, five expiry bytes and 16 identifier bytes. Numbers are little-endian. The member signature tags retain the original `coinflip/fresh-input/` protocol namespace for byte compatibility. The vault enforces a 330-sat carrier, NAV up to 1,000,000 sats, supply up to 1,000,000,000,000 units, and a 1,000-basis-point ceiling on each fee.
+
+## Off-chain helpers
+
+Each helper is available as an independent ES module or CommonJS import. These modules do not import the wallet, casino server, or UI.
+
+```ts
+import { quoteVaultDeposit, quoteVaultWithdrawal } from "@arkade-os/spellbook/token-vault";
+import { quoteFixedOdds, maxFixedOddsStake } from "@arkade-os/spellbook/odds";
+import { selectFunding } from "@arkade-os/spellbook/funding";
+
+const deposit = quoteVaultDeposit(100_000n, 100_000_000_000n, 10_000n, 50);
+const exit = quoteVaultWithdrawal(deposit.nextNavSats, deposit.nextSupply, deposit.mintedShares, 75);
+const odds = { outcomes: 8, wins: 1, edgeBps: 100 };
+const payout = quoteFixedOdds(500, odds);
+const limit = maxFixedOddsStake(odds, 20_000, 900_000);
+const inputs = selectFunding([{ value: 1000 }], 500, { maxInputs: 8, minChange: 330 });
+```
+
+### Selecting a batch
+
+Pass `selectWagerBatch` a queue in priority order, with a unique funding ID, the amount deposited by each order and the full liability calculated from its terms. Filter invalid, stale or unfunded entries first. The helper keeps the oldest individually eligible order, returns original objects in queue order and enforces both limits in whole sats.
+
+```ts
+import { quoteFixedOdds, selectWagerBatch } from "@arkade-os/spellbook/odds";
+
+const queue = [700, 1200, 800, 900].map((stakeSats, index) => {
+    const terms = { outcomes: index === 1 ? 8 : 2, wins: 1, edgeBps: 100 };
+    return { id: String(index), stakeSats, ...quoteFixedOdds(stakeSats, terms) };
+});
+const selected = selectWagerBatch(queue, {
+    maxOrders: 3, capacitySats: 3000, exposureSats: 9500,
+});
+// IDs 0, 2 and 3. Keep order 1 queued for the next turn.
+```
+
+A full queue-order pass returns immediately if it fills the slots. Otherwise the helper searches up to the first 16 individually eligible entries for the largest feasible batch containing the oldest. Equal-size choices favor earlier positions. It fills any gaps from the remaining queue and keeps the original queue-order pass if that pass admits at least as many orders. This bounds search work for long queues without guaranteeing a global optimum beyond the first 16. The application must recheck the selected amounts, funding and deadlines at admission.
+
+For a long queue, supply lazy pages from the same globally ordered snapshot. The paged selector returns the same objects as the array selector for a valid queue. It validates each page it consumes, tracks the IDs it has seen, and closes the iterator once the simple queue-order pass fills every slot. A full optimized group alone cannot stop the scan. A later order might let an earlier, higher-priority offer join a full group.
+
+```ts
+import { selectWagerBatchFromPages } from "@arkade-os/spellbook/odds";
+
+async function* pages() {
+    yield queue.slice(0, 2);
+    yield queue.slice(2);
+}
+const chosen = await selectWagerBatchFromPages(pages(), {
+    maxOrders: 3, capacitySats: 3000, exposureSats: 9500,
+});
+```
+
+Only fetched pages are checked for invalid or duplicate offers. Recheck deadlines and spendability before submitting a transaction. If an order expired during a slow scan, refresh the queue.
+
+### Order and renewal helpers
+
+Use `encodeBeaconBatch` and `decodeBeaconBatch` with the application's maximum number of tickets. The application supplies valid selections, spendable inputs, minimum amounts, capacities and risk limits. The quotes do not authorize a spend. The `renewal` subpath provides `buildExecutorRenewalTemplate` for a zero-fee `renew` leaf that preserves the script, assets, amount and specified packets. Use a packet guard for state-dependent packet sets and verify both operator identity and the returned registration before relying on an Executor. A template alone provides no uptime guarantee.
+
+Use `traceRenewalChain(original, history, verifyContinuation)` to find the current output of a staged contract. Supply the complete indexed history for its script and a callback that checks each output and its application packets against the original commitment. The helper filters by settlement batch, script, amount and assets, rejects ambiguous chains and cycles, and stops on an ordinary spend. If it returns `undefined`, keep the journal and refresh the index. Never infer a refund or spendable balance from a missing continuation.
+
+When indexing a settled contract from its latest output, call `traceRenewalOrigin(latest, history, isRenewal, verifyPredecessor)`. It returns the original action before any proof renewals. Supply a function that identifies proof inputs from the decoded transaction and a verifier for the predecessor's committed state. A batch commitment alone cannot establish that the transaction was a renewal. The helper accepts an original preconfirmed action, ignores ordinary Ark spends as predecessors, and preserves the same missing, ambiguous and cyclic history behavior as forward traversal.
+
+```ts
+import { traceRenewalChain, traceRenewalOrigin } from "@arkade-os/spellbook/renewal";
+
+// Each indexed coin here also carries the application's decoded packet and input kind.
+const sameState = (a: StagedCoin, b: StagedCoin) => a.packetHex === b.packetHex;
+const latest = await traceRenewalChain(staged, history, sameState);
+if (latest) {
+    const original = await traceRenewalOrigin(latest, history, coin => coin.hasProofInput, sameState);
+    if (original) console.log(original.txid, original.vout);
+}
+```
+
+Both functions index the supplied snapshot once by settlement commitment. Reuse an already verified origin when replaying a receipt from the original action.
+
 ## DIA
 
 `DIA.verify(signer, symbol, price, timestamp, nonce, expiry, sig)` fails the spend unless `signer` signed DIA's OracleUpdate intent for `symbol` with these fields. It rebuilds the intent's EIP-712 digest the way DIA's intent registry (`0x5612599CF48032d7428399d5Fcb99eDcc75c06A7` on DIA's chain 1050) hashes it, and checks the ECDSA signature.
@@ -40,7 +157,7 @@ A pinned key stays trusted for the contract's life: DIA revoking it, or a leak, 
 
 Libraries are compiled into your contract. Spellbook versions follow semver for a library's functions and their meaning, never for the script they compile to. Compile your contracts once, commit the artifacts (with the child artifacts `compile()` returns in `contracts` for each `new`), and load them at runtime with `programFromArtifact`. Don't call `compile()` at runtime for contracts that hold funds.
 
-In CI, compare the recompiled `codeHash` with the committed one to catch artifact drift. The artifact file also carries an `updatedAt` timestamp. To verify address stability, pin the signing mode and compare the derived `pkScript` against a known fixture using the same constructor inputs and keys.
+In CI, compare the recompiled `codeHash` with the committed one to catch artifact drift. The compiler includes an `updatedAt` timestamp, which Spellbook removes before committing its artifacts. To verify address stability, pin the signing mode and compare the derived `pkScript` against a known fixture using the same constructor inputs and keys.
 
 ```ts
 import { compile } from "@arkade-os/sdk/compiler";

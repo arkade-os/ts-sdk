@@ -1,0 +1,32 @@
+pragma arkade ^0.3.0;
+import { TokenVault } from "./token_vault.ark";
+
+abstract contract BeaconBatch(
+  AssetId controlId, AssetId shareId, ScriptPubKey reservePayout,
+  int depositFeeBps, int withdrawalFeeBps, int recoveryMargin
+) is TokenVault(controlId, shareId, reservePayout, depositFeeBps, withdrawalFeeBps, recoveryMargin) {
+  virtual private function control() {
+    require(this.activeInputIndex == 0 && tx.inputs[0].assets.length == 1 && tx.inputs[0].assets.lookup(controlId) == 1, "vault input");
+    require(tx.assetGroups.length == 1 && tx.outputs[0].script == tx.inputs[0].script, "continuation");
+    let token = tx.assetGroups.lookup(controlId);
+    require(!token.isFresh && !token.hasControl && token.numInputs == 1 && token.sumInputs == 1, "singleton");
+    require(token.inputs[0].type == 1 && token.inputs[0].index == 0, "local control");
+    require(token.numOutputs == 1 && token.sumOutputs == 1 && token.outputs[0].index == 0, "control returned");
+    require(tx.packet(32) == tx.inputs[0].packet(32) && tx.packet(33) == 0x00000000 && tx.packet(34) == 0x00000000, "supply");
+  }
+
+  @allow(output-script-unchecked, "only the zero value extension and anchor")
+  virtual private function tail(int n) {
+    require(tx.numOutputs == n + 2 && tx.outputs[n].value == 0 && tx.outputs[n + 1].value == 0, "exact outputs");
+  }
+
+  virtual private function preserveBatch(int i) {
+    require(tx.inputs[i].assets.lookup(controlId) == 1, "renew control");
+    for (p) in 32..36 { require(tx.packet(p) == tx.inputs[i].packet(p), "preserve accounting"); }
+    if (tx.inputs[i].packet(35) == 0x01) {
+      require(tx.packet(36) == tx.inputs[i].packet(36) && tx.packet(37) == tx.inputs[i].packet(37), "preserve tickets");
+    } else {
+      require(!tx.packet.has(36) && !tx.packet.has(37), "idle");
+    }
+  }
+}
