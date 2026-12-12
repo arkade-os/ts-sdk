@@ -830,7 +830,7 @@ describe("delegation", () => {
                 delete rule(d).packet;
                 delete rule(d).decode;
             },
-            /source "tlv:2" needs a packet|needs a packet/,
+            /needs a packet/,
         ],
         [
             "a non-canonical source",
@@ -955,6 +955,25 @@ describe("delegation", () => {
         ],
     ])("refuses %s", (_, mutate, reason) => {
         refused(mutate, reason);
+    });
+
+    it("checks the arguments of an output program for context", () => {
+        const doc = claim();
+        const { definition } = doc.inputs[0].contract;
+        doc.inputs[0].contract.arguments.receiverProgram = { program: "payout" };
+        doc.outputs[0].locking = {
+            contract: {
+                definition,
+                arguments: {
+                    preimageHash: "$(OP_PUSHCURRENTINPUTINDEX)",
+                    receiverProgram: "<receiver_program>",
+                },
+            },
+        };
+        const run = () => compile(doc);
+        expect(run).toThrow(/contract arguments must be context-free/);
+        delete doc.delegation;
+        expect(run).not.toThrow();
     });
 
     it("allows <output:index> in require with all_outputs", () => {
