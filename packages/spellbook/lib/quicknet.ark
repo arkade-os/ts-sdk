@@ -1,0 +1,20 @@
+pragma arkade >=0.2.0 <0.4.0;
+
+library Quicknet {
+  function timeOfRound(int round) int {
+    require(round > 0 && round <= 2147483647, "Quicknet round range");
+    return 1692803367 + (round - 1) * 3;
+  }
+
+  function requireFuture(int round) {
+    require(!checkTime(timeOfRound(round)), "Quicknet round already due");
+  }
+
+  function verify(int round, bytes proof) {
+    require(round > 0 && round <= 2147483647, "Quicknet round range");
+    require(size(proof) == 48, "Quicknet proof length");
+    bytes key = 0x1383cf0f2896adee7eb8b5f01fcad3912212c437e0073e911fb90022d3e760183c8c4b450b6a0a6c3ac6a5776a2d1064510d1fec758c921cc22b0e17e63aaf4bcb5ed66304de9cf809bd274ca73bab4af5a6e9c76a4bc09e76eae8991ef5ece45a;
+    bytes digest = sha256(reverseBytes(int2bytes(round, 8)));
+    require(checkSigFromStack(signature(proof), key, digest), "invalid Quicknet proof");
+  }
+}

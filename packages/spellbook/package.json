@@ -20,7 +20,79 @@
                 "types": "./dist/index.d.cts",
                 "default": "./dist/index.cjs"
             }
-        }
+        },
+        "./quicknet": {
+            "import": {
+                "types": "./dist/quicknet.d.ts",
+                "default": "./dist/quicknet.js"
+            },
+            "require": {
+                "types": "./dist/quicknet.d.cts",
+                "default": "./dist/quicknet.cjs"
+            }
+        },
+        "./quicknet-clock": {
+            "import": {
+                "types": "./dist/quicknet-clock.d.ts",
+                "default": "./dist/quicknet-clock.js"
+            },
+            "require": {
+                "types": "./dist/quicknet-clock.d.cts",
+                "default": "./dist/quicknet-clock.cjs"
+            }
+        },
+        "./token-vault": {
+            "import": {
+                "types": "./dist/token-vault.d.ts",
+                "default": "./dist/token-vault.js"
+            },
+            "require": {
+                "types": "./dist/token-vault.d.cts",
+                "default": "./dist/token-vault.cjs"
+            }
+        },
+        "./beacon-order": {
+            "import": {
+                "types": "./dist/beacon-order.d.ts",
+                "default": "./dist/beacon-order.js"
+            },
+            "require": {
+                "types": "./dist/beacon-order.d.cts",
+                "default": "./dist/beacon-order.cjs"
+            }
+        },
+        "./renewal": {
+            "import": {
+                "types": "./dist/renewal.d.ts",
+                "default": "./dist/renewal.js"
+            },
+            "require": {
+                "types": "./dist/renewal.d.cts",
+                "default": "./dist/renewal.cjs"
+            }
+        },
+        "./funding": {
+            "import": {
+                "types": "./dist/funding.d.ts",
+                "default": "./dist/funding.js"
+            },
+            "require": {
+                "types": "./dist/funding.d.cts",
+                "default": "./dist/funding.cjs"
+            }
+        },
+        "./odds": {
+            "import": {
+                "types": "./dist/odds.d.ts",
+                "default": "./dist/odds.js"
+            },
+            "require": {
+                "types": "./dist/odds.d.cts",
+                "default": "./dist/odds.cjs"
+            }
+        },
+        "./contracts/beacon_order.json": "./contracts/beacon_order.json",
+        "./contracts/beacon_member.json": "./contracts/beacon_member.json"
     },
     "files": [
         "dist",
@@ -28,7 +100,7 @@
         "contracts"
     ],
     "scripts": {
-        "build": "tsup src/index.ts --format esm,cjs --dts --clean --loader .ark=text",
+        "build": "tsup src/index.ts src/quicknet.ts src/quicknet-clock.ts src/token-vault.ts src/beacon-order.ts src/renewal.ts src/funding.ts src/odds.ts --format esm,cjs --dts --clean --loader .ark=text",
         "compile": "node scripts/compile.mjs",
         "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
         "format": "biome format --write src test scripts",
@@ -57,5 +129,34 @@
     "devDependencies": {
         "@arkade-os/compiler": "0.2.0",
         "@arkade-os/sdk": "workspace:*"
+    },
+    "typesVersions": {
+        "*": {
+            "quicknet": [
+                "dist/quicknet.d.ts"
+            ],
+            "quicknet-clock": [
+                "dist/quicknet-clock.d.ts"
+            ],
+            "token-vault": [
+                "dist/token-vault.d.ts"
+            ],
+            "beacon-order": [
+                "dist/beacon-order.d.ts"
+            ],
+            "renewal": [
+                "dist/renewal.d.ts"
+            ],
+            "funding": [
+                "dist/funding.d.ts"
+            ],
+            "odds": [
+                "dist/odds.d.ts"
+            ]
+        }
+    },
+    "dependencies": {
+        "@noble/curves": "^2.4.0",
+        "@noble/hashes": "^2.4.0"
     }
 }

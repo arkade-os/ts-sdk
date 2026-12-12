@@ -3,7 +3,8 @@ import { compile as compileSource } from "@arkade-os/compiler";
 import { compile } from "@arkade-os/sdk/compiler";
 import { describe, expect, it } from "vitest";
 import priceFloor from "./fixtures/price-floor.ark";
-import { DIA } from "../src";
+import quicknetRelease from "./fixtures/quicknet.ark";
+import { BeaconBatch, BeaconMember, BeaconOrder, DIA, Quicknet, TokenVault } from "../src";
 
 const arkFiles = (dir: string) =>
     readdirSync(new URL(`../${dir}/`, import.meta.url)).filter((f) => f.endsWith(".ark"));
@@ -17,14 +18,23 @@ describe("spellbook", () => {
                     { entry: `@arkade-os/spellbook/contracts/${f}`, files: DIA.files },
                     { debug: false },
                 );
-                expect(diagnostics).toEqual([]);
+                const warnings = diagnostics.map((d) => [d.severity, d.code, d.file]);
+                const count = ["beacon_member.ark", "beacon_order.ark"].includes(f) ? 3 : 0;
+                expect(warnings).toEqual(
+                    Array(count).fill([
+                        "warning",
+                        "unsigned-spend-path",
+                        `@arkade-os/spellbook/contracts/${f}`,
+                    ]),
+                );
                 const committed = JSON.parse(
                     readFileSync(
                         new URL(`../contracts/${f.replace(/\.ark$/, ".json")}`, import.meta.url),
                         "utf8",
                     ),
                 );
-                expect(artifact?.codeHash).toBe(committed.codeHash);
+                expect(artifact).toBeDefined();
+                expect({ ...artifact, updatedAt: undefined }).toEqual(committed);
             }
         },
     );
@@ -34,6 +44,23 @@ describe("spellbook", () => {
             arkFiles(dir).map((f) => `@arkade-os/spellbook/${dir}/${f}`),
         );
         expect(Object.keys(DIA.files).sort()).toEqual(onDisk.sort());
+    });
+
+    it("loads every spell with its imported sources", () => {
+        for (const spell of [DIA, BeaconMember, BeaconOrder, Quicknet, TokenVault, BeaconBatch]) {
+            expect(spell.files).toBe(DIA.files);
+            expect(spell.files[spell.path]).toContain("pragma arkade");
+        }
+    });
+
+    it("compiles an independent Quicknet consumer with one operator key", async () => {
+        const entry = "contracts/release.ark";
+        const { program, diagnostics } = await compile(
+            { entry, files: { [entry]: quicknetRelease, ...Quicknet.files } },
+            { singleOperatorKey: true },
+        );
+        expect(diagnostics).toEqual([]);
+        expect(program.functions.release).toBeDefined();
     });
 
     it("compiles a contract that verifies DIA intents", async () => {

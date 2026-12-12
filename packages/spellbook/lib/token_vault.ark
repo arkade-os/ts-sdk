@@ -1,0 +1,81 @@
+pragma arkade ^0.3.0;
+import { BeaconMember } from "@arkade-os/spellbook/contracts/beacon_member.ark";
+
+abstract contract TokenVault(
+  AssetId controlId, AssetId shareId, ScriptPubKey reservePayout,
+  int depositFeeBps, int withdrawalFeeBps, int recoveryMargin
+) {
+  private function member() ScriptPubKey {
+    require(tx.numInputs == 2 && tx.numOutputs == 4 && this.activeInputIndex == 0, "LP transition");
+    require(tx.inputs[1].script == new BeaconMember(controlId, shareId, recoveryMargin), "member gate");
+    require(!checkTime(this.expiry - max(6000, recoveryMargin + 3600)), "renew before trading");
+    require(tx.inputs[0].packet(35) == 0x00, "no pending liabilities");
+    require(tx.inputs[0].assets.length == 1 && tx.inputs[0].assets.lookup(controlId) == 1, "control token");
+    require(tx.assetGroups.length == 2, "only control and shares");
+    let token = tx.assetGroups.lookup(controlId);
+    require(!token.isFresh && !token.hasControl && token.numInputs == 1 && token.sumInputs == 1, "control input");
+    require(token.inputs[0].type == 1 && token.inputs[0].index == 0, "local control");
+    require(depositFeeBps >= 0 && depositFeeBps <= 1000 && withdrawalFeeBps >= 0 && withdrawalFeeBps <= 1000, "fees");
+    bytes payout = tx.inputs[1].packet(43);
+    ScriptPubKey destination = {version: 1, program: substr(payout, 1, 32)};
+    require(destination != tx.inputs[0].script, "separate member");
+    return destination;
+  }
+
+  private function continueWith(int supply, int nav) {
+    require(nav > 0 && nav <= 1000000 && supply > 0 && supply <= 1000000000000, "capacity");
+    require(tx.outputs[0].script == tx.inputs[0].script && tx.outputs[0].value == nav + 330, "vault");
+    let token = tx.assetGroups.lookup(controlId);
+    require(token.numOutputs == 1 && token.outputs[0].index == 0 && token.sumOutputs == 1, "control");
+    require(tx.outputs[0].assets.length == 1 && tx.outputs[0].assets.lookup(controlId) == 1, "sole control");
+    require(tx.packet(32) == bytes(supply) && tx.packet(33) == 0x00000000 && tx.packet(34) == 0x00000000, "LP accounting");
+    require(tx.packet(35) == 0x00 && !tx.packet.has(36) && !tx.packet.has(37), "idle");
+  }
+
+  function subscribe(int deposit, int minShares) {
+    let owner = member();
+    int nav = tx.inputs[0].value - 330;
+    int supply = bytes2int(tx.inputs[0].packet(32));
+    require(deposit > 0 && deposit <= 1000000 - nav && tx.inputs[1].value >= deposit + 330, "deposit");
+    int fee = (deposit * depositFeeBps + 9999) / 10000;
+    int minted = (deposit - fee) * supply / nav;
+    require(minted >= minShares && minShares > 0 && tx.inputs[1].assets.length == 0, "mint");
+    continueWith(supply + minted, nav + deposit);
+    require(tx.outputs[1].script == owner && tx.outputs[1].value == tx.inputs[1].value - deposit, "member change");
+    let shares = tx.assetGroups.lookup(shareId);
+    require(!shares.isFresh && !shares.hasControl && shares.numInputs == 0, "share issuance");
+    require(shares.numOutputs == 1 && shares.sumOutputs == minted && shares.outputs[0].index == 1, "share destination");
+    require(tx.outputs[1].assets.length == 1 && tx.outputs[1].assets.lookup(shareId) == minted, "member shares");
+  }
+
+  function redeem(int burnShares, int minSats) {
+    let owner = member();
+    int nav = tx.inputs[0].value - 330;
+    int supply = bytes2int(tx.inputs[0].packet(32));
+    require(tx.inputs[1].assets.length == 1 && tx.inputs[1].value >= 330, "share carrier");
+    int held = tx.inputs[1].assets.lookup(shareId);
+    require(burnShares > 0 && burnShares <= held && held <= supply, "burn amount");
+    let shares = tx.assetGroups.lookup(shareId);
+    require(!shares.isFresh && !shares.hasControl && shares.numInputs == 1 && shares.sumInputs == held, "share input");
+    require(shares.inputs[0].type == 1 && shares.inputs[0].index == 1 && shares.sumOutputs == held - burnShares, "local burn");
+    require(minSats > 0 && nav >= minSats, "minimum payout");
+    if (burnShares == supply) {
+      require(tx.assetGroups.lookup(controlId).numOutputs == 0 && shares.numOutputs == 0, "retire");
+      require(tx.outputs[0].script == owner && tx.outputs[0].value == tx.inputs[1].value + nav, "final LP");
+      require(tx.outputs[1].script == reservePayout && tx.outputs[1].value == 330, "return carrier");
+      require(!tx.packet.has(32) && !tx.packet.has(35), "closed");
+    } else {
+      int gross = burnShares * nav / supply;
+      int payout = gross - (gross * withdrawalFeeBps + 9999) / 10000;
+      require(payout >= minSats, "minimum net payout");
+      continueWith(supply - burnShares, nav - payout);
+      require(tx.outputs[1].script == owner && tx.outputs[1].value == tx.inputs[1].value + payout, "redemption");
+      if (held == burnShares) {
+        require(shares.numOutputs == 0 && tx.outputs[1].assets.length == 0, "no shares left");
+      } else {
+        require(shares.numOutputs == 1 && shares.outputs[0].index == 1, "share change");
+        require(tx.outputs[1].assets.length == 1 && tx.outputs[1].assets.lookup(shareId) == held - burnShares, "change amount");
+      }
+    }
+  }
+}

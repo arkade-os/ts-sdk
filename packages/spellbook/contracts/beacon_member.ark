@@ -1,0 +1,44 @@
+pragma arkade >=0.2.0 <0.4.0;
+
+contract BeaconMember(AssetId controlId, AssetId shareId, int recoveryMargin) {
+  private function destination(pubkey owner, int validUntil) ScriptPubKey {
+    bytes payout = tx.inputs[this.activeInputIndex].packet(43);
+    require(tx.inputs[this.activeInputIndex].packet(42) == owner && size(payout) == 33 && substr(payout, 0, 1) == 0x01, "member identity");
+    require(validUntil >= 500000000 && validUntil <= 4294967295 && !checkTime(validUntil) && checkTime(validUntil - 86400), "expiry");
+    require(!tx.packet.has(42) && !tx.packet.has(43), "clear stage");
+    return ScriptPubKey {version: 1, program: substr(payout, 1, 32)};
+  }
+
+  @allow(output-script-unchecked, "only the zero value extension and anchor")
+  function authorize(pubkey owner, signature ownerSig, int validUntil, int minTTL) {
+    require(this.activeInputIndex == 1 && tx.numInputs == 2 && tx.numOutputs == 4, "paired funding");
+    let payout = destination(owner, validUntil);
+    require(payout != tx.inputs[0].script && payout != tx.inputs[1].script, "member payout");
+    require(tx.inputs[0].assets.length == 1 && tx.inputs[0].assets.lookup(controlId) == 1, "pool control");
+    require(minTTL >= max(6000, recoveryMargin + 3600) && minTTL <= 33557520 && !checkTime(this.expiry - minTTL), "lifetime");
+    require(tx.outputs[2].value == 0 && tx.outputs[3].value == 0, "tail");
+    bytes32 message = sha256("coinflip/fresh-input/authorize/v1" + sighash(1) + int2bytes(validUntil, 5) + int2bytes(minTTL, 4));
+    require(checkSigFromStack(ownerSig, owner, message), "member consent");
+  }
+
+  @allow(output-script-unchecked, "only the zero value extension and anchor")
+  function refund(pubkey owner, signature ownerSig, int validUntil) {
+    require(this.activeInputIndex == 0 && tx.numInputs == 1 && tx.numOutputs == 3, "single refund");
+    let payout = destination(owner, validUntil);
+    require(tx.outputs[0].script == payout && tx.outputs[0].value == tx.inputs[0].value, "member refund");
+    require(tx.outputs[1].value == 0 && tx.outputs[2].value == 0, "tail");
+    if (tx.inputs[0].packet.has(0)) {
+      require(this.tunnel(0, {script: false, value: true, assets: true}), "all assets");
+      require(tx.inputs[0].assets.lookup(shareId) > 0, "member shares");
+    } else {
+      require(!tx.packet.has(0), "plain refund");
+    }
+    bytes32 message = sha256("coinflip/fresh-input/refund/v1" + sighash(1) + int2bytes(validUntil, 5));
+    require(checkSigFromStack(ownerSig, owner, message), "refund consent");
+  }
+
+  function renew() {
+    requireRenewal(max(7200, recoveryMargin + 4800));
+    require(tx.packet(42) == tx.inputs[this.activeInputIndex].packet(42) && tx.packet(43) == tx.inputs[this.activeInputIndex].packet(43), "preserve owner");
+  }
+}

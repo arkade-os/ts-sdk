@@ -1,0 +1,31 @@
+pragma arkade >=0.2.0 <0.4.0;
+
+contract BeaconOrder(AssetId controlId, int recoveryMargin) {
+  @allow(output-script-unchecked, "only the zero value extension and anchor")
+  function fill() {
+    int i = this.activeInputIndex;
+    require(i >= 1 && i <= 6 && tx.numInputs <= 7 && tx.numOutputs == 3, "order slot");
+    bytes ticket = tx.inputs[this.activeInputIndex].packet(44);
+    require(size(ticket) == 58 && !checkTime(bytes2int(substr(ticket, 37, 5))), "open order");
+    require(!checkTime(this.expiry - max(6000, recoveryMargin + 3600)), "order lifetime");
+    require(tx.inputs[0].assets.lookup(controlId) == 1 && tx.outputs[0].assets.lookup(controlId) == 1, "unique pool");
+    require(tx.inputs[0].script == tx.outputs[0].script && tx.packet(35) == 0x01, "pool continuation");
+    require(substr(tx.packet(36), (i - 1) * 58, 58) == ticket, "accepted terms");
+    require(tx.outputs[1].value == 0 && tx.outputs[2].value == 0, "tail");
+  }
+
+  @allow(output-script-unchecked, "only the zero value extension and anchor")
+  function refund() {
+    require(tx.numInputs == 1 && tx.numOutputs == 3 && !tx.inputs[0].packet.has(0) && !tx.packet.has(0), "single refund");
+    bytes ticket = tx.inputs[0].packet(44);
+    require(size(ticket) == 58 && checkTime(bytes2int(substr(ticket, 37, 5))), "order closed");
+    ScriptPubKey payout = {version: 1, program: substr(ticket, 0, 32)};
+    require(tx.outputs[0].value == tx.inputs[0].value && tx.outputs[0].script == payout, "return stake");
+    require(tx.outputs[1].value == 0 && tx.outputs[2].value == 0, "tail");
+  }
+
+  function renew() {
+    requireRenewal(max(7200, recoveryMargin + 4800));
+    require(tx.packet(44) == tx.inputs[this.activeInputIndex].packet(44), "preserve order");
+  }
+}

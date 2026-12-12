@@ -64,6 +64,29 @@ style and have not been backfilled.
 
 ### Features
 
+- **`@arkade-os/spellbook/renewal` computes renewal and fallback times.** `renewalSchedule` gives clients the same Unix millisecond deadlines used by renewal coordinators. A block height stays a block height and missing or contradictory expiry fields yield an unknown schedule.
+
+- **`@arkade-os/spellbook/beacon-order` identifies a funded ticket before settlement.** `identifyBeaconAdmission` matches the order's checkpoint to its committed slot, so a second order copying the same ticket bytes cannot be mistaken for the original.
+
+- **`@arkade-os/spellbook/quicknet` waits for a committed draw.** `waitForQuicknetRound` bounds the scheduled wait separately from relay requests and verifies the requested proof.
+- **`@arkade-os/spellbook/quicknet` measures indexed orders.** `quicknetOrderTiming` separates admission, the scheduled draw and settlement, preserving missing observations.
+- **`@arkade-os/spellbook/token-vault` checks remote accounting.** `assertVaultActivityTotals` reconciles settled game earnings and cash flows against active vault equity.
+- **`@arkade-os/spellbook/token-vault` compares share values.** `vaultSharePerformance` calculates equity per share and its signed change since opening using exact integer arithmetic.
+- **`@arkade-os/spellbook/token-vault` estimates separate share lot redemptions.** `quoteVaultPosition` applies each lot's rounded fee to the evolving vault balance and estimates profit or loss when acquisition costs are known.
+- **`@arkade-os/spellbook/odds` summarizes fixed-odds batches.** `summarizeWagerBatch` checks batch limits and reports the stakes, maximum gross payout, maximum pool loss and conservative reserve.
+- **`@arkade-os/spellbook/token-vault` summarizes verified vault activity.** `summarizeVaultActivity` reconciles deposits, withdrawals, fees, locked stakes and realized game results from a chronological sequence of verified positions.
+- **`@arkade-os/spellbook/token-vault` orders indexed vault history.** `traceVaultLineage` connects offchain spends and value-preserving renewals through a specified head for further transaction verification.
+
+- **`@arkade-os/spellbook/odds` calculates feasible equity ranges and winning outcome counts.** The helpers invert the rounded fixed-odds payout and reserve limits so callers can explain capacity or offer feasible odds for a fixed stake.
+
+- **`@arkade-os/spellbook/beacon-order` plans and checks settlement outputs.** Given the committed ticket order and verified payout amounts, the helpers reconcile the continuation and each payout against the funded balance and ticket scripts.
+
+- **`@arkade-os/spellbook/beacon-order` combines concurrent reads by transaction ID.** The reader groups lookups into bounded requests, shares reads for identical IDs and validates the returned IDs. A later lookup fetches fresh indexer data.
+
+- **`@arkade-os/spellbook/renewal` registers named proof watches.** `registerExecutorRenewals` checks both providers against the expected network and operator before uploading artifacts. It checks each active delegation against the bound contract and shares artifact uploads between guarded watches.
+
+- **`@arkade-os/spellbook` adds Quicknet draws, tokenized vaults and renewable orders.** Contracts can import the verifier, authenticated member and order stages, and Arkade 0.3 vault bases. Independent TypeScript entry points provide proof verification, ticket and batch encoding, vault quotes, fixed odds, funding selection, bounded wager batching over arrays or lazy pages, Executor templates and bidirectional renewal history.
+
 - **`createArkadeBatchHandler` boards with no signer when the operator runs the Arkade Script.** With no emulator, a boarding input with an Arkade script whose leaf the signer's key is not in (every one, with no signer) goes to arkd unsigned, and arkd's signer signs it, as on the DelegatedBoarding `board()` path. A service can board a deposit it holds no key for, and in the same batch the coins it does hold a key for. The handler does not read the leaf's keys: arkd signs only a leaf whose keys are the operator's, so a leaf that also names a key nobody signs for reaches arkd unsigned, the round times out, and arkd can convict the deposit's script and ban it. Such an input must spend the leaf its proof spends, control block included, or the handler throws before confirming the registration: arkd refuses any other leaf. With an emulator, boarding inputs still need a signer. Pass `DELEGATED_BOARDING_PROGRAM` to `ArkadeProgramScript` to build an operator-signed deposit. `DELEGATED_BOARDING_ARTIFACT` exposes a read-only copy of the raw artifact and its `codeHash` for callers that pin the contract.
 
 - **Opt-in aezeed recovery phrases.** `AezeedIdentity.generate()` mints, and
@@ -182,6 +205,12 @@ style and have not been backfilled.
 - **`@arkade-os/solver-discovery` declares `react` as an optional peer dependency.** The `/react` entry imports it, so a package manager can now check the app's version against `>=16.8.0`, and an app that skips the entry still needs no React.
 
 ### Performance
+
+- **`@arkade-os/spellbook/quicknet-clock` provides draw schedules without loading cryptography.** Browsers can display the pinned chain, relay links and indexed order timing before loading the verifier. The existing `quicknet` exports use the same clock.
+
+- **`@arkade-os/spellbook/quicknet` can retry a round during publication.** Set `retryNotFound: true` on `fetchRound` to retry a relay's HTTP 404 up to three times within the original timeout. A verified proof or caller cancellation stops the remaining attempts. Relay exhaustion raises `QuicknetProofUnavailableError` with the round and underlying cause.
+
+- **`@arkade-os/spellbook/quicknet` reuses verified round proofs.** `createQuicknetVerifier` lets relay reads, batch settlement and receipt checks share a bounded in-memory cache. Only a previously verified round and matching proof bytes can skip a BLS check. Standalone `verifyQuicknet` remains uncached.
 
 - **Unfiltered contract reads no longer sync `retained` contracts (#787, #870).** `getContractsWithVtxos()` and `getStoredContractsWithVtxos()` queried the indexer for every row ever written, although `retained` is documented as not polled, so retiring a contract never cut the request count. The wallet's `getBalance`, `getVtxos`, `getStoredBalance` and `getStoredVtxos` read through them. They now sync only the watched rows and still return every row with its stored VTXOs, so balance and history don't change, and a retained row no longer holds `vtxoSyncMaxAgeMs` unsatisfied. Any filter field means exactly those rows: pass `watch`, `script`, `type`, `state` or `scope` to refresh a retained row. The spend path filters by `script`, so it still syncs generically spendable retained rows.
 

@@ -17,16 +17,45 @@
  * @module spellbook
  */
 
-import diaSource from "../lib/dia.ark";
+import dia from "../lib/dia.ark";
+import quicknet from "../lib/quicknet.ark";
+import tokenVault from "../lib/token_vault.ark";
+import beaconBatch from "../lib/beacon_batch.ark";
+import member from "../contracts/beacon_member.ark";
+import order from "../contracts/beacon_order.ark";
 
-const DIA_PATH = "@arkade-os/spellbook/lib/dia.ark";
-
-// ponytail: every spell's `files` is the whole book, as the compiler reads only what imports reach
-// and the artifact stays the same. Ceiling: each compile input carries every spell's source.
-const BOOK: Record<string, string> = { [DIA_PATH]: diaSource };
-
-/** Library verifying DIA's signed OracleUpdate intents: see `lib/dia.ark` and the README. */
-export const DIA: { path: string; files: Record<string, string> } = {
-    path: DIA_PATH,
-    files: BOOK,
+const sources = {
+    "lib/dia.ark": dia,
+    "lib/quicknet.ark": quicknet,
+    "lib/token_vault.ark": tokenVault,
+    "lib/beacon_batch.ark": beaconBatch,
+    "contracts/beacon_member.ark": member,
+    "contracts/beacon_order.ark": order,
 };
+
+const prefix = "@arkade-os/spellbook/";
+const files = Object.freeze(
+    Object.fromEntries(
+        Object.entries(sources).map(([name, text]) => [
+            prefix + name,
+            text.replaceAll("\r\n", "\n"),
+        ]),
+    ),
+);
+
+function spell(name: keyof typeof sources) {
+    return Object.freeze({ path: prefix + name, files });
+}
+
+/** Signed DIA OracleUpdate intents. */
+export const DIA = spell("lib/dia.ark");
+/** Pinned drand Quicknet verifier and round clock. */
+export const Quicknet = spell("lib/quicknet.ark");
+/** Abstract fee-retaining, share-denominated vault for Arkade 0.3. */
+export const TokenVault = spell("lib/token_vault.ark");
+/** Control-token and renewal helpers for a batched TokenVault. */
+export const BeaconBatch = spell("lib/beacon_batch.ark");
+/** A member's authenticated subscription, redemption or refund stage. */
+export const BeaconMember = spell("contracts/beacon_member.ark");
+/** Fixed-size orders with a return script, deadline and a committed batch slot. */
+export const BeaconOrder = spell("contracts/beacon_order.ark");
