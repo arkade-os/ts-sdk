@@ -170,6 +170,43 @@ button:disabled {
 #refresh {
     margin: 0;
 }
+#payments {
+    margin: 22px 0;
+}
+#payments h2,
+#check-payment h2 {
+    font-size: 20px;
+    letter-spacing: -0.5px;
+}
+#payments p,
+#check-payment p {
+    font-size: 15px;
+    margin-bottom: 10px;
+}
+#receipts details {
+    background: #e7f8f2;
+    padding: 12px 15px;
+    margin-top: 6px;
+    border-radius: 12px;
+}
+#receipts summary {
+    color: #155945;
+}
+#receipts dl {
+    border-top: 1px dashed #92bcaf;
+    margin-top: 10px;
+}
+#receipts dd {
+    font-family: Consolas, monospace;
+}
+#check-payment {
+    border-left: 3px solid #ffcf66;
+    margin: 18px 0;
+    padding-left: 14px;
+}
+#check-payment h2 {
+    color: #ffdf97;
+}
 dl {
     font-size: 14px;
 }

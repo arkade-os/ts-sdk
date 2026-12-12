@@ -42,14 +42,31 @@ element("review").onclick = () => {
     }
 };
 
-function fact(label: string, value: string) {
+function fact(label: string, value: string, list = element("facts")) {
     const term = document.createElement("dt");
     term.textContent = label;
     const detail = document.createElement("dd");
     detail.textContent = value;
-    element("facts").append(term, detail);
+    list.append(term, detail);
+}
+function recordPayment(amount: number, recipient: string, receipt: string) {
+    const receipts = element("receipts");
+    const entry = document.createElement("details");
+    const line = document.createElement("summary");
+    line.textContent =
+        amount.toLocaleString("en-US") + " sats sent · " + new Date().toLocaleTimeString();
+    const facts = document.createElement("dl");
+    fact("Recipient", recipient, facts);
+    fact("Simulated receipt", receipt, facts);
+    fact("Balance after payment", available.toLocaleString("en-US") + " sats", facts);
+    entry.append(line, facts);
+    receipts.prepend(entry);
+    element("payment-note").textContent =
+        "Open a payment to check its receipt. Reloading this wallet clears the list.";
+    notice("Payment recorded in this wallet.");
 }
 function granted(name: string, compare: boolean) {
+    element("payments").hidden = false;
     element("heading").textContent = "Access granted to " + name;
     element("hint").textContent = compare
         ? "Compare the full payout address in both tabs before continuing. Revoke access if they differ."
@@ -152,11 +169,12 @@ const options: WalletOptions = {
     async balance() {
         return { available, settled: available, preconfirmed: 0, recoverable: 0, assets: [] };
     },
-    async pay({ amount }) {
+    async pay({ amount, address }) {
         if (amount > available) throw new Error("Insufficient demo balance");
         const receipt = hex.encode(crypto.getRandomValues(new Uint8Array(32)));
         available -= amount;
         display();
+        recordPayment(amount, address, receipt);
         return receipt;
     },
 };

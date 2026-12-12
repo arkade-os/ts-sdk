@@ -56,6 +56,12 @@ function page(id: string) {
 let connection: Connection | undefined;
 let bus: Awaited<ReturnType<typeof openBus>> | undefined;
 const storage = "skyvault.connection";
+const purchase = "skyvault.purchase";
+let purchaseTime = embedded ? null : sessionStorage.getItem(purchase);
+function clearPurchase() {
+    purchaseTime = null;
+    if (!embedded) sessionStorage.removeItem(purchase);
+}
 function closeTransport() {
     connection?.close();
     connection = undefined;
@@ -64,6 +70,7 @@ function closeTransport() {
 }
 function disconnect() {
     if (!embedded) sessionStorage.removeItem(storage);
+    clearPurchase();
     closeTransport();
     page("start");
     element("details").hidden = true;
@@ -89,16 +96,23 @@ function action(id: string, run: () => Promise<void>) {
                 (error instanceof ConnectError && error.code === "RESTRICTED")
             )
                 disconnect();
-            const uncertain =
-                id === "pay" && (!(error instanceof ConnectError) || error.code === "INTERNAL");
+            if (
+                id === "pay" &&
+                error instanceof ConnectError &&
+                ["USER_REJECTED", "RESTRICTED", "RATE_LIMITED"].includes(error.code)
+            )
+                clearPurchase();
             notice(
-                uncertain
+                id === "pay" && purchaseTime !== null
                     ? "Payment outcome unknown. Check the wallet before retrying."
                     : error instanceof Error
                       ? error.message
                       : "No wallet reply.",
             );
         } finally {
+            element("pay").hidden = purchaseTime !== null;
+            element("check-payment").hidden = purchaseTime === null;
+            element("purchase-time").textContent = purchaseTime;
             for (const b of buttons) b.disabled = false;
         }
     };
@@ -127,7 +141,11 @@ async function resume(secret: Uint8Array, link: string, binding: RelayBinding) {
         // The grant can expire while the relay is unreachable.
         parsePairing(link);
         closeTransport();
-        notice("Could not reach your wallet. Your connection is still saved in this tab.");
+        notice(
+            error instanceof ConnectError && error.code === "RATE_LIMITED"
+                ? "Your wallet is busy. Check for an open request there, then retry the connection."
+                : "Could not reach your wallet. Your connection is still saved in this tab.",
+        );
     } finally {
         element("forget").onclick = forget;
     }
@@ -236,7 +254,11 @@ action("pay", async () => {
     const merchant = address(
         hex.decode("c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"),
     );
+    // Reloading the app can lose a reply even when the wallet completed the purchase.
+    purchaseTime = new Date().toLocaleTimeString();
+    if (!embedded) sessionStorage.setItem(purchase, purchaseTime);
     const receipt = await connection!.pay({ amount: 250, address: merchant.encode() });
+    clearPurchase();
     showDetails("Simulated receipt", { receipt });
     const success = "Glider purchased for 250 simulated sats.";
     notice(success);
@@ -246,6 +268,10 @@ action("pay", async () => {
         element("total").textContent = "Balance unavailable";
         notice(success + " Refresh the balance when the wallet is available.");
     }
+});
+action("checked", async () => {
+    clearPurchase();
+    notice("You can choose to buy again.");
 });
 action("refund", async () => {
     const info = connection!.info.arkade;

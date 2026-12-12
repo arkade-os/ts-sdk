@@ -47,6 +47,9 @@ try {
         await wallet.locator("#reject").click();
         await game.getByText(/declined/).waitFor();
         assert.equal(await wallet.locator("#amount").innerText(), "12,500 sats");
+        await wallet.getByText(/No payments recorded/).waitFor();
+        assert.equal(await wallet.locator("#receipts details").count(), 0);
+        assert.equal(await game.locator("#pay").isVisible(), true);
         await game.locator("#sign").click();
         await wallet.getByText("Sign a message?").waitFor();
         await shot(wallet, "sign");
@@ -54,8 +57,15 @@ try {
         await game.getByText(/Pass verified/).waitFor();
         await game.locator("#pay").click();
         await wallet.getByText("Pay 250 simulated sats?").waitFor();
+        const recipient = await wallet.locator("#facts dd").first().textContent();
         await wallet.locator("#approve").click();
         await game.getByText("12,250 sats", { exact: true }).waitFor();
+        const { receipt } = JSON.parse(await game.locator("#payload").textContent());
+        assert.match(receipt, /^[a-f0-9]{64}$/);
+        const entries = wallet.locator("#receipts details");
+        assert.equal(await entries.count(), 1);
+        assert.ok((await entries.textContent()).includes(receipt));
+        assert.ok((await entries.textContent()).includes(recipient));
         if (game === app) await checkReconnect(wallet);
         await game.locator("#refund").click();
         await wallet.getByText("Sign a return?").waitFor();
@@ -68,6 +78,7 @@ try {
         await wallet.locator("#revoke").click();
         await game.locator("#refresh").click();
         await game.getByText(/revoked/).waitFor();
+        assert.equal(await entries.count(), 1);
     }
     await app.locator("#browse").click();
     const frame = app.frameLocator("#app");
@@ -129,6 +140,30 @@ try {
     const lost = await openWallet();
     await app.locator("#accept").click();
     await app.getByText("12,500 sats", { exact: true }).waitFor();
+    // Discard the requester while the real wallet is still reviewing the purchase.
+    await app.locator("#pay").click();
+    await lost.getByText("Pay 250 simulated sats?").waitFor();
+    await app.reload();
+    await app.locator("#retry:enabled").waitFor();
+    await app.getByText(/Your wallet is busy/).waitFor();
+    await lost.locator("#approve").click();
+    await lost.locator("#receipts summary").click();
+    await lost.getByText(/250 sats sent/).waitFor();
+    await shot(lost, "receipt");
+    await app.locator("#retry").click();
+    await app.getByText("12,250 sats", { exact: true }).waitFor();
+    const checked = app.getByRole("button", { name: "I checked the wallet" });
+    await checked.waitFor();
+    assert.equal(await app.locator("#pay").isVisible(), false);
+    await shot(app, "missing-reply");
+    await checked.click();
+    await app.locator("#pay:enabled").waitFor();
+    await app.reload();
+    await app.locator("#pay:enabled").waitFor();
+    assert.equal(await lost.locator("#receipts details").count(), 1);
+    assert.equal(await lost.locator("#amount").innerText(), "12,250 sats");
+    assert.equal(await lost.locator("#approval").isVisible(), false);
+    console.log("Lost payment reply, wallet receipt and manual check without replay passed");
     await lost.close();
     await app.reload();
     await app.getByRole("button", { name: "Forget connection" }).click();
