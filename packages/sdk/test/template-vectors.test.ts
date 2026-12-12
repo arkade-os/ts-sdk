@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { hex } from "@scure/base";
+import type { CompilerArtifact } from "../src/compiler";
 import { compileTemplate } from "../src/arkade/template/compile";
 import { decodeTemplate } from "../src/arkade/template/document";
 import { TemplateError } from "../src/arkade/template/types";
@@ -171,7 +172,7 @@ describe("ids", () => {
 });
 
 const compile = (v: Vector) =>
-    compileTemplate(decodeTemplate(document(v)), Object.values(v.artifacts) as never, {
+    compileTemplate(decodeTemplate(document(v)), Object.values(v.artifacts) as CompilerArtifact[], {
         singleOperatorKey: true,
     });
 

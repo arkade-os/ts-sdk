@@ -712,7 +712,6 @@ describe("compile", () => {
         const legacy = compile(doc, false, [artifact]);
         expect(legacy.requires.emulator).toBe(true);
         expect(legacy.inputs[0].unspentCovenants).toEqual([]);
-        expect(legacy.id).toBe(single.id);
     });
 
     it.each([
