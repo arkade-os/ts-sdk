@@ -3,6 +3,7 @@ import { getPublicKey, generateSecretKey } from "nostr-tools/pure";
 import QRCode from "qrcode";
 import {
     pairingLink,
+    parsePairing,
     connectEmbedded,
     pairWallet,
     resumeRelay,
@@ -10,6 +11,7 @@ import {
     browseLink,
     type Connection,
     type ConnectParams,
+    type RelayBinding,
     ConnectError,
 } from "../src/index.js";
 import { openBus } from "./bus.js";
@@ -48,7 +50,7 @@ function request(): ConnectParams {
     };
 }
 function page(id: string) {
-    for (const name of ["start", "pairing", "confirm", "actions"])
+    for (const name of ["start", "reconnect", "pairing", "confirm", "actions"])
         element(name).hidden = name !== id;
 }
 let connection: Connection | undefined;
@@ -59,12 +61,15 @@ function disconnect() {
     connection?.close();
     connection = undefined;
     bus?.close();
+    bus = undefined;
     page("start");
     element("details").hidden = true;
 }
 function action(id: string, run: () => Promise<void>) {
     element(id).onclick = async () => {
-        const buttons = document.querySelectorAll<HTMLButtonElement>("#actions button,#connect");
+        const buttons = document.querySelectorAll<HTMLButtonElement>(
+            "#actions button,#connect,#retry",
+        );
         for (const b of buttons) b.disabled = true;
         notice("Waiting for the wallet…");
         try {
@@ -87,9 +92,40 @@ function action(id: string, run: () => Promise<void>) {
     };
 }
 
-async function pair(): Promise<Connection> {
+const disconnected = "Disconnected. Revoke the grant in your wallet to end access.";
+function forget() {
+    disconnect();
+    notice(disconnected);
+}
+element("disconnect").onclick = forget;
+
+async function resume(secret: Uint8Array, link: string, binding: RelayBinding) {
+    const stop = new AbortController();
+    page("reconnect");
+    element("forget").onclick = () => stop.abort(new Error(disconnected));
+    try {
+        bus = await openBus(stop.signal);
+        return await resumeRelay(bus, secret, link, binding, stop.signal);
+    } catch (error) {
+        const unavailable =
+            (error instanceof DOMException &&
+                ["NetworkError", "TimeoutError"].includes(error.name)) ||
+            (error instanceof ConnectError && ["RATE_LIMITED", "INTERNAL"].includes(error.code));
+        if (!unavailable) throw error;
+        // The grant can expire while the relay is unreachable.
+        parsePairing(link);
+        bus?.close();
+        bus = undefined;
+        notice("Could not reach your wallet. Your connection is still saved in this tab.");
+    } finally {
+        element("forget").onclick = forget;
+    }
+}
+
+async function pair() {
     const pending = JSON.parse(sessionStorage.getItem(storage) ?? "null");
     const secret = pending ? hex.decode(pending.key) : generateSecretKey();
+    if (pending?.binding) return resume(secret, pending.link, pending.binding);
     const startedAt = pending ? pending.startedAt : Date.now();
     const link = pending
         ? pending.link
@@ -100,58 +136,49 @@ async function pair(): Promise<Connection> {
               relays: [relay],
           });
     const abort = new AbortController();
-    try {
-        bus = await openBus();
-        if (pending?.binding) return await resumeRelay(bus, secret, link, pending.binding);
-        sessionStorage.setItem(
-            storage,
-            JSON.stringify({ key: hex.encode(secret), link, startedAt }),
-        );
-        element<HTMLImageElement>("qr").src = await QRCode.toDataURL(link, {
-            width: 380,
-            margin: 2,
-        });
-        element<HTMLAnchorElement>("open").href = walletLink(link, handler);
-        element("copy").onclick = async () => {
-            try {
-                await navigator.clipboard.writeText(link);
-                notice("Public pairing link copied.");
-            } catch {
-                showDetails("Copy the public link", link);
-            }
-        };
-        element("cancel").onclick = () => abort.abort(new Error("Pairing cancelled"));
-        notice("");
-        page("pairing");
-        const connected = await pairWallet(
-            bus,
-            secret,
+    bus = await openBus();
+    sessionStorage.setItem(storage, JSON.stringify({ key: hex.encode(secret), link, startedAt }));
+    element<HTMLImageElement>("qr").src = await QRCode.toDataURL(link, {
+        width: 380,
+        margin: 2,
+    });
+    element<HTMLAnchorElement>("open").href = walletLink(link, handler);
+    element("copy").onclick = async () => {
+        try {
+            await navigator.clipboard.writeText(link);
+            notice("Public pairing link copied.");
+        } catch {
+            showDetails("Copy the public link", link);
+        }
+    };
+    element("cancel").onclick = () => abort.abort(new Error("Pairing cancelled"));
+    notice("");
+    page("pairing");
+    const connected = await pairWallet(
+        bus,
+        secret,
+        link,
+        startedAt,
+        (info, signal) =>
+            new Promise((resolve) => {
+                page("confirm");
+                element("compare").textContent = info.arkade.payoutAddress;
+                element("accept").onclick = () => resolve(true);
+                element("decline").onclick = () => resolve(false);
+                signal.addEventListener("abort", () => resolve(false), { once: true });
+            }),
+        abort.signal,
+    );
+    sessionStorage.setItem(
+        storage,
+        JSON.stringify({
+            key: hex.encode(secret),
             link,
             startedAt,
-            (info, signal) =>
-                new Promise((resolve) => {
-                    page("confirm");
-                    element("compare").textContent = info.arkade.payoutAddress;
-                    element("accept").onclick = () => resolve(true);
-                    element("decline").onclick = () => resolve(false);
-                    signal.addEventListener("abort", () => resolve(false), { once: true });
-                }),
-            abort.signal,
-        );
-        sessionStorage.setItem(
-            storage,
-            JSON.stringify({
-                key: hex.encode(secret),
-                link,
-                startedAt,
-                binding: connected.binding,
-            }),
-        );
-        return connected;
-    } catch (error) {
-        sessionStorage.removeItem(storage);
-        throw error;
-    }
+            binding: connected.binding,
+        }),
+    );
+    return connected;
 }
 
 async function refresh() {
@@ -160,6 +187,7 @@ async function refresh() {
 }
 action("connect", async () => {
     connection = embedded ? await connectEmbedded(wallet, request()) : await pair();
+    if (!connection) return;
     page("actions");
     showDetails("Approved wallet and methods", connection.info);
     await refresh();
@@ -215,10 +243,7 @@ action("refund", async () => {
     showDetails("Assembled transaction and checkpoint", { ...assembled, ...result });
     notice("Signature verified. Return assembled locally. Nothing was broadcast.");
 });
-element("disconnect").onclick = () => {
-    disconnect();
-    notice("Disconnected. Revoke the grant in your wallet to end access.");
-};
 const connect = element<HTMLButtonElement>("connect");
+element("retry").onclick = () => connect.click();
 connect.disabled = false;
 if (!embedded && sessionStorage.getItem(storage)) connect.click();

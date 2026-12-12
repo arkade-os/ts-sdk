@@ -85,7 +85,7 @@ test("ignores another state and closes discovery once the payout is confirmed", 
 });
 
 test("resumes only a confirmed wallet and keeps prefix ownership across relay keys", async () => {
-    const { app, bus, link, wallet } = await setup();
+    const { app, bus, link, wallet, listeners } = await setup();
     const paired = pairWallet(bus, app, link, Date.now(), async () => true);
     const service = await answerPairing(bus, generateSecretKey(), link, wallet);
     const connection = await paired;
@@ -93,7 +93,10 @@ test("resumes only a confirmed wallet and keeps prefix ownership across relay ke
     await expect(
         resumeRelay(bus, app, link, { ...connection.binding, payoutProgram: "00".repeat(32) }),
     ).rejects.toThrow("Wallet changed");
-    const same = await resumeRelay(bus, app, link, connection.binding);
+    const controller = new AbortController();
+    const same = await resumeRelay(bus, app, link, connection.binding, controller.signal);
+    controller.abort();
+    expect(listeners.size).toBe(2);
     expect(same.info).toEqual(connection.info);
     same.close();
     service.close();
@@ -101,6 +104,27 @@ test("resumes only a confirmed wallet and keeps prefix ownership across relay ke
     await expect(
         answerPairing(bus, generateSecretKey(), replacement, wallet),
     ).rejects.toMatchObject({ code: "UNEXPLAINED" });
+});
+
+test("cancelling a resume releases its subscription and never starts another request", async () => {
+    vi.useFakeTimers();
+    const { app, bus, link, wallet, listeners, requests } = await setup();
+    const paired = pairWallet(bus, app, link, Date.now(), async () => true);
+    const service = await answerPairing(bus, generateSecretKey(), link, wallet);
+    const connection = await paired;
+    connection.close();
+    service.close();
+    const controller = new AbortController();
+    const resume = () => resumeRelay(bus, app, link, connection.binding, controller.signal);
+    const pending = resume();
+    expect(listeners.size).toBe(1);
+    const reason = new Error("Stopped waiting");
+    controller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+    await expect(resume()).rejects.toBe(reason);
+    expect(requests()).toHaveLength(2);
+    expect(listeners.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
 });
 
 test("asks only for get_info pending confirmation and aborts on a competing author", async () => {

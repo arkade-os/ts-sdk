@@ -175,7 +175,7 @@ export function relayTransport(bus: EventBus, secret: Uint8Array, wallet: string
             const id = events[0].id;
             return new Promise<Response>((resolve, reject) => {
                 const timer = setTimeout(
-                    () => fail(id, new Error("Wallet request timed out")),
+                    () => fail(id, new DOMException("Wallet request timed out", "TimeoutError")),
                     TIMEOUT * 1000,
                 );
                 pending.set(id, { method: request.method, resolve, reject, timer });

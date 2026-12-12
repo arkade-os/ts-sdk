@@ -20,6 +20,8 @@ Open [Skyvault](http://127.0.0.1:4173/) and choose a route.
 
 Try declining the purchase, then approve it. The simulated balance should go from 12,500 to 12,250 sats exactly once. Sign a pass, inspect its verified digest, then sign the return and expand the assembled transaction. Revoke in the wallet and refresh in the app to see the refusal.
 
+Reload Skyvault with the wallet tab still open to resume a confirmed relay connection. If the relay is unavailable, **Retry connection** checks the same wallet and refreshes the balance. It never repeats a purchase or signature request. If you closed or reloaded the wallet, **Forget connection** stops the wait and clears this tab's saved connection. Revoke access separately in the wallet.
+
 The demo uses a disposable SDK signer, real BIP340 signatures, encrypted relay traffic and real SDK transaction construction. The balance, purchase receipt, operator key and funding coin are fixtures. There is no operator connection, submission or settlement. Reloading the wallet resets it. Never send money to a demo address. Both programs use this workspace package, so this exercise establishes local interoperability only.
 
 Stop the demo before running `pnpm -C packages/connect test:demo`. The test starts its own three listeners and uses installed Chrome (or `CHROME_PATH`). Run `pnpm -C packages/connect test:unit` for wire vectors and refusal cases.

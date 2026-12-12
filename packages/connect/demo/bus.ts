@@ -2,17 +2,28 @@ import type { Event } from "nostr-tools/pure";
 import type { EventBus } from "../src/relay.js";
 import { relay } from "./common.js";
 
-export async function openBus(): Promise<EventBus & { close(): void }> {
+export async function openBus(signal?: AbortSignal): Promise<EventBus & { close(): void }> {
+    signal?.throwIfAborted();
     const socket = new WebSocket(relay);
     const subscriptions = new Map<string, (event: Event) => void>();
     const receipts = new Map<string, (accepted: boolean) => void>();
     let sequence = 0;
-    await new Promise<void>((resolve, reject) => {
-        socket.onopen = () => resolve();
-        socket.onerror = () => reject(new Error("Local relay unavailable"));
-    });
+    const cancel = () => socket.close();
+    signal?.addEventListener("abort", cancel, { once: true });
+    try {
+        await new Promise<void>((resolve, reject) => {
+            socket.onopen = () => resolve();
+            socket.onerror = socket.onclose = () =>
+                reject(
+                    signal?.reason ?? new DOMException("Local relay unavailable", "NetworkError"),
+                );
+        });
+    } finally {
+        signal?.removeEventListener("abort", cancel);
+    }
     function send(...message: unknown[]) {
-        if (socket.readyState !== WebSocket.OPEN) throw new Error("Local relay closed");
+        if (socket.readyState !== WebSocket.OPEN)
+            throw new DOMException("Local relay closed", "NetworkError");
         socket.send(JSON.stringify(message));
     }
     socket.onmessage = ({ data }) => {
@@ -34,7 +45,10 @@ export async function openBus(): Promise<EventBus & { close(): void }> {
                     clearTimeout(timer);
                     receipts.delete(event.id);
                     if (accepted) resolve();
-                    else reject(new Error("Missing local relay acknowledgement"));
+                    else
+                        reject(
+                            new DOMException("Missing local relay acknowledgement", "NetworkError"),
+                        );
                 }
                 receipts.set(event.id, finish);
             });

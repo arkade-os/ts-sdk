@@ -26,6 +26,26 @@ try {
                 fullPage: true,
             });
     };
+    async function checkReconnect() {
+        // Refuse the first resume at the relay, keeping the wallet and its grant live.
+        let offline = true;
+        await app.routeWebSocket(/:4175\/?$/, (socket) => {
+            if (!offline) {
+                socket.connectToServer();
+                return;
+            }
+            socket.onMessage((raw) => {
+                const [op, event] = JSON.parse(String(raw));
+                if (op === "EVENT") socket.send(JSON.stringify(["OK", event.id, false, "offline"]));
+            });
+        });
+        await app.reload();
+        await app.getByText(/Could not reach/).waitFor();
+        await shot(app, "reconnect");
+        offline = false;
+        await app.getByRole("button", { name: "Retry connection" }).click();
+        await app.getByText("12,250 sats", { exact: true }).waitFor();
+    }
     async function exercise(game, wallet) {
         await game.getByText("12,500 sats", { exact: true }).waitFor();
         await game.locator("#pay").click();
@@ -41,6 +61,7 @@ try {
         await wallet.getByText("Pay 250 simulated sats?").waitFor();
         await wallet.locator("#approve").click();
         await game.getByText("12,250 sats", { exact: true }).waitFor();
+        if (game === app) await checkReconnect();
         await game.locator("#refund").click();
         await wallet.getByText("Sign a return?").waitFor();
         await wallet.locator("#approve").click();
@@ -64,14 +85,18 @@ try {
 
     await app.locator("#switch a").click();
     await app.setViewportSize({ width: 390, height: 844 });
-    await app.locator("#connect").click();
-    await app.locator("#open").waitFor();
-    await shot(app, "mobile");
-    const popup = app.waitForEvent("popup");
-    await app.locator("#open").click();
-    const wallet = await popup;
-    await wallet.locator("#approve").click();
-    await app.locator("#accept").waitFor();
+    async function openWallet() {
+        await app.locator("#connect").click();
+        await app.locator("#open").waitFor();
+        await shot(app, "mobile");
+        const popup = app.waitForEvent("popup");
+        await app.locator("#open").click();
+        const wallet = await popup;
+        await wallet.locator("#approve").click();
+        await app.locator("#accept").waitFor();
+        return wallet;
+    }
+    const wallet = await openWallet();
     await app.reload();
     await app.locator("#accept").waitFor();
     assert.equal(
@@ -82,9 +107,22 @@ try {
     await app.getByText("12,500 sats", { exact: true }).waitFor();
     await app.reload();
     await exercise(app, wallet);
+    await wallet.close();
+    await app.reload();
+    await app.locator("#connect:enabled").waitFor();
+
+    const lost = await openWallet();
+    await app.locator("#accept").click();
+    await app.getByText("12,500 sats", { exact: true }).waitFor();
+    await lost.close();
+    await app.reload();
+    await app.getByRole("button", { name: "Forget connection" }).click();
+    await app.getByText(/Disconnected/).waitFor();
+    await app.reload();
+    await app.locator("#connect:enabled").waitFor();
     assert.deepEqual(errors, []);
     console.log(
-        "Relay resume, address comparison, decline, pass, payment, contract return and revoke passed",
+        "Relay resume after outage, address comparison, decline, pass, payment, contract return, revoke and forget passed",
     );
 } finally {
     await browser?.close();

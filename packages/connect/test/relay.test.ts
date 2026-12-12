@@ -128,7 +128,10 @@ test("drops partial messages, limits size and cleans up pending requests on clos
     ).rejects.toThrow("too large");
     const abandoned = client.request({ ...request, params: { value: "x".repeat(60_000) } });
     deliver(sent[0]);
-    const timeout = expect(abandoned).rejects.toThrow("timed out");
+    const timeout = expect(abandoned).rejects.toMatchObject({
+        name: "TimeoutError",
+        message: "Wallet request timed out",
+    });
     await vi.advanceTimersByTimeAsync(120_000);
     await timeout;
     expect(vi.getTimerCount()).toBe(0);

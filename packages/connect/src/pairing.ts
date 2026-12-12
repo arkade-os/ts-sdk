@@ -15,19 +15,24 @@ export interface RelayBinding {
     payoutProgram: string;
 }
 
-/** Re-open a confirmed session on the same wallet without accepting a new discovery event. */
+/** Re-open a confirmed session without discovery. The signal only cancels the handshake. */
 export async function resumeRelay(
     bus: EventBus,
     secret: Uint8Array,
     link: string,
     saved: RelayBinding,
+    signal?: AbortSignal,
 ): Promise<Connection> {
+    signal?.throwIfAborted();
     const { pubkey, state, relays, ...params } = parsePairing(link);
     requireThat(getPublicKey(secret) === pubkey, "Pairing key mismatch");
     const { service, key, payoutProgram } = saved;
     const transport = relayTransport(bus, secret, service);
+    signal?.addEventListener("abort", transport.close, { once: true });
     try {
+        signal?.throwIfAborted();
         const info = checkInfo(await call(transport, "get_info"), params);
+        signal?.throwIfAborted();
         requireThat(
             info.arkade.key === key && info.arkade.payoutProgram === payoutProgram,
             "Wallet changed. Confirm a fresh pairing.",
@@ -35,7 +40,10 @@ export async function resumeRelay(
         return client(transport, params, info);
     } catch (error) {
         transport.close();
+        signal?.throwIfAborted();
         throw error;
+    } finally {
+        signal?.removeEventListener("abort", transport.close);
     }
 }
 
