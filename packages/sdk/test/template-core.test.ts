@@ -1,0 +1,191 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { canonicalJson, parseJson, toJson } from "../src/arkade/template/json";
+import { parseDefinition, readArtifact } from "../src/arkade/template/definition";
+import { TemplateError } from "../src/arkade/template/types";
+import { artifactId } from "../src/template";
+
+const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+
+describe("json", () => {
+    it.each([
+        ["a duplicate key", '{"a":1,"a":2}'],
+        ["trailing data", "{} x"],
+        ["a fraction", "1.5"],
+        ["an exponent", "1e2"],
+        ["negative zero", "-0"],
+        ["a number beyond 2^53-1", "9007199254740992"],
+        ["a lone surrogate escape", '"\\ud800"'],
+        ["65 nested arrays", `${"[".repeat(65)}${"]".repeat(65)}`],
+    ])("parseJson refuses %s", (_, text) => {
+        expect(() => parseJson(text)).toThrow(Error);
+    });
+
+    it("parseJson accepts 64 nested arrays and the safe-integer bounds", () => {
+        expect(() => parseJson(`${"[".repeat(64)}${"]".repeat(64)}`)).not.toThrow();
+        expect(parseJson("[9007199254740991,-9007199254740991]")).toEqual([
+            9007199254740991, -9007199254740991,
+        ]);
+    });
+
+    it("parseJson keeps __proto__ and constructor as own keys", () => {
+        const value = parseJson('{"__proto__":1,"constructor":2}') as Record<string, number>;
+        expect(Object.getPrototypeOf(value)).toBeNull();
+        expect(Object.keys(value)).toEqual(["__proto__", "constructor"]);
+        expect(value.__proto__).toBe(1);
+        expect(({} as Record<string, unknown>).constructor).toBe(Object);
+        expect(Object.getPrototypeOf({})).toBe(Object.prototype);
+    });
+
+    it.each([
+        ["undefined", { a: undefined }],
+        ["NaN", [Number.NaN]],
+        ["a fraction", [1.5]],
+        ["2 ** 53", [2 ** 53]],
+        ["a bigint", [1n]],
+        ["a Date", [new Date()]],
+        ["a class instance", { a: new (class A {})() }],
+    ])("toJson refuses %s", (_, value) => {
+        expect(() => toJson(value)).toThrow(Error);
+    });
+
+    it("toJson refuses a cycle", () => {
+        const cycle: unknown[] = [];
+        cycle.push(cycle);
+        expect(() => toJson(cycle)).toThrow(/cyclic/);
+    });
+
+    it("canonicalJson sorts keys by UTF-16 code units", () => {
+        expect(canonicalJson({ b: [1, "é"], a: { d: null, c: true } })).toBe(
+            '{"a":{"c":true,"d":null},"b":[1,"é"]}',
+        );
+        expect(canonicalJson({ "😀": 1, é: 2 })).toBe('{"é":2,"😀":1}');
+    });
+});
+
+describe("definition", () => {
+    const base = () => ({
+        contractName: "C",
+        constructorInputs: [{ name: "owner", type: "pubkey" }],
+        functions: [
+            {
+                name: "f",
+                arkade: { inputs: [], asm: ["1"] },
+                leaves: [
+                    {
+                        name: "l",
+                        asm: ["<owner>", "OP_CHECKSIG"],
+                        witness: [{ name: "sig", type: "signature", encoding: "schnorr-64" }],
+                    },
+                ],
+            },
+        ],
+    });
+    const parse = (mutate: (def: ReturnType<typeof base>) => void) => {
+        const def = base();
+        mutate(def);
+        return () => parseDefinition(toJson(def), "decode");
+    };
+    const leaf = (def: ReturnType<typeof base>) => def.functions[0].leaves[0];
+
+    it("accepts the base definition", () => {
+        expect(parse(() => {})).not.toThrow();
+    });
+
+    it.each<[string, (def: ReturnType<typeof base>) => void]>([
+        ["an unknown field", (d) => Object.assign(d, { extra: 1 })],
+        ["a duplicate function", (d) => d.functions.push(structuredClone(d.functions[0]))],
+        ["a duplicate leaf", (d) => d.functions[0].leaves.push(structuredClone(leaf(d)))],
+        ["an unknown encoding", (d) => (leaf(d).witness[0].encoding = "hex")],
+        ["OP_PUSHDATA1", (d) => leaf(d).asm.push("OP_PUSHDATA1")],
+        ["OP_DATA_5", (d) => leaf(d).asm.push("OP_DATA_5")],
+        ["a decimal above 2^53-1", (d) => leaf(d).asm.push("9007199254740992")],
+        [
+            "OPERATOR_EXIT_DELAY in a covenant",
+            (d) => d.functions[0].arkade!.asm.push("<OPERATOR_EXIT_DELAY>"),
+        ],
+        [
+            "EMULATOR_KEY of a function without covenant",
+            (d) => {
+                d.functions.push({
+                    name: "g",
+                    leaves: structuredClone(d.functions[0].leaves),
+                } as never);
+                leaf(d).asm.push("<EMULATOR_KEY:g>");
+            },
+        ],
+        [
+            "a TWEAK whose owner is not a pubkey",
+            (d) => {
+                d.constructorInputs.push({ name: "n", type: "int" });
+                leaf(d).asm.push("<TWEAK:n:f>");
+            },
+        ],
+        ["an unknown placeholder", (d) => leaf(d).asm.push("<nope>")],
+        [
+            "a constructor field named OPERATOR_EXIT_DELAY",
+            (d) => d.constructorInputs.push({ name: "OPERATOR_EXIT_DELAY", type: "int" }),
+        ],
+        ["a child program in a leaf", (d) => leaf(d).asm.push("<CONTRACT:Child(a)>")],
+    ])("refuses %s as invalid_artifact", (_, mutate) => {
+        const run = parse(mutate);
+        expect(run).toThrow(TemplateError);
+        expect(run).toThrow(expect.objectContaining({ stage: "decode", code: "invalid_artifact" }));
+    });
+
+    it("accepts a child program in a covenant and the TWEAK of a pubkey", () => {
+        expect(parse((d) => d.functions[0].arkade!.asm.push("<CONTRACT:Child(a)>"))).not.toThrow();
+        expect(parse((d) => leaf(d).asm.push("<TWEAK:owner:f>", "<EMULATOR_KEY:f>"))).not.toThrow();
+    });
+
+    it("accepts a bytes32 witness item with raw encoding", () => {
+        expect(
+            parse((d) => leaf(d).witness.push({ name: "p", type: "bytes32", encoding: "raw" })),
+        ).not.toThrow();
+    });
+});
+
+describe("artifactId", () => {
+    const bundled: [string, string][] = [
+        [
+            "../src/script/executor/delegated_vtxo.json",
+            "5b5dbca392888e75dd9de2b026afc0eaaac4af5bbc1c7261b700626f2a828f1a",
+        ],
+        [
+            "../src/script/executor/delegated_boarding.json",
+            "05625281cbcda523124a69245c7b484be207b8fb889c0d5ceda6eac007f15261",
+        ],
+        [
+            "../src/script/executor/emulator/delegated_vtxo.json",
+            "faa3249b8a28e999963994e4020e832285351eb7ce3b4821bcb3b4498f5b8ef3",
+        ],
+        [
+            "../src/script/executor/emulator/delegated_boarding.json",
+            "e3c0fa053fbb529a252a1025e3453a41f01949f4e49d50de7dfe5d3510470ed3",
+        ],
+        [
+            "../src/script/contracts/unified-htlc.json",
+            "f132858ec8e3307b3eee8adef29a18ad32f38aac24df32012187bc1308685762",
+        ],
+    ];
+
+    it.each(bundled)("%s hashes to the SDK's id, as text or object", (path, id) => {
+        const text = read(path);
+        expect(artifactId(text)).toBe(id);
+        expect(artifactId(JSON.parse(text))).toBe(id);
+    });
+
+    it("hashes every vector artifact to its key", () => {
+        const dir = new URL("./fixtures/template-v1/vectors/", import.meta.url);
+        let checked = 0;
+        for (const file of readdirSync(dir)) {
+            if (file === "reject-artifact-identity.json") continue;
+            const vector = JSON.parse(readFileSync(new URL(file, dir), "utf8"));
+            for (const [id, artifact] of Object.entries(vector.artifacts ?? {})) {
+                expect(readArtifact(artifact as never, "decode").id, file).toBe(id);
+                checked++;
+            }
+        }
+        expect(checked).toBeGreaterThan(0);
+    });
+});

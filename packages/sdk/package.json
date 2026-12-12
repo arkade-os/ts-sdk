@@ -100,6 +100,16 @@
                 "types": "./dist/compiler.d.cts",
                 "default": "./dist/compiler.cjs"
             }
+        },
+        "./template": {
+            "import": {
+                "types": "./dist/template.d.ts",
+                "default": "./dist/template.js"
+            },
+            "require": {
+                "types": "./dist/template.d.cts",
+                "default": "./dist/template.cjs"
+            }
         }
     },
     "files": [

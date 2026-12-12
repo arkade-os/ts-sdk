@@ -27,6 +27,7 @@
             "!packages/sdk/src/script/contracts/*.json",
             "!packages/spellbook/contracts/*.json",
             "!**/fixtures/arkadec/**",
+            "!**/fixtures/template-v1/**",
             "!packages/solver-discovery/test/compat/**"
         ]
     },
