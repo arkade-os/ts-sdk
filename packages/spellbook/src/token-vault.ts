@@ -22,8 +22,36 @@ export function validateTokenVaultFees(fees: TokenVaultFees): TokenVaultFees {
 }
 
 function assertPosition(navSats: bigint, supply: bigint): void {
-    if (navSats <= 0n || supply <= 0n)
+    if (typeof navSats !== "bigint" || typeof supply !== "bigint" || navSats <= 0n || supply <= 0n)
         throw new Error("An active vault requires positive NAV and share supply");
+}
+
+/**
+ * Compare the equity per display share of two verified vault positions.
+ * Pass positive NAV excluding the control carrier and unsettled stakes. Prices are in
+ * millionths of a sat. The signed change is in parts per million of the opening price.
+ * Values truncate toward zero. Direction reflects the exact change before rounding.
+ */
+export function vaultSharePerformance(
+    opening: { navSats: bigint; supply: bigint },
+    current: { navSats: bigint; supply: bigint },
+    unitsPerShare: bigint,
+) {
+    assertPosition(opening?.navSats, opening?.supply);
+    assertPosition(current?.navSats, current?.supply);
+    if (typeof unitsPerShare !== "bigint" || unitsPerShare <= 0n)
+        throw new Error("A display share requires a positive number of units");
+
+    const million = 1_000_000n;
+    const openingValue = opening.navSats * current.supply;
+    const difference = current.navSats * opening.supply - openingValue;
+    const direction: -1 | 0 | 1 = difference < 0n ? -1 : difference > 0n ? 1 : 0;
+    return {
+        openingMicrosats: (opening.navSats * unitsPerShare * million) / opening.supply,
+        currentMicrosats: (current.navSats * unitsPerShare * million) / current.supply,
+        changePpm: (difference * million) / openingValue,
+        direction,
+    };
 }
 
 function fee(amountSats: bigint, bps: number): bigint {

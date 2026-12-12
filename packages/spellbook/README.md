@@ -82,6 +82,8 @@ The summary reports initial capital, gross deposits, net withdrawals, fees retai
 
 For a remote summary, first match its transaction ID to the active vault output. Convert each decimal amount to bigint and call `assertVaultActivityTotals(totals, navSats)` from the same entry point. It checks the signed game result against settled stakes and payouts, then reconciles equity without adding fees or pending stakes twice. These aggregate checks cannot establish transaction ancestry, the individual fees or the locked amount.
 
+Use `vaultSharePerformance(opening, current, unitsPerShare)` from the same entry point to display share values and their change. Pass verified NAV and supply from the opening and active vault outputs, and the number of base units in one displayed share. The relative change follows equity per share, so a proportional deposit leaves it unchanged. It measures the vault share's performance from opening and does not account for an individual holder's entry price or redemption fee.
+
 ### Finding feasible odds and equity
 
 Use `fixedOddsEquityRange` to find the inclusive equity bounds for a ticket. The lower bound covers the ticket's reserve at the given exposure rate in basis points. The upper bound leaves room for the incoming stake below the maximum equity. Use `minFixedOddsWins` to pick the highest-paying odds that fit a fixed stake, reserve budget and remaining capacity. Both return `undefined` when no safe whole-sat payout exceeds the stake under those constraints.

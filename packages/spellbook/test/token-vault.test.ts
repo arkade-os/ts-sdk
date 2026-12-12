@@ -6,7 +6,85 @@ import {
     quoteVaultWithdrawal,
     summarizeVaultActivity,
     validateTokenVaultFees,
+    vaultSharePerformance,
 } from "../src/token-vault";
+
+describe("vault share performance", () => {
+    const opening = { navSats: 100_000n, supply: 100_000_000_000n };
+    const units = 1_000_000n;
+
+    it("keeps the share value unchanged after a proportional deposit", () => {
+        const deposit = quoteVaultDeposit(opening.navSats, opening.supply, 50_000n);
+        const current = { navSats: deposit.nextNavSats, supply: deposit.nextSupply };
+        expect(vaultSharePerformance(opening, current, units)).toEqual({
+            openingMicrosats: 1_000_000n,
+            currentMicrosats: 1_000_000n,
+            changePpm: 0n,
+            direction: 0,
+        });
+    });
+
+    it.each([
+        [125_000n, 1_250_000n, 250_000n, 1],
+        [75_000n, 750_000n, -250_000n, -1],
+    ])(
+        "reports signed performance at %s sats of equity",
+        (navSats, price, changePpm, direction) => {
+            expect(vaultSharePerformance(opening, { ...opening, navSats }, units)).toEqual({
+                openingMicrosats: 1_000_000n,
+                currentMicrosats: price,
+                changePpm,
+                direction,
+            });
+        },
+    );
+
+    it("uses the exact opening ratio for a fractional share price", () => {
+        const large = 1n << 80n;
+        const start = { navSats: 2n * large, supply: 3n * large };
+        const end = { navSats: 7n * large, supply: 8n * large };
+        expect(vaultSharePerformance(start, end, 2n)).toEqual({
+            openingMicrosats: 1_333_333n,
+            currentMicrosats: 1_750_000n,
+            changePpm: 312_500n,
+            direction: 1,
+        });
+        expect(vaultSharePerformance(end, start, 2n).changePpm).toBe(-238_095n);
+    });
+
+    it.each([
+        [1n, 1_000_000n, 1],
+        [-1n, 999_999n, -1],
+    ])("preserves the direction of a change that rounds to zero", (delta, price, direction) => {
+        const start = { navSats: 10_000_000n, supply: 10_000_000n };
+        expect(
+            vaultSharePerformance(start, { ...start, navSats: start.navSats + delta }, 1n),
+        ).toEqual({
+            openingMicrosats: 1_000_000n,
+            currentMicrosats: price,
+            changePpm: 0n,
+            direction,
+        });
+    });
+
+    it("requires positive bigint inputs for both active vault positions and the display scale", () => {
+        for (const invalid of [
+            { navSats: 0n },
+            { supply: -1n },
+            { navSats: 100 },
+            { supply: "1" },
+        ]) {
+            const position = { ...opening, ...invalid } as typeof opening;
+            expect(() => vaultSharePerformance(position, opening, units)).toThrow("positive NAV");
+            expect(() => vaultSharePerformance(opening, position, units)).toThrow("positive NAV");
+        }
+        for (const invalid of [0n, -1n, 1, "1"]) {
+            expect(() => vaultSharePerformance(opening, opening, invalid as bigint)).toThrow(
+                "positive number of units",
+            );
+        }
+    });
+});
 
 describe("token vault quotes", () => {
     it("rounds the deposit fee up and the share mint down", () => {
