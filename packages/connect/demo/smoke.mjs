@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 import { startDemo } from "./server.mjs";
 
-const close = await startDemo();
+let close = await startDemo();
 let browser;
 try {
     browser = await chromium.launch(
@@ -26,24 +26,19 @@ try {
                 fullPage: true,
             });
     };
-    async function checkReconnect() {
-        // Refuse the first resume at the relay, keeping the wallet and its grant live.
-        let offline = true;
-        await app.routeWebSocket(/:4175\/?$/, (socket) => {
-            if (!offline) {
-                socket.connectToServer();
-                return;
-            }
-            socket.onMessage((raw) => {
-                const [op, event] = JSON.parse(String(raw));
-                if (op === "EVENT") socket.send(JSON.stringify(["OK", event.id, false, "offline"]));
-            });
-        });
-        await app.reload();
+    async function checkReconnect(wallet) {
+        // Drop both sockets and the relay's entire event history after the purchase.
+        await close();
+        await wallet.getByText(/Relay offline/).waitFor();
+        await app.locator("#refresh").click();
+        const retry = app.getByRole("button", { name: "Retry connection" });
+        await retry.click();
         await app.getByText(/Could not reach/).waitFor();
         await shot(app, "reconnect");
-        offline = false;
-        await app.getByRole("button", { name: "Retry connection" }).click();
+        close = await startDemo();
+        await wallet.getByText("Local relay", { exact: true }).waitFor();
+        await retry.click();
+        await app.getByText(/Connected. Your wallet/).waitFor();
         await app.getByText("12,250 sats", { exact: true }).waitFor();
     }
     async function exercise(game, wallet) {
@@ -61,7 +56,7 @@ try {
         await wallet.getByText("Pay 250 simulated sats?").waitFor();
         await wallet.locator("#approve").click();
         await game.getByText("12,250 sats", { exact: true }).waitFor();
-        if (game === app) await checkReconnect();
+        if (game === app) await checkReconnect(wallet);
         await game.locator("#refund").click();
         await wallet.getByText("Sign a return?").waitFor();
         await wallet.locator("#approve").click();
@@ -85,6 +80,26 @@ try {
 
     await app.locator("#switch a").click();
     await app.setViewportSize({ width: 390, height: 844 });
+    await app.locator("#connect").click();
+    await app.locator("#open").waitFor();
+    const refused = await context.newPage();
+    await refused.routeWebSocket(/:4175\/?$/, (socket) => {
+        socket.onMessage((raw) => {
+            const [op, event] = JSON.parse(String(raw));
+            if (op === "EVENT" && event.kind === 13194)
+                socket.send(JSON.stringify(["OK", event.id, false, "offline"]));
+        });
+    });
+    await refused.goto(await app.locator("#open").getAttribute("href"));
+    await refused.locator("#approve").click();
+    await refused.getByText("Connection closed").waitFor();
+    assert.equal(await refused.locator("#revoke").isVisible(), false);
+    await refused.getByText(/Cancel pairing in Skyvault/).waitFor();
+    await refused.close();
+    await app.locator("#cancel").click();
+    await app.locator("#connect:enabled").waitFor();
+    console.log("Failed relay announcement and cancellation passed");
+
     async function openWallet() {
         await app.locator("#connect").click();
         await app.locator("#open").waitFor();

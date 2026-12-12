@@ -56,14 +56,20 @@ function page(id: string) {
 let connection: Connection | undefined;
 let bus: Awaited<ReturnType<typeof openBus>> | undefined;
 const storage = "skyvault.connection";
-function disconnect() {
-    if (!embedded) sessionStorage.removeItem(storage);
+function closeTransport() {
     connection?.close();
     connection = undefined;
     bus?.close();
     bus = undefined;
+}
+function disconnect() {
+    if (!embedded) sessionStorage.removeItem(storage);
+    closeTransport();
     page("start");
     element("details").hidden = true;
+}
+function relayUnavailable(error: unknown) {
+    return error instanceof DOMException && ["NetworkError", "TimeoutError"].includes(error.name);
 }
 function action(id: string, run: () => Promise<void>) {
     element(id).onclick = async () => {
@@ -75,7 +81,13 @@ function action(id: string, run: () => Promise<void>) {
         try {
             await run();
         } catch (error) {
-            if (!connection || (error instanceof ConnectError && error.code === "RESTRICTED"))
+            if (connection && !embedded && relayUnavailable(error)) {
+                closeTransport();
+                page("reconnect");
+            } else if (
+                !connection ||
+                (error instanceof ConnectError && error.code === "RESTRICTED")
+            )
                 disconnect();
             const uncertain =
                 id === "pay" && (!(error instanceof ConnectError) || error.code === "INTERNAL");
@@ -98,6 +110,7 @@ function forget() {
     notice(disconnected);
 }
 element("disconnect").onclick = forget;
+element("forget").onclick = forget;
 
 async function resume(secret: Uint8Array, link: string, binding: RelayBinding) {
     const stop = new AbortController();
@@ -108,14 +121,12 @@ async function resume(secret: Uint8Array, link: string, binding: RelayBinding) {
         return await resumeRelay(bus, secret, link, binding, stop.signal);
     } catch (error) {
         const unavailable =
-            (error instanceof DOMException &&
-                ["NetworkError", "TimeoutError"].includes(error.name)) ||
+            relayUnavailable(error) ||
             (error instanceof ConnectError && ["RATE_LIMITED", "INTERNAL"].includes(error.code));
         if (!unavailable) throw error;
         // The grant can expire while the relay is unreachable.
         parsePairing(link);
-        bus?.close();
-        bus = undefined;
+        closeTransport();
         notice("Could not reach your wallet. Your connection is still saved in this tab.");
     } finally {
         element("forget").onclick = forget;
@@ -188,6 +199,7 @@ async function refresh() {
 action("connect", async () => {
     connection = embedded ? await connectEmbedded(wallet, request()) : await pair();
     if (!connection) return;
+    element("total").textContent = "Checking balance…";
     page("actions");
     showDetails("Approved wallet and methods", connection.info);
     await refresh();

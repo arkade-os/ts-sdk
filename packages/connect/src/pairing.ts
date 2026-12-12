@@ -47,7 +47,8 @@ export async function resumeRelay(
     }
 }
 
-/** Wallet side. Use a fresh service key per pairing, since info events are replaceable by author. */
+/** Wallet side. Use a fresh service key per pairing, since info events are replaceable by author.
+ * The wallet serves requests only after the relay accepts the announcement. */
 export async function answerPairing(
     bus: EventBus,
     secret: Uint8Array,
@@ -57,7 +58,21 @@ export async function answerPairing(
     const { pubkey, state, relays, ...params } = parsePairing(link);
     const connection = session(wallet, { pubkey });
     const info = await connection.grantAccess(params);
-    const close = serveRelay(bus, secret, pubkey, connection.handle);
+    // A relay can forward the announcement and deliver get_info before acknowledging publication.
+    let active = false;
+    let release: (() => void) | undefined;
+    const close = serveRelay(bus, secret, pubkey, async (request, expires) => {
+        if (!active) {
+            if (request.method !== "get_info" || release)
+                return {
+                    result_type: request.method,
+                    result: null,
+                    error: { code: "RATE_LIMITED", message: "Pairing in progress" },
+                };
+            await new Promise<void>((resolve) => (release = resolve));
+        }
+        return connection.handle(request, expires);
+    });
     try {
         await bus.publish(
             finalizeEvent(
@@ -75,6 +90,11 @@ export async function answerPairing(
                 secret,
             ),
         );
+        requireThat(
+            params.expires_at === undefined || params.expires_at > Date.now() / 1000,
+            "Grant expired during pairing",
+        );
+        active = true;
         return {
             info,
             revoke: connection.revoke,
@@ -87,6 +107,8 @@ export async function answerPairing(
         connection.revoke();
         close();
         throw error;
+    } finally {
+        release?.();
     }
 }
 

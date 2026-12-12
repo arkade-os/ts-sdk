@@ -127,6 +127,17 @@ it("keeps identical frame grants but refuses the previous client before promptin
     await expect(replacement.signMessage({ fields })).resolves.toHaveProperty("signature");
 });
 
+it("lets a balance method read its wallet's payout address", async () => {
+    const app = await wallet({
+        async balance(signal) {
+            signal.throwIfAborted();
+            const available = this.payoutAddress === address ? 700 : 0;
+            return { available, settled: available, preconfirmed: 0, recoverable: 0, assets: [] };
+        },
+    }).connect();
+    expect((await app.balance()).available).toBe(700);
+});
+
 it("releases a stalled balance read without waiting for the provider", async () => {
     vi.useFakeTimers();
     const app = await wallet({

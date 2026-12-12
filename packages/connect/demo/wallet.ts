@@ -49,6 +49,14 @@ function fact(label: string, value: string) {
     detail.textContent = value;
     element("facts").append(term, detail);
 }
+function granted(name: string, compare: boolean) {
+    element("heading").textContent = "Access granted to " + name;
+    element("hint").textContent = compare
+        ? "Compare the full payout address in both tabs before continuing. Revoke access if they differ."
+        : "Review every request here. Revoke access to block new requests.";
+    element("revoke").hidden = false;
+    element<HTMLDetailsElement>("payout").open = true;
+}
 function approve(request: Approval, signal: AbortSignal) {
     element("idle").hidden = true;
     element("approval").hidden = false;
@@ -112,11 +120,12 @@ function approve(request: Approval, signal: AbortSignal) {
             element("approve").onclick = element("reject").onclick = null;
             notice(ok ? "Approved." : "Request declined.");
             if (ok && request.method === "connect") {
-                element("heading").textContent = "Connected to " + grant.name;
-                element("hint").textContent =
-                    "Review every request here. Revoke access to block new requests.";
-                element("revoke").hidden = false;
-                element<HTMLDetailsElement>("payout").open = true;
+                if ("origin" in peer) granted(grant.name, false);
+                else {
+                    element("heading").textContent = "Waiting for the relay";
+                    element("hint").textContent = "Keep this tab open while the wallet connects.";
+                    notice("");
+                }
             }
             resolve(ok);
         }
@@ -159,12 +168,15 @@ async function start() {
         document.body.classList.add("solo");
         element("mode").textContent = "Local relay";
         element("switch").hidden = true;
-        const { relays } = parsePairing(link);
+        const { relays, name } = parsePairing(link);
         if (relays.length !== 1 || relays[0] !== relay)
             throw new Error("Only the local demo relay is allowed.");
-        const bus = await openBus();
+        const bus = await openBus(undefined, (online) => {
+            element("mode").textContent = online ? "Local relay" : "Relay offline · Retrying…";
+        });
         try {
-            return await answerPairing(bus, generateSecretKey(), link, options);
+            const handle = await answerPairing(bus, generateSecretKey(), link, options);
+            return { ...handle, name };
         } catch (error) {
             bus.close();
             throw error;
@@ -184,8 +196,11 @@ try {
         element("hint").textContent = "Reload to start a new demo wallet.";
         notice("");
     };
+    if ("name" in handle) granted(handle.name, true);
 } catch (error) {
     element("heading").textContent = "Connection closed";
-    element("hint").textContent = "Start a fresh connection from Skyvault.";
+    element("hint").textContent = document.body.classList.contains("solo")
+        ? "Choose Cancel pairing in Skyvault, then start a fresh connection."
+        : "Start a fresh connection from Skyvault.";
     notice(error instanceof Error ? error.message : "Pairing failed");
 }

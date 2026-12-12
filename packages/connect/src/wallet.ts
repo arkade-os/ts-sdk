@@ -206,7 +206,7 @@ export function session(options: WalletOptions, peer: Peer) {
             const arkade = checkBalance(
                 await bounded(
                     grant,
-                    options.balance!,
+                    (signal) => options.balance!(signal),
                     new ConnectError("INTERNAL", "Balance read timed out"),
                 ),
             );

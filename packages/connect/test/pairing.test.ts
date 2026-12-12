@@ -6,7 +6,7 @@ import { generateSecretKey, getPublicKey, type Event } from "nostr-tools/pure";
 import { afterEach, expect, test, vi } from "vitest";
 import { pairingLink } from "../src/links.js";
 import { answerPairing, pairWallet, resumeRelay } from "../src/pairing.js";
-import type { EventBus } from "../src/relay.js";
+import { relayTransport, type EventBus } from "../src/relay.js";
 
 async function setup() {
     const app = generateSecretKey();
@@ -81,6 +81,56 @@ test("ignores another state and closes discovery once the payout is confirmed", 
     connection.close();
     first.close();
     late.close();
+    expect(listeners.size).toBe(0);
+});
+
+test("holds the first get_info until the relay acknowledges the wallet announcement", async () => {
+    vi.useFakeTimers();
+    const { app, bus, link, wallet, requests, listeners } = await setup();
+    const confirm = vi.fn(async () => true);
+    const result = pairWallet(bus, app, link, Date.now(), confirm);
+    let acknowledge!: () => void;
+    const delayed: EventBus = {
+        ...bus,
+        async publish(event) {
+            await bus.publish(event);
+            if (event.kind === 13194) await new Promise<void>((resolve) => (acknowledge = resolve));
+        },
+    };
+    const key = generateSecretKey();
+    const answering = answerPairing(delayed, key, link, wallet);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests()).toHaveLength(1);
+    expect(confirm).not.toHaveBeenCalled();
+    const early = relayTransport(bus, app, getPublicKey(key));
+    await expect(early.request({ method: "ark_sign_message", params: {} })).resolves.toMatchObject({
+        error: { code: "RATE_LIMITED" },
+    });
+    early.close();
+    acknowledge();
+    const service = await answering;
+    const connection = await result;
+    expect(confirm).toHaveBeenCalledOnce();
+    connection.close();
+    service.close();
+    expect(listeners.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+});
+
+test("releases the wallet subscription if the grant expires during publication", async () => {
+    vi.useFakeTimers();
+    const { bus, link, wallet, listeners } = await setup();
+    const expires = Math.floor(Date.now() / 1000) + 10;
+    const late: EventBus = {
+        ...bus,
+        async publish(event) {
+            await bus.publish(event);
+            vi.setSystemTime(expires * 1000);
+        },
+    };
+    await expect(
+        answerPairing(late, generateSecretKey(), link + "&expires_at=" + expires, wallet),
+    ).rejects.toThrow("Grant expired");
     expect(listeners.size).toBe(0);
 });
 
