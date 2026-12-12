@@ -236,9 +236,12 @@ import { createTxidBatchReader } from "@arkade-os/spellbook/txid-reader";
 
 const read = createTxidBatchReader(fetchIndexedTransactions, (tx) => tx.id, 12, 4);
 const transactions = await Promise.all(orderIds.map(read));
+const [genesis, activation] = await read.requireAll([genesisId, activationId]);
 ```
 
 Lookups queued before the next microtask share requests of up to the supplied batch size, which must be between 1 and 100. The fourth argument limits simultaneous provider calls across all lookups through this reader. It defaults to four and accepts integers from 1 to 16. Queued IDs are served in arrival order as earlier requests finish. A slow request occupies one slot. Failed requests release their slots and leave other batches independent. Pass lowercase 64-character hex IDs. Results are matched by ID. Missing rows yield `undefined`. A duplicate or unrequested row rejects the affected batch. Concurrent lookups of the same ID share a read. Calling the reader again after it completes fetches fresh data, including after a missing result or an error. Verify transaction inclusion and spent state in your receipt logic.
+
+For proofs that require every transaction, use `read.requireAll(ids)`. It snapshots and validates the entire list before requesting anything. IDs must be distinct. Rows come back in the requested order, even when the provider reverses them. Each window contains up to the batch size times the concurrency limit. A missing row or failed request rejects the operation before it queues the next window. No partial result is returned. A second call reads fresh data once outstanding requests have completed.
 
 The `renewal` subpath provides `buildExecutorRenewalTemplate` for a zero-fee `renew` leaf that preserves the script, assets, amount and specified packets. Use a packet guard for state-dependent packet sets and verify both operator identity and the returned registration before relying on an Executor. A template alone provides no uptime guarantee.
 

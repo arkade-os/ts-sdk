@@ -209,3 +209,46 @@ describe("createTxidBatchReader", () => {
         expect(fetchBatch).not.toHaveBeenCalled();
     });
 });
+
+describe("createTxidBatchReader.requireAll", () => {
+    it("waits for the whole window and shares pending IDs with individual reads", async () => {
+        const { batches, fetchBatch } = deferredBatches();
+        const read = createTxidBatchReader(fetchBatch, identify, 2, 2);
+        const d = "d".repeat(64);
+        const e = "e".repeat(64);
+        const ids = [a, b, c, d, e];
+        const all = read.requireAll(ids);
+        const shared = read(c);
+        ids[4] = "f".repeat(64);
+        await Promise.resolve();
+        expect(fetchBatch.mock.calls).toEqual([[[a, b]], [[c, d]]]);
+
+        batches[1].resolve([{ id: d }, { id: c }]);
+        await expect(shared).resolves.toEqual({ id: c });
+        expect(fetchBatch).toHaveBeenCalledTimes(2);
+        batches[0].resolve([{ id: b }, { id: a }]);
+        await vi.waitFor(() => expect(fetchBatch).toHaveBeenLastCalledWith([e]));
+        batches[2].resolve([{ id: e }]);
+        await expect(all).resolves.toEqual([a, b, c, d, e].map((id) => ({ id })));
+    });
+
+    it("validates the whole ID list before fetching and accepts empty input", async () => {
+        const fetchBatch = vi.fn<FetchBatch>();
+        const read = createTxidBatchReader(fetchBatch, identify, 1, 1);
+        await expect(read.requireAll([a, "invalid"])).rejects.toThrow(TypeError);
+        await expect(read.requireAll([a, b, a])).rejects.toThrow(/duplicate/i);
+        await expect(read.requireAll([])).resolves.toEqual([]);
+        expect(fetchBatch).not.toHaveBeenCalled();
+    });
+
+    it("stops on a missing row and starts fresh when retried", async () => {
+        const fetchBatch = vi
+            .fn<FetchBatch>(async (ids) => ids.map((id) => ({ id })))
+            .mockResolvedValueOnce([{ id: a }]);
+        const read = createTxidBatchReader(fetchBatch, identify, 2, 1);
+        await expect(read.requireAll([a, b, c])).rejects.toThrow(/missing transaction/i);
+        expect(fetchBatch).toHaveBeenCalledExactlyOnceWith([a, b]);
+        await expect(read.requireAll([a, b, c])).resolves.toEqual([a, b, c].map((id) => ({ id })));
+        expect(fetchBatch.mock.calls).toEqual([[[a, b]], [[a, b]], [[c]]]);
+    });
+});

@@ -1,3 +1,12 @@
+export interface TxidBatchReader<T> {
+    (txid: string): Promise<T | undefined>;
+    requireAll(ids: readonly string[]): Promise<T[]>;
+}
+
+function validId(id: string): boolean {
+    return typeof id === "string" && id.length === 64 && /^[a-f0-9]+$/.test(id);
+}
+
 type Pending<T> = {
     resolve: (value: T | undefined) => void;
     reject: (reason: unknown) => void;
@@ -9,7 +18,7 @@ export function createTxidBatchReader<T>(
     identify: (row: T) => string,
     maxBatchSize: number,
     maxConcurrentBatches = 4,
-): (txid: string) => Promise<T | undefined> {
+): TxidBatchReader<T> {
     if (!Number.isInteger(maxBatchSize) || maxBatchSize < 1 || maxBatchSize > 100) {
         throw new RangeError("Transaction batch size must be an integer from 1 to 100");
     }
@@ -60,8 +69,8 @@ export function createTxidBatchReader<T>(
         }
     }
 
-    return (txid) => {
-        if (typeof txid !== "string" || txid.length !== 64 || !/^[a-f0-9]+$/.test(txid)) {
+    function read(txid: string): Promise<T | undefined> {
+        if (!validId(txid)) {
             return Promise.reject(
                 new TypeError("Expected a lowercase 64-character transaction ID"),
             );
@@ -74,5 +83,27 @@ export function createTxidBatchReader<T>(
         pending.set(txid, promise);
         if (queued.size === 1) queueMicrotask(flush);
         return promise;
-    };
+    }
+
+    async function requireAll(ids: readonly string[]): Promise<T[]> {
+        const requested = Array.from(ids);
+        if (!requested.every(validId)) {
+            throw new TypeError("Expected a lowercase 64-character transaction ID");
+        }
+        if (new Set(requested).size !== requested.length) {
+            throw new Error("Duplicate transaction ID");
+        }
+        const rows: T[] = [];
+        const window = maxBatchSize * maxConcurrentBatches;
+        for (let i = 0; i < requested.length; i += window) {
+            const group = await Promise.all(requested.slice(i, i + window).map(read));
+            for (const row of group) {
+                if (row === undefined) throw new Error("Missing transaction in batch");
+                rows.push(row);
+            }
+        }
+        return rows;
+    }
+
+    return Object.assign(read, { requireAll });
 }
