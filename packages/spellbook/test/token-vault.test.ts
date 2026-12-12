@@ -3,6 +3,7 @@ import {
     MAX_TOKEN_VAULT_FEE_BPS,
     assertVaultActivityTotals,
     quoteVaultDeposit,
+    quoteVaultPosition,
     quoteVaultWithdrawal,
     summarizeVaultActivity,
     traceVaultLineage,
@@ -10,6 +11,120 @@ import {
     vaultSharePerformance,
     type IndexedVaultOutput,
 } from "../src/token-vault";
+
+describe("vault position quotes", () => {
+    it("redeems the two liquidity deposits in either order", () => {
+        const first = quoteVaultDeposit(600_000n, 600_000_000_000n, 20_000n, 50);
+        const second = quoteVaultDeposit(first.nextNavSats, first.nextSupply, 10_000n, 50);
+        const large = { shares: first.mintedShares, costSats: 20_000n };
+        const small = { shares: second.mintedShares, costSats: 10_000n };
+        const expected = {
+            shares: 29_848_395_161n,
+            ownershipPpm: 47_389n,
+            grossSats: 29_855n,
+            feeSats: 225n,
+            payoutSats: 29_632n,
+            costSats: 30_000n,
+            pnlSats: -368n,
+        };
+        expect(
+            quoteVaultPosition(second.nextNavSats, second.nextSupply, [small, large], 75),
+        ).toEqual(expected);
+        expect(
+            quoteVaultPosition(second.nextNavSats, second.nextSupply, [large, small], 75),
+        ).toEqual(expected);
+    });
+
+    it("accounts for per-lot rounding and retained fees in the supplied order", () => {
+        const first = { shares: 8n };
+        const second = { shares: 9n };
+        expect(quoteVaultPosition(5n, 20n, [first, second], 75)).toMatchObject({
+            grossSats: 4n,
+            payoutSats: 3n,
+            feeSats: 2n,
+        });
+        expect(quoteVaultPosition(5n, 20n, [second, first], 75)).toMatchObject({
+            grossSats: 4n,
+            payoutSats: 2n,
+            feeSats: 2n,
+        });
+    });
+
+    it("returns all equity on full exit and charges only the earlier burns", () => {
+        expect(
+            quoteVaultPosition(
+                100n,
+                100n,
+                [
+                    { shares: 40n, costSats: 0n },
+                    { shares: 60n, costSats: 20n },
+                ],
+                100,
+            ),
+        ).toEqual({
+            shares: 100n,
+            ownershipPpm: 1_000_000n,
+            grossSats: 100n,
+            feeSats: 1n,
+            payoutSats: 100n,
+            costSats: 20n,
+            pnlSats: 80n,
+        });
+    });
+
+    it("keeps unknown basis distinct from zero and supports empty holdings", () => {
+        expect(
+            quoteVaultPosition(10n, 10n, [{ shares: 1n }, { shares: 2n, costSats: 0n }]),
+        ).toMatchObject({ payoutSats: 3n, costSats: undefined, pnlSats: undefined });
+        expect(quoteVaultPosition(10n, 10n, [])).toEqual({
+            shares: 0n,
+            ownershipPpm: 0n,
+            grossSats: 0n,
+            feeSats: 0n,
+            payoutSats: 0n,
+            costSats: 0n,
+            pnlSats: 0n,
+        });
+    });
+
+    it("withholds full redemption amounts if even a later lot has no net payout", () => {
+        expect(
+            quoteVaultPosition(
+                10n,
+                10n,
+                [
+                    { shares: 2n, costSats: 1n },
+                    { shares: 1n, costSats: 0n },
+                ],
+                1,
+            ),
+        ).toMatchObject({
+            grossSats: 3n,
+            feeSats: undefined,
+            payoutSats: undefined,
+            costSats: 1n,
+            pnlSats: undefined,
+        });
+    });
+
+    it("rejects invalid vault amounts, fees, lots and acquisition costs", () => {
+        expect(() => quoteVaultPosition(0n, 10n, [])).toThrow();
+        expect(() => quoteVaultPosition(10n, 0n, [])).toThrow();
+        expect(() => quoteVaultPosition(10n, 10n, [], 1001)).toThrow();
+        expect(() => quoteVaultPosition(10n, 10n, [], 1.5)).toThrow();
+        expect(() => quoteVaultPosition(10n, 10n, [{ shares: 0n }])).toThrow();
+        expect(() => quoteVaultPosition(10n, 10n, [{ shares: -1n }])).toThrow();
+        expect(() => quoteVaultPosition(10n, 10n, [{ shares: 1 as unknown as bigint }])).toThrow();
+        expect(() => quoteVaultPosition(10n, 10n, [{ shares: 5n }, { shares: 6n }])).toThrow();
+        expect(() => quoteVaultPosition(10n, 10n, [{ shares: 1n, costSats: -1n }])).toThrow();
+        expect(() =>
+            quoteVaultPosition(10n, 10n, [
+                { shares: 1n },
+                { shares: 1n, costSats: 1 as unknown as bigint },
+            ]),
+        ).toThrow();
+    });
+});
 
 describe("indexed vault history", () => {
     const [opening, admission, renewed, settlement, commitment, another] = [

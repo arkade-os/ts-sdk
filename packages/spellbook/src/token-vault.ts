@@ -109,6 +109,61 @@ export function quoteVaultWithdrawal(
     };
 }
 
+/** Estimate separate lot redemptions in order at the supplied NAV, excluding pending stakes. */
+export function quoteVaultPosition(
+    navSats: bigint,
+    supply: bigint,
+    lots: readonly { shares: bigint; costSats?: bigint }[],
+    withdrawalFeeBps = 0,
+) {
+    assertPosition(navSats, supply);
+    assertFeeBps(withdrawalFeeBps);
+    let shares = 0n;
+    let costSats: bigint | undefined = 0n;
+    for (const lot of lots) {
+        if (!lot || typeof lot.shares !== "bigint" || lot.shares <= 0n)
+            throw new Error("Vault lot requires positive shares");
+        shares += lot.shares;
+        const cost = lot.costSats;
+        if (cost !== undefined && (typeof cost !== "bigint" || cost < 0n))
+            throw new Error("Vault lot cost must be nonnegative bigint sats");
+        costSats = cost === undefined || costSats === undefined ? undefined : costSats + cost;
+    }
+    if (shares > supply) throw new Error("Vault lots exceed the outstanding supply");
+
+    let remainingNav = navSats;
+    let remainingSupply = supply;
+    let feeSats: bigint | undefined = 0n;
+    let payoutSats: bigint | undefined = 0n;
+    for (const lot of lots) {
+        const quote = quoteVaultWithdrawal(
+            remainingNav,
+            remainingSupply,
+            lot.shares,
+            withdrawalFeeBps,
+        );
+        if (quote.payoutSats === 0n) {
+            feeSats = undefined;
+            payoutSats = undefined;
+            break;
+        }
+        feeSats += quote.feeSats;
+        payoutSats += quote.payoutSats;
+        remainingNav = quote.nextNavSats;
+        remainingSupply = quote.nextSupply;
+    }
+    return {
+        shares,
+        ownershipPpm: (shares * 1_000_000n) / supply,
+        grossSats: (shares * navSats) / supply,
+        feeSats,
+        payoutSats,
+        costSats,
+        pnlSats:
+            payoutSats === undefined || costSats === undefined ? undefined : payoutSats - costSats,
+    };
+}
+
 export interface IndexedVaultOutput {
     txid: string;
     value: number;

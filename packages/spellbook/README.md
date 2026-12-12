@@ -74,6 +74,24 @@ const limit = maxFixedOddsStake(odds, 20_000, 900_000);
 const inputs = selectFunding([{ value: 1000 }], 500, { maxInputs: 8, minChange: 330 });
 ```
 
+### Estimating a share position
+
+Pass `quoteVaultPosition` the settled vault NAV, excluding pending stakes and the control carrier. It returns ownership in parts per million and the gross value at the current share price. It also estimates fees and proceeds by redeeming each lot in the given order, applying integer rounding each time and waiving the fee on the last share burn. The estimate assumes no intervening activity and covers pool fees only. Callers check transaction fees, spendability and maturity separately.
+
+```ts
+import { quoteVaultDeposit, quoteVaultPosition } from "@arkade-os/spellbook/token-vault";
+
+const first = quoteVaultDeposit(600_000n, 600_000_000_000n, 20_000n, 50);
+const second = quoteVaultDeposit(first.nextNavSats, first.nextSupply, 10_000n, 50);
+const position = quoteVaultPosition(second.nextNavSats, second.nextSupply, [
+    { shares: second.mintedShares, costSats: 10_000n },
+    { shares: first.mintedShares, costSats: 20_000n },
+], 75);
+// position.payoutSats === 29_632n and position.pnlSats === -368n
+```
+
+Omit `costSats` for any lot with unknown acquisition cost, such as a transfer with missing purchase history. The total cost and profit or loss remain undefined in that case. If any lot rounds down to zero proceeds, the fee and payout estimates for the full position remain undefined.
+
 ### Reading vault activity
 
 Use `traceVaultLineage(coins, seed, head)` to order indexed control outputs from the bootstrap transaction through a requested head. Pre-filter to the vault's control output, with one output per transaction. Offchain links use `arkTxId`, while renewal links use the predecessor's `settledBy` commitment and the same output value. Verify each transaction and continuation separately, and check independently that the requested head is current when freshness matters.
