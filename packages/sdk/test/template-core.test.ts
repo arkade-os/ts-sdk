@@ -33,6 +33,7 @@ import {
 } from "../src/arkade/template/expression";
 import { TemplateError } from "../src/arkade/template/types";
 import { artifactId, templateId } from "../src/template";
+import { computeArkadeScriptPublicKey } from "../src/arkade/tweak";
 import { TapTreeCoder, VtxoScript } from "../src/script/base";
 import { exitDelaySequence } from "../src/utils/timelock";
 import { UnifiedHTLC } from "../src/script/contracts/unifiedHtlc";
@@ -1286,6 +1287,20 @@ describe("contract", () => {
         );
     });
 
+    it("tweaks a constructor key by a covenant", () => {
+        const def = definition([
+            {
+                ...leaf("cov", ["<TWEAK:owner:cov>", "OP_CHECKSIG"]),
+                arkade: { inputs: [], asm: ["OP_1"] },
+            },
+        ]);
+        const contract = deriveContract(def, ownerArgs, keys);
+        const tweaked = computeArkadeScriptPublicKey(owner, contract.covenants.get("cov")!);
+        expect(contract.tapscripts[0]).toEqual(
+            concatBytes(Uint8Array.of(0x20), tweaked, Uint8Array.of(0xac)),
+        );
+    });
+
     it("takes a given tree's leaves in its order", () => {
         const given = [...derived.tapscripts].reverse();
         const taken = deriveContract(three, ownerArgs, keys, tree(given));
@@ -1312,6 +1327,24 @@ describe("contract", () => {
                 ),
             "ineligible",
             /bad taptree: .*not a valid tapscript/,
+        ],
+        [
+            "a given tree that repeats a leaf",
+            () =>
+                deriveContract(
+                    three,
+                    ownerArgs,
+                    keys,
+                    tree([...derived.tapscripts, derived.tapscripts[0]]),
+                ),
+            "ineligible",
+            /bad taptree: leaf [0-9a-f]+ is repeated/,
+        ],
+        [
+            "a given tree over 8 KiB",
+            () => deriveContract(three, ownerArgs, keys, new Uint8Array(8193)),
+            "ineligible",
+            /bad taptree: taptree of 8193 bytes exceeds 8192/,
         ],
         [
             "a duplicate leaf",
