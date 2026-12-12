@@ -154,3 +154,26 @@ test("resuming a pending link preserves the original ten-minute deadline", async
     expect(listeners.size).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
 });
+
+test.each([true, false])(
+    "a throwing unsubscribe preserves the pairing decision (%s)",
+    async (accepted) => {
+        const { app, link, bus, wallet, listeners } = await setup();
+        const faulty: EventBus = {
+            ...bus,
+            subscribe(filter, receive) {
+                const release = bus.subscribe(filter, receive);
+                return () => {
+                    release();
+                    throw new Error("Relay already disconnected");
+                };
+            },
+        };
+        const pairing = pairWallet(faulty, app, link, Date.now(), async () => accepted);
+        const service = await answerPairing(faulty, generateSecretKey(), link, wallet);
+        if (accepted) (await pairing).close();
+        else await expect(pairing).rejects.toMatchObject({ code: "USER_REJECTED" });
+        service.close();
+        expect(listeners.size).toBe(0);
+    },
+);

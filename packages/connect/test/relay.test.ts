@@ -162,3 +162,44 @@ test("keeps internal handler errors in the wallet and surfaces relay failures wi
     client.close();
     close();
 });
+
+test("releases incomplete chunks at the earliest signed expiry even when timers are delayed", () => {
+    vi.useFakeTimers();
+    const { app, wallet, calls, deliver, close, client } = setup();
+    const peer = getPublicKey(wallet);
+    const key = nip44.utils.getConversationKey(app, peer);
+    const start = Math.floor(Date.now() / 1000);
+    function part(id: number, index: number, ttl: number) {
+        deliver(
+            finalizeEvent(
+                {
+                    kind: 23194,
+                    created_at: start,
+                    tags: [
+                        ["p", peer],
+                        ["encryption", "nip44_v2"],
+                        ["c", id.toString(16).padStart(32, "0")],
+                        ["chunk", String(index), "3"],
+                        ["expiration", String(start + ttl)],
+                    ],
+                    content: nip44.encrypt(
+                        ['{"method":', '"get_info",', '"params":{}}'][index],
+                        key,
+                    ),
+                },
+                app,
+            ),
+        );
+    }
+    part(0, 0, 60);
+    part(0, 1, 1);
+    vi.advanceTimersByTime(1000);
+    expect(vi.getTimerCount()).toBe(0);
+    for (let i = 1; i <= 8; i++) part(i, 0, 2);
+    vi.setSystemTime(Date.now() + 1000);
+    for (let i = 0; i < 3; i++) part(9, i, 60);
+    expect(calls).toEqual([{}]);
+    close();
+    client.close();
+    expect(vi.getTimerCount()).toBe(0);
+});

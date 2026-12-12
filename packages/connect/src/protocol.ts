@@ -6,6 +6,7 @@ import { checkPrefix } from "./messages.js";
 export interface Request {
     method: string;
     params: unknown;
+    grantId?: string;
 }
 export interface Response {
     result_type: string;
@@ -44,8 +45,12 @@ export interface Info {
         payoutAddress: string;
         payoutProgram: string;
         capabilities: string[];
+        /** A new frame grant supersedes older clients on that origin. */
+        grantId?: string;
     };
 }
+/** Arkade balances in integer sats and unsigned decimal asset units. The outer
+ * NIP-47 `balance` is available sats converted to millisatoshis. */
 export interface Balance {
     available: number;
     settled: number;
@@ -259,7 +264,11 @@ export function isRequest(value: unknown): value is Request {
         typeof value.method === "string" &&
         value.method.length > 0 &&
         value.method.length <= 64 &&
-        Object.keys(value).length === 2 &&
+        Object.keys(value).every(
+            (key) => key === "method" || key === "params" || key === "grantId",
+        ) &&
+        (value.grantId === undefined ||
+            (typeof value.grantId === "string" && value.grantId.length <= 64)) &&
         object(value.params)
     );
 }

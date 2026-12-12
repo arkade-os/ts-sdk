@@ -44,9 +44,12 @@ function wallet(overrides: Partial<WalletOptions> = {}, appOrigin = origin) {
     };
     const { handle, revoke } = session(options, { origin: appOrigin });
     const transport = { request: handle, close: revoke };
-    const send = (method: string, params: unknown = {}) => call(transport, method, params);
+    let grantId: string | undefined;
+    const send = (method: string, params: unknown = {}) =>
+        call(transport, method, params, method === "connect" ? undefined : grantId);
     async function connect(params = grant) {
         const info = checkInfo(await send("connect", params), params);
+        grantId = info.arkade.grantId;
         return client(transport, params, info);
     }
     return { send, connect, revoke, handle };
@@ -109,6 +112,41 @@ it("rechecks prefix ownership if another origin claimed and revoked it during ap
     expect(prefixes.get("arkade-heroes")).toBe("https://other.example");
 });
 
+it("keeps identical frame grants but refuses the previous client before prompting for a different domain", async () => {
+    const approve = vi.fn(async () => true);
+    const { connect } = wallet({ approve });
+    const first = await connect();
+    expect((await connect()).info.arkade.grantId).toBe(first.info.arkade.grantId);
+    const replacement = await connect({
+        ...grant,
+        metadata: { arkade: { ...grant.metadata.arkade, prefix: "new-domain" } },
+    });
+    const fields = [{ name: "kind", size: 1, type: "uint" as const, value: "2" }];
+    await expect(first.signMessage({ fields })).rejects.toMatchObject({ code: "RESTRICTED" });
+    expect(approve).toHaveBeenCalledTimes(2);
+    await expect(replacement.signMessage({ fields })).resolves.toHaveProperty("signature");
+});
+
+it("releases a stalled balance read without waiting for the provider", async () => {
+    vi.useFakeTimers();
+    const app = await wallet({
+        balance: vi
+            .fn()
+            .mockImplementationOnce(() => new Promise(() => {}))
+            .mockResolvedValue({
+                available: 1,
+                settled: 1,
+                preconfirmed: 0,
+                recoverable: 0,
+                assets: [],
+            }),
+    }).connect();
+    const timeout = expect(app.balance()).rejects.toThrow("Balance read timed out");
+    await vi.advanceTimersByTimeAsync(55_000);
+    await timeout;
+    expect((await app.balance()).available).toBe(1);
+});
+
 it("only signs locally reconstructed messages, with fresh Schnorr randomness", async () => {
     const approve = vi.fn(async () => true);
     const { connect, send } = wallet({ approve });
@@ -156,9 +194,13 @@ it("honors the original relay deadline even when a payment arrived late", async 
             return true;
         },
     });
-    await connect();
+    const current = await connect();
     const response = await handle(
-        { method: "ark_pay", params: { recipients: [payment] } },
+        {
+            method: "ark_pay",
+            params: { recipients: [payment] },
+            grantId: current.info.arkade.grantId,
+        },
         Date.now() + 1000,
     );
     expect(response.error?.code).toBe("RESTRICTED");

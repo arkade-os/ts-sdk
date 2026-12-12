@@ -42,7 +42,8 @@ export class Inbox {
     private groups = new Map<string, Assembly>();
 
     add(event: Event, text: string, expires: number) {
-        if (encoder.encode(text).length > PART_BYTES) return;
+        const now = Date.now();
+        if (expires <= now || encoder.encode(text).length > PART_BYTES) return;
         const chunk = tag(event, "chunk", 3);
         const id = tag(event, "c")?.[1];
         if (!chunk && id == null) return { text, first: event.id, expires };
@@ -61,19 +62,32 @@ export class Inbox {
         )
             return;
         const key = id + (tag(event, "e")?.[1] ?? "");
+        // A suspended tab can receive messages before overdue timers run.
+        for (const [id, pending] of this.groups) {
+            if (pending.expires <= now) {
+                clearTimeout(pending.timer);
+                this.groups.delete(id);
+            }
+        }
+        const expireAt = (at: number) => setTimeout(() => this.groups.delete(key), at - now);
         let group = this.groups.get(key);
         if (!group) {
             if (this.groups.size >= 8) return;
+            const end = Math.min(expires, now + 120_000);
             group = {
                 parts: new Map(),
                 count,
-                expires,
-                timer: setTimeout(() => this.groups.delete(key), 120_000),
+                expires: end,
+                timer: expireAt(end),
             };
             this.groups.set(key, group);
         }
         if (count !== group.count || group.parts.has(index)) return;
-        group.expires = Math.min(group.expires, expires);
+        if (expires < group.expires) {
+            clearTimeout(group.timer);
+            group.expires = expires;
+            group.timer = expireAt(expires);
+        }
         group.parts.set(index, text);
         if (index === 0) group.first = event.id;
         if (group.parts.size !== count || !group.first) return;

@@ -17,8 +17,13 @@ import {
 import type { SignTxParams, SignTxResult } from "./transaction.js";
 import { session, type WalletOptions } from "./wallet.js";
 
-export async function call(transport: Transport, method: string, params: unknown = {}) {
-    const reply = await transport.request({ method, params });
+export async function call(
+    transport: Transport,
+    method: string,
+    params: unknown = {},
+    grantId?: string,
+) {
+    const reply = await transport.request({ method, params, ...(grantId ? { grantId } : {}) });
     requireThat(reply.result_type === method, "Unexpected response");
     if (reply.error) throw new ConnectError(reply.error.code, reply.error.message);
     return record(reply.result);
@@ -40,7 +45,7 @@ export function client(transport: Transport, params: ConnectParams, info: Info) 
         close: () => transport.close(),
         async balance() {
             checkAccess("get_balance");
-            const result = await call(transport, "get_balance");
+            const result = await call(transport, "get_balance", {}, arkade.grantId);
             const balance = checkBalance(result.arkade);
             requireThat(
                 Number.isSafeInteger(result.balance) && result.balance === balance.available * 1000,
@@ -52,7 +57,7 @@ export function client(transport: Transport, params: ConnectParams, info: Info) 
             checkAccess("ark_pay");
             const body = { recipients: [payment] };
             checkPayment(body, arkade);
-            const { txid } = await call(transport, "ark_pay", body);
+            const { txid } = await call(transport, "ark_pay", body, arkade.grantId);
             requireThat(
                 typeof txid === "string" && /^[0-9a-f]{64}$/.test(txid),
                 "Unknown payment outcome",
@@ -62,7 +67,7 @@ export function client(transport: Transport, params: ConnectParams, info: Info) 
         async signMessage(message: MessageParams) {
             checkAccess("ark_sign_message");
             const { digest } = reviewMessage(arkade.prefix!, message);
-            const result = await call(transport, "ark_sign_message", message);
+            const result = await call(transport, "ark_sign_message", message, arkade.grantId);
             const { signature } = result;
             requireThat(
                 result.digest === digest &&
@@ -79,7 +84,7 @@ export function client(transport: Transport, params: ConnectParams, info: Info) 
                 arkade.capabilities.includes("contract_return_v1"),
                 "Unsupported transaction profile",
             );
-            const { signatures } = await call(transport, "ark_sign_tx", tx);
+            const { signatures } = await call(transport, "ark_sign_tx", tx, arkade.grantId);
             requireThat(
                 Array.isArray(signatures) &&
                     signatures.length === 1 &&
@@ -103,6 +108,10 @@ export async function connectEmbedded(
     const transport = embeddedTransport(walletOrigin);
     try {
         const info = checkInfo(await call(transport, "connect", params), params);
+        requireThat(
+            typeof info.arkade.grantId === "string" && /^[0-9a-f-]{36}$/.test(info.arkade.grantId),
+            "Missing frame grant",
+        );
         return client(transport, params, info);
     } catch (error) {
         transport.close();

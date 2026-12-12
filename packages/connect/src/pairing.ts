@@ -3,7 +3,7 @@ import { tag } from "./chunks.js";
 import { client, call, type Connection } from "./client.js";
 import { parsePairing } from "./links.js";
 import { checkInfo, ConnectError, requireThat, type Info } from "./protocol.js";
-import { relayTransport, serveRelay, type EventBus } from "./relay.js";
+import { relayTransport, releaseSubscription, serveRelay, type EventBus } from "./relay.js";
 import { session, type WalletOptions } from "./wallet.js";
 
 const INFO = 13194;
@@ -111,7 +111,7 @@ export async function pairWallet(
             clearTimeout(timer);
             signal?.removeEventListener("abort", cancel);
             stop.abort();
-            unsubscribe?.();
+            void releaseSubscription(unsubscribe);
         }
         function fail(error: unknown) {
             if (stop.signal.aborted) return;
@@ -170,7 +170,7 @@ export async function pairWallet(
         }
         try {
             unsubscribe = bus.subscribe({ kinds: [INFO], "#p": [pubkey] }, onInfo);
-            if (stop.signal.aborted) unsubscribe();
+            if (stop.signal.aborted) void releaseSubscription(unsubscribe);
         } catch (error) {
             fail(error);
         }

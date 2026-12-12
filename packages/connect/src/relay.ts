@@ -18,6 +18,14 @@ export interface EventBus {
     subscribe(filter: Filter, receive: (event: Event) => void): () => void;
 }
 
+export async function releaseSubscription(unsubscribe?: () => void) {
+    try {
+        await unsubscribe?.();
+    } catch {
+        // A disconnected bus must not prevent local settlement or replace the original error.
+    }
+}
+
 const REQUEST = 23194;
 const RESPONSE = 23195;
 const TIMEOUT = 60;
@@ -128,7 +136,7 @@ function channel(
             inbox.clear();
             seen.clear();
             key.fill(0);
-            unsubscribe();
+            void releaseSubscription(unsubscribe);
         },
     };
 }

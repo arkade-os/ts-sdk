@@ -198,8 +198,14 @@ action("pay", async () => {
     );
     const receipt = await connection!.pay({ amount: 250, address: merchant.encode() });
     showDetails("Simulated receipt", { receipt });
-    await refresh();
-    notice("Glider purchased for 250 simulated sats.");
+    const success = "Glider purchased for 250 simulated sats.";
+    notice(success);
+    try {
+        await refresh();
+    } catch {
+        element("total").textContent = "Balance unavailable";
+        notice(success + " Refresh the balance when the wallet is available.");
+    }
 });
 action("refund", async () => {
     const info = connection!.info.arkade;
@@ -213,4 +219,6 @@ element("disconnect").onclick = () => {
     disconnect();
     notice("Disconnected. Revoke the grant in your wallet to end access.");
 };
-if (!embedded && sessionStorage.getItem(storage)) element("connect").click();
+const connect = element<HTMLButtonElement>("connect");
+connect.disabled = false;
+if (!embedded && sessionStorage.getItem(storage)) connect.click();

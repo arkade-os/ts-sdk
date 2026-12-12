@@ -41,7 +41,7 @@ export interface WalletOptions {
     /** Shared across peers for this key. Preload internal and historical domains, retain on revoke. */
     prefixes: Map<string, string>;
     approve: (request: Approval, signal: AbortSignal) => Promise<boolean>;
-    balance?: () => Promise<Balance>;
+    balance?: (signal: AbortSignal) => Promise<Balance>;
     /** Execute once, with wallet-side fee review and reconciliation before a retry. */
     pay?: (payment: Payment) => Promise<string>;
     /** The wallet supplies its own independently registered coin, never the app's policy. */
@@ -78,31 +78,45 @@ export function session(options: WalletOptions, peer: Peer) {
             restricted("Connection closed or expired");
     }
 
-    async function prompt(request: Approval) {
+    async function bounded<T>(
+        grant: ConnectParams,
+        read: (signal: AbortSignal) => Promise<T>,
+        timedOut: ConnectError,
+    ) {
         const deadline = Math.min(
             requestDeadline,
             Date.now() + 55_000,
-            (request.grant.expires_at ?? Infinity) * 1000,
+            (grant.expires_at ?? Infinity) * 1000,
         );
-        live(request.grant);
+        live(grant);
         const controller = new AbortController();
         pending = controller;
         const timer = setTimeout(() => controller.abort(), deadline - Date.now());
         try {
-            const cancelled = new Promise<boolean>((resolve) =>
-                controller.signal.addEventListener("abort", () => resolve(false), { once: true }),
+            const cancelled = new Promise<never>((_, reject) =>
+                controller.signal.addEventListener("abort", () => reject(timedOut), { once: true }),
             );
-            const accepted = await Promise.race([
-                options.approve(structuredClone(request), controller.signal),
-                cancelled,
-            ]);
-            live(request.grant);
-            if (accepted !== true || Date.now() >= deadline)
-                throw new ConnectError("USER_REJECTED", "Request declined or timed out");
+            const result = await Promise.race([read(controller.signal), cancelled]);
+            live(grant);
+            if (Date.now() >= deadline) throw timedOut;
+            return result;
+        } catch (error) {
+            live(grant);
+            throw error;
         } finally {
             clearTimeout(timer);
             pending = undefined;
         }
+    }
+
+    async function prompt(request: Approval) {
+        const declined = new ConnectError("USER_REJECTED", "Request declined or timed out");
+        const accepted = await bounded(
+            request.grant,
+            (signal) => options.approve(structuredClone(request), signal),
+            declined,
+        );
+        if (accepted !== true) throw declined;
     }
 
     async function grantAccess(params: unknown) {
@@ -148,6 +162,7 @@ export function session(options: WalletOptions, peer: Peer) {
                     keyMode: "wallet",
                     payoutProgram,
                     payoutAddress,
+                    ...("origin" in peer ? { grantId: crypto.randomUUID() } : {}),
                     capabilities: methods.includes("ark_sign_tx") ? ["contract_return_v1"] : [],
                 },
             },
@@ -174,7 +189,7 @@ export function session(options: WalletOptions, peer: Peer) {
         return info;
     }
 
-    async function dispatch(method: string, params: unknown): Promise<unknown> {
+    async function dispatch(method: string, params: unknown, grantId?: string): Promise<unknown> {
         if (revoked) restricted("Connection revoked");
         if (method === "connect" && "origin" in peer) return grantAccess(params);
         if (method === "get_info" || method === "get_balance") record(params, []);
@@ -183,11 +198,18 @@ export function session(options: WalletOptions, peer: Peer) {
         if (!active || !active.grant.request_methods.includes(method))
             restricted("Method not granted");
         const { info, grant } = active;
+        if (grantId !== info.arkade.grantId) restricted("Grant replaced. Connect again.");
         live(grant);
         const common = { peer, grant, wallet: info.arkade };
         if (method === "get_info") return info;
         if (method === "get_balance") {
-            const arkade = checkBalance(await options.balance!());
+            const arkade = checkBalance(
+                await bounded(
+                    grant,
+                    options.balance!,
+                    new ConnectError("INTERNAL", "Balance read timed out"),
+                ),
+            );
             live(grant);
             const balance = arkade.available * 1000;
             requireThat(Number.isSafeInteger(balance), "Balance exceeds safe millisatoshi range");
@@ -223,7 +245,7 @@ export function session(options: WalletOptions, peer: Peer) {
         }
         restricted("Unsupported request");
     }
-    const handle: Handler = async ({ method, params }, expiresAtMs = Infinity) => {
+    const handle: Handler = async ({ method, params, grantId }, expiresAtMs = Infinity) => {
         const error = (code: string, message: string): Response => ({
             result_type: method,
             result: null,
@@ -233,7 +255,7 @@ export function session(options: WalletOptions, peer: Peer) {
         busy = true;
         requestDeadline = expiresAtMs;
         try {
-            const result = await dispatch(method, structuredClone(params));
+            const result = await dispatch(method, structuredClone(params), grantId);
             return { result_type: method, result: structuredClone(result), error: null };
         } catch (e) {
             return e instanceof ConnectError

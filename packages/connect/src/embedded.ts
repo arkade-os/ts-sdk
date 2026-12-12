@@ -7,10 +7,13 @@ import {
     type Transport,
 } from "./protocol.js";
 
+const timeoutMs = 60_000;
+
 type FrameMessage = {
     arkadeConnect: 1;
     id: string | number;
     payload: unknown;
+    expiresAtMs?: unknown;
 };
 
 function from(
@@ -36,6 +39,7 @@ export function embeddedTransport(walletOrigin: string): Transport {
             if (pending.size >= 32) throw new Error("Too many pending requests");
             const id = crypto.randomUUID();
             const { method } = request;
+            const expiresAtMs = Date.now() + timeoutMs;
             return new Promise<Response>((resolve, reject) => {
                 function cleanup() {
                     clearTimeout(timer);
@@ -54,12 +58,15 @@ export function embeddedTransport(walletOrigin: string): Transport {
                 }
                 const timer = setTimeout(
                     () => cancel(new Error("Wallet request timed out")),
-                    60_000,
+                    expiresAtMs - Date.now(),
                 );
                 pending.add(cancel);
                 window.addEventListener("message", receive);
                 try {
-                    wallet.postMessage({ arkadeConnect: 1, id, payload: request }, walletOrigin);
+                    wallet.postMessage(
+                        { arkadeConnect: 1, id, payload: request, expiresAtMs },
+                        walletOrigin,
+                    );
                 } catch (error) {
                     cancel(error);
                 }
@@ -86,13 +93,20 @@ export function serveEmbedded(
 
     async function receive(event: MessageEvent) {
         if (closed || !app || frame.contentWindow !== app || !from(event, app, appOrigin)) return;
-        const { id, payload } = event.data;
+        const { id, payload, expiresAtMs } = event.data;
+        const now = Date.now();
+        if (
+            typeof expiresAtMs !== "number" ||
+            !Number.isSafeInteger(expiresAtMs) ||
+            expiresAtMs <= now
+        )
+            return;
         if (typeof id === "string" ? !id || id.length > 128 : !Number.isSafeInteger(id)) return;
         if (!isRequest(payload) || pending.has(id) || pending.size >= 32) return;
         pending.add(id);
         let response: Response;
         try {
-            response = await handle(payload);
+            response = await handle(payload, Math.min(expiresAtMs, now + timeoutMs));
         } catch {
             response = {
                 result_type: payload.method,
