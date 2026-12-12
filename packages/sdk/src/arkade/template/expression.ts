@@ -1,8 +1,8 @@
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { hex } from "@scure/base";
 import { ScriptNum } from "@scure/btc-signer";
-import { getOpcodeValue, OPCODE_VALUES } from "../opcodes.js";
-import { DECIMAL, HEX, PLACEHOLDER } from "./definition.js";
+import { OPCODE_VALUES } from "../opcodes.js";
+import { DECIMAL, HEX, opcodeValue, PLACEHOLDER } from "./definition.js";
 import { NAME, type ScalarType } from "./document.js";
 import { fail } from "./types.js";
 
@@ -30,8 +30,6 @@ const opcodes = (match: (name: string) => boolean): ReadonlySet<number> =>
             .filter(([name]) => name.startsWith("OP_") && match(name))
             .map(([, value]) => value),
     );
-
-const opcode = (token: string) => (token.startsWith("OP_") ? getOpcodeValue(token) : undefined);
 
 /** Opcodes that read the transaction being built, or sign: never in a binding expression. */
 export const FORBIDDEN = opcodes(
@@ -138,7 +136,7 @@ export function checkExpression(tokens: string[], variables: Record<string, Scal
             continue;
         }
         if (DECIMAL.test(token) || HEX.test(token) || PLACEHOLDER.test(token)) continue;
-        const op = opcode(token);
+        const op = opcodeValue(token);
         if (op === undefined) return bad(`expression: unknown opcode "${token}"`);
         if (op >= 0x01 && op <= 0x4e) bad(`expression: push opcode "${token}"`);
         if (FORBIDDEN.has(op)) bad(`expression: forbidden opcode ${token}`);
@@ -148,7 +146,7 @@ export function checkExpression(tokens: string[], variables: Record<string, Scal
 /** Whether tokens read neither the transaction, a coin, an expiry nor the clock. */
 export function isContextFree(tokens: string[]): boolean {
     return !tokens.some((token) => {
-        const op = opcode(token);
+        const op = opcodeValue(token);
         return op !== undefined && (FORBIDDEN.has(op) || CONTEXT.has(op));
     });
 }

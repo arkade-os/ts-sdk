@@ -2,6 +2,7 @@ import { compareBytes, concatBytes } from "@scure/btc-signer/utils.js";
 import { hex, utf8 } from "@scure/base";
 import type { CompilerArtifact } from "../../compiler.js";
 import { withLegacyOperatorLeaves } from "../artifact.js";
+import { OP } from "../opcodes.js";
 import {
     CHILD_PROGRAM,
     type ContractFunction,
@@ -9,6 +10,7 @@ import {
     type Field,
     flatFields,
     type Leaf,
+    opcodeValue,
     PLACEHOLDER,
     readArtifact,
     serviceKey,
@@ -374,7 +376,8 @@ class Compiler {
             bad(`unknown function "${s.spend.function}"`);
         const leaf =
             fn.leaves.find((l) => l.name === s.spend.leaf) ?? bad(`unknown leaf "${s.spend.leaf}"`);
-        if (this.t.type === "proof" && onchain && leaf.asm.includes("OP_CHECKLOCKTIMEVERIFY")) {
+        const cltv = leaf.asm.some((token) => opcodeValue(token) === OP.CHECKLOCKTIMEVERIFY);
+        if (this.t.type === "proof" && onchain && cltv) {
             unsupported(
                 `leaf "${leaf.name}" needs a locktime, which arkd's commitment transaction does not set`,
             );

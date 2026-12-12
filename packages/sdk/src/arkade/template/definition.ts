@@ -57,6 +57,18 @@ export const HEX = /^0x([0-9a-f]{2})+$/;
 export const PLACEHOLDER = /^<([^<>]+)>$/;
 export const CHILD_PROGRAM = /^<(CONTRACT:[A-Za-z_][A-Za-z0-9_]*\([^()\s]*\))>$/;
 
+/** Names the arkade assembler also takes for these opcodes. */
+const OPCODE_ALIASES = new Map([
+    ["OP_FALSE", "OP_0"],
+    ["OP_TRUE", "OP_1"],
+    ["OP_NOP2", "OP_CHECKLOCKTIMEVERIFY"],
+    ["OP_NOP3", "OP_CHECKSEQUENCEVERIFY"],
+]);
+
+/** The byte of an `OP_` token, aliases included. */
+export const opcodeValue = (token: string): number | undefined =>
+    token.startsWith("OP_") ? getOpcodeValue(OPCODE_ALIASES.get(token) ?? token) : undefined;
+
 const isScalar = (type: string) => Object.hasOwn(ARKADE_TYPE_ENCODINGS, type);
 export const serviceKey = (name: string) =>
     Object.hasOwn(KEY_ALIASES, name) ? KEY_ALIASES[name] : name;
@@ -243,7 +255,7 @@ function checkAsm(
 ): void {
     for (const token of tokens) {
         if (token.startsWith("OP_")) {
-            const op = getOpcodeValue(token);
+            const op = opcodeValue(token);
             if (op === undefined) invalid(stage, `unknown opcode "${token}"`);
             else if (op >= 0x01 && op <= 0x4e) invalid(stage, `push opcode "${token}"`);
         } else if (DECIMAL.test(token)) {

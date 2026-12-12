@@ -518,6 +518,15 @@ describe("compile", () => {
             /leaf "lock" needs a locktime/,
         ],
         [
+            "a CLTV leaf spelled OP_NOP2 on an onchain input of a proof",
+            (d) => {
+                d.inputs[0].type = "onchain";
+                d.inputs[0].spend = { function: "lock", leaf: "lock" };
+                d.inputs[0].contract.definition.functions[1].leaves[0].asm[1] = "OP_NOP2";
+            },
+            /leaf "lock" needs a locktime/,
+        ],
+        [
             "a child program in a covenant",
             (d) => d.inputs[0].contract.definition.functions[2].arkade.asm.push("<CONTRACT:K(a)>"),
             /builds a child contract/,
@@ -740,6 +749,15 @@ describe("compile", () => {
         ["<!n>", /spliced variable "n" is not bytes/],
     ])("checkExpression refuses %s", (token, reason) => {
         refused(() => checkExpression(["1", token], { n: "int" }), reason);
+    });
+
+    it("takes the assembler's opcode aliases in definitions and expressions", () => {
+        const aliases = ["OP_TRUE", "OP_FALSE", "OP_NOP2", "OP_NOP3"];
+        const def = definition();
+        def.functions[0].leaves[0].asm.unshift(...aliases);
+        expect(() => parseDefinition(toJson(def), "decode")).not.toThrow();
+        expect(() => checkExpression(aliases, {})).not.toThrow();
+        expect(isContextFree(["OP_NOP2"])).toBe(false);
     });
 
     it("isContextFree refuses what reads a coin, the transaction or the clock", () => {
