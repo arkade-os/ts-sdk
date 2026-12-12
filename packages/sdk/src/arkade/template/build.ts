@@ -1,6 +1,6 @@
 import { exitDelaySequence } from "../../utils/timelock.js";
 import type { CompiledTemplate } from "./compile.js";
-import { NAMED_VAR } from "./document.js";
+import { MAX_UINT32, NAMED_VAR } from "./document.js";
 import { errorText, MAX_SCRIPT_NUM, readInt, valueError } from "./expression.js";
 import { fail, type TemplateKeys } from "./types.js";
 
@@ -11,8 +11,6 @@ export interface BoundTemplate {
     /** Exactly the declared variables, sealed ones as plaintext. */
     variables: Record<string, Uint8Array>;
 }
-
-const MAX_UINT32 = 0xffffffff;
 
 const unsupported = (message: string): never => fail("bind", "unsupported", message);
 const invalid = (message: string): never => fail("bind", "invalid_variables", message);

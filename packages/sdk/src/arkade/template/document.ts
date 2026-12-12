@@ -109,7 +109,7 @@ export interface DecodedTemplate {
 const FORMAT = "template/v1";
 const MAX_BYTES = 1 << 20;
 const MAX_ENTRIES = 0xffff;
-const MAX_UINT32 = 0xffffffff;
+export const MAX_UINT32 = 0xffffffff;
 export const NAME = /^[a-z][a-z0-9_]*$/;
 const ID_HEX = /^[0-9a-f]{64}$/;
 export const NAMED_VAR = /^<([a-z][a-z0-9_]*)>$/;
