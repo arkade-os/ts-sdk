@@ -35,6 +35,7 @@ import { TemplateError } from "../src/arkade/template/types";
 import { artifactId, templateId } from "../src/template";
 import { arkadeScriptHash, computeArkadeScriptPublicKey } from "../src/arkade/tweak";
 import { TapTreeCoder, VtxoScript } from "../src/script/base";
+import { Extension } from "../src/extension";
 import { exitDelaySequence } from "../src/utils/timelock";
 import { Transaction } from "../src/utils/transaction";
 import { getArkPsbtFields, OperatorKeyTweak } from "../src/utils/unknownFields";
@@ -1614,6 +1615,26 @@ describe("build", () => {
         expect(getArkPsbtFields(tx, 0, OperatorKeyTweak)).toEqual([
             [arkadeScriptHash(Uint8Array.of(0x51))],
         ]);
+    });
+
+    it("puts a covenant's first argument on top of its emulator stack", async () => {
+        const d = doc("virtual", [input("a", multisig)]);
+        d.inputs[0].contract.definition.functions.push({
+            name: "cov",
+            arkade: {
+                inputs: [
+                    { name: "x", type: "int" },
+                    { name: "y", type: "int" },
+                ],
+                asm: ["OP_ADD", "OP_3", "OP_EQUAL"],
+            },
+            leaves: [{ name: "cov", asm: ["<OPERATOR_KEY:cov>", "OP_CHECKSIG"], witness: [] }],
+        });
+        d.inputs[0].spend = { function: "cov", leaf: "cov", arguments: [1, 2] };
+        const { tx } = await build(d);
+        const [entry] = Extension.fromTx(tx).getEmulatorPacket()?.entries ?? [];
+        // The Executor reverses the arguments into a witness: count 2, then 02, then 01.
+        expect(hex.encode(entry.witness as Uint8Array)).toBe("0201020101");
     });
 
     it("refuses a stated locktime below the spent leaf's", async () => {
