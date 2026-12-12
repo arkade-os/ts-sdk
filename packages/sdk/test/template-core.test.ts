@@ -766,3 +766,234 @@ describe("compile", () => {
         }
     });
 });
+
+describe("delegation", () => {
+    type Doc = Record<string, any>;
+    const claim = (): Doc => JSON.parse(read("./fixtures/template-v1/claim.template.json"));
+    const compile = (doc: Doc, artifacts: object[] = []) =>
+        compileTemplate(decodeTemplate(doc), artifacts as never, { singleOperatorKey: true });
+    const rule = (d: Doc) => d.delegation.trigger.htlc;
+    const two = (d: Doc) => {
+        d.inputs.push({ ...d.inputs[0], name: "second" });
+        d.outputs.push({ ...d.outputs[0], name: "payout2", value: { from: "second" } });
+        d.outputs[1].assets = [{ from: "second" }];
+        rule(d).group = "$(OP_TXID)";
+        d.delegation.trigger.second = {
+            packet: 5,
+            capture: { receiver_program: "tlv:1" },
+            group: "$(OP_TXID)",
+            expires_after_seconds: 60,
+        };
+    };
+    const refused = (mutate: (d: Doc) => void, reason: RegExp) => {
+        const doc = claim();
+        mutate(doc);
+        const run = () => compile(doc);
+        expect(run).toThrow(TemplateError);
+        expect(run).toThrow(
+            expect.objectContaining({ stage: "compile", code: "invalid_template" }),
+        );
+        expect(run).toThrow(reason);
+    };
+
+    it("compiles the claim template", () => {
+        expect(() => compile(claim())).not.toThrow();
+    });
+
+    it("compiles the renew and board examples", () => {
+        const artifacts = ["delegated_vtxo", "delegated_boarding"].map((name) =>
+            JSON.parse(read(`./fixtures/template-v1/artifacts/${name}.json`)),
+        );
+        for (const name of ["renew", "board"]) {
+            const doc = JSON.parse(read(`./fixtures/template-v1/${name}.template.json`));
+            expect(() => compile(doc, artifacts), name).not.toThrow();
+        }
+    });
+
+    it.each<[string, (d: Doc) => void, RegExp]>([
+        [
+            "a tlv source with decode raw",
+            (d) => {
+                rule(d).decode = "raw";
+                rule(d).capture.preimage = "tlv:3";
+            },
+            /source "tlv:3" does not fit decode raw/,
+        ],
+        [
+            "raw with decode tlv",
+            (d) => (rule(d).capture.preimage = "raw"),
+            /source "raw" does not fit decode tlv/,
+        ],
+        [
+            "a source without a packet",
+            (d) => {
+                delete rule(d).packet;
+                delete rule(d).decode;
+            },
+            /source "tlv:2" needs a packet|needs a packet/,
+        ],
+        [
+            "a non-canonical source",
+            (d) => (rule(d).capture.preimage = "tlv:01"),
+            /"tlv:01" is not a source/,
+        ],
+        [
+            "a variable captured by two rules",
+            (d) => {
+                two(d);
+                d.delegation.trigger.second.capture = { preimage: "tlv:1" };
+            },
+            /variable "preimage" is captured twice/,
+        ],
+        [
+            "a capture into an undeclared variable",
+            (d) => (rule(d).capture.nope = "tlv:1"),
+            /capture "nope": undeclared variable/,
+        ],
+        [
+            "output:taptree into a non-bytes variable",
+            (d) => (rule(d).capture.receiver_program = "output:taptree"),
+            /output:taptree fills a bytes variable/,
+        ],
+        [
+            "a capture expression naming a variable",
+            (d) => (rule(d).capture.receiver_program = "$(<preimage> OP_SHA256)"),
+            /capture "receiver_program": variable <preimage> outside require/,
+        ],
+        [
+            "a group expression naming a variable",
+            (d) => {
+                two(d);
+                rule(d).group = "$(<preimage> OP_SHA256)";
+            },
+            /group: variable <preimage> outside require/,
+        ],
+        [
+            "a service key outside require",
+            (d) => (rule(d).capture.receiver_program = "$(<SERVER_KEY> OP_SHA256)"),
+            /service key <SERVER_KEY> outside require/,
+        ],
+        [
+            "output:index in a capture with all_outputs",
+            (d) => {
+                rule(d).all_outputs = true;
+                rule(d).capture.receiver_program = "$(<output:index> OP_INSPECTOUTPUTSCRIPTPUBKEY)";
+            },
+            /<output:index> with all_outputs/,
+        ],
+        [
+            "output:index in a group with all_outputs",
+            (d) => {
+                two(d);
+                rule(d).all_outputs = true;
+                rule(d).group = "$(<output:index>)";
+            },
+            /<output:index> with all_outputs/,
+        ],
+        [
+            "an index on an input when a rule sets all_outputs",
+            (d) => {
+                rule(d).all_outputs = true;
+                d.inputs[0].index = 0;
+                d.outputs[0].index = 1;
+                d.packets.output_index = 2;
+            },
+            /no entry has an index when a rule sets all_outputs/,
+        ],
+        [
+            "an index on an output when a rule sets all_outputs",
+            (d) => {
+                rule(d).all_outputs = true;
+                d.outputs[0].index = 0;
+                d.packets.output_index = 1;
+            },
+            /no entry has an index when a rule sets all_outputs/,
+        ],
+        [
+            "a rule on an onchain input",
+            (d) => {
+                d.type = "proof";
+                d.inputs[0].type = "onchain";
+                delete d.outputs[0].assets;
+            },
+            /a triggered input is offchain/,
+        ],
+        [
+            "OP_INSPECTINPUTVALUE in require",
+            (d) => rule(d).require.push("$(<output:index> OP_INSPECTINPUTVALUE)"),
+            /OP_INSPECTINPUTVALUE reads outside the funding transaction/,
+        ],
+        [
+            "OP_CHECKSIG in require",
+            (d) => rule(d).require.push("$(OP_CHECKSIG)"),
+            /OP_CHECKSIG reads outside the funding transaction/,
+        ],
+        [
+            "a push opcode in require",
+            (d) => rule(d).require.push("$(OP_PUSHDATA1)"),
+            /push opcode "OP_PUSHDATA1"/,
+        ],
+        [
+            "an undeclared variable in require",
+            (d) => rule(d).require.push("$(<nope> OP_EQUAL)"),
+            /undeclared name "nope"/,
+        ],
+        [
+            "a splice of a non-bytes variable in require",
+            (d) => {
+                d.variables.n = "int";
+                rule(d).require.push("$(<!n> OP_EQUAL)");
+            },
+            /spliced variable "n" is not bytes/,
+        ],
+        [
+            "a contract argument reading the executing input",
+            (d) =>
+                (d.inputs[0].contract.arguments.receiverProgram =
+                    "$(OP_PUSHCURRENTINPUTINDEX OP_INSPECTINPUTSCRIPTPUBKEY OP_DROP <receiver_program>)"),
+            /contract arguments must be context-free/,
+        ],
+    ])("refuses %s", (_, mutate, reason) => {
+        refused(mutate, reason);
+    });
+
+    it("allows <output:index> in require with all_outputs", () => {
+        const doc = claim();
+        rule(doc).all_outputs = true;
+        expect(() => compile(doc)).not.toThrow();
+    });
+
+    it("allows the opcodes a funding transaction answers", () => {
+        const doc = claim();
+        rule(doc).require.push(
+            "$(OP_TXID OP_DROP 0 OP_INSPECTPACKET OP_DROP OP_DROP <receiver_program> <!taptree> OP_CAT 1)",
+        );
+        expect(() => compile(doc)).not.toThrow();
+    });
+
+    it("refuses a before_expiry_seconds variable that is not an int", () => {
+        const artifacts = ["delegated_vtxo", "delegated_boarding"].map((name) =>
+            JSON.parse(read(`./fixtures/template-v1/artifacts/${name}.json`)),
+        );
+        const doc = JSON.parse(read("./fixtures/template-v1/renew.template.json"));
+        const [input] = Object.keys(doc.delegation.schedule);
+        doc.variables.window = "bytes";
+        doc.delegation.schedule[input] = { before_expiry_seconds: "<window>" };
+        const run = () => compile(doc, artifacts);
+        expect(run).toThrow(
+            expect.objectContaining({ stage: "compile", code: "invalid_template" }),
+        );
+        expect(run).toThrow(/"<window>" is not an int variable/);
+    });
+
+    it("refuses before_expiry_seconds on an onchain input", () => {
+        const doc = claim();
+        doc.type = "proof";
+        doc.inputs[0].type = "onchain";
+        delete doc.outputs[0].assets;
+        delete doc.delegation.trigger;
+        doc.delegation.schedule = { htlc: { before_expiry_seconds: 60 } };
+        const run = () => compile(doc);
+        expect(run).toThrow(/the schedule of input "htlc" does not fit its slot/);
+    });
+});

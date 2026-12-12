@@ -539,6 +539,7 @@ class Compiler {
                 ? s.min_confirmations !== undefined
                 : s.before_expiry_seconds !== undefined;
             if (!fits) bad(`the schedule of input "${name}" does not fit its slot`);
+            if (s.before_expiry_seconds !== undefined) this.intOrVar(s.before_expiry_seconds);
         }
     }
 
