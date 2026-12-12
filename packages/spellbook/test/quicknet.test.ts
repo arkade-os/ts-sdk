@@ -210,6 +210,12 @@ describe("waitForQuicknetRound", () => {
     const scheduled = timeOfRound(beacon.round) * 1000;
     const relays = ["https://relay.example"];
     const url = `${relays[0]}/${QUICKNET.chainHash}/public/${beacon.round}`;
+    const storedProof = {
+        version: 1,
+        chainHash: QUICKNET.chainHash,
+        round: beacon.round,
+        signature: beacon.signature,
+    };
 
     beforeEach(() => {
         vi.useFakeTimers({ now: scheduled - 1000 });
@@ -249,6 +255,43 @@ describe("waitForQuicknetRound", () => {
         expect(fetch).toHaveBeenCalledExactlyOnceWith(url, { signal: expect.any(AbortSignal) });
     });
 
+    it("waits for the round before returning the verified stored proof without relay I/O", async () => {
+        const fetch = vi.fn<typeof globalThis.fetch>();
+        const completed = vi.fn();
+        const result = waitForQuicknetRound(beacon.round, {
+            fetch,
+            relays,
+            maxWaitMs: 1000,
+            proofRecord: { ...storedProof, randomness: "00".repeat(32) },
+        }).then((proof) => {
+            completed();
+            return proof;
+        });
+        const verified = expect(result).resolves.toEqual(beacon);
+        await vi.advanceTimersByTimeAsync(999);
+        expect(completed).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        await verified;
+        expect(completed).toHaveBeenCalledOnce();
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ["missing", undefined],
+        ["untrusted", "not a record"],
+        ["wrong version", { ...storedProof, version: 2 }],
+        ["wrong chain", { ...storedProof, chainHash: "00".repeat(32) }],
+        ["wrong round", { ...storedProof, round: rounds[1].round, signature: rounds[1].signature }],
+        ["tampered signature", { ...storedProof, signature: rounds[1].signature }],
+    ])("uses the relay when the proof record is %s", async (_label, proofRecord) => {
+        vi.setSystemTime(scheduled);
+        const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json(beacon));
+        await expect(
+            waitForQuicknetRound(beacon.round, { fetch, relays, proofRecord }),
+        ).resolves.toEqual(beacon);
+        expect(fetch).toHaveBeenCalledExactlyOnceWith(url, { signal: expect.any(AbortSignal) });
+    });
+
     it("respects disabled publication retries and rejects an invalid signature", async () => {
         vi.setSystemTime(scheduled);
         const fetch = vi
@@ -276,7 +319,12 @@ describe("waitForQuicknetRound", () => {
             ).rejects.toThrow(RangeError);
         }
         await expect(
-            waitForQuicknetRound(beacon.round, { fetch, relays, maxWaitMs: 999 }),
+            waitForQuicknetRound(beacon.round, {
+                fetch,
+                relays,
+                maxWaitMs: 999,
+                proofRecord: storedProof,
+            }),
         ).rejects.toThrow(RangeError);
         vi.setSystemTime(scheduled - 30_001);
         await expect(waitForQuicknetRound(beacon.round, { fetch, relays })).rejects.toThrow(
@@ -290,7 +338,7 @@ describe("waitForQuicknetRound", () => {
         const fetch = vi.fn<typeof globalThis.fetch>();
         const caller = new AbortController();
         const reason = new Error("Stopped");
-        const options = { fetch, relays, signal: caller.signal };
+        const options = { fetch, relays, signal: caller.signal, proofRecord: storedProof };
         const waiting = waitForQuicknetRound(beacon.round, options);
         const result = expect(waiting).rejects.toBe(reason);
         await vi.advanceTimersByTimeAsync(500);

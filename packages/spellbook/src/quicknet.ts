@@ -256,12 +256,18 @@ export function fetchRound(
     return fetchVerifiedRound(round, options, verifyQuicknet);
 }
 
-/** Wait for the committed round's scheduled time, then fetch its verified proof. */
+export interface QuicknetWaitOptions extends QuicknetFetchOptions {
+    maxWaitMs?: number;
+    /** Untrusted versioned record. Verify after the scheduled time, falling back to relays. */
+    proofRecord?: unknown;
+}
+
+/** Wait for the committed round's scheduled time, then verify a supplied record or read relays. */
 export async function waitForQuicknetRound(
     round: number,
-    options: QuicknetFetchOptions & { maxWaitMs?: number } = {},
+    options: QuicknetWaitOptions = {},
 ): Promise<QuicknetBeacon> {
-    const { maxWaitMs = 30_000, retryNotFound = true, ...fetchOptions } = options;
+    const { maxWaitMs = 30_000, retryNotFound = true, proofRecord, ...fetchOptions } = options;
     const delay = timeOfRound(round) * 1000 - Date.now();
     if (!Number.isInteger(maxWaitMs) || maxWaitMs < 0 || maxWaitMs > 0x7fff_ffff) {
         throw new RangeError("Quicknet maxWaitMs must be between 0 and 2147483647");
@@ -269,7 +275,10 @@ export async function waitForQuicknetRound(
     fetchOptions.signal?.throwIfAborted();
     if (delay > maxWaitMs) throw new RangeError("Quicknet round exceeds the wait limit");
     if (delay > 0) await waitForPublication(delay, fetchOptions.signal);
-    return fetchRound(round, { ...fetchOptions, retryNotFound });
+    fetchOptions.signal?.throwIfAborted();
+    const verified = verifyStoredQuicknetProof(round, proofRecord);
+    fetchOptions.signal?.throwIfAborted();
+    return verified ?? fetchRound(round, { ...fetchOptions, retryNotFound });
 }
 
 function waitForPublication(ms: number, signal?: AbortSignal): Promise<void> {

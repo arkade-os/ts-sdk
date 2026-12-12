@@ -22,7 +22,16 @@ const domain = new TextEncoder().encode("raffle/v1");
 const digest = deriveQuicknetDraw(signature, domain, ticket, 0);
 ```
 
-`waitForQuicknetRound` waits for the scheduled round and then calls `fetchRound` with publication retries enabled. The pre-publication wait is cancellable and capped by `maxWaitMs`, which defaults to 30 seconds. Set `timeoutMs` to bound the relay requests after the wait. Past rounds fetch immediately. A round beyond the wait limit raises `RangeError` before contacting a relay.
+`waitForQuicknetRound` waits for the scheduled round and uses `fetchRound` with publication retries enabled when it needs a relay. The pre-publication wait is cancellable and capped by `maxWaitMs`, which defaults to 30 seconds. Set `timeoutMs` to bound the relay requests after the wait. Past rounds skip the wait. A round beyond the wait limit raises `RangeError` before contacting a relay.
+
+When a read-only service sends a versioned `QuicknetProofRecord` alongside a ticket, pass it as `proofRecord`. Supply the round separately from the original commitment. After the scheduled time, Spellbook checks the record version, chain, round and BLS signature and derives the randomness locally. A valid record works without network access. A missing, damaged or unrelated record falls back to the configured relays. Verification of a draw alone says nothing about payment.
+
+```ts
+const proof = await waitForQuicknetRound(committedRound, {
+    proofRecord: response.drawProof,
+    signal: controller.signal,
+});
+```
 
 `fetchRound` verifies the signature and derives the randomness locally. For an offline proof call `verifyQuicknet` before deriving a draw. Hash input is the fixed domain, proof, ticket and one byte for the zero-based slot. Keep field boundaries unambiguous. Choose a uniform mapping for your outcome count.
 
