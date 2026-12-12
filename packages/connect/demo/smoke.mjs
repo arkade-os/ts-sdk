@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { chromium } from "playwright-core";
 import { startDemo } from "./server.mjs";
 
@@ -52,11 +53,28 @@ try {
         assert.equal(await game.locator("#pay").isVisible(), true);
         await game.locator("#sign").click();
         await wallet.getByText("Sign a message?").waitFor();
-        await shot(wallet, "sign");
+        await wallet.getByText("App label · unsigned").waitFor();
+        await wallet.getByText("Sky pass", { exact: true }).waitFor();
+        await wallet.getByText("kind · 1 byte · little-endian integer").waitFor();
+        await wallet.getByText("Matches your payout program").waitFor();
+        await shot(wallet, game === app ? "sign-relay" : "sign");
+        await wallet.getByText("Inspect 44 bytes and digest").click();
+        const { payoutProgram } = JSON.parse(await wallet.locator("#payload").textContent()).wallet;
+        const bytes = Buffer.concat([
+            Buffer.from("skyvault-v1"),
+            Buffer.from("02" + payoutProgram, "hex"),
+        ]);
+        const digest = createHash("sha256").update(bytes).digest("hex");
+        assert.equal(await wallet.locator("#preimage").innerText(), bytes.toString("hex"));
+        assert.equal(await wallet.locator("#digest").innerText(), digest);
+        await shot(wallet, game === app ? "bytes-relay" : "bytes");
         await wallet.locator("#approve").click();
         await game.getByText(/Pass verified/).waitFor();
+        assert.equal(JSON.parse(await game.locator("#payload").textContent()).digest, digest);
         await game.locator("#pay").click();
         await wallet.getByText("Pay 250 simulated sats?").waitFor();
+        assert.equal(await wallet.locator("#signing-details").isVisible(), false);
+        assert.equal(await wallet.locator("#signing-note").isVisible(), false);
         const recipient = await wallet.locator("#facts dd").first().textContent();
         await wallet.locator("#approve").click();
         await game.getByText("12,250 sats", { exact: true }).waitFor();

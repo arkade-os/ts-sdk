@@ -244,7 +244,7 @@ action("sign", async () => {
         ],
     });
     showDetails("Verified pass signature", result);
-    notice("Pass verified. Your wallet signed the two fields.");
+    notice("Pass verified. The signature matches the domain and both encoded values.");
     document
         .querySelector(".gem")
         ?.animate(

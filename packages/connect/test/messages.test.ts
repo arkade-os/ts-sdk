@@ -63,6 +63,23 @@ test("all-digit hex and fixed-width little-endian uint have explicit interpretat
     expect(digest("uint", "4660")).not.toBe(digest("bytes", "4660"));
 });
 
+test("the review exposes exactly the hashed bytes, independent of app labels and grouping", () => {
+    const review = reviewMessage("pass", {
+        label: "Claim",
+        fields: [{ ...kind, size: 2, value: "4660", display: { format: "sats" } }],
+    });
+    // ASCII "pass", then 0x1234 little-endian. No field metadata or trailing padding.
+    expect(review.preimage).toBe("706173733412");
+    const regrouped = reviewMessage("pass", {
+        fields: [
+            { ...kind, name: "first", type: "bytes", value: "34" },
+            { ...kind, name: "second", value: "18" },
+        ],
+    });
+    expect(regrouped.preimage).toBe(review.preimage);
+    expect(regrouped.digest).toBe(review.digest);
+});
+
 test("the review keeps its own snapshot and treats labels as unsigned", () => {
     const display = { format: "int" as const, label: "Move" };
     const field = { ...kind, display };

@@ -75,8 +75,12 @@ function displayOf(value: unknown, type: Field["type"], size: number): Field["di
 /**
  * Use the granted prefix. Names, field boundaries and display hints are app claims.
  * For contract compatibility only the prefix and encoded values enter the digest.
+ * The local review includes the exact SHA-256 input as lowercase hex.
  */
-export function reviewMessage(prefix: string, params: unknown): MessageParams & { digest: string } {
+export function reviewMessage(
+    prefix: string,
+    params: unknown,
+): MessageParams & { preimage: string; digest: string } {
     checkPrefix(prefix);
     const input = record(params, ["fields", "label"]);
     if (!Array.isArray(input.fields) || !input.fields.length || input.fields.length > 64) {
@@ -126,10 +130,12 @@ export function reviewMessage(prefix: string, params: unknown): MessageParams & 
         if (display !== undefined) field.display = displayOf(display, type, size);
         fields.push(field);
     }
+    const bytes = preimage.subarray(0, offset);
     return {
         fields,
         ...labelOf(input.label),
-        digest: hex.encode(sha256(preimage.subarray(0, offset))),
+        preimage: hex.encode(bytes),
+        digest: hex.encode(sha256(bytes)),
     };
 }
 

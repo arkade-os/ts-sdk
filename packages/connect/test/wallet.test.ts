@@ -166,8 +166,21 @@ it("only signs locally reconstructed messages, with fresh Schnorr randomness", a
     await expect(send("ark_sign_message", { fields, digest: txid })).rejects.toMatchObject({
         code: "UNEXPLAINED",
     });
+    await expect(send("ark_sign_message", { fields, preimage: "02" })).rejects.toMatchObject({
+        code: "UNEXPLAINED",
+    });
     expect(approve).toHaveBeenCalledOnce();
-    const first = await app.signMessage({ fields });
+    const first = await send("ark_sign_message", { fields });
+    expect(first).toEqual({ digest: expect.any(String), signature: expect.any(String) });
+    expect(approve).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+            message: expect.objectContaining({
+                preimage: "61726b6164652d6865726f657302",
+                digest: first.digest,
+            }),
+        }),
+        expect.any(AbortSignal),
+    );
     const second = await app.signMessage({ fields });
     expect(first.digest).toBe(second.digest);
     expect(first.signature).not.toBe(second.signature);

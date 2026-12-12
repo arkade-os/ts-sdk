@@ -48,6 +48,30 @@ function fact(label: string, value: string, list = element("facts")) {
     const detail = document.createElement("dd");
     detail.textContent = value;
     list.append(term, detail);
+    return detail;
+}
+function showMessage({ message, wallet }: Extract<Approval, { method: "ark_sign_message" }>) {
+    element("title").textContent = "Sign a message?";
+    if (message.label) fact("App label · unsigned", message.label);
+    fact("Signing domain", wallet.prefix!);
+    for (const { name, size, type, value, display } of message.fields) {
+        const width = size === 1 ? "1 byte" : size + " bytes";
+        const encoding = type === "uint" ? "little-endian integer" : "hex";
+        const detail = fact(name + " · " + width + " · " + encoding, value);
+        if (type !== "bytes" || size !== 32) continue;
+        const matches = value === wallet.payoutProgram;
+        if (!matches && display?.format !== "program") continue;
+        const check = document.createElement("span");
+        check.className = matches ? "payout-match" : "payout-difference";
+        check.textContent = matches
+            ? "Matches your payout program"
+            : "Different from your payout program";
+        detail.append(check);
+    }
+    element("byte-count").textContent =
+        "Inspect " + message.preimage.length / 2 + " bytes and digest";
+    element("preimage").textContent = message.preimage;
+    element("digest").textContent = message.digest;
 }
 function recordPayment(amount: number, recipient: string, receipt: string) {
     const receipts = element("receipts");
@@ -78,6 +102,9 @@ function approve(request: Approval, signal: AbortSignal) {
     element("idle").hidden = true;
     element("approval").hidden = false;
     element("facts").replaceChildren();
+    const signing = element<HTMLDetailsElement>("signing-details");
+    signing.open = false;
+    signing.hidden = element("signing-note").hidden = request.method !== "ark_sign_message";
     notice("");
     const { peer, grant, wallet } = request;
     element("source").textContent =
@@ -108,16 +135,7 @@ function approve(request: Approval, signal: AbortSignal) {
             );
             break;
         case "ark_sign_message":
-            element("title").textContent = "Sign a message?";
-            fact("Signing domain", wallet.prefix!);
-            for (const field of request.message.fields) {
-                fact(
-                    "App label · " + field.name,
-                    field.value +
-                        (field.value === wallet.payoutProgram ? " (your payout program)" : ""),
-                );
-            }
-            fact("Recomputed digest", request.message.digest);
+            showMessage(request);
             break;
         case "ark_sign_tx":
             element("title").textContent = "Sign a return?";

@@ -199,6 +199,44 @@ button:disabled {
 #receipts dd {
     font-family: Consolas, monospace;
 }
+#approval {
+    scroll-margin-block: 16px;
+}
+#signing-note,
+.payout-difference {
+    background: #fff5d9;
+    color: #674510;
+}
+#signing-note {
+    font-size: 15px;
+    padding: 10px 14px;
+    border-radius: 10px;
+}
+#facts dt {
+    overflow-wrap: anywhere;
+}
+#facts dd {
+    white-space: pre-wrap;
+}
+.payout-match {
+    background: #e7f8f2;
+    color: #155945;
+}
+.payout-match,
+.payout-difference {
+    display: block;
+    width: fit-content;
+    padding: 4px 8px;
+    border-radius: 6px;
+    margin-top: 6px;
+}
+#signing-details {
+    margin-top: 16px;
+    font-size: 14px;
+}
+#signing-details[open] summary {
+    margin-bottom: 12px;
+}
 #check-payment {
     border-left: 3px solid #ffcf66;
     margin: 18px 0;

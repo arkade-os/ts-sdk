@@ -20,7 +20,13 @@
 <div id="approval" hidden>
 <h2 id="title"></h2>
 <p id="source"></p>
+<p id="signing-note" hidden>You sign the domain and encoded values. The app can rename or regroup fields without changing the signed bytes.</p>
 <dl id="facts"></dl>
+<details id="signing-details" hidden>
+<summary id="byte-count"></summary>
+SHA-256 input (hex)<code id="preimage"></code>
+Digest to sign (hex)<code id="digest"></code>
+</details>
 <div class="row"><button id="reject" class="secondary">Decline</button><button id="approve">Approve</button></div>
 </div>
 <p id="notice" role="status"></p>
