@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { maxFixedOddsStake, quoteFixedOdds } from "../src/odds";
+import {
+    fixedOddsEquityRange,
+    maxFixedOddsStake,
+    minFixedOddsWins,
+    quoteFixedOdds,
+} from "../src/odds";
 
 describe("fixed odds", () => {
     it("matches an exhaustive stake search including indivisible gross payouts", () => {
@@ -36,5 +41,133 @@ describe("fixed odds", () => {
         expect(quoteFixedOdds(1000, odds)).toEqual({ payoutSats: 33083, exposureSats: 32083 });
         expect(() => quoteFixedOdds(Number.MAX_SAFE_INTEGER, odds)).toThrow("Unsafe payout");
         expect(() => maxFixedOddsStake({ ...odds, wins: 0 }, 5, 5)).toThrow("Invalid odds");
+    });
+});
+
+describe("fixedOddsEquityRange", () => {
+    it("includes the exact equity limits of a 500-sat Lottery ticket", () => {
+        const lottery = { outcomes: 64, wins: 1, edgeBps: 100 };
+        expect(fixedOddsEquityRange(500, lottery, 2000, 1_000_000)).toEqual({
+            minEquitySats: 155_900,
+            maxEquitySats: 999_500,
+        });
+        expect(fixedOddsEquityRange(500, lottery, 2000, 156_400)).toEqual({
+            minEquitySats: 155_900,
+            maxEquitySats: 155_900,
+        });
+        expect(fixedOddsEquityRange(500, lottery, 2000, 156_399)).toBeUndefined();
+    });
+
+    it("matches an exhaustive equity search for rounded payouts and exposure", () => {
+        for (const outcomes of [2, 4, 7])
+            for (let wins = 1; wins <= outcomes; wins++)
+                for (const edgeBps of [0, 100, 3333, 10000])
+                    for (const exposureBps of [0, 2000, 3333, 10000])
+                        for (const maxEquity of [0n, 8n, 19n, 37n])
+                            for (let stake = 1n; stake <= 8n; stake++) {
+                                const payout =
+                                    (stake * BigInt(outcomes) * BigInt(10000 - edgeBps)) /
+                                    BigInt(10000 * wins);
+                                const eligible: number[] = [];
+                                for (let equity = 0n; equity <= maxEquity; equity++) {
+                                    const budget = (equity * BigInt(exposureBps)) / 10000n;
+                                    if (
+                                        payout > stake &&
+                                        stake <= budget &&
+                                        payout - stake <= budget &&
+                                        equity + stake <= maxEquity
+                                    ) {
+                                        eligible.push(Number(equity));
+                                    }
+                                }
+                                expect(
+                                    fixedOddsEquityRange(
+                                        Number(stake),
+                                        { outcomes, wins, edgeBps },
+                                        exposureBps,
+                                        Number(maxEquity),
+                                    ),
+                                ).toEqual(
+                                    eligible.length
+                                        ? {
+                                              minEquitySats: eligible[0],
+                                              maxEquitySats: eligible.at(-1),
+                                          }
+                                        : undefined,
+                                );
+                            }
+    });
+});
+
+describe("minFixedOddsWins", () => {
+    it("matches an exhaustive odds search for both sides of the payout limit", () => {
+        for (const outcomes of [2, 5, 9])
+            for (const edgeBps of [0, 100, 3333, 10000])
+                for (const budget of [0n, 1n, 4n, 8n, 25n])
+                    for (const capacity of [0n, 1n, 5n, 30n])
+                        for (let stake = 1n; stake <= 8n; stake++) {
+                            let expected: number | undefined;
+                            for (let wins = 1; wins <= outcomes; wins++) {
+                                const payout =
+                                    (stake * BigInt(outcomes) * BigInt(10000 - edgeBps)) /
+                                    BigInt(10000 * wins);
+                                if (
+                                    payout > stake &&
+                                    stake <= capacity &&
+                                    stake <= budget &&
+                                    payout - stake <= budget
+                                ) {
+                                    expected = wins;
+                                    break;
+                                }
+                            }
+                            expect(
+                                minFixedOddsWins(
+                                    Number(stake),
+                                    { outcomes, edgeBps },
+                                    Number(budget),
+                                    Number(capacity),
+                                ),
+                            ).toBe(expected);
+                        }
+    });
+});
+
+describe("fixed-odds inverse input limits", () => {
+    const odds = { outcomes: 2, wins: 1, edgeBps: 0 };
+    const max = Number.MAX_SAFE_INTEGER;
+
+    it("excludes unsafe payouts and handles safe limits without precision loss", () => {
+        const stake = Math.floor(max / 2);
+        expect(fixedOddsEquityRange(stake, odds, 10000, max)).toEqual({
+            minEquitySats: stake,
+            maxEquitySats: stake + 1,
+        });
+        expect(fixedOddsEquityRange(stake + 1, odds, 10000, max)).toBeUndefined();
+        expect(minFixedOddsWins(stake + 1, odds, max, max)).toBeUndefined();
+        expect(minFixedOddsWins(max - 2, { outcomes: max, edgeBps: 0 }, max, max)).toBe(max - 2);
+    });
+
+    it("rejects fractional, negative and unsafe limits", () => {
+        for (const invalid of [-1, 0.5, max + 1, Infinity, NaN]) {
+            expect(() => fixedOddsEquityRange(invalid, odds, 2000, 100)).toThrow(RangeError);
+            expect(() => fixedOddsEquityRange(1, odds, 2000, invalid)).toThrow(RangeError);
+            expect(() => minFixedOddsWins(invalid, odds, 100, 100)).toThrow(RangeError);
+            expect(() => minFixedOddsWins(1, odds, invalid, 100)).toThrow(RangeError);
+            expect(() => minFixedOddsWins(1, odds, 100, invalid)).toThrow(RangeError);
+        }
+        for (const invalid of [-1, 0.5, 10001]) {
+            expect(() => fixedOddsEquityRange(1, odds, invalid, 100)).toThrow(RangeError);
+            expect(() => fixedOddsEquityRange(1, { ...odds, edgeBps: invalid }, 2000, 100)).toThrow(
+                RangeError,
+            );
+            expect(() => minFixedOddsWins(1, { ...odds, edgeBps: invalid }, 100, 100)).toThrow(
+                RangeError,
+            );
+        }
+        expect(() => fixedOddsEquityRange(1, { ...odds, wins: 0 }, 2000, 100)).toThrow(RangeError);
+        expect(() => minFixedOddsWins(1, { ...odds, outcomes: 0 }, 100, 100)).toThrow(RangeError);
+        expect(() => fixedOddsEquityRange(0, odds, 2000, 100)).toThrow(RangeError);
+        expect(() => minFixedOddsWins(0, odds, 100, 100)).toThrow(RangeError);
     });
 });

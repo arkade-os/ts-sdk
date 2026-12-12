@@ -4,27 +4,42 @@ export interface FixedOdds {
     edgeBps: number;
 }
 
+const maxSafeSats = BigInt(Number.MAX_SAFE_INTEGER);
+
+function isBps(value: number) {
+    return Number.isInteger(value) && value >= 0 && value <= 10000;
+}
+
 function checkOdds({ outcomes, wins, edgeBps }: FixedOdds) {
     if (
         !Number.isSafeInteger(outcomes) ||
         !Number.isSafeInteger(wins) ||
         wins <= 0 ||
         wins > outcomes ||
-        !Number.isInteger(edgeBps) ||
-        edgeBps < 0 ||
-        edgeBps > 10000
+        !isBps(edgeBps)
     ) {
         throw new RangeError("Invalid odds");
     }
 }
 
+function checkStake(stakeSats: number) {
+    if (!Number.isSafeInteger(stakeSats) || stakeSats <= 0) throw new RangeError("Invalid stake");
+}
+
+function checkCapacity(sats: number) {
+    if (!Number.isSafeInteger(sats) || sats < 0) throw new RangeError("Invalid capacity");
+}
+
+function payoutNumerator(stake: bigint, odds: Pick<FixedOdds, "outcomes" | "edgeBps">) {
+    return stake * BigInt(odds.outcomes) * BigInt(10000 - odds.edgeBps);
+}
+
 /** Integer gross payout and conservative reserve for one fixed-odds ticket. */
 export function quoteFixedOdds(stakeSats: number, odds: FixedOdds) {
     checkOdds(odds);
-    if (!Number.isSafeInteger(stakeSats) || stakeSats <= 0) throw new RangeError("Invalid stake");
+    checkStake(stakeSats);
     const payoutSats = Number(
-        (BigInt(stakeSats) * BigInt(odds.outcomes) * BigInt(10000 - odds.edgeBps)) /
-            (10000n * BigInt(odds.wins)),
+        payoutNumerator(BigInt(stakeSats), odds) / (10000n * BigInt(odds.wins)),
     );
     if (!Number.isSafeInteger(payoutSats)) throw new RangeError("Unsafe payout");
     return { payoutSats, exposureSats: Math.max(stakeSats, payoutSats - stakeSats) };
@@ -33,25 +48,66 @@ export function quoteFixedOdds(stakeSats: number, odds: FixedOdds) {
 /** Largest positive-return stake fitting both the liability budget and remaining capacity. */
 export function maxFixedOddsStake(odds: FixedOdds, budgetSats: number, capacitySats: number) {
     checkOdds(odds);
-    if (
-        !Number.isSafeInteger(budgetSats) ||
-        budgetSats < 0 ||
-        !Number.isSafeInteger(capacitySats) ||
-        capacitySats < 0
-    )
-        throw new RangeError("Invalid capacity");
-    const profit =
-        BigInt(odds.outcomes) * BigInt(10000 - odds.edgeBps) - BigInt(odds.wins) * 10000n;
-    if (profit <= 0n) return 0;
+    checkCapacity(budgetSats);
+    checkCapacity(capacitySats);
     const denominator = BigInt(odds.wins) * 10000n;
+    const profit = payoutNumerator(1n, odds) - denominator;
+    if (profit <= 0n) return 0;
     const upper = BigInt(Math.min(budgetSats, capacitySats));
     // floor(stake * profit / denominator) <= budget iff the numerator is below (budget + 1) * denominator.
     const limit = ((BigInt(budgetSats) + 1n) * denominator - 1n) / profit;
-    const safePayout =
-        ((BigInt(Number.MAX_SAFE_INTEGER) + 1n) * denominator - 1n) / (profit + denominator);
+    const safePayout = ((maxSafeSats + 1n) * denominator - 1n) / (profit + denominator);
     const reserved = upper < limit ? upper : limit;
     const stake = reserved < safePayout ? reserved : safePayout;
     return stake * profit >= denominator ? Number(stake) : 0;
+}
+
+/** Inclusive equity range that can reserve this ticket and hold its stake. */
+export function fixedOddsEquityRange(
+    stakeSats: number,
+    odds: FixedOdds,
+    exposureBps: number,
+    maxEquitySats: number,
+) {
+    checkOdds(odds);
+    checkStake(stakeSats);
+    checkCapacity(maxEquitySats);
+    if (!isBps(exposureBps)) throw new RangeError("Invalid exposure rate");
+    if (exposureBps === 0 || stakeSats > maxEquitySats) return undefined;
+
+    const stake = BigInt(stakeSats);
+    const payout = payoutNumerator(stake, odds) / (10000n * BigInt(odds.wins));
+    if (payout <= stake || payout > maxSafeSats) return undefined;
+    const profit = payout - stake;
+    const exposure = profit > stake ? profit : stake;
+    const rate = BigInt(exposureBps);
+    const minEquity = (exposure * 10000n + rate - 1n) / rate;
+    const maxEquity = BigInt(maxEquitySats) - stake;
+    if (minEquity > maxEquity) return undefined;
+    return { minEquitySats: Number(minEquity), maxEquitySats: Number(maxEquity) };
+}
+
+/** Smallest winning outcome count with a positive safe payout that fits the reserve. */
+export function minFixedOddsWins(
+    stakeSats: number,
+    odds: Pick<FixedOdds, "outcomes" | "edgeBps">,
+    budgetSats: number,
+    capacitySats: number,
+) {
+    checkOdds({ ...odds, wins: 1 });
+    checkStake(stakeSats);
+    checkCapacity(budgetSats);
+    checkCapacity(capacitySats);
+    if (stakeSats > budgetSats || stakeSats > capacitySats) return undefined;
+
+    const stake = BigInt(stakeSats);
+    const budgetPayout = stake + BigInt(budgetSats);
+    const maxPayout = budgetPayout < maxSafeSats ? budgetPayout : maxSafeSats;
+    const numerator = payoutNumerator(stake, odds);
+    // The rounded payout fits when numerator < (maxPayout + 1) * 10000 * wins.
+    const wins = numerator / ((maxPayout + 1n) * 10000n) + 1n;
+    if (wins > BigInt(odds.outcomes) || numerator < (stake + 1n) * 10000n * wins) return undefined;
+    return Number(wins);
 }
 
 /** A queued, already validated offer. IDs refer to unique funding outpoints. */

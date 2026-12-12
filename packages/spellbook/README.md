@@ -66,6 +66,20 @@ const limit = maxFixedOddsStake(odds, 20_000, 900_000);
 const inputs = selectFunding([{ value: 1000 }], 500, { maxInputs: 8, minChange: 330 });
 ```
 
+### Finding feasible odds and equity
+
+Use `fixedOddsEquityRange` to find the inclusive equity bounds for a ticket. The lower bound covers the ticket's reserve at the given exposure rate in basis points. The upper bound leaves room for the incoming stake below the maximum equity. Use `minFixedOddsWins` to pick the highest-paying odds that fit a fixed stake, reserve budget and remaining capacity. Both return `undefined` when no safe whole-sat payout exceeds the stake under those constraints.
+
+```ts
+import { fixedOddsEquityRange, minFixedOddsWins } from "@arkade-os/spellbook/odds";
+
+const terms = { outcomes: 37, edgeBps: 100 };
+const range = fixedOddsEquityRange(500, { ...terms, wins: 1 }, 2000, 100_000);
+// { minEquitySats: 89_075, maxEquitySats: 99_500 }
+const wins = minFixedOddsWins(500, terms, 10_000, 50_000);
+// 2
+```
+
 ### Selecting a batch
 
 Pass `selectWagerBatch` a queue in priority order, with a unique funding ID, the amount deposited by each order and the full liability calculated from its terms. Filter invalid, stale or unfunded entries first. The helper keeps the oldest individually eligible order, returns original objects in queue order and enforces both limits in whole sats.
