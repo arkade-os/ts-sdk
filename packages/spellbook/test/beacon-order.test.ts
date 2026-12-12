@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+    assertBeaconSettlement,
     BEACON_TICKET_SIZE,
     decodeBeaconBatch,
     decodeBeaconTicket,
     encodeBeaconBatch,
     encodeBeaconTicket,
+    planBeaconSettlement,
 } from "../src/beacon-order";
 
 const program = "0ac7bd9e1b9eb861ce57ec8d911d91142db33b2e7abc1d3e1933a7c3e8ca916e";
@@ -114,5 +116,101 @@ describe("beacon batch", () => {
         expect(() => encodeBeaconBatch([first, new Uint8Array(58)], 2)).toThrow(/stake/);
         batch.fill(0, 58 + 32, 58 + 36);
         expect(() => decodeBeaconBatch(batch, 2)).toThrow(/stake/);
+    });
+});
+
+describe("beacon settlement", () => {
+    const vaultScript = Uint8Array.of(81, 32, ...new Uint8Array(32).fill(3));
+    const funded = { script: vaultScript, amount: 10_000n };
+    const first = encodeBeaconTicket(script, 1000, 0, 500_000_001, new Uint8Array(16));
+    const secondScript = Uint8Array.of(81, 32, ...new Uint8Array(32).fill(7));
+    const second = encodeBeaconTicket(secondScript, 1000, 1, 500_000_001, new Uint8Array(16));
+    const third = encodeBeaconTicket(script, 1000, 2, 500_000_001, new Uint8Array(16).fill(2));
+    const fourth = encodeBeaconTicket(secondScript, 1000, 3, 500_000_001, new Uint8Array(16));
+    const slots = [
+        { ticket: first, payoutSats: 1900n },
+        { ticket: second, payoutSats: 0n },
+        { ticket: third, payoutSats: 2400n },
+        { ticket: fourth, payoutSats: 900n },
+    ];
+    const expected = [
+        { script: vaultScript, amount: 4800n },
+        { script: Uint8Array.from(script), amount: 1900n },
+        { script: Uint8Array.from(script), amount: 2400n },
+        { script: secondScript, amount: 900n },
+    ];
+
+    it("places the continuation first and skips losses without merging repeated recipients", () => {
+        expect(planBeaconSettlement(funded, slots, 6)).toEqual(expected);
+        expect(() => assertBeaconSettlement(funded, slots, 6, expected)).not.toThrow();
+    });
+
+    it("preserves exact balances and returns independent output scripts", () => {
+        const mutableVaultScript = Buffer.from(vaultScript);
+        const mutableTicket = Uint8Array.from(first);
+        const outputs = planBeaconSettlement(
+            { script: mutableVaultScript, amount: 10_000n },
+            [{ ticket: mutableTicket, payoutSats: 10_000n }],
+            1,
+        );
+        mutableVaultScript.fill(0);
+        mutableTicket.fill(0);
+        expect(outputs).toEqual([
+            { script: vaultScript, amount: 0n },
+            { script: Uint8Array.from(script), amount: 10_000n },
+        ]);
+        expect(planBeaconSettlement(funded, [{ ticket: first, payoutSats: 0n }], 1)).toEqual([
+            funded,
+        ]);
+    });
+
+    it("rejects a wrong output count, order, script or amount", () => {
+        const [vault, firstPayout, thirdPayout, lastPayout] = expected;
+        const invalid = [
+            expected.slice(1),
+            [...expected, { amount: 0n, script: Uint8Array.of(106) }],
+            [vault, thirdPayout, firstPayout, lastPayout],
+            [{ ...vault, amount: 4801n }, firstPayout, thirdPayout, lastPayout],
+            [{ ...vault, script: secondScript }, firstPayout, thirdPayout, lastPayout],
+            [vault, { amount: 1900n }, thirdPayout, lastPayout],
+            [vault, { script: firstPayout.script }, thirdPayout, lastPayout],
+            [vault, { ...firstPayout, script: secondScript }, thirdPayout, lastPayout],
+        ];
+        for (const outputs of invalid) {
+            expect(() => assertBeaconSettlement(funded, slots, 4, outputs)).toThrow(/output/);
+        }
+    });
+
+    it("rejects malformed or oversized amounts even when the arithmetic would balance", () => {
+        const tooLarge = 2_100_000_000_000_001n;
+        for (const amount of [-1n, tooLarge, 10_000 as unknown as bigint]) {
+            expect(() => planBeaconSettlement({ ...funded, amount }, slots, 4)).toThrow(/satoshi/);
+        }
+        for (const payoutSats of [-1n, tooLarge, 2.5 as unknown as bigint]) {
+            expect(() => planBeaconSettlement(funded, [{ ticket: first, payoutSats }], 1)).toThrow(
+                /satoshi/,
+            );
+        }
+        expect(() =>
+            planBeaconSettlement(funded, [{ ticket: first, payoutSats: funded.amount + 1n }], 1),
+        ).toThrow(/cover payouts/);
+        expect(() => planBeaconSettlement({ ...funded, amount: 3999n }, slots, 4)).toThrow(
+            /cover committed stakes/,
+        );
+    });
+
+    it("rejects invalid batches and checks the ticket even when its payout is zero", () => {
+        expect(() => planBeaconSettlement(funded, [], 4)).toThrow(/batch size/);
+        expect(() => planBeaconSettlement(funded, slots, 3)).toThrow(/batch size/);
+        expect(() => planBeaconSettlement(funded, slots, Infinity)).toThrow(/batch size/);
+        expect(() =>
+            planBeaconSettlement({ ...funded, script: new Uint8Array() }, slots, 4),
+        ).toThrow(/vault script/);
+        expect(() =>
+            planBeaconSettlement(funded, [{ ticket: first.subarray(1), payoutSats: 0n }], 1),
+        ).toThrow(/58 bytes/);
+        expect(() =>
+            planBeaconSettlement(funded, [{ ticket: new Uint8Array(58), payoutSats: 0n }], 1),
+        ).toThrow(/ticket stake/);
     });
 });

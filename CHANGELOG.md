@@ -66,6 +66,8 @@ style and have not been backfilled.
 
 - **`@arkade-os/spellbook/odds` calculates feasible equity ranges and winning outcome counts.** The helpers invert the rounded fixed-odds payout and reserve limits so callers can explain capacity or offer feasible odds for a fixed stake.
 
+- **`@arkade-os/spellbook/beacon-order` plans and checks settlement outputs.** Given the committed ticket order and verified payout amounts, the helpers reconcile the continuation and each payout against the funded balance and ticket scripts.
+
 - **`@arkade-os/spellbook/renewal` registers named proof watches.** `registerExecutorRenewals` checks both providers against the expected network and operator before uploading artifacts. It checks each active delegation against the bound contract and shares artifact uploads between guarded watches.
 
 - **`@arkade-os/spellbook` adds Quicknet draws, tokenized vaults and renewable orders.** Contracts can import the verifier, authenticated member and order stages, and Arkade 0.3 vault bases. Independent TypeScript entry points provide proof verification, ticket and batch encoding, vault quotes, fixed odds, funding selection, bounded wager batching over arrays or lazy pages, Executor templates and bidirectional renewal history.

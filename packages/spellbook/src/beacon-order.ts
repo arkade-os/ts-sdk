@@ -1,3 +1,5 @@
+import { equalBytes } from "@noble/curves/utils.js";
+
 export const BEACON_TICKET_SIZE = 58;
 
 const PROGRAM_SIZE = 32;
@@ -9,6 +11,7 @@ const ID_SIZE = 16;
 const MIN_UNIX_SECONDS = 500_000_000;
 const MAX_UNIX_SECONDS = 0xffffffff;
 const MAX_STAKE_SATS = 0x7fffffff;
+const MAX_MONEY = 2_100_000_000_000_000n;
 
 export interface BeaconTicket {
     script: Uint8Array;
@@ -131,4 +134,72 @@ export function decodeBeaconBatch(batch: Uint8Array, maxTickets: number): Uint8A
         readFields(ticket);
         return Uint8Array.from(ticket);
     });
+}
+
+export interface BeaconSettlementOutput {
+    script: Uint8Array;
+    amount: bigint;
+}
+
+export interface BeaconSettlementSlot {
+    ticket: Uint8Array;
+    payoutSats: bigint;
+}
+
+function checkSats(amount: bigint, field: string): void {
+    if (typeof amount !== "bigint" || amount < 0n || amount > MAX_MONEY) {
+        throw new RangeError(`Invalid ${field} satoshi amount`);
+    }
+}
+
+/** Builds the continuation and positive payouts in committed slot order. */
+export function planBeaconSettlement(
+    funded: BeaconSettlementOutput,
+    slots: readonly BeaconSettlementSlot[],
+    maxTickets: number,
+): BeaconSettlementOutput[] {
+    checkBatchSize(slots.length, maxTickets);
+    if (!(funded.script instanceof Uint8Array) || funded.script.length === 0) {
+        throw new TypeError("Invalid funded vault script");
+    }
+    checkSats(funded.amount, "funded vault");
+
+    let totalStake = 0n;
+    let totalPayout = 0n;
+    const payouts: BeaconSettlementOutput[] = [];
+    for (const { ticket, payoutSats } of slots) {
+        const { script, stakeSats } = decodeBeaconTicket(ticket);
+        checkSats(payoutSats, "payout");
+        totalStake += BigInt(stakeSats);
+        totalPayout += payoutSats;
+        if (payoutSats > 0n) payouts.push({ script, amount: payoutSats });
+    }
+    if (totalStake > funded.amount)
+        throw new RangeError("Funded vault cannot cover committed stakes");
+    if (totalPayout > funded.amount) throw new RangeError("Funded vault cannot cover payouts");
+    return [
+        { script: Uint8Array.from(funded.script), amount: funded.amount - totalPayout },
+        ...payouts,
+    ];
+}
+
+/** Checks every continuation and payout output for exact position, amount and script. */
+export function assertBeaconSettlement(
+    funded: BeaconSettlementOutput,
+    slots: readonly BeaconSettlementSlot[],
+    maxTickets: number,
+    outputs: readonly Partial<BeaconSettlementOutput>[],
+): void {
+    const expected = planBeaconSettlement(funded, slots, maxTickets);
+    if (outputs.length !== expected.length) throw new Error("Invalid settlement output count");
+    for (const [index, { amount, script }] of expected.entries()) {
+        const output = outputs[index];
+        if (
+            output?.amount !== amount ||
+            !(output.script instanceof Uint8Array) ||
+            !equalBytes(output.script, script)
+        ) {
+            throw new Error(`Invalid settlement output ${index}`);
+        }
+    }
 }

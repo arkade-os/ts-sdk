@@ -117,7 +117,22 @@ Only fetched pages are checked for invalid or duplicate offers. Recheck deadline
 
 ### Order and renewal helpers
 
-Use `encodeBeaconBatch` and `decodeBeaconBatch` with the application's maximum number of tickets. The application supplies valid selections, spendable inputs, minimum amounts, capacities and risk limits. The quotes do not authorize a spend. The `renewal` subpath provides `buildExecutorRenewalTemplate` for a zero-fee `renew` leaf that preserves the script, assets, amount and specified packets. Use a packet guard for state-dependent packet sets and verify both operator identity and the returned registration before relying on an Executor. A template alone provides no uptime guarantee.
+Use `encodeBeaconBatch` and `decodeBeaconBatch` with the application's maximum number of tickets. The application supplies valid selections, spendable inputs, minimum amounts, capacities and risk limits. The quotes do not authorize a spend.
+
+Use the same committed slot order and verified payouts to build a settlement or check indexed outputs.
+
+```ts
+import { assertBeaconSettlement, planBeaconSettlement } from "@arkade-os/spellbook/beacon-order";
+
+const funded = { script: vaultScript, amount: fundedSats };
+const slots = committedTickets.map((ticket, i) => ({ ticket, payoutSats: verifiedPayouts[i] }));
+const planned = planBeaconSettlement(funded, slots, 6);
+assertBeaconSettlement(funded, slots, 6, indexedValueOutputs);
+```
+
+Amounts are bigint satoshis. The first output retains the funded script and the funded amount after payouts. Each positive payout has its own output to the script committed in the ticket. The assertion checks the exact count, script, amount and position of those outputs. Verify the proof, application rules, transaction inputs and any trailing metadata separately. Pass only the continuation and payout outputs to the assertion.
+
+The `renewal` subpath provides `buildExecutorRenewalTemplate` for a zero-fee `renew` leaf that preserves the script, assets, amount and specified packets. Use a packet guard for state-dependent packet sets and verify both operator identity and the returned registration before relying on an Executor. A template alone provides no uptime guarantee.
 
 An operator can register a set of watches through the SDK providers. Bind the contract locally and use the network and x-only key from the Arkade connection you already trust.
 
