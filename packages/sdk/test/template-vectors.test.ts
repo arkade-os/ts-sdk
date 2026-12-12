@@ -45,6 +45,25 @@ export const OUTCOME: Record<string, string> = {
     "reject-sealed-plaintext": "bind/invalid_variables",
 };
 
+/** The SDK's reason for each vector refused at compile. */
+const REASON: Record<string, RegExp> = {
+    "reject-artifact-identity": /artifact e3c0fa05[0-9a-f]+ not provided/,
+    "reject-example-boarding-exit":
+        /argument "renewalProgram" names no output built from a contract/,
+    "reject-example-burnable-exit": /argument "tokenProgram" names no output built from a contract/,
+    "reject-example-burnable-forfeit":
+        /argument "tokenProgram" names no output built from a contract/,
+    "reject-example-vhtlc-claim": /needs signature "receiverSig", which nobody injects/,
+    "reject-example-vhtlc-unilateral-claim": /needs signature "receiverSig", which nobody injects/,
+    "reject-fees-virtual": /an offchain template has no fees/,
+    "reject-missing-artifact": /artifact e3c0fa05[0-9a-f]+ not provided/,
+    "reject-schedule-slot": /the schedule of input "funds" does not fit its slot/,
+    "reject-sealed-undeclared": /sealed "nope" is not a declared variable/,
+    "reject-sealed-unhashed": /sealed "receiver_program" must be hashed in a contract argument/,
+    "reject-splice-int": /spliced variable "refund_locktime" is not bytes/,
+    "reject-unknown-function": /unknown function "missing"/,
+};
+
 const outcome = (v: Vector) =>
     OUTCOME[v.name] ??
     (v.expected.error ? `${v.expected.error.stage}/${v.expected.error.code}` : "ok");
@@ -157,6 +176,8 @@ describe("compile", () => {
         const [stage, code] = outcome(v).split("/");
         expect(() => compile(v)).toThrow(TemplateError);
         expect(() => compile(v)).toThrow(expect.objectContaining({ stage, code }));
+        expect(REASON[v.name]).toBeDefined();
+        expect(() => compile(v)).toThrow(REASON[v.name]);
     });
 
     const later = vectors.filter((v) => /^(bind|build)\/|^ok$/.test(outcome(v)));

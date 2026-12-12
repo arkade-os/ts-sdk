@@ -478,9 +478,10 @@ describe("compile", () => {
     });
     const compile = (doc: object, singleOperatorKey = true, artifacts: string[] = []) =>
         compileTemplate(decodeTemplate(doc), artifacts, { singleOperatorKey });
-    const refused = (run: () => unknown, code = "invalid_template") => {
+    const refused = (run: () => unknown, reason: RegExp, code = "invalid_template") => {
         expect(run).toThrow(TemplateError);
         expect(run).toThrow(expect.objectContaining({ stage: "compile", code }));
+        expect(run).toThrow(reason);
     };
     const mutated = (mutate: (d: Doc) => void) => {
         const doc = base();
@@ -493,10 +494,11 @@ describe("compile", () => {
         expect(mutated(() => {})).not.toThrow();
     });
 
-    it.each<[string, (d: Doc) => void]>([
+    it.each<[string, (d: Doc) => void, RegExp]>([
         [
             "a locktime in a virtual template",
             (d) => Object.assign(d, { type: "virtual", locktime: 1 }),
+            /locktime in a virtual template/,
         ],
         [
             "a sequence in a virtual template",
@@ -504,18 +506,21 @@ describe("compile", () => {
                 d.type = "virtual";
                 d.inputs[0].sequence = 1;
             },
+            /sequence in a virtual template/,
         ],
-        ["a locktime in a proof", (d) => (d.locktime = 1)],
+        ["a locktime in a proof", (d) => (d.locktime = 1), /locktime in a proof template/],
         [
             "a CLTV leaf on an onchain input of a proof",
             (d) => {
                 d.inputs[0].type = "onchain";
                 d.inputs[0].spend = { function: "lock", leaf: "lock" };
             },
+            /leaf "lock" needs a locktime/,
         ],
         [
             "a child program in a covenant",
             (d) => d.inputs[0].contract.definition.functions[2].arkade.asm.push("<CONTRACT:K(a)>"),
+            /builds a child contract/,
         ],
         [
             "17 covenants tweaking the operator key besides the spent function",
@@ -528,12 +533,13 @@ describe("compile", () => {
                     });
                 }
             },
+            /17 covenants tweak arkd's key besides "spend"/,
         ],
-    ])("refuses %s as unsupported", (_, mutate) => {
-        refused(mutated(mutate), "unsupported");
+    ])("refuses %s as unsupported", (_, mutate, reason) => {
+        refused(mutated(mutate), reason, "unsupported");
     });
 
-    it.each<[string, (d: Doc) => void]>([
+    it.each<[string, (d: Doc) => void, RegExp]>([
         [
             "an each output that also draws from another input",
             (d) => {
@@ -545,12 +551,18 @@ describe("compile", () => {
                     locking: { from: "a" },
                 };
             },
+            /repeats per coin of "a" and takes from it alone/,
         ],
         [
             "an input with two remainder draws",
             (d) => d.outputs.push({ name: "p", value: { from: "a" }, locking: { from: "a" } }),
+            /input "a" needs exactly one remainder draw, has 2/,
         ],
-        ["an input with no remainder draw", (d) => (d.outputs[0].value = { from: "a", amount: 1 })],
+        [
+            "an input with no remainder draw",
+            (d) => (d.outputs[0].value = { from: "a", amount: 1 }),
+            /input "a" needs exactly one remainder draw, has 0/,
+        ],
         [
             "two remainder routes of one asset",
             (d) => {
@@ -562,11 +574,17 @@ describe("compile", () => {
                     assets: [{ from: "a" }],
                 });
             },
+            /input "a" has two remainder routes for one asset/,
         ],
-        ["an issue routed nowhere", (d) => (d.issues = [{ name: "x" }])],
+        [
+            "an issue routed nowhere",
+            (d) => (d.issues = [{ name: "x" }]),
+            /issue "x" is routed to no output/,
+        ],
         [
             "a control naming its own issue",
             (d) => (d.issues = [{ name: "x", control: { issue: "x" } }]),
+            /control "x" names no other new asset/,
         ],
         [
             "a control naming an issue of an existing asset",
@@ -577,10 +595,12 @@ describe("compile", () => {
                     { name: "y", asset: "<token>" },
                 ];
             },
+            /control "y" names no other new asset/,
         ],
         [
             "assets on an onchain output",
             (d) => Object.assign(d.outputs[0], { type: "onchain", assets: [{ from: "a" }] }),
+            /output "o" cannot carry assets/,
         ],
         [
             "indexed outputs that do not fill 0..n-1 with output_index",
@@ -588,6 +608,7 @@ describe("compile", () => {
                 d.outputs[0].index = 0;
                 d.packets = { output_index: 2 };
             },
+            /output indexes must fill 0..1 once/,
         ],
         [
             "a proof listing an onchain output before an offchain one",
@@ -598,6 +619,7 @@ describe("compile", () => {
                     value: { from: "a", amount: 1 },
                     locking: `5120${"00".repeat(32)}`,
                 }),
+            /lists its offchain outputs before its onchain ones/,
         ],
         [
             "indexed outputs without output_index while an input runs a covenant",
@@ -605,28 +627,38 @@ describe("compile", () => {
                 d.inputs[0].spend = { function: "cov", leaf: "cov" };
                 d.outputs[0].index = 0;
             },
+            /indexed outputs place the extension with packets.output_index/,
         ],
-        ["two emit rules for one type", (d) => (d.packets = { rules: [emit, emit] })],
+        [
+            "two emit rules for one type",
+            (d) => (d.packets = { rules: [emit, emit] }),
+            /two emit rules for packet type 2/,
+        ],
         [
             "copy with emit of the same type",
             (d) => (d.packets = { rules: [{ type: 2, action: "copy", from: "a" }, emit] }),
+            /copy conflicts with another rule for packet type 2/,
         ],
         [
             "an output advertised twice",
             (d) =>
                 (d.packets = { advertise: [{ template: "ab".repeat(32), outputs: ["o", "o"] }] }),
+            /output "o" is advertised twice/,
         ],
         [
             "advertise self in a template with variables",
             (d) => (d.packets = { advertise: [{ template: "self", outputs: ["o"] }] }),
+            /a template with variables cannot advertise itself/,
         ],
         [
             "a program of an output not locked by a contract",
             (d) => (d.inputs[0].contract.arguments.next = { program: "o" }),
+            /argument "next" names no output built from a contract/,
         ],
         [
             "a program filling a field that is not bytes32",
             (d) => (d.inputs[0].contract.arguments.owner = { program: "o" }),
+            /output program "o" cannot fill a pubkey field/,
         ],
         [
             "a contract output whose own arguments name a program",
@@ -637,6 +669,7 @@ describe("compile", () => {
                         arguments: { owner: "<owner>", next: { program: "o" } },
                     },
                 }),
+            /output "o" binds an output program/,
         ],
         [
             "a taptree variable used outside the taptree field",
@@ -645,9 +678,10 @@ describe("compile", () => {
                 d.inputs[0].contract.taptree = "<tree>";
                 d.outputs[0].locking = "<tree>";
             },
+            /taptree variable "tree" is used outside the taptree field/,
         ],
-    ])("refuses %s", (_, mutate) => {
-        refused(mutated(mutate));
+    ])("refuses %s", (_, mutate, reason) => {
+        refused(mutated(mutate), reason);
     });
 
     it("reads delegated_vtxo.json beside an emulator when singleOperatorKey is false", () => {
@@ -664,10 +698,20 @@ describe("compile", () => {
         expect(legacy.id).toBe(single.id);
     });
 
-    it.each(["<Bad>", "<a", "$(1", "$( 1)", "$(1  2)", "$(<A>)", "$($(1))", "abc", "AB", "x"])(
-        "parseByteTemplate refuses %j",
-        (text) => refused(() => parseByteTemplate(text)),
-    );
+    it.each([
+        ["<Bad>", /bad placeholder at 0/],
+        ["<a", /bad placeholder at 0/],
+        ["$(1", /unclosed expression at 0/],
+        ["$( 1)", /bad expression at 0/],
+        ["$(1  2)", /bad expression at 0/],
+        ["$(<A>)", /bad placeholder "<A>"/],
+        ["$($(1))", /bad expression at 0/],
+        ["abc", /odd number of hex digits at 0/],
+        ["AB", /unexpected "A" at 0/],
+        ["x", /unexpected "x" at 0/],
+    ])("parseByteTemplate refuses %j", (text, reason) => {
+        refused(() => parseByteTemplate(text), reason);
+    });
 
     it("parseByteTemplate reads hex, names and expressions; templateNames lists each once", () => {
         const b = parseByteTemplate("5120<p>$(<p> <!q> OP_CAT)");
@@ -679,10 +723,16 @@ describe("compile", () => {
         expect(templateNames(b)).toEqual(["p", "q"]);
     });
 
-    it.each(["OP_INSPECTOUTPUTVALUE", "OP_CHECKSIG", "OP_FOO", "OP_PUSHDATA1", "DUP", "<!n>"])(
-        "checkExpression refuses %s",
-        (token) => refused(() => checkExpression(["1", token], { n: "int" })),
-    );
+    it.each([
+        ["OP_INSPECTOUTPUTVALUE", /forbidden opcode OP_INSPECTOUTPUTVALUE/],
+        ["OP_CHECKSIG", /forbidden opcode OP_CHECKSIG/],
+        ["OP_FOO", /unknown opcode "OP_FOO"/],
+        ["OP_PUSHDATA1", /push opcode "OP_PUSHDATA1"/],
+        ["DUP", /unknown opcode "DUP"/],
+        ["<!n>", /spliced variable "n" is not bytes/],
+    ])("checkExpression refuses %s", (token, reason) => {
+        refused(() => checkExpression(["1", token], { n: "int" }), reason);
+    });
 
     it("isContextFree refuses what reads a coin, the transaction or the clock", () => {
         expect(isContextFree(["<x>", "1", "OP_ADD", "OP_SHA256"])).toBe(true);
