@@ -33,6 +33,8 @@ export interface QuicknetFetchOptions {
     fetch?: typeof globalThis.fetch;
     timeoutMs?: number;
     signal?: AbortSignal;
+    /** Retry HTTP 404 during publication, within the original timeout. */
+    retryNotFound?: boolean;
 }
 
 function isRound(round: number): boolean {
@@ -152,6 +154,21 @@ export function fetchRound(
     return fetchVerifiedRound(round, options, verifyQuicknet);
 }
 
+function waitForPublication(ms: number, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+            signal.removeEventListener("abort", cancel);
+            resolve();
+        }, ms);
+        function cancel() {
+            clearTimeout(timer);
+            reject(signal.reason);
+        }
+        signal.addEventListener("abort", cancel, { once: true });
+    });
+}
+
 async function fetchVerifiedRound(
     round: number,
     options: QuicknetFetchOptions,
@@ -171,7 +188,16 @@ async function fetchVerifiedRound(
         return await Promise.any(
             relays.map(async (relay) => {
                 const url = `${relay.replace(/\/+$/, "")}/${QUICKNET.chainHash}/public/${round}`;
-                const reply = await request(url, { signal });
+                let reply = await request(url, { signal });
+                if (options.retryNotFound) {
+                    for (const delay of [200, 400, 800]) {
+                        if (reply.status !== 404) break;
+                        void reply.body?.cancel().catch(() => {});
+                        await waitForPublication(delay, signal);
+                        signal.throwIfAborted();
+                        reply = await request(url, { signal, cache: "no-store" });
+                    }
+                }
                 if (!reply.ok) throw new Error(`${relay} returned HTTP ${reply.status}`);
                 const body = (await reply.json()) as Partial<QuicknetBeacon> | null;
                 signal.throwIfAborted();

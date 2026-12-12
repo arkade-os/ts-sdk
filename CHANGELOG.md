@@ -193,6 +193,8 @@ style and have not been backfilled.
 
 ### Performance
 
+- **`@arkade-os/spellbook/quicknet` can retry a round during publication.** Set `retryNotFound: true` on `fetchRound` to retry a relay's HTTP 404 up to three times within the original timeout. A verified proof or caller cancellation stops the remaining attempts.
+
 - **`@arkade-os/spellbook/quicknet` reuses verified round proofs.** `createQuicknetVerifier` lets relay reads, batch settlement and receipt checks share a bounded in-memory cache. Only a previously verified round and matching proof bytes can skip a BLS check. Standalone `verifyQuicknet` remains uncached.
 
 - **Unfiltered contract reads no longer sync `retained` contracts (#787, #870).** `getContractsWithVtxos()` and `getStoredContractsWithVtxos()` queried the indexer for every row ever written, although `retained` is documented as not polled, so retiring a contract never cut the request count. The wallet's `getBalance`, `getVtxos`, `getStoredBalance` and `getStoredVtxos` read through them. They now sync only the watched rows and still return every row with its stored VTXOs, so balance and history don't change, and a retained row no longer holds `vtxoSyncMaxAgeMs` unsatisfied. Any filter field means exactly those rows: pass `watch`, `script`, `type`, `state` or `scope` to refresh a retained row. The spend path filters by `script`, so it still syncs generically spendable retained rows.

@@ -17,12 +17,14 @@ import { encodeBeaconTicket } from "@arkade-os/spellbook/beacon-order";
 const round = futureRound(Math.floor(Date.now() / 1000), 4);
 const ticket = encodeBeaconTicket(payoutScript, 1000, 3, deadline, ticketId);
 // Submit the commitment and wait until the committed round is published.
-const { signature } = await fetchRound(round);
+const { signature } = await fetchRound(round, { retryNotFound: true });
 const domain = new TextEncoder().encode("raffle/v1");
 const digest = deriveQuicknetDraw(signature, domain, ticket, 0);
 ```
 
 `fetchRound` verifies the signature and derives the randomness locally. For an offline proof call `verifyQuicknet` before deriving a draw. Hash input is the fixed domain, proof, ticket and one byte for the zero-based slot. Keep field boundaries unambiguous. Choose a uniform mapping for your outcome count.
+
+At publication time, a relay can return HTTP 404 while it waits for the proof. Set `retryNotFound: true` to retry that same round on that relay after delays of 200, 400 and 800 ms. The first verified reply cancels the other requests and timers. All attempts share the original timeout (2,500 ms by default) and caller signal. Other HTTP errors and invalid proofs receive no retry. Without this option, each relay receives one request.
 
 For a batch or a receipt history, share a verifier within one consumer. The optional capacity is the number of recently verified rounds to retain in memory. It defaults to 32 and accepts integers from 1 to 256.
 
