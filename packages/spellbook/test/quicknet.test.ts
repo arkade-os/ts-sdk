@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     QUICKNET,
+    QUICKNET_RELAYS,
     deriveQuicknetDraw,
     fetchRound,
     futureRound,
@@ -12,6 +13,7 @@ import {
     verifyQuicknet,
     waitForQuicknetRound,
 } from "../src/quicknet";
+import * as clock from "../src/quicknet-clock";
 
 const rounds = [
     {
@@ -28,6 +30,15 @@ const rounds = [
     },
 ];
 const beacon = rounds[0];
+
+it("exposes the same pinned clock helpers through both Quicknet entries", () => {
+    expect(clock.QUICKNET).toBe(QUICKNET);
+    expect(clock.QUICKNET_RELAYS).toBe(QUICKNET_RELAYS);
+    expect(clock.timeOfRound).toBe(timeOfRound);
+    expect(clock.roundAt).toBe(roundAt);
+    expect(clock.futureRound).toBe(futureRound);
+    expect(clock.quicknetOrderTiming).toBe(quicknetOrderTiming);
+});
 
 describe("Quicknet order timing", () => {
     const round = 34757129;

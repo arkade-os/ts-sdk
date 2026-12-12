@@ -28,6 +28,8 @@ const digest = deriveQuicknetDraw(signature, domain, ticket, 0);
 
 At publication time, a relay can return HTTP 404 while it waits for the proof. Set `retryNotFound: true` to retry that same round on that relay after delays of 200, 400 and 800 ms. The first verified reply cancels the other requests and timers. All attempts share the original timeout (2,500 ms by default) and caller signal. Other HTTP errors and invalid proofs receive no retry. Without this option, each relay receives one request.
 
+Pages that display the schedule or relay links can import `QUICKNET`, `QUICKNET_RELAYS`, `timeOfRound`, `roundAt`, `futureRound` and `quicknetOrderTiming` from `@arkade-os/spellbook/quicknet-clock`. This entry has no cryptography dependencies and performs no network requests. Import `@arkade-os/spellbook/quicknet` when you need to verify a proof.
+
 For an indexed ticket, pass `quicknetOrderTiming(round, { order, admission, settlement })` the original output creation dates from the indexer. Use the first admission even after renewal and include the settlement date only after checking its transaction. The helper returns whole Unix seconds, the scheduled draw time and elapsed intervals. Missing or invalid dates and negative intervals produce `null`. A proof fetched later cannot establish the first relay publication time. Check settlement status independently of these dates.
 
 If no relay supplies a verified proof, both `fetchRound` and the verifier's `fetchRound` reject with `QuicknetProofUnavailableError`. Its `round` identifies the requested draw and its `cause` contains the relay failures. Caller cancellation rejects with the original abort reason.

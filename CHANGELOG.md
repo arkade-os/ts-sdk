@@ -204,6 +204,8 @@ style and have not been backfilled.
 
 ### Performance
 
+- **`@arkade-os/spellbook/quicknet-clock` provides draw schedules without loading cryptography.** Browsers can display the pinned chain, relay links and indexed order timing before loading the verifier. The existing `quicknet` exports use the same clock.
+
 - **`@arkade-os/spellbook/quicknet` can retry a round during publication.** Set `retryNotFound: true` on `fetchRound` to retry a relay's HTTP 404 up to three times within the original timeout. A verified proof or caller cancellation stops the remaining attempts. Relay exhaustion raises `QuicknetProofUnavailableError` with the round and underlying cause.
 
 - **`@arkade-os/spellbook/quicknet` reuses verified round proofs.** `createQuicknetVerifier` lets relay reads, batch settlement and receipt checks share a bounded in-memory cache. Only a previously verified round and matching proof bytes can skip a BLS check. Standalone `verifyQuicknet` remains uncached.

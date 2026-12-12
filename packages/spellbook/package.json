@@ -31,6 +31,16 @@
                 "default": "./dist/quicknet.cjs"
             }
         },
+        "./quicknet-clock": {
+            "import": {
+                "types": "./dist/quicknet-clock.d.ts",
+                "default": "./dist/quicknet-clock.js"
+            },
+            "require": {
+                "types": "./dist/quicknet-clock.d.cts",
+                "default": "./dist/quicknet-clock.cjs"
+            }
+        },
         "./token-vault": {
             "import": {
                 "types": "./dist/token-vault.d.ts",
@@ -90,7 +100,7 @@
         "contracts"
     ],
     "scripts": {
-        "build": "tsup src/index.ts src/quicknet.ts src/token-vault.ts src/beacon-order.ts src/renewal.ts src/funding.ts src/odds.ts --format esm,cjs --dts --clean --loader .ark=text",
+        "build": "tsup src/index.ts src/quicknet.ts src/quicknet-clock.ts src/token-vault.ts src/beacon-order.ts src/renewal.ts src/funding.ts src/odds.ts --format esm,cjs --dts --clean --loader .ark=text",
         "compile": "node scripts/compile.mjs",
         "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
         "format": "biome format --write src test scripts",
@@ -124,6 +134,9 @@
         "*": {
             "quicknet": [
                 "dist/quicknet.d.ts"
+            ],
+            "quicknet-clock": [
+                "dist/quicknet-clock.d.ts"
             ],
             "token-vault": [
                 "dist/token-vault.d.ts"
