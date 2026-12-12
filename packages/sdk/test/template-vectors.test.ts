@@ -292,6 +292,12 @@ const psbtMaps = (psbt: Uint8Array) =>
         Object.fromEntries(map.map(({ key, value }) => [hex.encode(key), hex.encode(value)])),
     );
 
+/** Vectors that refuse a leaf a party signs, which the SDK builds: they hold no transaction. */
+const BUILD_ONLY = new Set([
+    "reject-example-boarding-forfeit",
+    "reject-plain-uninjected-signature",
+]);
+
 /** The SDK's reason for each vector refused at build; a plain Error counts as build/internal. */
 const BUILD_REASON: Record<string, RegExp> = {
     "reject-duplicate-source": /source 1 repeats an outpoint/,
@@ -316,12 +322,13 @@ describe("build", () => {
             return;
         }
         const built = await build(v);
-        // A vector that refuses a leaf a party signs has no transaction to compare.
-        if (!v.expected.psbt_hex) return;
+        if (BUILD_ONLY.has(v.name)) return;
         expect(hex.encode(built.tx.unsignedTx)).toBe(v.expected.unsigned_tx_hex);
-        expect(psbtMaps(built.tx.toPSBT())).toEqual(psbtMaps(hex.decode(v.expected.psbt_hex)));
+        expect(psbtMaps(built.tx.toPSBT())).toEqual(
+            psbtMaps(hex.decode(v.expected.psbt_hex as string)),
+        );
         expect(built.fee).toBe(BigInt(v.expected.fee as string));
-        expect(built.extension).toBe(v.expected.extension ?? 0);
+        expect(built.extension).toBe(v.expected.extension);
     });
 });
 
