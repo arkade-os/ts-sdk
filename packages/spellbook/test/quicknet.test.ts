@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     QUICKNET,
     deriveQuicknetDraw,
@@ -10,6 +10,7 @@ import {
     roundAt,
     timeOfRound,
     verifyQuicknet,
+    waitForQuicknetRound,
 } from "../src/quicknet";
 
 const rounds = [
@@ -191,5 +192,102 @@ describe("Quicknet", () => {
             fetchRound(beacon.round, { fetch, signal: AbortSignal.abort(new Error("stopped")) }),
         ).rejects.toThrow("stopped");
         expect(fetch).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe("waitForQuicknetRound", () => {
+    const scheduled = timeOfRound(beacon.round) * 1000;
+    const relays = ["https://relay.example"];
+    const url = `${relays[0]}/${QUICKNET.chainHash}/public/${beacon.round}`;
+
+    beforeEach(() => {
+        vi.useFakeTimers({ now: scheduled - 1000 });
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+    });
+
+    it("waits for the scheduled time and retries that round within the relay timeout", async () => {
+        const timeout = vi.spyOn(AbortSignal, "timeout");
+        const fetch = vi
+            .fn<typeof globalThis.fetch>()
+            .mockResolvedValueOnce(new Response(null, { status: 404 }))
+            .mockResolvedValueOnce(Response.json({ ...beacon, randomness: "unchecked" }));
+        const result = expect(
+            waitForQuicknetRound(beacon.round, { fetch, relays, timeoutMs: 1800 }),
+        ).resolves.toEqual(beacon);
+        await vi.advanceTimersByTimeAsync(999);
+        expect(fetch).not.toHaveBeenCalled();
+        expect(timeout).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(timeout).toHaveBeenCalledExactlyOnceWith(1800);
+        expect(fetch).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(200);
+        await result;
+        expect(fetch.mock.calls.map(([request]) => request)).toEqual([url, url]);
+    });
+
+    it("fetches a past round immediately with a zero wait budget", async () => {
+        vi.setSystemTime(scheduled + 1);
+        const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json(beacon));
+        await expect(
+            waitForQuicknetRound(beacon.round, { fetch, relays, maxWaitMs: 0 }),
+        ).resolves.toEqual(beacon);
+        expect(fetch).toHaveBeenCalledExactlyOnceWith(url, { signal: expect.any(AbortSignal) });
+    });
+
+    it("respects disabled publication retries and rejects an invalid signature", async () => {
+        vi.setSystemTime(scheduled);
+        const fetch = vi
+            .fn<typeof globalThis.fetch>()
+            .mockResolvedValueOnce(new Response(null, { status: 404 }))
+            .mockResolvedValueOnce(Response.json({ ...beacon, signature: rounds[1].signature }));
+        await expect(
+            waitForQuicknetRound(beacon.round, { fetch, relays, retryNotFound: false }),
+        ).rejects.toThrow("No verified Quicknet proof");
+        expect(fetch).toHaveBeenCalledOnce();
+        await expect(waitForQuicknetRound(beacon.round, { fetch, relays })).rejects.toThrow(
+            "No verified Quicknet proof",
+        );
+        expect(fetch.mock.calls.map(([request]) => request)).toEqual([url, url]);
+    });
+
+    it("rejects invalid rounds and wait limits before contacting a relay", async () => {
+        const fetch = vi.fn<typeof globalThis.fetch>();
+        await expect(waitForQuicknetRound(0, { fetch, relays })).rejects.toThrow(
+            "Invalid Quicknet round",
+        );
+        for (const maxWaitMs of [NaN, -1, 0.5, 2 ** 31]) {
+            await expect(
+                waitForQuicknetRound(beacon.round, { fetch, relays, maxWaitMs }),
+            ).rejects.toThrow(RangeError);
+        }
+        await expect(
+            waitForQuicknetRound(beacon.round, { fetch, relays, maxWaitMs: 999 }),
+        ).rejects.toThrow(RangeError);
+        vi.setSystemTime(scheduled - 30_001);
+        await expect(waitForQuicknetRound(beacon.round, { fetch, relays })).rejects.toThrow(
+            RangeError,
+        );
+        expect(fetch).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("preserves cancellation before and during the scheduled wait", async () => {
+        const fetch = vi.fn<typeof globalThis.fetch>();
+        const caller = new AbortController();
+        const reason = new Error("Stopped");
+        const options = { fetch, relays, signal: caller.signal };
+        const waiting = waitForQuicknetRound(beacon.round, options);
+        const result = expect(waiting).rejects.toBe(reason);
+        await vi.advanceTimersByTimeAsync(500);
+        caller.abort(reason);
+        await result;
+        await expect(waitForQuicknetRound(beacon.round, options)).rejects.toBe(reason);
+        expect(vi.getTimerCount()).toBe(0);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(fetch).not.toHaveBeenCalled();
     });
 });

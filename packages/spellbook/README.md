@@ -11,16 +11,18 @@ Write `import { DIA } from "@arkade-os/spellbook/lib/dia.ark";` in your contract
 The `Quicknet` spell pins the drand Quicknet group key. Fix a future round and an ordered set of tickets in a prior spend. Use `Quicknet.requireFuture(round)` at admission, then `Quicknet.verify(round, proof)` at settlement with that same committed round. The contract checks a compressed 48-byte G1 proof. The operator clock and the beacon's publication and threshold assumptions remain part of the application.
 
 ```ts
-import { fetchRound, futureRound, deriveQuicknetDraw } from "@arkade-os/spellbook/quicknet";
+import { deriveQuicknetDraw, futureRound, waitForQuicknetRound } from "@arkade-os/spellbook/quicknet";
 import { encodeBeaconTicket } from "@arkade-os/spellbook/beacon-order";
 
 const round = futureRound(Math.floor(Date.now() / 1000), 4);
 const ticket = encodeBeaconTicket(payoutScript, 1000, 3, deadline, ticketId);
 // Submit the commitment and wait until the committed round is published.
-const { signature } = await fetchRound(round, { retryNotFound: true });
+const { signature } = await waitForQuicknetRound(round);
 const domain = new TextEncoder().encode("raffle/v1");
 const digest = deriveQuicknetDraw(signature, domain, ticket, 0);
 ```
+
+`waitForQuicknetRound` waits for the scheduled round and then calls `fetchRound` with publication retries enabled. The pre-publication wait is cancellable and capped by `maxWaitMs`, which defaults to 30 seconds. Set `timeoutMs` to bound the relay requests after the wait. Past rounds fetch immediately. A round beyond the wait limit raises `RangeError` before contacting a relay.
 
 `fetchRound` verifies the signature and derives the randomness locally. For an offline proof call `verifyQuicknet` before deriving a draw. Hash input is the fixed domain, proof, ticket and one byte for the zero-based slot. Keep field boundaries unambiguous. Choose a uniform mapping for your outcome count.
 

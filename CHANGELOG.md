@@ -66,6 +66,7 @@ style and have not been backfilled.
 
 - **`@arkade-os/spellbook/beacon-order` identifies a funded ticket before settlement.** `identifyBeaconAdmission` matches the order's checkpoint to its committed slot, so a second order copying the same ticket bytes cannot be mistaken for the original.
 
+- **`@arkade-os/spellbook/quicknet` waits for a committed draw.** `waitForQuicknetRound` bounds the scheduled wait separately from relay requests and verifies the requested proof.
 - **`@arkade-os/spellbook/quicknet` measures indexed orders.** `quicknetOrderTiming` separates admission, the scheduled draw and settlement, preserving missing observations.
 - **`@arkade-os/spellbook/token-vault` checks remote accounting.** `assertVaultActivityTotals` reconciles settled game earnings and cash flows against active vault equity.
 - **`@arkade-os/spellbook/token-vault` summarizes verified vault activity.** `summarizeVaultActivity` reconciles deposits, withdrawals, fees, locked stakes and realized game results from a chronological sequence of verified positions.

@@ -197,18 +197,34 @@ export function fetchRound(
     return fetchVerifiedRound(round, options, verifyQuicknet);
 }
 
-function waitForPublication(ms: number, signal: AbortSignal): Promise<void> {
-    signal.throwIfAborted();
+/** Wait for the committed round's scheduled time, then fetch its verified proof. */
+export async function waitForQuicknetRound(
+    round: number,
+    options: QuicknetFetchOptions & { maxWaitMs?: number } = {},
+): Promise<QuicknetBeacon> {
+    const { maxWaitMs = 30_000, retryNotFound = true, ...fetchOptions } = options;
+    const delay = timeOfRound(round) * 1000 - Date.now();
+    if (!Number.isInteger(maxWaitMs) || maxWaitMs < 0 || maxWaitMs > 0x7fff_ffff) {
+        throw new RangeError("Quicknet maxWaitMs must be between 0 and 2147483647");
+    }
+    fetchOptions.signal?.throwIfAborted();
+    if (delay > maxWaitMs) throw new RangeError("Quicknet round exceeds the wait limit");
+    if (delay > 0) await waitForPublication(delay, fetchOptions.signal);
+    return fetchRound(round, { ...fetchOptions, retryNotFound });
+}
+
+function waitForPublication(ms: number, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
-            signal.removeEventListener("abort", cancel);
+            signal?.removeEventListener("abort", cancel);
             resolve();
         }, ms);
         function cancel() {
             clearTimeout(timer);
-            reject(signal.reason);
+            reject(signal?.reason);
         }
-        signal.addEventListener("abort", cancel, { once: true });
+        signal?.addEventListener("abort", cancel, { once: true });
     });
 }
 
