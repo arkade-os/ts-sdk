@@ -393,8 +393,9 @@ describe("document", () => {
         ["a bigint", { locktime: 1n }],
         ["a Date", { locktime: new Date() }],
         ["a cycle", { locktime: 1, packets: { rules: [] as unknown[], self: null as unknown } }],
-    ])("refuses an object document holding %s", (label, extra) => {
-        if (label === "a cycle") (extra.packets as { self: unknown }).self = extra.packets;
+    ])("refuses an object document holding %s", (label, value) => {
+        const extra = value as { packets?: { self: unknown } };
+        if (label === "a cycle") extra.packets!.self = extra.packets;
         const run = () => decodeTemplate(doc(extra));
         expect(run).toThrow(TemplateError);
         expect(run).toThrow(expect.objectContaining({ stage: "decode", code: "invalid_template" }));
