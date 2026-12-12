@@ -1,5 +1,6 @@
 import type { CompilerArtifact } from "./compiler.js";
 import { readArtifact } from "./arkade/template/definition.js";
+import { decodeTemplate } from "./arkade/template/document.js";
 
 export {
     TemplateError,
@@ -14,3 +15,10 @@ export {
  */
 export const artifactId = (artifact: CompilerArtifact | string): string =>
     readArtifact(artifact, "decode").id;
+
+/**
+ * The id an Executor registers a document under: the SHA-256 of its canonical form, normalized
+ * as the Executor does.
+ * @experimental
+ */
+export const templateId = (document: string | object): string => decodeTemplate(document).id;

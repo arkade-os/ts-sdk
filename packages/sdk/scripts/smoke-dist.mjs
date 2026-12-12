@@ -241,6 +241,7 @@ const nodeSafe = [
     "./worker/expo",
     "./wallet/expo",
     "./compiler",
+    "./template",
 ];
 
 const signerSessionProbe = `
@@ -249,6 +250,15 @@ if (sp === ".") {
     if (!(key instanceof Uint8Array) || key.length !== 33 || ![2, 3].includes(key[0])) {
         throw new Error("TreeSignerSession did not return a compressed public key");
     }
+}
+`;
+
+const templateProbe = `
+if (sp === "./template") {
+    const id = mod.templateId(
+        '{"format":"template/v1","type":"virtual",\\n"inputs":[{"name":"a","contract":{"definition":{"artifact":"' + "0".repeat(64) + '"}},"spend":{"function":"f","leaf":"l"}}],"outputs":[{"name":"o","value":{"from":"a"},"locking":{"from":"a"}}]}',
+    );
+    if (!/^[0-9a-f]{64}$/.test(id)) throw new Error("templateId returned " + id);
 }
 `;
 
@@ -262,6 +272,7 @@ for (const sp of subpaths) {
         const mod = require(spec);
         if (Object.keys(mod).length === 0) failures.push(spec + ": no exports");
         ${signerSessionProbe}
+        ${templateProbe}
     } catch (err) {
         failures.push(spec + ": " + err.message);
     }
@@ -290,6 +301,7 @@ for (const sp of subpaths) {
         const mod = await import(spec);
         if (Object.keys(mod).length === 0) failures.push(spec + ": no exports");
         ${signerSessionProbe}
+        ${templateProbe}
     } catch (err) {
         failures.push(spec + ": " + err.message);
     }

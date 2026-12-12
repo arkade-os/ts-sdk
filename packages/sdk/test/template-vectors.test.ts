@@ -1,0 +1,173 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { hex } from "@scure/base";
+import { decodeTemplate } from "../src/arkade/template/document";
+import { TemplateError } from "../src/arkade/template/types";
+
+interface Vector {
+    name: string;
+    template?: object;
+    template_text?: string;
+    expected: {
+        error?: { stage: string; code: string };
+        template_id?: string;
+        spend_id?: string;
+        canonical_hex?: string;
+    };
+}
+
+const dir = new URL("./fixtures/template-v1/vectors/", import.meta.url);
+const files = readdirSync(dir)
+    .filter((file) => file.endsWith(".json"))
+    .sort();
+const vectors: Vector[] = files.map((file) => JSON.parse(readFileSync(new URL(file, dir), "utf8")));
+const document = (v: Vector) => (v.template_text ?? v.template) as string | object;
+
+/** Each SDK outcome that differs from the vector's own (R3, R9, R16). Later tiers reuse it. */
+export const OUTCOME: Record<string, string> = {
+    "supplied-taptree": "decode/invalid_template",
+    "reject-trigger-capture-variable": "decode/invalid_template",
+    "reject-trigger-context": "decode/invalid_template",
+    "reject-trigger-source": "decode/invalid_template",
+    "reject-trigger-unfixed": "decode/invalid_template",
+    "reject-example-boarding-forfeit": "ok",
+    "reject-plain-uninjected-signature": "ok",
+    "reject-example-burnable-burn": "bind/invalid_variables",
+    "reject-example-vhtlc-non-interactive-refund": "bind/invalid_variables",
+    "reject-example-vhtlc-refund-without-receiver": "bind/invalid_variables",
+    "reject-example-vhtlc-refund": "bind/invalid_variables",
+    "reject-example-vhtlc-unilateral-refund-without-receiver": "bind/invalid_variables",
+    "reject-example-vhtlc-unilateral-refund": "bind/invalid_variables",
+    "reject-example-vtxo-exit": "bind/invalid_variables",
+    "reject-example-vtxo-forfeit": "bind/invalid_variables",
+    "reject-sealed-plaintext": "bind/invalid_variables",
+};
+
+const outcome = (v: Vector) =>
+    OUTCOME[v.name] ??
+    (v.expected.error ? `${v.expected.error.stage}/${v.expected.error.code}` : "ok");
+
+/** The ids the pinned Executor computes where the spec's `unmatched` default differs (R1). */
+const EXECUTOR_IDS: Record<string, { template_id: string; spend_id: string }> = {
+    "splice-locking": {
+        template_id: "640f8d73f89c908eba7caac2f37dcf12d6ca77c1c6c8516b5192ea0e43f2f473",
+        spend_id: "d19d6e9b91cfb20c152c92208c58536fa44f99a59a4c658cb5197205842a86d2",
+    },
+    "supplied-taptree-undelegated": {
+        template_id: "49b5c6bedb5ef98a3318a81f3b780cfce3d56ef508aedf3590fbdc164d8fabb8",
+        spend_id: "49b5c6bedb5ef98a3318a81f3b780cfce3d56ef508aedf3590fbdc164d8fabb8",
+    },
+    "vhtlc-claim": {
+        template_id: "ab2e111737c4437618e5f22883dee3128262d0047caaba54f02205892a7e2db0",
+        spend_id: "88c4b814ac46bd3256b57c042b0d7ed04e3f51cd0f8042e2bf30a2c0dab6217b",
+    },
+    "vhtlc-claim-plaintext": {
+        template_id: "ab2e111737c4437618e5f22883dee3128262d0047caaba54f02205892a7e2db0",
+        spend_id: "88c4b814ac46bd3256b57c042b0d7ed04e3f51cd0f8042e2bf30a2c0dab6217b",
+    },
+};
+
+// Vectors whose tier no task has wired yet: every vector whose SDK outcome is compile/*, bind/*,
+// build/* or ok. A vector may also be in the ids tier, its id checked now and its outcome later.
+// Each later task removes the vectors it wires; the last one deletes the set.
+const LATER = new Set([
+    "boarding",
+    "counter",
+    "default-board",
+    "default-renew",
+    "example-boarding-board",
+    "example-vhtlc-non-interactive-claim",
+    "example-vhtlc-non-interactive-refund-without-receiver",
+    "example-vtxo-renew",
+    "locktime",
+    "mixed-fees",
+    "onchain",
+    "proof-plain-leaf",
+    "reject-artifact-identity",
+    "reject-duplicate-source",
+    "reject-example-boarding-exit",
+    "reject-example-boarding-forfeit",
+    "reject-example-burnable-burn",
+    "reject-example-burnable-exit",
+    "reject-example-burnable-forfeit",
+    "reject-example-vhtlc-claim",
+    "reject-example-vhtlc-non-interactive-refund",
+    "reject-example-vhtlc-refund-without-receiver",
+    "reject-example-vhtlc-refund",
+    "reject-example-vhtlc-unilateral-claim",
+    "reject-example-vhtlc-unilateral-refund-without-receiver",
+    "reject-example-vhtlc-unilateral-refund",
+    "reject-example-vtxo-exit",
+    "reject-example-vtxo-forfeit",
+    "reject-example-vtxo-renew-unrouted-asset",
+    "reject-fee-cap",
+    "reject-fee-program",
+    "reject-fees-virtual",
+    "reject-missing-artifact",
+    "reject-missing-fee",
+    "reject-missing-service-key",
+    "reject-missing-variable",
+    "reject-plain-uninjected-signature",
+    "reject-schedule-slot",
+    "reject-sealed-plaintext",
+    "reject-sealed-undeclared",
+    "reject-sealed-unhashed",
+    "reject-source-index",
+    "reject-source-txid",
+    "reject-source-value",
+    "reject-splice-int",
+    "reject-splice-non-minimal",
+    "reject-splice-terms",
+    "reject-unknown-function",
+    "renew-assets",
+    "renew-fee",
+    "renew-immediate",
+    "renew-undelegated",
+    "splice-locking",
+    "supplied-taptree-undelegated",
+    "vhtlc-claim-plaintext",
+    "vhtlc-claim",
+    "virtual-plain-leaf",
+    "witness-order",
+]);
+
+const decodeTier = vectors.filter((v) => outcome(v).startsWith("decode/"));
+const idsTier = vectors.filter((v) => v.expected.template_id && v.name !== "supplied-taptree");
+
+describe("decode", () => {
+    it.each(decodeTier.map((v) => [v.name, v] as const))("%s", (_, v) => {
+        const [stage, code] = outcome(v).split("/");
+        const run = () => decodeTemplate(document(v));
+        expect(run).toThrow(TemplateError);
+        expect(run).toThrow(expect.objectContaining({ stage, code }));
+    });
+});
+
+describe("ids", () => {
+    it.each(idsTier.map((v) => [v.name, v] as const))("%s", (_, v) => {
+        const decoded = decodeTemplate(document(v));
+        const ids = EXECUTOR_IDS[v.name];
+        if (!ids) {
+            expect(decoded.canonical).toBe(
+                new TextDecoder().decode(hex.decode(v.expected.canonical_hex!)),
+            );
+        }
+        expect(decoded.id).toBe(ids?.template_id ?? v.expected.template_id);
+        expect(decoded.spendId).toBe(ids?.spend_id ?? v.expected.spend_id);
+    });
+});
+
+describe("classification", () => {
+    it("classifies every vector", () => {
+        expect(vectors).toHaveLength(80);
+        const names = new Set(vectors.map((v) => v.name));
+        for (const name of LATER) expect(names.has(name), name).toBe(true);
+        const ids = new Set(idsTier.map((v) => v.name));
+        for (const v of vectors) {
+            const decode = decodeTier.includes(v);
+            const later = LATER.has(v.name);
+            expect(decode && (later || ids.has(v.name)), v.name).toBe(false);
+            expect(decode || later || ids.has(v.name), v.name).toBe(true);
+        }
+    });
+});

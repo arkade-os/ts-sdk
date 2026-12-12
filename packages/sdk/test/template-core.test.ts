@@ -2,8 +2,15 @@ import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { canonicalJson, parseJson, toJson } from "../src/arkade/template/json";
 import { parseDefinition, readArtifact } from "../src/arkade/template/definition";
+import { decodeTemplate } from "../src/arkade/template/document";
 import { TemplateError } from "../src/arkade/template/types";
-import { artifactId } from "../src/template";
+import { artifactId, templateId } from "../src/template";
+import {
+    DEFAULT_TEMPLATE_IDS,
+    UNIFIED_CLAIM_TEMPLATE_ID,
+    UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
+    defaultTemplateId,
+} from "../src/script/executor/executorTemplate";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -199,5 +206,204 @@ describe("artifactId", () => {
             }
         }
         expect(checked).toBeGreaterThan(0);
+    });
+});
+
+describe("document", () => {
+    const emulatorPubkey = "02".repeat(33);
+    const bundled: [string, string][] = [
+        ["../src/script/executor/renew.json", DEFAULT_TEMPLATE_IDS.renewal],
+        ["../src/script/executor/board.json", DEFAULT_TEMPLATE_IDS.boarding],
+        [
+            "../src/script/executor/emulator/renew.json",
+            defaultTemplateId("renewal", { emulatorPubkey }),
+        ],
+        [
+            "../src/script/executor/emulator/board.json",
+            defaultTemplateId("boarding", { emulatorPubkey }),
+        ],
+        ["../src/script/executor/unified_claim.json", UNIFIED_CLAIM_TEMPLATE_ID],
+        ["../src/script/executor/unified_onchain_claim.json", UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID],
+    ];
+
+    it.each(bundled)("%s hashes to the SDK's id, as text or object", (path, id) => {
+        const text = read(path);
+        expect(templateId(text)).toBe(id);
+        expect(templateId(JSON.parse(text))).toBe(id);
+    });
+
+    const slot = (extra: object = {}) => ({
+        name: "a",
+        contract: { definition: { artifact: "0".repeat(64) } },
+        spend: { function: "f", leaf: "l" },
+        ...extra,
+    });
+    const doc = (extra: object = {}) => ({
+        format: "template/v1",
+        type: "virtual",
+        inputs: [slot()],
+        outputs: [{ name: "o", value: { from: "a" }, locking: { from: "a" } }],
+        ...extra,
+    });
+    const canonical = (extra: object = {}) => decodeTemplate(doc(extra)).canonical;
+    const refused = (value: string | object, code = "invalid_template") => {
+        expect(() => decodeTemplate(value)).toThrow(TemplateError);
+        expect(() => decodeTemplate(value)).toThrow(
+            expect.objectContaining({ stage: "decode", code }),
+        );
+    };
+
+    it.each([
+        [{ packets: {} }, '"packets":{}'],
+        [{ packets: { unmatched: "drop" } }, '"packets":{}'],
+        [{ packets: { unmatched: "reject" } }, '"packets":{"unmatched":"reject"}'],
+    ])("normalizes %j", (extra, expected) => {
+        expect(canonical(extra)).toContain(expected);
+    });
+
+    it("drops what equals its default or is empty", () => {
+        expect(canonical()).not.toContain("packets");
+        const text = canonical({
+            variables: {},
+            issues: [],
+            burns: [],
+            inputs: [
+                slot({
+                    type: "offchain",
+                    contract: { definition: { artifact: "0".repeat(64) }, arguments: {} },
+                    spend: { function: "f", leaf: "l", arguments: [], witness: {} },
+                }),
+            ],
+            outputs: [
+                {
+                    name: "o",
+                    type: "offchain",
+                    value: { from: "a" },
+                    locking: { from: "a" },
+                    assets: [],
+                },
+            ],
+            packets: { rules: [], advertise: [] },
+        });
+        expect(text).toBe(canonical({ packets: {} }));
+        expect(text).not.toMatch(
+            /variables|issues|burns|"type":"offchain"|arguments|witness|assets/,
+        );
+    });
+
+    it("keeps a type other than the template's default", () => {
+        expect(canonical({ type: "onchain", inputs: [slot({ type: "offchain" })] })).toContain(
+            '"type":"offchain"',
+        );
+        expect(canonical({ type: "onchain", inputs: [slot({ type: "onchain" })] })).not.toContain(
+            '"type":"onchain","contract"',
+        );
+    });
+
+    it("drops tlv decode and immediate schedules, then an empty delegation", () => {
+        const decoded = decodeTemplate(
+            doc({ delegation: { schedule: { a: { immediate: true } }, trigger: {} } }),
+        );
+        expect(decoded.canonical).not.toContain("delegation");
+        expect(decoded.id).toBe(decoded.spendId);
+        const trigger = {
+            a: { packet: 4, decode: "tlv", capture: { x: "tlv:1" }, expires_after_seconds: 60 },
+        };
+        const text = canonical({ variables: { x: "bytes" }, delegation: { trigger } });
+        expect(text).not.toContain("decode");
+        expect(text).toContain('"packet":4');
+    });
+
+    it("hashes the spend without delegation", () => {
+        const decoded = decodeTemplate(
+            doc({ delegation: { sealed: ["x"] }, variables: { x: "int" } }),
+        );
+        expect(decoded.id).not.toBe(decoded.spendId);
+        expect(decoded.spendId).toBe(decodeTemplate(doc({ variables: { x: "int" } })).id);
+    });
+
+    it("keeps a one-draw list a list", () => {
+        const outputs = [{ name: "o", value: [{ from: "a" }], locking: { from: "a" } }];
+        expect(canonical({ outputs })).toContain('"value":[{"from":"a"}]');
+    });
+
+    it("keeps empty structs, inputs and constructorInputs of an inline definition", () => {
+        const definition = {
+            contractName: "C",
+            constructorInputs: [],
+            functions: [
+                {
+                    name: "f",
+                    arkade: { inputs: [], asm: ["1"] },
+                    leaves: [{ name: "l", asm: ["1"], witness: [] }],
+                },
+            ],
+        };
+        const text = canonical({ inputs: [slot({ contract: { definition } })] });
+        expect(text).toContain('"structs":[]');
+        expect(text).toContain('"constructorInputs":[]');
+        expect(text).toContain('"arkade":{"asm":["1"],"inputs":[]}');
+    });
+
+    it("lists referenced artifacts in input order, then output lockings, once", () => {
+        const [a, b, c] = ["a", "b", "c"].map((x) => x.repeat(64));
+        const ref = (id: string) => ({ contract: { definition: { artifact: id } } });
+        const decoded = decodeTemplate(
+            doc({
+                inputs: [
+                    slot({ name: "a", contract: ref(b).contract }),
+                    slot({ name: "b", contract: ref(a).contract }),
+                    slot({ name: "c", contract: ref(b).contract }),
+                ],
+                outputs: [{ name: "o", value: { from: "a" }, locking: ref(c) }],
+            }),
+        );
+        expect(decoded.artifactIds).toEqual([b, a, c]);
+    });
+
+    it.each(["claim", "renew", "board"])("fixture %s.template.json decodes", (name) => {
+        expect(() =>
+            decodeTemplate(read(`./fixtures/template-v1/${name}.template.json`)),
+        ).not.toThrow();
+    });
+
+    it("refuses the executor's trigger form", () => {
+        const vector = JSON.parse(read("./fixtures/template-v1/vectors/supplied-taptree.json"));
+        refused(vector.template);
+    });
+
+    it("decodes a variable named constructor", () => {
+        const text = canonical({ variables: { constructor: "int" } });
+        expect(text).toContain('"variables":{"constructor":"int"}');
+        expect(Object.keys(Object.prototype)).toEqual([]);
+        expect(Object.getPrototypeOf({})).toBe(Object.prototype);
+    });
+
+    it.each(["__proto__", "raw", "valueOf"])("refuses a variable named %s", (name) => {
+        refused(
+            `{"format":"template/v1","type":"virtual","variables":{"${name}":"int"},"inputs":[],"outputs":[]}`,
+        );
+    });
+
+    it.each([
+        ["undefined", { a: undefined }],
+        ["NaN", { a: Number.NaN }],
+        ["a fraction", { a: 1.5 }],
+        ["2 ** 53", { a: 2 ** 53 }],
+        ["a bigint", { a: 1n }],
+        ["a Date", { a: new Date() }],
+        ["a cycle", Object.assign({} as Record<string, unknown>, { self: null }, { a: 1 })],
+    ])("refuses an object document holding %s", (label, extra) => {
+        if (label === "a cycle") (extra as { self: unknown }).self = extra;
+        refused({ ...doc(), extra });
+    });
+
+    it("refuses a string over 1 MiB", () => {
+        refused(" ".repeat(1 << 20) + JSON.stringify(doc()));
+    });
+
+    it("tells a missing format from an unknown one", () => {
+        refused({ ...doc(), format: "" });
+        refused({ ...doc(), format: "template/v2" }, "unsupported_version");
     });
 });
