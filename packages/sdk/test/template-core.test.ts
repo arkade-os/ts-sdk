@@ -49,6 +49,12 @@ describe("json", () => {
         expect(() => toJson(value)).toThrow(Error);
     });
 
+    it("toJson allows the nesting parseJson allows", () => {
+        const nest = (n: number) => Array.from({ length: n }).reduce<unknown>((v) => [v], []);
+        expect(() => toJson(nest(63))).not.toThrow();
+        expect(() => toJson(nest(64))).toThrow(/nesting/);
+    });
+
     it("toJson refuses a cycle", () => {
         const cycle: unknown[] = [];
         cycle.push(cycle);
@@ -173,6 +179,12 @@ describe("artifactId", () => {
         const text = read(path);
         expect(artifactId(text)).toBe(id);
         expect(artifactId(JSON.parse(text))).toBe(id);
+    });
+
+    it("ignores non-JSON values in an object artifact's metadata", () => {
+        const artifact = JSON.parse(read(bundled[0][0]));
+        const noisy = { ...artifact, compiler: { options: { x: 0.5, y: undefined } } };
+        expect(artifactId(noisy)).toBe(bundled[0][1]);
     });
 
     it("hashes every vector artifact to its key", () => {

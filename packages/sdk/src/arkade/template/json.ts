@@ -121,7 +121,7 @@ export function toJson(value: unknown): Json {
         }
         if (typeof v === "number") return safeInteger(v);
         if (typeof v !== "object") throw new Error(`unsupported ${typeof v} value`);
-        if (depth > MAX_DEPTH) throw new Error(`nesting deeper than ${MAX_DEPTH}`);
+        if (depth >= MAX_DEPTH) throw new Error(`nesting deeper than ${MAX_DEPTH}`);
         if (stack.has(v)) throw new Error("cyclic value");
         stack.add(v);
         try {

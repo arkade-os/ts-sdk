@@ -151,8 +151,10 @@ const ASSET_GROUP_RECORD: [string, string][] = [
     ["amount", "int"],
 ];
 
-/** Native result structs, in the field order the compiler flattens them. */
-/** @internal */
+/**
+ * Native result structs, in the field order the compiler flattens them.
+ * @internal
+ */
 export const NATIVE_STRUCTS: Record<string, [string, string][]> = {
     AssetId: [
         ["txid", "bytes32"],

@@ -254,7 +254,9 @@ function checkAsm(
             continue;
         } else if (CHILD_PROGRAM.test(token)) {
             // ponytail: a child program is only parsed here; building one is refused at compile (R7).
-            if (!covenant) invalid(stage, `unsupported child program "${token}"`);
+            if (!covenant || names.has(token.slice(1, -1))) {
+                invalid(stage, `unsupported child program "${token}"`);
+            }
         } else {
             const placeholder = PLACEHOLDER.exec(token)?.[1];
             if (placeholder === undefined) {
@@ -368,7 +370,15 @@ export function readArtifact(
 ): { id: string; definition: Definition } {
     let json: Json;
     try {
-        json = typeof artifact === "string" ? parseJson(artifact) : toJson(artifact);
+        if (typeof artifact === "string") {
+            json = parseJson(artifact);
+        } else {
+            // The dropped metadata is never read, so it need not be strict JSON.
+            const kept = Object.fromEntries(
+                Object.entries(artifact).filter(([key]) => !METADATA.includes(key)),
+            );
+            json = toJson(kept);
+        }
     } catch (error) {
         return invalid(stage, error instanceof Error ? error.message : String(error));
     }
