@@ -20,7 +20,7 @@ Open [Skyvault](http://127.0.0.1:4173/) and choose a route.
 
 Try declining the purchase, then approve it. The simulated balance should go from 12,500 to 12,250 sats exactly once. Sign a pass, inspect its verified digest, then sign the return and expand the assembled transaction. Revoke in the wallet and refresh in the app to see the refusal.
 
-To try a lost reply, reload the standalone Skyvault tab while the wallet is asking you to approve a purchase. Finish the request in the wallet, then retry the connection in Skyvault. Before buying again, open **Simulated payments** in the original wallet tab. Each debit shows the recipient, amount, time, receipt ID and remaining balance. **I checked the wallet** clears the reminder without sending a payment. The app records the request time, which can differ from the debit time. Only the open demo wallet retains its simulated receipts.
+To try a lost reply, reload the standalone Skyvault tab while the wallet is asking you to approve a purchase. Finish the request in the wallet, then retry the connection in Skyvault. The reminder stays in this tab even if your grant expires or you pair with another wallet. Check **Simulated payments** in the original wallet tab before buying again. Each debit shows the recipient, amount, time, receipt ID and remaining balance. **I checked the wallet** clears the reminder without sending a payment. The app records the request time, which can differ from the debit time. Only the open demo wallet retains its simulated receipts.
 
 If the wallet declines or the relay refuses its announcement, choose **Cancel pairing** in Skyvault. The app cannot authenticate a refusal before it knows which wallet to trust.
 

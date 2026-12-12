@@ -29,6 +29,11 @@
 </g></svg>
 </section>
 <section class="deck">
+<section id="check-payment" hidden aria-labelledby="check-title">
+<h2 id="check-title">Check your last purchase</h2>
+<p>Skyvault missed the reply to your 250-sat request from <span id="purchase-time"></span>. Check <strong>Simulated payments</strong> in the original wallet before buying again.</p>
+<button id="checked" class="secondary">I checked the wallet</button>
+</section>
 <div id="start">
 <h1>Claim your sky pass</h1>
 <p>Link your wallet to sign a pass, try a payment and bring a deposit home. All sats here are simulated.</p>
@@ -58,11 +63,6 @@
 <header><h1 id="total"></h1><button id="refresh" class="subtle">Refresh</button></header>
 <button id="sign">Sign sky pass</button>
 <button id="pay" class="secondary">Buy a glider for 250 sats</button>
-<section id="check-payment" hidden aria-labelledby="check-title">
-<h2 id="check-title">Check your last purchase</h2>
-<p>Skyvault missed the reply to your 250-sat request from <span id="purchase-time"></span>. Check <strong>Simulated payments</strong> in your wallet before buying again.</p>
-<button id="checked" class="secondary">I checked the wallet</button>
-</section>
 <button id="refund" class="secondary">Sign a 10,000 sat return</button>
 <button id="disconnect" class="subtle">Disconnect</button>
 </div>

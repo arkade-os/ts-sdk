@@ -156,6 +156,23 @@ try {
     await checked.waitFor();
     assert.equal(await app.locator("#pay").isVisible(), false);
     await shot(app, "missing-reply");
+    // Let the 30-minute grant expire without acknowledging the missing reply.
+    const requestedAt = await app.locator("#purchase-time").innerText();
+    assert.ok(requestedAt);
+    await app.clock.setFixedTime(new Date(Date.now() + 31 * 60_000));
+    await app.reload();
+    await app.getByText("Invalid or expired connection").waitFor();
+    assert.equal(await checked.isVisible(), true);
+    await shot(app, "expired-purchase");
+    await app.reload();
+    await app.locator("#connect:enabled").waitFor();
+    assert.equal(await checked.isVisible(), true);
+    await app.clock.setFixedTime(new Date());
+    const replacement = await openWallet();
+    await app.locator("#accept").click();
+    await app.getByText("12,500 sats", { exact: true }).waitFor();
+    assert.equal(await app.locator("#purchase-time").innerText(), requestedAt);
+    assert.equal(await app.locator("#pay").isVisible(), false);
     await checked.click();
     await app.locator("#pay:enabled").waitFor();
     await app.reload();
@@ -163,8 +180,10 @@ try {
     assert.equal(await lost.locator("#receipts details").count(), 1);
     assert.equal(await lost.locator("#amount").innerText(), "12,250 sats");
     assert.equal(await lost.locator("#approval").isVisible(), false);
-    console.log("Lost payment reply, wallet receipt and manual check without replay passed");
+    assert.equal(await replacement.locator("#receipts details").count(), 0);
+    console.log("Lost reply, grant expiry, fresh pairing and manual check without replay passed");
     await lost.close();
+    await replacement.close();
     await app.reload();
     await app.getByRole("button", { name: "Forget connection" }).click();
     await app.getByText(/Disconnected/).waitFor();

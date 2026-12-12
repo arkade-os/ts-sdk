@@ -62,6 +62,11 @@ function clearPurchase() {
     purchaseTime = null;
     if (!embedded) sessionStorage.removeItem(purchase);
 }
+function renderPurchaseReminder() {
+    element("pay").hidden = purchaseTime !== null;
+    element("check-payment").hidden = purchaseTime === null;
+    element("purchase-time").textContent = purchaseTime;
+}
 function closeTransport() {
     connection?.close();
     connection = undefined;
@@ -70,7 +75,6 @@ function closeTransport() {
 }
 function disconnect() {
     if (!embedded) sessionStorage.removeItem(storage);
-    clearPurchase();
     closeTransport();
     page("start");
     element("details").hidden = true;
@@ -110,9 +114,7 @@ function action(id: string, run: () => Promise<void>) {
                       : "No wallet reply.",
             );
         } finally {
-            element("pay").hidden = purchaseTime !== null;
-            element("check-payment").hidden = purchaseTime === null;
-            element("purchase-time").textContent = purchaseTime;
+            renderPurchaseReminder();
             for (const b of buttons) b.disabled = false;
         }
     };
@@ -269,10 +271,11 @@ action("pay", async () => {
         notice(success + " Refresh the balance when the wallet is available.");
     }
 });
-action("checked", async () => {
+element("checked").onclick = () => {
     clearPurchase();
-    notice("You can choose to buy again.");
-});
+    renderPurchaseReminder();
+    if (connection && !connect.disabled) notice("Purchase reminder cleared.");
+};
 action("refund", async () => {
     const info = connection!.info.arkade;
     const tx = buildDemoReturn(info);
@@ -283,5 +286,6 @@ action("refund", async () => {
 });
 const connect = element<HTMLButtonElement>("connect");
 element("retry").onclick = () => connect.click();
+renderPurchaseReminder();
 connect.disabled = false;
 if (!embedded && sessionStorage.getItem(storage)) connect.click();
