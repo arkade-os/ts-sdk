@@ -318,7 +318,7 @@ function checkOutputScript(script: Uint8Array, onchain: boolean, name: string): 
     }
 }
 
-/** The transaction expressions see: the inputs at their final position, no output. */
+/** The spend's inputs at their final positions, with no output; a proof's message input first. */
 function newDraft(type: TemplateType, sources: Source[], sequences?: number[], lockTime = 0) {
     const tx = new Transaction({ version: type === "virtual" ? 3 : 2, lockTime });
     if (type === "proof") tx.addInput({ txid: new Uint8Array(32), index: 0, sequence: FINAL });
@@ -348,7 +348,7 @@ class Instance {
     readonly contracts: DerivedContract[] = [];
     readonly sequences: number[] = [];
     locktime = 0;
-    /** Contract arguments read it before its locks are set, everything else after. */
+    /** Without locks until they are resolved. */
     draft: Transaction;
 
     constructor(
@@ -360,12 +360,12 @@ class Instance {
         this.draft = newDraft(t.type, sources);
     }
 
-    /** The draft input of a slot, an expression's context: a proof's message input comes first. */
+    /** The draft input of a slot: a proof's message input comes first. */
     index(slot: number): number {
         return this.t.type === "proof" ? slot + 1 : slot;
     }
 
-    /** `b`'s pieces concatenated, an expression evaluated with `slot`'s input as its context. */
+    /** `b`'s pieces concatenated; an expression is refused as unsupported. */
     async resolve(b: ByteTemplate, _slot: number): Promise<Uint8Array> {
         const parts: Uint8Array[] = [];
         for (const piece of b) {
@@ -381,7 +381,7 @@ class Instance {
         return concatBytes(...parts);
     }
 
-    /** `b` in `slot`'s context, canonical for `type`. */
+    /** `b` resolved, canonical for `type`. */
     async decoded(b: ByteTemplate, type: string, slot: number, what: string): Promise<Uint8Array> {
         const raw = await this.resolve(b, slot);
         const error = valueError(type, raw);

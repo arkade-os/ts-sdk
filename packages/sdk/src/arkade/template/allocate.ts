@@ -19,7 +19,7 @@ const unaffordable = (message: string): never => fail("build", "unaffordable", m
 /**
  * Balances every input on its own, as the Executor allocates: the copies of `each` outputs draw
  * from their coin first, then the other outputs and the fee, which `fees.from` pays. Every output
- * holds at least `dust`. `amount` resolves a fixed draw in the context of an output's input.
+ * holds at least `dust`. `amount` resolves a fixed draw, given its output's first input.
  */
 export async function allocate(
     t: CompiledTemplate,
