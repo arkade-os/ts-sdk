@@ -3,6 +3,7 @@ import {
     MAX_TOKEN_VAULT_FEE_BPS,
     quoteVaultDeposit,
     quoteVaultWithdrawal,
+    summarizeVaultActivity,
     validateTokenVaultFees,
 } from "../src/token-vault";
 
@@ -93,5 +94,89 @@ describe("token vault quotes", () => {
         expect(() => quoteVaultWithdrawal(10n, 10n, -1n)).toThrow();
         expect(() => quoteVaultWithdrawal(10n, 10n, 11n)).toThrow();
         expect(() => quoteVaultWithdrawal(10n, 10n, 10n, 1001)).toThrow();
+    });
+});
+
+describe("token vault activity", () => {
+    const fees = { depositFeeBps: 50, withdrawalFeeBps: 75 };
+    const state = (navSats: bigint, supply = 100_000n, lockedStakeSats = 0n) => ({
+        navSats,
+        supply,
+        lockedStakeSats,
+    });
+
+    it("reconciles seed, liquidity, fees, settled wagers and a pending admission", () => {
+        const states = [
+            state(100_000n),
+            state(120_000n, 119_900n),
+            state(120_000n, 119_900n, 1000n),
+            state(120_000n, 119_900n, 1000n),
+            state(119_020n, 119_900n),
+            state(117_050n, 117_900n),
+            state(117_050n, 117_900n, 500n),
+        ];
+        const summary = summarizeVaultActivity(states, fees);
+        expect(summary).toMatchObject({
+            initialSats: 100_000n,
+            depositsSats: 20_000n,
+            withdrawalsSats: 1_970n,
+            feesSats: 115n,
+            stakedSats: 1_000n,
+            paidSats: 1_980n,
+            gamePnlSats: -980n,
+            lockedStakeSats: 500n,
+        });
+        expect(
+            summary.events.map(({ index, kind, amountSats, feeSats }) => [
+                index,
+                kind,
+                amountSats,
+                feeSats,
+            ]),
+        ).toEqual([
+            [0, "seed", 100_000n, 0n],
+            [1, "deposit", 20_000n, 100n],
+            [2, "admission", 1_000n, 0n],
+            [3, "renewal", 0n, 0n],
+            [4, "settlement", -980n, 0n],
+            [5, "withdrawal", 1_970n, 15n],
+            [6, "admission", 500n, 0n],
+        ]);
+        expect(
+            summary.initialSats +
+                summary.depositsSats -
+                summary.withdrawalsSats +
+                summary.gamePnlSats,
+        ).toBe(117_050n);
+    });
+
+    it("counts a losing wager as realized pool profit when it settles", () => {
+        const result = summarizeVaultActivity(
+            [state(100_000n), state(100_000n, 100_000n, 500n), state(100_500n)],
+            fees,
+        );
+        expect(result).toMatchObject({
+            gamePnlSats: 500n,
+            stakedSats: 500n,
+            paidSats: 0n,
+            lockedStakeSats: 0n,
+        });
+    });
+
+    it("rejects incomplete or inconsistent state transitions", () => {
+        const idle = state(100_000n);
+        const funded = state(100_000n, 100_000n, 1000n);
+        expect(() => summarizeVaultActivity([], fees)).toThrow("idle bootstrap");
+        expect(() => summarizeVaultActivity([funded], fees)).toThrow("idle bootstrap");
+        for (const history of [
+            [idle, state(0n)],
+            [idle, state(100_000n, 100_000n, -1n)],
+            [idle, state(120_000n, 120_000n)],
+            [idle, state(98_000n, 98_000n)],
+            [idle, state(101_000n, 100_000n, 1000n)],
+            [idle, funded, state(101_001n)],
+            [idle, funded, state(100_000n, 100_000n, 2000n)],
+        ])
+            expect(() => summarizeVaultActivity(history, fees)).toThrow();
     });
 });

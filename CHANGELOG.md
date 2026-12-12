@@ -64,6 +64,8 @@ style and have not been backfilled.
 
 ### Features
 
+- **`@arkade-os/spellbook/token-vault` summarizes verified vault activity.** `summarizeVaultActivity` reconciles deposits, withdrawals, fees, locked stakes and realized game results from a chronological sequence of verified positions.
+
 - **`@arkade-os/spellbook/odds` calculates feasible equity ranges and winning outcome counts.** The helpers invert the rounded fixed-odds payout and reserve limits so callers can explain capacity or offer feasible odds for a fixed stake.
 
 - **`@arkade-os/spellbook/beacon-order` plans and checks settlement outputs.** Given the committed ticket order and verified payout amounts, the helpers reconcile the continuation and each payout against the funded balance and ticket scripts.

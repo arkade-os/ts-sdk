@@ -70,6 +70,12 @@ const limit = maxFixedOddsStake(odds, 20_000, 900_000);
 const inputs = selectFunding([{ value: 1000 }], 500, { maxInputs: 8, minChange: 330 });
 ```
 
+### Reading vault activity
+
+Pass `summarizeVaultActivity(states, fees)` from `@arkade-os/spellbook/token-vault` a complete sequence of verified consecutive vault positions, starting with the idle bootstrap. Each position has bigint `navSats`, `supply` and `lockedStakeSats`. NAV excludes the control carrier and stakes in a funded batch. Use zero locked stake for idle positions.
+
+The summary reports initial capital, gross deposits, net withdrawals, fees retained in the vault, and realized game profit or loss. The stake and payout totals count settled batches. Fees already enter NAV through gross deposits and net withdrawals, so add only game profit or loss when reconciling those flows to current equity. An identical consecutive state records a renewal. The helper validates the arithmetic and assumes callers have already verified transaction identity, ancestry, and contract rules for each position.
+
 ### Finding feasible odds and equity
 
 Use `fixedOddsEquityRange` to find the inclusive equity bounds for a ticket. The lower bound covers the ticket's reserve at the given exposure rate in basis points. The upper bound leaves room for the incoming stake below the maximum equity. Use `minFixedOddsWins` to pick the highest-paying odds that fit a fixed stake, reserve budget and remaining capacity. Both return `undefined` when no safe whole-sat payout exceeds the stake under those constraints.
