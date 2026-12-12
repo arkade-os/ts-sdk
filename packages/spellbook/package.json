@@ -81,6 +81,16 @@
                 "default": "./dist/funding.cjs"
             }
         },
+        "./txid-reader": {
+            "import": {
+                "types": "./dist/txid-reader.d.ts",
+                "default": "./dist/txid-reader.js"
+            },
+            "require": {
+                "types": "./dist/txid-reader.d.cts",
+                "default": "./dist/txid-reader.cjs"
+            }
+        },
         "./odds": {
             "import": {
                 "types": "./dist/odds.d.ts",
@@ -100,7 +110,7 @@
         "contracts"
     ],
     "scripts": {
-        "build": "tsup src/index.ts src/quicknet.ts src/quicknet-clock.ts src/token-vault.ts src/beacon-order.ts src/renewal.ts src/funding.ts src/odds.ts --format esm,cjs --dts --clean --loader .ark=text",
+        "build": "tsup src/index.ts src/quicknet.ts src/quicknet-clock.ts src/token-vault.ts src/beacon-order.ts src/renewal.ts src/funding.ts src/odds.ts src/txid-reader.ts --format esm,cjs --dts --clean --loader .ark=text",
         "compile": "node scripts/compile.mjs",
         "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
         "format": "biome format --write src test scripts",
@@ -149,6 +159,9 @@
             ],
             "funding": [
                 "dist/funding.d.ts"
+            ],
+            "txid-reader": [
+                "dist/txid-reader.d.ts"
             ],
             "odds": [
                 "dist/odds.d.ts"

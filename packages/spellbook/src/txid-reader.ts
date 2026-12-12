@@ -3,16 +3,26 @@ type Pending<T> = {
     reject: (reason: unknown) => void;
 };
 
-/** Groups concurrent lookups and shares outstanding reads without caching finished results. */
+/** Share outstanding ID lookups and bound both request size and simultaneous provider calls per reader. */
 export function createTxidBatchReader<T>(
     fetchBatch: (ids: string[]) => Promise<readonly T[]>,
     identify: (row: T) => string,
     maxBatchSize: number,
+    maxConcurrentBatches = 4,
 ): (txid: string) => Promise<T | undefined> {
     if (!Number.isInteger(maxBatchSize) || maxBatchSize < 1 || maxBatchSize > 100) {
         throw new RangeError("Transaction batch size must be an integer from 1 to 100");
     }
 
+    if (
+        !Number.isInteger(maxConcurrentBatches) ||
+        maxConcurrentBatches < 1 ||
+        maxConcurrentBatches > 16
+    ) {
+        throw new RangeError("Concurrent transaction batches must be an integer from 1 to 16");
+    }
+
+    let active = 0;
     const queued = new Map<string, Pending<T>>();
     const pending = new Map<string, Promise<T | undefined>>();
 
@@ -32,14 +42,21 @@ export function createTxidBatchReader<T>(
             for (const [, request] of batch) request.reject(error);
         } finally {
             for (const [id] of batch) pending.delete(id);
+            active--;
+            if (queued.size) queueMicrotask(flush);
         }
     }
 
     function flush(): void {
-        const requests = Array.from(queued);
-        queued.clear();
-        for (let start = 0; start < requests.length; start += maxBatchSize) {
-            void load(requests.slice(start, start + maxBatchSize));
+        while (queued.size && active < maxConcurrentBatches) {
+            const batch: [string, Pending<T>][] = [];
+            for (const entry of queued) {
+                queued.delete(entry[0]);
+                batch.push(entry);
+                if (batch.length === maxBatchSize) break;
+            }
+            active++;
+            void load(batch);
         }
     }
 

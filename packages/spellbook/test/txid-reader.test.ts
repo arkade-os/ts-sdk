@@ -9,6 +9,20 @@ const b = "b".repeat(64);
 const c = "c".repeat(64);
 const identify = (row: Row) => row.id;
 
+function deferredBatches() {
+    const batches: {
+        resolve: (rows: readonly Row[]) => void;
+        reject: (reason: unknown) => void;
+    }[] = [];
+    const fetchBatch = vi.fn<FetchBatch>(
+        () =>
+            new Promise((resolve, reject) => {
+                batches.push({ resolve, reject });
+            }),
+    );
+    return { batches, fetchBatch };
+}
+
 describe("createTxidBatchReader", () => {
     it("bounds batched reads and maps responses by ID across missing and reversed rows", async () => {
         const fetchBatch = vi.fn<FetchBatch>().mockImplementation(async (ids) =>
@@ -79,6 +93,75 @@ describe("createTxidBatchReader", () => {
     });
 
     it.each([
+        ["explicit", 2, 2],
+        ["default", undefined, 4],
+    ] as const)(
+        "limits concurrent batches with the %s limit",
+        async (_label, configured, limit) => {
+            const { batches, fetchBatch } = deferredBatches();
+            const read = createTxidBatchReader(fetchBatch, identify, 1, configured);
+            const ids = Array.from({ length: limit + 3 }, (_, i) => i.toString(16).repeat(64));
+            const requests = ids.slice(0, limit + 2).map(read);
+            await Promise.resolve();
+            expect(fetchBatch.mock.calls).toEqual(ids.slice(0, limit).map((id) => [[id]]));
+
+            requests.push(read(ids[limit + 2]));
+            await Promise.resolve();
+            expect(read(ids[limit])).toBe(requests[limit]);
+            expect(fetchBatch).toHaveBeenCalledTimes(limit);
+
+            // The first batch can stay unresolved while a later completion advances the queue.
+            batches[1].resolve([{ id: ids[1] }]);
+            await expect(requests[1]).resolves.toEqual({ id: ids[1] });
+            await Promise.resolve();
+            expect(fetchBatch).toHaveBeenCalledTimes(limit + 1);
+            expect(fetchBatch).toHaveBeenLastCalledWith([ids[limit]]);
+            batches[limit].resolve([{ id: ids[limit] }]);
+            await expect(requests[limit]).resolves.toEqual({ id: ids[limit] });
+            await Promise.resolve();
+            expect(fetchBatch).toHaveBeenCalledTimes(limit + 2);
+            expect(fetchBatch).toHaveBeenLastCalledWith([ids[limit + 1]]);
+
+            for (const [index, batch] of batches.entries()) batch.resolve([{ id: ids[index] }]);
+            await Promise.all(requests.slice(0, limit + 2));
+            await Promise.resolve();
+            expect(fetchBatch).toHaveBeenLastCalledWith([ids[limit + 2]]);
+            batches[limit + 2].resolve([{ id: ids[limit + 2] }]);
+            expect(await Promise.all(requests)).toEqual(ids.map((id) => ({ id })));
+        },
+    );
+
+    it.each(["provider rejection", "invalid rows"])(
+        "frees a slot and allows retries after %s",
+        async (failure) => {
+            const { batches, fetchBatch } = deferredBatches();
+            const read = createTxidBatchReader(fetchBatch, identify, 1, 1);
+            const first = read(a);
+            const outcome = expect(first).rejects.toThrow(
+                failure === "provider rejection" ? "offline" : "Unrequested",
+            );
+            const queued = read(b);
+            await Promise.resolve();
+            expect(fetchBatch).toHaveBeenCalledExactlyOnceWith([a]);
+
+            if (failure === "provider rejection") batches[0].reject(new Error("offline"));
+            else batches[0].resolve([{ id: c }]);
+            await outcome;
+            const retry = read(a);
+            expect(retry).not.toBe(first);
+            await Promise.resolve();
+            expect(fetchBatch.mock.calls).toEqual([[[a]], [[b]]]);
+
+            batches[1].resolve([{ id: b }]);
+            await expect(queued).resolves.toEqual({ id: b });
+            await Promise.resolve();
+            expect(fetchBatch.mock.calls).toEqual([[[a]], [[b]], [[a]]]);
+            batches[2].resolve([{ id: a }]);
+            await expect(retry).resolves.toEqual({ id: a });
+        },
+    );
+
+    it.each([
         ["Duplicate", [{ id: a }, { id: a }]],
         ["Unrequested", [{ id: a }, { id: c }]],
     ] as const)("rejects an entire batch with %s result rows", async (message, malformed) => {
@@ -111,6 +194,17 @@ describe("createTxidBatchReader", () => {
         const read = createTxidBatchReader(fetchBatch, identify, 100);
         for (const id of ["", a + "0", a.toUpperCase(), "g".repeat(64), a.slice(1) + "\n"]) {
             await expect(read(id)).rejects.toThrow(TypeError);
+        }
+        expect(fetchBatch).not.toHaveBeenCalled();
+    });
+
+    it("validates the concurrent batch limit separately from the batch size", () => {
+        const fetchBatch = vi.fn<FetchBatch>();
+        for (const limit of [0, -1, 1.5, 17, Infinity, NaN]) {
+            expect(() => createTxidBatchReader(fetchBatch, identify, 1, limit)).toThrow(RangeError);
+        }
+        for (const limit of [1, 16, undefined]) {
+            expect(() => createTxidBatchReader(fetchBatch, identify, 1, limit)).not.toThrow();
         }
         expect(fetchBatch).not.toHaveBeenCalled();
     });
