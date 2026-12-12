@@ -1,0 +1,253 @@
+import { ArkAddress, networks, SingleKey } from "@arkade-os/sdk";
+import { hex } from "@scure/base";
+import { matchFilter } from "nostr-tools/filter";
+import { v2 as nip44 } from "nostr-tools/nip44";
+import { generateSecretKey, getPublicKey, type Event } from "nostr-tools/pure";
+import { afterEach, expect, test, vi } from "vitest";
+import { pairingLink } from "../src/links.js";
+import { answerPairing, pairWallet, resumeRelay } from "../src/pairing.js";
+import { relayTransport, type EventBus } from "../src/relay.js";
+
+async function setup() {
+    const app = generateSecretKey();
+    const events: Event[] = [];
+    const listeners = new Set<(event: Event) => void>();
+    const bus: EventBus = {
+        async publish(event) {
+            events.push(event);
+            for (const receive of [...listeners]) receive(event);
+        },
+        subscribe(filter, receive) {
+            const listener = (e: Event) => {
+                if (matchFilter(filter, e)) receive(e);
+            };
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+        },
+    };
+    const signer = SingleKey.fromRandomBytes();
+    const operator = await SingleKey.fromRandomBytes().xOnlyPublicKey();
+    const meta = { network: "regtest", operatorPubkey: hex.encode(operator) };
+    const wallet = {
+        ...meta,
+        alias: "Local wallet",
+        signer,
+        prefixes: new Map<string, string>(),
+        payoutAddress: new ArkAddress(
+            operator,
+            await signer.xOnlyPublicKey(),
+            networks.regtest.hrp,
+        ).encode(),
+        approve: async () => true,
+    };
+    const link = pairingLink({
+        pubkey: getPublicKey(app),
+        name: "Demo",
+        state: "01".repeat(16),
+        relays: ["ws://127.0.0.1:4175"],
+        metadata: { arkade: { ...meta, prefix: "demo" } },
+        request_methods: ["get_info", "ark_sign_message"],
+    });
+    const requests = () => events.filter((e) => e.kind === 23194);
+    return { app, link, bus, wallet, requests, listeners };
+}
+
+afterEach(() => {
+    vi.useRealTimers();
+});
+
+test("ignores another state and closes discovery once the payout is confirmed", async () => {
+    const { app, bus, link, wallet, requests, listeners } = await setup();
+    const result = pairWallet(
+        bus,
+        app,
+        link,
+        Date.now(),
+        async (info) => info.arkade.payoutAddress === wallet.payoutAddress,
+    );
+    const other = await answerPairing(
+        bus,
+        generateSecretKey(),
+        link.replace("state=01", "state=02"),
+        wallet,
+    );
+    expect(requests()).toHaveLength(0);
+    other.close();
+    const first = await answerPairing(bus, generateSecretKey(), link, wallet);
+    const connection = await result;
+    const late = await answerPairing(bus, generateSecretKey(), link, wallet);
+    expect(requests()).toHaveLength(1);
+    expect(listeners.size).toBe(3);
+    connection.close();
+    first.close();
+    late.close();
+    expect(listeners.size).toBe(0);
+});
+
+test("holds the first get_info until the relay acknowledges the wallet announcement", async () => {
+    vi.useFakeTimers();
+    const { app, bus, link, wallet, requests, listeners } = await setup();
+    const confirm = vi.fn(async () => true);
+    const result = pairWallet(bus, app, link, Date.now(), confirm);
+    let acknowledge!: () => void;
+    const delayed: EventBus = {
+        ...bus,
+        async publish(event) {
+            await bus.publish(event);
+            if (event.kind === 13194) await new Promise<void>((resolve) => (acknowledge = resolve));
+        },
+    };
+    const key = generateSecretKey();
+    const answering = answerPairing(delayed, key, link, wallet);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests()).toHaveLength(1);
+    expect(confirm).not.toHaveBeenCalled();
+    const early = relayTransport(bus, app, getPublicKey(key));
+    await expect(early.request({ method: "ark_sign_message", params: {} })).resolves.toMatchObject({
+        error: { code: "RATE_LIMITED" },
+    });
+    early.close();
+    acknowledge();
+    const service = await answering;
+    const connection = await result;
+    expect(confirm).toHaveBeenCalledOnce();
+    connection.close();
+    service.close();
+    expect(listeners.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+});
+
+test("releases the wallet subscription if the grant expires during publication", async () => {
+    vi.useFakeTimers();
+    const { bus, link, wallet, listeners } = await setup();
+    const expires = Math.floor(Date.now() / 1000) + 10;
+    const late: EventBus = {
+        ...bus,
+        async publish(event) {
+            await bus.publish(event);
+            vi.setSystemTime(expires * 1000);
+        },
+    };
+    await expect(
+        answerPairing(late, generateSecretKey(), link + "&expires_at=" + expires, wallet),
+    ).rejects.toThrow("Grant expired");
+    expect(listeners.size).toBe(0);
+});
+
+test("resumes only a confirmed wallet and keeps prefix ownership across relay keys", async () => {
+    const { app, bus, link, wallet, listeners } = await setup();
+    const paired = pairWallet(bus, app, link, Date.now(), async () => true);
+    const service = await answerPairing(bus, generateSecretKey(), link, wallet);
+    const connection = await paired;
+    connection.close();
+    await expect(
+        resumeRelay(bus, app, link, { ...connection.binding, payoutProgram: "00".repeat(32) }),
+    ).rejects.toThrow("Wallet changed");
+    const controller = new AbortController();
+    const same = await resumeRelay(bus, app, link, connection.binding, controller.signal);
+    controller.abort();
+    expect(listeners.size).toBe(2);
+    expect(same.info).toEqual(connection.info);
+    same.close();
+    service.close();
+    const replacement = link.replace(getPublicKey(app), getPublicKey(generateSecretKey()));
+    await expect(
+        answerPairing(bus, generateSecretKey(), replacement, wallet),
+    ).rejects.toMatchObject({ code: "UNEXPLAINED" });
+});
+
+test("cancelling a resume releases its subscription and never starts another request", async () => {
+    vi.useFakeTimers();
+    const { app, bus, link, wallet, listeners, requests } = await setup();
+    const paired = pairWallet(bus, app, link, Date.now(), async () => true);
+    const service = await answerPairing(bus, generateSecretKey(), link, wallet);
+    const connection = await paired;
+    connection.close();
+    service.close();
+    const controller = new AbortController();
+    const resume = () => resumeRelay(bus, app, link, connection.binding, controller.signal);
+    const pending = resume();
+    expect(listeners.size).toBe(1);
+    const reason = new Error("Stopped waiting");
+    controller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+    await expect(resume()).rejects.toBe(reason);
+    expect(requests()).toHaveLength(2);
+    expect(listeners.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+});
+
+test("asks only for get_info pending confirmation and aborts on a competing author", async () => {
+    const { app, bus, link, wallet, requests, listeners } = await setup();
+    const key = generateSecretKey();
+    let prompt: AbortSignal | undefined;
+    const result = pairWallet(bus, app, link, Date.now(), async (_, signal) => {
+        prompt = signal;
+        return new Promise<boolean>((resolve) =>
+            signal.addEventListener("abort", () => resolve(false)),
+        );
+    });
+    const first = await answerPairing(bus, key, link, wallet);
+    await vi.waitFor(() => expect(prompt).toBeDefined());
+    const shared = nip44.utils.getConversationKey(app, getPublicKey(key));
+    expect(requests().map((e) => JSON.parse(nip44.decrypt(e.content, shared)))).toEqual([
+        { method: "get_info", params: {} },
+    ]);
+    const rejection = expect(result).rejects.toThrow("Two wallets");
+    const second = await answerPairing(bus, generateSecretKey(), link, wallet);
+    await rejection;
+    expect(prompt?.aborted).toBe(true);
+    first.close();
+    second.close();
+    expect(listeners.size).toBe(0);
+});
+
+test("either party can decline pairing", async () => {
+    const { app, bus, link, wallet, requests, listeners } = await setup();
+    await expect(
+        answerPairing(bus, generateSecretKey(), link, { ...wallet, approve: async () => false }),
+    ).rejects.toMatchObject({ code: "USER_REJECTED" });
+    expect(requests()).toHaveLength(0);
+    const declined = expect(
+        pairWallet(bus, app, link, Date.now(), async () => false),
+    ).rejects.toMatchObject({ code: "USER_REJECTED" });
+    const service = await answerPairing(bus, generateSecretKey(), link, wallet);
+    await declined;
+    service.close();
+    expect(listeners.size).toBe(0);
+});
+
+test("resuming a pending link preserves the original ten-minute deadline", async () => {
+    vi.useFakeTimers();
+    const { app, bus, link, listeners } = await setup();
+    const timeout = expect(
+        pairWallet(bus, app, link, Date.now() - 599_000, async () => true),
+    ).rejects.toThrow("timed out");
+    await vi.advanceTimersByTimeAsync(1_000);
+    await timeout;
+    expect(listeners.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+});
+
+test.each([true, false])(
+    "a throwing unsubscribe preserves the pairing decision (%s)",
+    async (accepted) => {
+        const { app, link, bus, wallet, listeners } = await setup();
+        const faulty: EventBus = {
+            ...bus,
+            subscribe(filter, receive) {
+                const release = bus.subscribe(filter, receive);
+                return () => {
+                    release();
+                    throw new Error("Relay already disconnected");
+                };
+            },
+        };
+        const pairing = pairWallet(faulty, app, link, Date.now(), async () => accepted);
+        const service = await answerPairing(faulty, generateSecretKey(), link, wallet);
+        if (accepted) (await pairing).close();
+        else await expect(pairing).rejects.toMatchObject({ code: "USER_REJECTED" });
+        service.close();
+        expect(listeners.size).toBe(0);
+    },
+);

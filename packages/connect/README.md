@@ -1,0 +1,114 @@
+# Arkade Connect
+
+This experimental workspace package lets an app request an action from a separate Arkade wallet. The wallet owns the signer, payout address, balance and payment execution. The app can assemble a contract transaction without access to the wallet seed. Existing SDK users and `Arkade.connect()` (operator access) are unaffected.
+
+## Run both sides
+
+From the repository root, with the Node and pnpm versions in the [root README](../../README.md#prerequisites), use a POSIX-compatible script shell for the SDK build.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm -C packages/sdk build
+pnpm -C packages/connect build
+pnpm -C packages/connect demo
+```
+
+Open [Skyvault](http://127.0.0.1:4173/) and choose a route.
+
+* **Try inside the wallet** opens the [wallet](http://127.0.0.1:4174/) with Skyvault in a cross-origin frame. Select **Connect wallet**. The wallet shows the verified frame origin and asks for permission.
+* **Connect wallet** from the standalone app shows a pairing URI. Select **Open wallet**, approve in the other tab and compare the entire payout address in both tabs before continuing. Keep the wallet tab open. The QR and copy actions carry the same public URI. The WebSocket relay binds to `127.0.0.1:4175`, so use the same machine. A relay URL for another computer will be refused.
+
+Try declining the purchase, then approve it. The simulated balance should go from 12,500 to 12,250 sats exactly once.
+
+Choose **Sign sky pass**. The app calls this message “Sky pass”. That label stays unsigned. The wallet compares the 32-byte value with its own payout program. Open **Inspect 44 bytes and digest** to see the 11 bytes of `skyvault-v1`, one byte `02` and the 32-byte program in order. After approval, compare the digest under **Inspect wallet checks** with the one under **Verified pass signature** in Skyvault.
+
+Sign the return and expand the assembled transaction. Revoke in the wallet and refresh in the app to see the refusal.
+
+To try a lost reply, reload the standalone Skyvault tab while the wallet is asking you to approve a purchase. Finish the request in the wallet, then retry the connection in Skyvault. The reminder stays in this tab even if your grant expires or you pair with another wallet. Check **Simulated payments** in the original wallet tab before buying again. Each debit shows the recipient, amount, time, receipt ID and remaining balance. **I checked the wallet** clears the reminder without sending a payment. The app records the request time, which can differ from the debit time. Only the open demo wallet retains its simulated receipts.
+
+If the wallet declines or the relay refuses its announcement, choose **Cancel pairing** in Skyvault. The app cannot authenticate a refusal before it knows which wallet to trust.
+
+Reload Skyvault with the wallet tab still open to resume a confirmed connection. After a relay restart, wait for **Local relay** in the wallet. It restores the same subscription and keeps its in-memory grant. Choose **Retry connection** in Skyvault to check the same wallet and refresh the balance. Neither side repeats a purchase or signature request. If you closed or reloaded the wallet, **Forget connection** stops the wait and clears this tab's saved connection. Revoke access separately in the wallet.
+
+The demo uses a disposable SDK signer, real BIP340 signatures, encrypted relay traffic and real SDK transaction construction. The balance, purchase receipt, operator key and funding coin are fixtures. There is no operator connection, submission or settlement. Reloading the wallet resets it. Never send money to a demo address. Both programs use this workspace package, so this exercise establishes local interoperability only.
+
+Stop the demo before running `pnpm -C packages/connect test:demo`. The test starts its own three listeners and uses installed Chrome (or `CHROME_PATH`). Run `pnpm -C packages/connect test:unit` for wire vectors and refusal cases.
+
+On Windows with Git for Windows installed, set `$env:npm_config_script_shell = 'C:\Program Files\Git\bin\bash.exe'` in the current PowerShell session before running the build commands.
+
+## App integration
+
+The same [connection](src/client.ts) supports either route. Ask only for the methods you need. Pin the SDK network name and operator's x-only key from trusted configuration.
+
+```ts
+import { connectEmbedded } from "@arkade-os/connect";
+
+const connection = await connectEmbedded(walletOrigin, {
+    name: "Skyvault",
+    request_methods: ["get_info", "ark_sign_message"],
+    expires_at: Math.floor(Date.now() / 1000) + 1800,
+    metadata: {
+        arkade: { network: "regtest", operatorPubkey, prefix: "skyvault-v1" },
+    },
+});
+try {
+    const pass = await connection.signMessage({
+        fields: [
+            { name: "kind", type: "uint", size: 1, value: "2" },
+            { name: "program", type: "bytes", size: 32, value: connection.info.arkade.payoutProgram },
+        ],
+    });
+    // The app has verified the signature against the granted key and local digest.
+    console.log(pass.digest);
+} finally {
+    connection.close();
+}
+```
+
+For the relay path see [app.ts](demo/app.ts). Generate a fresh **communication** key and at least 16 random bytes of state per pairing attempt. Persist the original link, secret and start time before opening another tab. Call `pairWallet` with a [bus](demo/bus.ts) bound to the chosen relays. Its callback must get explicit confirmation of the address. Save the returned binding only after approval. `resumeRelay` uses the original app key, service pubkey, grant, signing key and payout program. It never rediscovers a replacement wallet.
+
+Keep communication secrets protected. The demo uses tab-scoped session storage to demonstrate reloads. A client secret authorizes requests within the grant. It never belongs in a link, log or return URL. Calling `close()` on the client ends local communication. Revocation belongs to the wallet.
+
+## Wallet integration
+
+Use [hostEmbedded](src/client.ts) or [answerPairing](src/pairing.ts) with the same [WalletOptions](src/wallet.ts). [wallet.ts](demo/wallet.ts) shows approval, decline and revocation. A wallet must supply its own signer, review UI, payout address and optional operations.
+
+* Handle one peer per host. Scope by exact frame origin or authenticated relay pubkey. Treat app labels, icons, field meanings and relay URLs as claims. Show the selected wallet key mode, requested methods, prefix, network, operator and expiration. Wallet mode shares a key across apps. The optional key-mode preference grants no key isolation.
+* Use a stable, wallet-owned payout destination. Revoke on signer, operator, destination or frame changes. Connect exposes one payout program and one x-only signing key. An address prefix alone cannot distinguish the test networks.
+* Provide a signer whose Schnorr implementation uses fresh auxiliary randomness. SDK `SingleKey.signMessage` does. Never substitute deterministic secret derivation. Reserve the wallet's internal domains and historical prefix ownership in a shared map per key. A production wallet needs durable, atomic storage across processes. Revocation leaves reservations intact. A replacement relay key needs an independently authenticated recovery decision or a new domain. A matching claimed URL is insufficient.
+* Cancel the prompt when its signal aborts. A wallet may refuse any request. Show checked bytes, computed effects and claimed labels separately. The one-recipient payment callback owns fee review, durable execution and reconciliation. Never automatically retry a timeout or transport failure. A dispatched payment may have succeeded. Revocation cannot recall a signature or dispatched payment.
+* For `ark_sign_message`, the local approval includes `message.preimage` as lowercase hex. Decoding it and hashing the bytes with SHA-256 reproduces `message.digest`. Different field names, types and boundaries can describe the same bytes. Check the expected layout independently before claiming what a message does. The app can neither supply a preimage override nor change the granted prefix.
+* Bind the optional contract policy to this peer using the wallet's own verified artifact, operator, live asset-free source, checkpoint script and complete script ownership test. The demo [pins a local artifact](demo/covenant.ts) and uses a synthetic source. The root artifact needs its own hash check. No app URL is fetched.
+
+## Wire profile for implementers
+
+This is an experimental Arkade extension. [NIP-47](https://github.com/nostr-protocol/nips/blob/master/47.md) supplies the envelopes, event kinds and correlation. [NWC-08](https://github.com/nostr-wallet-connect/nwc/blob/main/08.md) supplies the client-initiated Nostr pairing pattern. A generic Lightning NWC or WalletConnect wallet needs explicit support for these methods.
+
+### Why extend a wallet protocol?
+
+[WebLN](https://www.webln.guide/building-lightning-apps/webln-reference/webln.enable) and [Bitcoin Connect](https://github.com/getAlby/bitcoin-connect) show how little an app needs to know to request a Lightning payment. [WalletConnect Sign](https://specs.walletconnect.com/2.0/specs/clients/sign/namespaces) negotiates account, chain and method permissions. An Arkade connection must also bind the operator and payout program. A WalletConnect adapter could reuse the same checks once both peers agree on the methods.
+
+[Sats Connect](https://docs.xverse.app/sats-connect/bitcoin-methods/signpsbt) lets an app propose a Bitcoin PSBT and select signing inputs. Here the wallet also needs the checkpoint, registered contract and emulator packet. And while [EIP-712](https://eips.ethereum.org/EIPS/eip-712) signs structured types with a domain, an existing Arkade contract fixes the exact preimage it checks. The typed fields below reproduce those bytes. Wallet review follows the distinction between verified data and app claims in [Liquid's clear signing proposal](https://github.com/ElementsProject/ELIPs/blob/main/elip-0206.mediawiki).
+
+### Requests
+
+| Method | Contract |
+| --- | --- |
+| `connect` | Frame only. [ConnectParams](src/protocol.ts) includes all required methods, `get_info` among them. Grant the entire set or refuse. Before approval `get_info` reveals only alias, network, operator and `connect` support. |
+| `get_info` | Granted methods plus `arkade` with the SDK network name, lowercase x-only operator and signing keys, prefix, capabilities, key mode, payout address and program. Both network fields use SDK names, including `bitcoin` and `mutinynet`. This Arkade-only profile omits Lightning node details. |
+| `get_balance` | [Balance and wire units](src/protocol.ts) returned by the wallet. |
+| `ark_pay` | `recipients` contains one address and positive integer sat amount. The wallet executes and returns `txid`. No asset, contract reference, multi-recipient or budget support. |
+| `ark_sign_message` | The wallet hashes `ASCII(prefix) ‖ encoded fields` with SHA-256. An explicit `uint` is decimal encoded little-endian at the specified width. `bytes` is exact-width lowercase hex. Limit 520 bytes including prefix. The wallet returns digest and signature. Names, field boundaries and display hints are excluded. Fix the layout per action and commit a nonce or expiry in the fields where replay matters. See [vectors](test/messages.test.ts). |
+| `ark_sign_tx` | Requires `contract_return_v1`. [Build](src/transaction.ts) one app transaction and checkpoint. The checkpoint spends a registered single-signature contract. The Arkade transaction spends the checkpoint and returns every sat to the wallet. The wallet reconstructs and byte-compares both PSBTs, clears emulator witnesses for `ArkadeTapSighash` and returns one signature. The app verifies it and fills the emulator witness with `completeContractReturn`. [Examples and refusals](test/transaction.test.ts) cover the exact profile. |
+
+Requests carry `{method, params}`. Replies carry `{result_type, result, error}` with the inactive field null. Readers also accept an omitted inactive field. `USER_REJECTED`, `RESTRICTED`, `RATE_LIMITED` and `UNEXPLAINED` distinguish decline, lack of authority, overlap and failed checks. Treat `INTERNAL` as an uncertain outcome.
+
+**Frames.** [Request envelopes](src/embedded.ts) carry `{arkadeConnect: 1, id, expiresAtMs, payload}`. The sender's 60-second deadline bounds approval. Both parties check source, origin and response correlation. Use a known parent origin. A browse link opens a page and grants nothing. After connecting, echo the returned `arkade.grantId` alongside the request method and params. A replacement grant invalidates older callers. Identical grants retain the same ID.
+
+**Relay.** [Pairing links](src/links.ts) use `arkade+walletauth://<app-pubkey>` with public state, relay, name, request methods, metadata and optional expiry in Unix seconds. `arkade+browse://`, `web+arkade:` and wallet URL encoding are covered by [carrier vectors](test/links.test.ts). Decline unsupported options, including spending limits and relay redirects. Use a fresh service communication key per connection because kind 13194 is replaceable by author. Sign the info event with `p`, `state`, `extensions=08 ark` and `encryption=nip44_v2`. A second author before confirmation cancels pairing. Discovery lasts ten minutes at most. A sole responder can still be the wrong wallet if someone saw the public link. Always compare addresses.
+
+[Encrypted traffic](src/relay.ts) uses 23194 and 23195, verified author and recipient, and `e` referencing request part zero. [Chunks](src/chunks.ts) share a random 16-byte hex `c` tag and `["chunk", index, count]` with zero-based decimal strings. The 60,000-byte part size is a compatibility choice within [NIP-44 v2](https://github.com/nostr-protocol/nips/blob/master/44.md). At most 16 parts and eight incomplete sets per peer and kind. Drop after 120 seconds or earlier event expiry. The library sends a 60-second request expiration. Event deduplication is scoped to a subscription. Rotate service keys after restart or provide durable replay handling.
+
+## Scope of the experiment
+
+The package is private. It exposes no raw digest signing, wallet input signing, full coin list, standing approvals, intent proofs, notification stream or automatic key derivation. The experimental app-key path helper only reproduces a proposed index. A wallet needs authenticated origins and collision handling before enabling such keys. Broader transaction flows require wallet-side checks for asset movement, fees, coin reservations, checkpoint ownership and recovery, backed by operator integration tests.
