@@ -245,6 +245,20 @@ Lookups queued before the next microtask share requests of up to the supplied ba
 
 For proofs that require every transaction, use `read.requireAll(ids)`. It snapshots and validates the entire list before requesting anything. IDs must be distinct. Rows come back in the requested order, even when the provider reverses them. Each window contains up to the batch size times the concurrency limit. A missing row or failed request rejects the operation before it queues the next window. No partial result is returned. A second call reads fresh data once outstanding requests have completed.
 
+For one read-only verification, `withTxidPrefetch` can start required lookups alongside independent work. The callback starts immediately. Its lookup reuses the selected rows across awaits and sends other IDs through the same reader. Up to 100 distinct IDs are allowed. A failed or missing required row rejects the whole check, even if the callback did not use that row. Keep side effects outside the callback.
+
+```ts
+import { withTxidPrefetch } from "@arkade-os/spellbook/txid-reader";
+
+const result = await withTxidPrefetch(read, [orderId, headId], async (lookup) => {
+    const order = await lookup(orderId);
+    const admissionId = await findIndexedSpend(order);
+    return verifyAdmission(order, await lookup(admissionId));
+});
+```
+
+Derive the spend from the index. The head ID is only a prediction of which transaction that spend will name. The lookup shares the head row only if the IDs match. Start a new check for each provider, authorization context and observation of mutable state. A transaction ID alone cannot establish the latest spent status or authenticate PSBT metadata. The retained set is cleared on exit.
+
 The `renewal` subpath provides `buildExecutorRenewalTemplate` for a zero-fee `renew` leaf that preserves the script, assets, amount and specified packets. Use a packet guard for state-dependent packet sets and verify both operator identity and the returned registration before relying on an Executor. A template alone provides no uptime guarantee.
 
 Use `renewalSchedule({ expiresAt, expiresAtHeight, beforeExpirySeconds, fallbackDelaySeconds })` with the expiry of a specific indexed output. For time-based expiry, it returns `expiresAt`, `opensAt` and `fallbackAt` in Unix milliseconds. Pass the renewal lead time and the delay from opening to fallback in whole seconds. A height-based expiry returns only the height. Missing, invalid or conflicting expiry values produce `kind: "unknown"`. Invalid policy values throw a `RangeError`. A schedule describes when renewal is eligible and when fallback can begin. Confirm actual renewal through the indexed successor.

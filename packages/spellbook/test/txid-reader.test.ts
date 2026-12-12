@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createTxidBatchReader } from "../src/beacon-order";
+import { withTxidPrefetch } from "../src/txid-reader";
 
 type Row = { id: string; spent?: boolean };
 type FetchBatch = (ids: string[]) => Promise<readonly Row[]>;
@@ -250,5 +251,89 @@ describe("createTxidBatchReader.requireAll", () => {
         expect(fetchBatch).toHaveBeenCalledExactlyOnceWith([a, b]);
         await expect(read.requireAll([a, b, c])).resolves.toEqual([a, b, c].map((id) => ({ id })));
         expect(fetchBatch.mock.calls).toEqual([[[a, b]], [[a, b]], [[c]]]);
+    });
+});
+
+describe("withTxidPrefetch", () => {
+    it("starts all requested reads alongside the callback and shares the current batch", async () => {
+        const { batches, fetchBatch } = deferredBatches();
+        const read = createTxidBatchReader(fetchBatch, identify, 12);
+        const use = vi.fn(async (lookup: (id: string) => Promise<Row | undefined>) => {
+            expect(await lookup(a)).toEqual({ id: a, spent: false });
+            expect(await lookup(c)).toEqual({ id: c, spent: true });
+            expect(await lookup(a)).toEqual({ id: a, spent: false });
+            return lookup;
+        });
+        const prefetch = withTxidPrefetch(read, [a, b], use);
+        const shared = read(b);
+        await Promise.resolve();
+        expect(use).toHaveBeenCalledOnce();
+        expect(fetchBatch).toHaveBeenCalledExactlyOnceWith([a, b]);
+        fetchBatch.mockImplementation(async (ids) => ids.map((id) => ({ id, spent: true })));
+        batches[0].resolve([{ id: b }, { id: a, spent: false }]);
+
+        await expect(shared).resolves.toEqual({ id: b });
+        const lookup = await prefetch;
+        expect(fetchBatch.mock.calls).toEqual([[[a, b]], [[c]]]);
+        await expect(lookup(a)).resolves.toEqual({ id: a, spent: true });
+        await expect(withTxidPrefetch(read, [a], (next) => next(a))).resolves.toEqual({
+            id: a,
+            spent: true,
+        });
+        expect(fetchBatch.mock.calls).toEqual([[[a, b]], [[c]], [[a]], [[a]]]);
+    });
+
+    it("validates the full list before starting provider reads or the callback", async () => {
+        const fetchBatch = vi.fn<FetchBatch>();
+        const read = createTxidBatchReader(fetchBatch, identify, 12);
+        const use = vi.fn(async () => {});
+        const oversized = Array.from({ length: 101 }, (_, i) => i.toString(16).padStart(64, "0"));
+        await expect(withTxidPrefetch(read, [a, b.toUpperCase()], use)).rejects.toThrow();
+        await expect(withTxidPrefetch(read, [a, b, a], use)).rejects.toThrow();
+        await expect(withTxidPrefetch(read, oversized, use)).rejects.toThrow();
+        expect(fetchBatch).not.toHaveBeenCalled();
+        expect(use).not.toHaveBeenCalled();
+    });
+
+    it("requires all selected rows even when the callback never uses the lookup", async () => {
+        const failure = new Error("Indexer unavailable");
+        const fetchBatch = vi
+            .fn<FetchBatch>()
+            .mockResolvedValueOnce([{ id: a }])
+            .mockRejectedValueOnce(failure)
+            .mockResolvedValueOnce([{ id: a, spent: true }, { id: b }]);
+        const read = createTxidBatchReader(fetchBatch, identify, 12);
+        const use = async () => "done";
+
+        await expect(withTxidPrefetch(read, [a, b], use)).rejects.toThrow(/missing/i);
+        await expect(withTxidPrefetch(read, [a, b], use)).rejects.toBe(failure);
+        await expect(withTxidPrefetch(read, [a, b], use)).resolves.toBe("done");
+        expect(fetchBatch.mock.calls).toEqual([[[a, b]], [[a, b]], [[a, b]]]);
+    });
+
+    it("isolates providers and clears the lookup when the callback rejects", async () => {
+        const failure = new Error("Verification failed");
+        const firstProvider = vi
+            .fn<FetchBatch>()
+            .mockResolvedValueOnce([{ id: a, spent: false }])
+            .mockResolvedValueOnce([{ id: a, spent: true }]);
+        const otherProvider = vi.fn<FetchBatch>().mockResolvedValue([{ id: a, spent: true }]);
+        const first = createTxidBatchReader(firstProvider, identify, 12);
+        const other = createTxidBatchReader(otherProvider, identify, 12);
+        let leakedLookup!: (id: string) => Promise<Row | undefined>;
+
+        const unsuccessful = withTxidPrefetch(first, [a], async (lookup) => {
+            leakedLookup = lookup;
+            expect(await lookup(a)).toEqual({ id: a, spent: false });
+            throw failure;
+        });
+        const independent = withTxidPrefetch(other, [a], (lookup) => lookup(a));
+        await Promise.all([
+            expect(unsuccessful).rejects.toBe(failure),
+            expect(independent).resolves.toEqual({ id: a, spent: true }),
+        ]);
+        await expect(leakedLookup(a)).resolves.toEqual({ id: a, spent: true });
+        expect(firstProvider.mock.calls).toEqual([[[a]], [[a]]]);
+        expect(otherProvider).toHaveBeenCalledExactlyOnceWith([a]);
     });
 });

@@ -7,6 +7,39 @@ function validId(id: string): boolean {
     return typeof id === "string" && id.length === 64 && /^[a-f0-9]+$/.test(id);
 }
 
+function validateIds(requested: string[]): void {
+    if (!requested.every(validId)) {
+        throw new TypeError("Expected a lowercase 64-character transaction ID");
+    }
+    if (new Set(requested).size !== requested.length) {
+        throw new Error("Duplicate transaction ID");
+    }
+}
+
+/** Retain required rows for one read-only verification, even across dependent lookups. */
+export async function withTxidPrefetch<T, R>(
+    read: TxidBatchReader<T>,
+    ids: readonly string[],
+    use: (lookup: (txid: string) => Promise<T | undefined>) => Promise<R>,
+): Promise<R> {
+    if (ids.length > 100) throw new RangeError("Cannot prefetch more than 100 transactions");
+    const requested = Array.from(ids);
+    validateIds(requested);
+    const retained = new Map(requested.map((id) => [id, read(id)]));
+    async function verify() {
+        return use((id) => retained.get(id) ?? read(id));
+    }
+    const required = Promise.all(retained.values()).then((rows) => {
+        if (rows.includes(undefined)) throw new Error("Missing transaction in batch");
+    });
+    try {
+        const [, result] = await Promise.all([required, verify()]);
+        return result;
+    } finally {
+        retained.clear();
+    }
+}
+
 type Pending<T> = {
     resolve: (value: T | undefined) => void;
     reject: (reason: unknown) => void;
@@ -87,12 +120,7 @@ export function createTxidBatchReader<T>(
 
     async function requireAll(ids: readonly string[]): Promise<T[]> {
         const requested = Array.from(ids);
-        if (!requested.every(validId)) {
-            throw new TypeError("Expected a lowercase 64-character transaction ID");
-        }
-        if (new Set(requested).size !== requested.length) {
-            throw new Error("Duplicate transaction ID");
-        }
+        validateIds(requested);
         const rows: T[] = [];
         const window = maxBatchSize * maxConcurrentBatches;
         for (let i = 0; i < requested.length; i += window) {

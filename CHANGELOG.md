@@ -64,6 +64,8 @@ style and have not been backfilled.
 
 ### Features
 
+- **`@arkade-os/spellbook/txid-reader` can prefetch required transactions for a single verification.** `withTxidPrefetch` lets dependent lookups reuse the same indexed rows after requests finish. It checks every required ID, rejects incomplete responses and releases the rows when the check ends.
+
 - **`@arkade-os/spellbook/renewal` computes renewal and fallback times.** `renewalSchedule` gives clients the same Unix millisecond deadlines used by renewal coordinators. A block height stays a block height and missing or contradictory expiry fields yield an unknown schedule.
 
 - **`@arkade-os/spellbook/beacon-order` identifies a funded ticket before settlement.** `identifyBeaconAdmission` matches the order's checkpoint to its committed slot, so a second order copying the same ticket bytes cannot be mistaken for the original.
