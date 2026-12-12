@@ -26,6 +26,8 @@ const digest = deriveQuicknetDraw(signature, domain, ticket, 0);
 
 At publication time, a relay can return HTTP 404 while it waits for the proof. Set `retryNotFound: true` to retry that same round on that relay after delays of 200, 400 and 800 ms. The first verified reply cancels the other requests and timers. All attempts share the original timeout (2,500 ms by default) and caller signal. Other HTTP errors and invalid proofs receive no retry. Without this option, each relay receives one request.
 
+If no relay supplies a verified proof, both `fetchRound` and the verifier's `fetchRound` reject with `QuicknetProofUnavailableError`. Its `round` identifies the requested draw and its `cause` contains the relay failures. Caller cancellation rejects with the original abort reason.
+
 For a batch or a receipt history, share a verifier within one consumer. The optional capacity is the number of recently verified rounds to retain in memory. It defaults to 32 and accepts integers from 1 to 256.
 
 ```ts

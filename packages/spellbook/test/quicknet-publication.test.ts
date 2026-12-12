@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createQuicknetVerifier, fetchRound } from "../src/quicknet";
+import { createQuicknetVerifier, fetchRound, QuicknetProofUnavailableError } from "../src/quicknet";
 
 const beacon = {
     round: 34739869,
@@ -36,11 +36,18 @@ describe("Quicknet publication", () => {
 
     it("caps attempts for an unpublished round", async () => {
         const fetch = vi.fn<typeof globalThis.fetch>(async () => missing());
-        const result = expect(
-            createQuicknetVerifier().fetchRound(beacon.round, { fetch, relays, retryNotFound }),
-        ).rejects.toThrow("No verified Quicknet proof");
+        const failure = createQuicknetVerifier()
+            .fetchRound(beacon.round, { fetch, relays, retryNotFound })
+            .catch((cause: unknown) => cause);
         await vi.advanceTimersByTimeAsync(2000);
-        await result;
+        const cause = await failure;
+        expect(cause).toBeInstanceOf(QuicknetProofUnavailableError);
+        expect(cause).toMatchObject({
+            name: "QuicknetProofUnavailableError",
+            round: beacon.round,
+            message: `No verified Quicknet proof for round ${beacon.round}`,
+            cause: expect.any(AggregateError),
+        });
         expect(fetch).toHaveBeenCalledTimes(4);
     });
 
@@ -89,11 +96,28 @@ describe("Quicknet publication", () => {
         const fetch = vi.fn<typeof globalThis.fetch>(async () => missing());
         const result = expect(
             fetchRound(beacon.round, { fetch, relays, retryNotFound, timeoutMs: 300 }),
-        ).rejects.toThrow("No verified Quicknet proof");
+        ).rejects.toThrow(QuicknetProofUnavailableError);
         await vi.advanceTimersByTimeAsync(1500);
         await result;
         expect(timeoutSignal).toHaveBeenCalledExactlyOnceWith(300);
         expect(fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it("preserves caller cancellation racing with a verified response", async () => {
+        const caller = new AbortController();
+        const reason = new Error("Caller stopped waiting");
+        const reply = Response.json(beacon);
+        vi.spyOn(reply, "json").mockImplementation(() => {
+            Promise.resolve().then(() => Promise.resolve().then(() => caller.abort(reason)));
+            return Promise.resolve(beacon);
+        });
+        await expect(
+            fetchRound(beacon.round, {
+                fetch: async () => reply,
+                relays,
+                signal: caller.signal,
+            }),
+        ).rejects.toBe(reason);
     });
 
     it.each([

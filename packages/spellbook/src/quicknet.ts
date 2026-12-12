@@ -28,6 +28,16 @@ export interface QuicknetBeacon {
     randomness: string;
 }
 
+export class QuicknetProofUnavailableError extends Error {
+    constructor(
+        readonly round: number,
+        cause: unknown,
+    ) {
+        super(`No verified Quicknet proof for round ${round}`, { cause });
+        this.name = "QuicknetProofUnavailableError";
+    }
+}
+
 export interface QuicknetFetchOptions {
     relays?: readonly string[];
     fetch?: typeof globalThis.fetch;
@@ -185,7 +195,7 @@ async function fetchVerifiedRound(
     );
     signal.throwIfAborted();
     try {
-        return await Promise.any(
+        const beacon = await Promise.any(
             relays.map(async (relay) => {
                 const url = `${relay.replace(/\/+$/, "")}/${QUICKNET.chainHash}/public/${round}`;
                 let reply = await request(url, { signal });
@@ -214,9 +224,11 @@ async function fetchVerifiedRound(
                 return { round, signature, randomness: bytesToHex(quicknetRandomness(signature)) };
             }),
         );
+        options.signal?.throwIfAborted();
+        return beacon;
     } catch (cause) {
         options.signal?.throwIfAborted();
-        throw new Error(`No verified Quicknet proof for round ${round}`, { cause });
+        throw new QuicknetProofUnavailableError(round, cause);
     } finally {
         cancel.abort();
     }
