@@ -1,0 +1,40 @@
+{
+    "name": "@arkade-os/connect",
+    "version": "0.0.0",
+    "private": true,
+    "type": "module",
+    "description": "Experimental app and wallet protocol for Arkade",
+    "license": "MIT",
+    "sideEffects": false,
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "files": ["dist", "README.md"],
+    "scripts": {
+        "build": "tsc -p tsconfig.json && pnpm run typecheck",
+        "typecheck": "tsc -p tsconfig.test.json",
+        "lint": "biome format src test demo package.json tsconfig*.json",
+        "format": "biome format --write src test demo package.json tsconfig*.json",
+        "test:unit": "vitest run test",
+        "demo": "node demo/server.mjs",
+        "test:demo": "node demo/smoke.mjs"
+    },
+    "dependencies": {
+        "@arkade-os/sdk": "workspace:*",
+        "@noble/curves": "2.4.0",
+        "@noble/hashes": "2.4.0",
+        "@scure/base": "2.4.0",
+        "@scure/btc-signer": "2.4.1",
+        "nostr-tools": "2.24.1"
+    },
+    "devDependencies": {
+        "esbuild": "0.28.1",
+        "playwright-core": "1.56.1",
+        "qrcode": "1.5.4",
+        "@types/qrcode": "1.5.6",
+        "ws": "8.23.1"
+    }
+}
