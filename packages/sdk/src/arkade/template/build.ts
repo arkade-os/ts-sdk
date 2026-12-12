@@ -1,6 +1,7 @@
+import { exitDelaySequence } from "../../utils/timelock.js";
 import type { CompiledTemplate } from "./compile.js";
 import { NAMED_VAR } from "./document.js";
-import { MAX_SCRIPT_NUM, readInt, valueError } from "./expression.js";
+import { errorText, MAX_SCRIPT_NUM, readInt, valueError } from "./expression.js";
 import { fail, type TemplateKeys } from "./types.js";
 
 /** A compiled template with keys and variables checked against it. */
@@ -16,7 +17,10 @@ const MAX_UINT32 = 0xffffffff;
 const unsupported = (message: string): never => fail("bind", "unsupported", message);
 const invalid = (message: string): never => fail("bind", "invalid_variables", message);
 
-/** Every service value a contract names is given, and every given key is a compressed key. */
+/**
+ * Every service value a contract names is given, every given key is a compressed key, and a given
+ * exit delay converts to a sequence.
+ */
 function checkKeys({ requires }: CompiledTemplate, keys: TemplateKeys): void {
     if (requires.operator && !keys.server) unsupported("missing operator key");
     if (requires.emulator && !keys.emulator) unsupported("missing emulator key");
@@ -30,6 +34,13 @@ function checkKeys({ requires }: CompiledTemplate, keys: TemplateKeys): void {
     for (const [what, key] of Object.entries(given)) {
         const error = key && valueError("pubkey", key);
         if (error) unsupported(`${what} key: ${error}`);
+    }
+    if (keys.exitDelay !== undefined) {
+        try {
+            exitDelaySequence(keys.exitDelay);
+        } catch (error) {
+            unsupported(`operator exit delay: ${errorText(error)}`);
+        }
     }
 }
 

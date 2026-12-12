@@ -9,7 +9,6 @@ import {
     programFromArtifact,
     withLegacyOperatorLeaves,
 } from "../src/arkade/artifact";
-import { exitDelaySequence } from "../src/arkade/contract";
 import { ArkadeProgramScript, type ArkadeParamValue, type Program } from "../src/arkade/program";
 import { canonicalJson, parseJson, toJson } from "../src/arkade/template/json";
 import {
@@ -35,6 +34,7 @@ import {
 import { TemplateError } from "../src/arkade/template/types";
 import { artifactId, templateId } from "../src/template";
 import { TapTreeCoder, VtxoScript } from "../src/script/base";
+import { exitDelaySequence } from "../src/utils/timelock";
 import { UnifiedHTLC } from "../src/script/contracts/unifiedHtlc";
 import unifiedHtlc from "../src/script/contracts/unified-htlc.json";
 import {
@@ -1430,6 +1430,14 @@ describe("bind", () => {
             () => bindTemplate(compile(base(exit)), server, { owner }),
             "unsupported",
             /missing operator exit delay/,
+        );
+    });
+
+    it("refuses a given exit delay that is no BIP68 sequence", () => {
+        refused(
+            () => bindTemplate(compile(base()), { ...server, exitDelay: 600n }, { owner }),
+            "unsupported",
+            /operator exit delay: .*600s must be a multiple of 512 seconds/,
         );
     });
 

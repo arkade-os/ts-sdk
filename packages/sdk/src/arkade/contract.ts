@@ -79,8 +79,7 @@ import {
 } from "../script/tapscript";
 import type { TapLeafScript } from "../script/base";
 import { toXOnly } from "../utils/keys";
-import { timelockToSequence } from "../utils/timelock";
-import { toTimelock } from "../wallet/timelockPolicy";
+import { exitDelaySequence, timelockToSequence } from "../utils/timelock";
 import { assertValidServerUnrollScript } from "../wallet/checkpointExitDelay";
 import {
     buildOffchainTx,
@@ -1565,22 +1564,6 @@ function witnessBytes(
     ref: WitnessRef,
 ): Uint8Array {
     return witnessRefToBytes(ref, args[segment], contract.args);
-}
-
-/**
- * The operator's exit delay as the BIP68 sequence `<OPERATOR_EXIT_DELAY>` binds.
- * @internal
- */
-export function exitDelaySequence(delay: bigint | undefined): bigint {
-    if (delay === undefined || delay <= 0n)
-        throw new Error("compiler artifact: the operator must provide a positive exit delay");
-    const typed = toTimelock(delay);
-    if (typed.type === "seconds" && delay % 512n !== 0n) {
-        throw new Error(
-            `compiler artifact: the operator's exit delay ${delay}s must be a multiple of 512 seconds`,
-        );
-    }
-    return BigInt(timelockToSequence(typed));
 }
 
 /** A contract instantiated by another, compiled, under its program's name. */

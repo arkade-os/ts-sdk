@@ -3,7 +3,7 @@ import { TAP_LEAF_VERSION } from "@scure/btc-signer/payment.js";
 import { type TapLeafScript, TapTreeCoder, VtxoScript } from "../../script/base.js";
 import { decodeTapscript } from "../../script/tapscript.js";
 import { toXOnly } from "../../utils/keys.js";
-import { exitDelaySequence } from "../contract.js";
+import { exitDelaySequence } from "../../utils/timelock.js";
 import { computeArkadeScriptPublicKey } from "../tweak.js";
 import { type Definition, serviceKey } from "./definition.js";
 import { assemble, encodeInt, errorText, type Value } from "./expression.js";

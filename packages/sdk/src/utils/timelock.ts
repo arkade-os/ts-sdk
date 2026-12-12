@@ -14,6 +14,20 @@ export function timelockToSequence(timelock: RelativeTimelock): number {
 }
 
 /**
+ * The operator's unilateral exit delay as the BIP68 sequence `<OPERATOR_EXIT_DELAY>` binds: blocks
+ * below 512, else seconds, a multiple of 512.
+ */
+export function exitDelaySequence(delay: bigint | undefined): bigint {
+    if (delay === undefined || delay <= 0n) {
+        throw new Error("the operator must provide a positive exit delay");
+    }
+    if (delay >= 512n && delay % 512n !== 0n) {
+        throw new Error(`the operator's exit delay ${delay}s must be a multiple of 512 seconds`);
+    }
+    return BigInt(timelockToSequence({ type: delay >= 512n ? "seconds" : "blocks", value: delay }));
+}
+
+/**
  * Convert BIP68 sequence number back to RelativeTimelock.
  */
 export function sequenceToTimelock(sequence: number): RelativeTimelock {
