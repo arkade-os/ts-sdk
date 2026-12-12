@@ -42,7 +42,7 @@ export interface WalletOptions {
     prefixes: Map<string, string>;
     approve: (request: Approval, signal: AbortSignal) => Promise<boolean>;
     balance?: (signal: AbortSignal) => Promise<Balance>;
-    /** Execute once, with wallet-side fee review and reconciliation before a retry. */
+    /** Execute once after fee review. Any failure here is uncertain. Reconcile before a retry. */
     pay?: (payment: Payment) => Promise<string>;
     /** The wallet supplies its own independently registered coin, never the app's policy. */
     contract?: ContractReturnPolicy;
@@ -219,8 +219,15 @@ export function session(options: WalletOptions, peer: Peer) {
             const payment = checked(() => checkPayment(params, meta));
             await prompt({ ...common, method, payment });
             live(grant);
-            const txid = await options.pay!(payment);
-            if (!/^[a-f0-9]{64}$/.test(txid)) throw new Error("Unconfirmed result");
+            let txid: string;
+            try {
+                txid = await options.pay!(payment);
+            } catch {
+                // Even a provider's ConnectError cannot establish a refusal after dispatch.
+                throw new Error("Payment outcome unknown");
+            }
+            if (typeof txid !== "string" || !/^[a-f0-9]{64}$/.test(txid))
+                throw new Error("Unconfirmed result");
             return { txid };
         }
         async function sign(digest: string) {

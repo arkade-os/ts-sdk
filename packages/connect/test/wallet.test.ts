@@ -2,7 +2,7 @@ import { DefaultVtxo, SingleKey } from "@arkade-os/sdk";
 import { hex } from "@scure/base";
 import { afterEach, expect, it, vi } from "vitest";
 import { call, client } from "../src/client.js";
-import { checkInfo, type ConnectParams } from "../src/protocol.js";
+import { checkInfo, ConnectError, type ConnectParams } from "../src/protocol.js";
 import { session, type WalletOptions } from "../src/wallet.js";
 
 const origin = "https://game.example";
@@ -280,18 +280,36 @@ it("refuses an unavailable payment method or wrong-network recipient before prom
     expect(approve).toHaveBeenCalledOnce();
 });
 
-it.each(["failed", "missing txid"])(
+it.each(["failed", "missing txid", "array txid", "USER_REJECTED", "RESTRICTED", "RATE_LIMITED"])(
     "reports an uncertain outcome without retries or leaking provider errors (%s)",
     async (outcome) => {
-        const pay = vi.fn(async () => {
-            if (outcome === "failed") throw new Error("private provider details");
-            return "";
+        const pay = vi.fn(() => {
+            if (outcome === "failed") return Promise.reject(new Error("private provider details"));
+            if (outcome === "missing txid") return Promise.resolve("");
+            // A JS adapter can return a non-string that coerces to a valid-looking receipt.
+            if (outcome === "array txid") return Promise.resolve([txid] as unknown as string);
+            const error = new ConnectError(outcome, "private provider details");
+            if (outcome === "USER_REJECTED") throw error;
+            return Promise.reject(error);
         });
         const app = await wallet({ pay }).connect();
         await expect(app.pay(payment)).rejects.toMatchObject({
             code: "INTERNAL",
             message: "Wallet request failed",
         });
+        expect((await app.balance()).available).toBe(550);
         expect(pay).toHaveBeenCalledOnce();
     },
 );
+
+it("keeps a confirmed receipt if access ends during execution", async () => {
+    const pay = vi.fn(async () => {
+        revoke();
+        return txid;
+    });
+    const { connect, revoke } = wallet({ pay });
+    const app = await connect();
+    await expect(app.pay(payment)).resolves.toBe(txid);
+    await expect(app.pay(payment)).rejects.toMatchObject({ code: "RESTRICTED" });
+    expect(pay).toHaveBeenCalledOnce();
+});

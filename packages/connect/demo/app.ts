@@ -106,13 +106,10 @@ function action(id: string, run: () => Promise<void>) {
                 ["USER_REJECTED", "RESTRICTED", "RATE_LIMITED"].includes(error.code)
             )
                 clearPurchase();
-            notice(
-                id === "pay" && purchaseTime !== null
-                    ? "Payment outcome unknown. Check the wallet before retrying."
-                    : error instanceof Error
-                      ? error.message
-                      : "No wallet reply.",
-            );
+            if (id === "pay" && purchaseTime !== null) {
+                element("total").textContent = "Balance unconfirmed";
+                notice("Payment outcome unknown. Check the wallet before retrying.");
+            } else notice(error instanceof Error ? error.message : "No wallet reply.");
         } finally {
             renderPurchaseReminder();
             for (const b of buttons) b.disabled = false;
