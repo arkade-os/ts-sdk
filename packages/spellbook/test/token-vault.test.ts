@@ -5,9 +5,101 @@ import {
     quoteVaultDeposit,
     quoteVaultWithdrawal,
     summarizeVaultActivity,
+    traceVaultLineage,
     validateTokenVaultFees,
     vaultSharePerformance,
+    type IndexedVaultOutput,
 } from "../src/token-vault";
+
+describe("indexed vault history", () => {
+    const [opening, admission, renewed, settlement, commitment, another] = [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+        "f",
+    ].map((char) => char.repeat(64));
+    const coin = (txid: string, fields: Partial<IndexedVaultOutput> = {}) => ({
+        txid,
+        value: 100_330,
+        ...fields,
+    });
+
+    it("orders shuffled offchain spends, value-preserving renewals and settlement", () => {
+        const seed = coin(opening, { arkTxId: admission, settledBy: "" });
+        const funded = coin(admission, { value: 100_830, arkTxId: "", settledBy: commitment });
+        const replacement = {
+            ...coin(renewed, {
+                value: funded.value,
+                commitmentTxIds: [commitment, commitment],
+                arkTxId: settlement,
+            }),
+            label: "renewal",
+        };
+        const tip = coin(settlement, { value: 99_840 });
+        const history = [
+            replacement,
+            tip,
+            seed,
+            funded,
+            coin(another, { commitmentTxIds: [commitment] }),
+        ];
+        expect(traceVaultLineage(history, opening, settlement)).toEqual([
+            seed,
+            funded,
+            replacement,
+            tip,
+        ]);
+        expect(traceVaultLineage(history, opening, admission)).toEqual([seed, funded]);
+    });
+
+    it("ignores preconfirmed outputs as renewal candidates", () => {
+        const seed = coin(opening, { settledBy: commitment });
+        const candidate = coin(renewed, { commitmentTxIds: [commitment], isPreconfirmed: true });
+        expect(() => traceVaultLineage([seed, candidate], opening, renewed)).toThrow(/incomplete/i);
+    });
+
+    it("requires a unique renewal and avoids reusing earlier outputs in the chain", () => {
+        const seed = coin(opening, { arkTxId: admission, commitmentTxIds: [commitment] });
+        const funded = coin(admission, { settledBy: commitment });
+        const candidate = coin(renewed, { commitmentTxIds: [commitment] });
+        expect(traceVaultLineage([seed, funded, candidate], opening, renewed)).toEqual([
+            seed,
+            funded,
+            candidate,
+        ]);
+        const duplicate = coin(another, { commitmentTxIds: [commitment] });
+        expect(() =>
+            traceVaultLineage([seed, funded, candidate, duplicate], opening, renewed),
+        ).toThrow(/ambiguous/i);
+    });
+
+    it("rejects a missing offchain link and offchain and renewal cycles", () => {
+        const seed = coin(opening, { arkTxId: admission });
+        expect(() => traceVaultLineage([seed], opening, renewed)).toThrow(/incomplete/i);
+        const loop = coin(admission, { arkTxId: opening });
+        expect(() => traceVaultLineage([seed, loop], opening, renewed)).toThrow(/circular/i);
+        const renewedLoop = coin(admission, {
+            settledBy: commitment,
+            commitmentTxIds: [commitment],
+        });
+        expect(() => traceVaultLineage([seed, renewedLoop], opening, renewed)).toThrow(/circular/i);
+    });
+
+    it("rejects duplicate outputs and malformed amounts or references", () => {
+        const seed = coin(opening);
+        expect(() => traceVaultLineage([seed, seed], opening, opening)).toThrow(/duplicate/i);
+        expect(() => traceVaultLineage([seed], opening, "invalid")).toThrow(/endpoints/i);
+        for (const malformed of [
+            coin(opening, { value: Number.MAX_SAFE_INTEGER + 1 }),
+            coin(opening, { arkTxId: "invalid" }),
+            coin(opening, { commitmentTxIds: ["invalid"] }),
+        ]) {
+            expect(() => traceVaultLineage([malformed], opening, opening)).toThrow(/malformed/i);
+        }
+    });
+});
 
 describe("vault share performance", () => {
     const opening = { navSats: 100_000n, supply: 100_000_000_000n };

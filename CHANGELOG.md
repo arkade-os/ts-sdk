@@ -72,6 +72,7 @@ style and have not been backfilled.
 - **`@arkade-os/spellbook/token-vault` compares share values.** `vaultSharePerformance` calculates equity per share and its signed change since opening using exact integer arithmetic.
 - **`@arkade-os/spellbook/odds` summarizes fixed-odds batches.** `summarizeWagerBatch` checks batch limits and reports the stakes, maximum gross payout, maximum pool loss and conservative reserve.
 - **`@arkade-os/spellbook/token-vault` summarizes verified vault activity.** `summarizeVaultActivity` reconciles deposits, withdrawals, fees, locked stakes and realized game results from a chronological sequence of verified positions.
+- **`@arkade-os/spellbook/token-vault` orders indexed vault history.** `traceVaultLineage` connects offchain spends and value-preserving renewals through a specified head for further transaction verification.
 
 - **`@arkade-os/spellbook/odds` calculates feasible equity ranges and winning outcome counts.** The helpers invert the rounded fixed-odds payout and reserve limits so callers can explain capacity or offer feasible odds for a fixed stake.
 

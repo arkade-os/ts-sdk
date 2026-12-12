@@ -76,6 +76,8 @@ const inputs = selectFunding([{ value: 1000 }], 500, { maxInputs: 8, minChange: 
 
 ### Reading vault activity
 
+Use `traceVaultLineage(coins, seed, head)` to order indexed control outputs from the bootstrap transaction through a requested head. Pre-filter to the vault's control output, with one output per transaction. Offchain links use `arkTxId`, while renewal links use the predecessor's `settledBy` commitment and the same output value. Verify each transaction and continuation separately, and check independently that the requested head is current when freshness matters.
+
 Pass `summarizeVaultActivity(states, fees)` from `@arkade-os/spellbook/token-vault` a complete sequence of verified consecutive vault positions, starting with the idle bootstrap. Each position has bigint `navSats`, `supply` and `lockedStakeSats`. NAV excludes the control carrier and stakes in a funded batch. Use zero locked stake for idle positions.
 
 The summary reports initial capital, gross deposits, net withdrawals, fees retained in the vault, and realized game profit or loss. The stake and payout totals count settled batches. Fees already enter NAV through gross deposits and net withdrawals, so add only game profit or loss when reconciling those flows to current equity. An identical consecutive state records a renewal. The helper validates the arithmetic and assumes callers have already verified transaction identity, ancestry, and contract rules for each position.
