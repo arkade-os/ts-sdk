@@ -129,6 +129,19 @@ Only fetched pages are checked for invalid or duplicate offers. Recheck deadline
 
 Use `encodeBeaconBatch` and `decodeBeaconBatch` with the application's maximum number of tickets. The application supplies valid selections, spendable inputs, minimum amounts, capacities and risk limits. The quotes do not authorize a spend.
 
+Use `identifyBeaconAdmission` to locate an indexed order in a funded batch before settlement.
+
+```ts
+import { decodeBeaconBatch, identifyBeaconAdmission } from "@arkade-os/spellbook/beacon-order";
+
+const committedTickets = decodeBeaconBatch(batchBytes, 6);
+const { slot, stakeSats, code } = identifyBeaconAdmission(
+    committedTickets, orderTicketBytes, orderTxidBytes, orderScript, checkpointsInSlotOrder,
+);
+```
+
+Verify the indexed admission and match each checkpoint transaction ID to its admission input before passing those checkpoints in slot order. Use the same transaction ID byte order as the parsed checkpoint inputs. The helper checks each checkpoint's order outpoint, script and stake, and matches the original ticket to the slot that spent its outpoint. It throws for missing, ambiguous or inconsistent evidence. Proof and payout verification remain separate.
+
 Use the same committed slot order and verified payouts to build a settlement or check indexed outputs.
 
 ```ts

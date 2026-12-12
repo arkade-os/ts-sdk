@@ -6,6 +6,7 @@ import {
     decodeBeaconTicket,
     encodeBeaconBatch,
     encodeBeaconTicket,
+    identifyBeaconAdmission,
     planBeaconSettlement,
 } from "../src/beacon-order";
 
@@ -116,6 +117,79 @@ describe("beacon batch", () => {
         expect(() => encodeBeaconBatch([first, new Uint8Array(58)], 2)).toThrow(/stake/);
         batch.fill(0, 58 + 32, 58 + 36);
         expect(() => decodeBeaconBatch(batch, 2)).toThrow(/stake/);
+    });
+});
+
+describe("beacon admission", () => {
+    const first = encodeBeaconTicket(script, 1000, 21, 500_000_001, new Uint8Array(16));
+    const second = encodeBeaconTicket(script, 2000, 42, 500_000_002, new Uint8Array(16));
+    const firstId = new Uint8Array(32).fill(1);
+    const secondId = new Uint8Array(32).fill(2);
+    const orderScript = Uint8Array.of(81, 32, ...new Uint8Array(32).fill(3));
+    const checkpoint = (
+        txid: Uint8Array,
+        amount: bigint,
+        options: { inputsLength?: number; index?: number; script?: Uint8Array } = {},
+    ) => ({
+        inputsLength: options.inputsLength ?? 1,
+        getInput: () => ({
+            txid,
+            index: options.index ?? 0,
+            witnessUtxo: { amount, script: options.script ?? orderScript },
+        }),
+    });
+
+    it("uses the checkpoint input to find the slot when two tickets contain identical bytes", () => {
+        expect(
+            identifyBeaconAdmission([first, first.slice()], first, secondId, orderScript, [
+                checkpoint(firstId, 1000n),
+                checkpoint(secondId, 1000n),
+            ]),
+        ).toEqual({ slot: 1, stakeSats: 1000, code: 21 });
+    });
+
+    it("requires the original ticket bytes at the matched checkpoint", () => {
+        expect(() =>
+            identifyBeaconAdmission([first, second], first, secondId, orderScript, [
+                checkpoint(firstId, 1000n),
+                checkpoint(secondId, 2000n),
+            ]),
+        ).toThrow(/differs from the original/);
+    });
+
+    it("rejects duplicate or missing order inputs", () => {
+        const repeated = checkpoint(firstId, 1000n);
+        expect(() =>
+            identifyBeaconAdmission([first, first], first, firstId, orderScript, [
+                repeated,
+                repeated,
+            ]),
+        ).toThrow(/Duplicate beacon order input/);
+        expect(() =>
+            identifyBeaconAdmission([first], first, secondId, orderScript, [repeated]),
+        ).toThrow(/missing from beacon admission/);
+    });
+
+    it("checks input count, output index, script and satoshis in every checkpoint", () => {
+        const valid = checkpoint(firstId, 1000n);
+        const invalidCheckpoints = [
+            checkpoint(secondId, 2000n, { inputsLength: 2 }),
+            checkpoint(secondId, 2000n, { index: 1 }),
+            checkpoint(secondId, 2000n, { script }),
+            checkpoint(secondId, 2001n),
+            checkpoint(secondId.subarray(1), 2000n),
+        ];
+        for (const invalid of invalidCheckpoints) {
+            expect(() =>
+                identifyBeaconAdmission([first, second], first, firstId, orderScript, [
+                    valid,
+                    invalid,
+                ]),
+            ).toThrow(/slot 1/);
+        }
+        expect(() =>
+            identifyBeaconAdmission([first, second], first, firstId, orderScript, [valid]),
+        ).toThrow(/checkpoint count/);
     });
 });
 

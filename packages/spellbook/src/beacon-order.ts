@@ -1,4 +1,4 @@
-import { equalBytes } from "@noble/curves/utils.js";
+import { bytesToHex, equalBytes } from "@noble/curves/utils.js";
 
 export { createTxidBatchReader } from "./txid-reader";
 
@@ -136,6 +136,72 @@ export function decodeBeaconBatch(batch: Uint8Array, maxTickets: number): Uint8A
         readFields(ticket);
         return Uint8Array.from(ticket);
     });
+}
+
+export interface BeaconAdmissionCheckpoint {
+    readonly inputsLength: number;
+    getInput(index: number): {
+        txid?: Uint8Array;
+        index?: number;
+        witnessUtxo?: { amount: bigint; script: Uint8Array };
+    };
+}
+
+/**
+ * Finds the order's slot in a decoded batch by its checkpoint input, then checks the
+ * original ticket bytes at that slot. Pass checkpoints in committed slot order and
+ * verify their transaction IDs against the indexed admission inputs before calling.
+ * The result identifies an admission only.
+ */
+export function identifyBeaconAdmission(
+    tickets: readonly Uint8Array[],
+    ticket: Uint8Array,
+    orderTxid: Uint8Array,
+    orderScript: Uint8Array,
+    checkpoints: readonly BeaconAdmissionCheckpoint[],
+): { slot: number; stakeSats: number; code: number } {
+    readFields(ticket);
+    if (!(orderTxid instanceof Uint8Array) || orderTxid.length !== 32) {
+        throw new TypeError("Invalid beacon order transaction ID");
+    }
+    if (!(orderScript instanceof Uint8Array) || orderScript.length === 0) {
+        throw new TypeError("Invalid beacon order script");
+    }
+    if (tickets.length === 0 || checkpoints.length !== tickets.length) {
+        throw new Error("Invalid beacon admission checkpoint count");
+    }
+
+    const seen = new Set<string>();
+    let matchingSlot: { slot: number; stakeSats: number; code: number } | undefined;
+    for (const [slot, committedTicket] of tickets.entries()) {
+        const { stakeSats } = readFields(committedTicket);
+        const checkpoint = checkpoints[slot];
+        if (checkpoint?.inputsLength !== 1) {
+            throw new Error(`Invalid beacon admission checkpoint at slot ${slot}`);
+        }
+        const { txid, index, witnessUtxo } = checkpoint.getInput(0);
+        if (
+            !(txid instanceof Uint8Array) ||
+            txid.length !== 32 ||
+            index !== 0 ||
+            witnessUtxo?.amount !== BigInt(stakeSats) ||
+            !(witnessUtxo.script instanceof Uint8Array) ||
+            !equalBytes(witnessUtxo.script, orderScript)
+        ) {
+            throw new Error(`Invalid beacon order input at slot ${slot}`);
+        }
+        const id = bytesToHex(txid);
+        if (seen.has(id)) throw new Error("Duplicate beacon order input");
+        seen.add(id);
+        if (equalBytes(txid, orderTxid)) {
+            if (!equalBytes(committedTicket, ticket)) {
+                throw new Error("Ticket differs from the original order");
+            }
+            matchingSlot = { slot, stakeSats, code: committedTicket[CODE_OFFSET] };
+        }
+    }
+    if (!matchingSlot) throw new Error("Order is missing from beacon admission");
+    return matchingSlot;
 }
 
 export interface BeaconSettlementOutput {
