@@ -69,6 +69,8 @@ style and have not been backfilled.
 - **`@arkade-os/spellbook/beacon-order` identifies a funded ticket before settlement.** `identifyBeaconAdmission` matches the order's checkpoint to its committed slot, so a second order copying the same ticket bytes cannot be mistaken for the original.
 
 - **`@arkade-os/spellbook/quicknet` waits for a committed draw.** `waitForQuicknetRound` bounds the scheduled wait separately from relay requests and verifies the requested proof.
+- **`@arkade-os/spellbook/token-vault` checks history before reuse.** `pinVaultLineage` compares a verified prefix to a fresh chain, including the original renewal commitments. A change to a spend or renewal link invalidates reuse even if output IDs and amounts still match.
+
 - **`@arkade-os/spellbook/txid-reader` supports complete transaction proofs.** `createTxidBatchReader` bounds concurrent provider requests. Its `requireAll` method reads distinct transaction IDs in windows and rejects incomplete responses so consumers cannot mistake a partial history for a complete one.
 
 - **`@arkade-os/spellbook/quicknet` measures indexed orders.** `quicknetOrderTiming` separates admission, the scheduled draw and settlement, preserving missing observations.

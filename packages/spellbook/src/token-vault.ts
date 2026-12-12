@@ -239,6 +239,60 @@ export function traceVaultLineage<T extends IndexedVaultOutput>(
     throw new Error("Incomplete vault lineage");
 }
 
+function incomingLink(previous: IndexedVaultOutput | undefined, current: IndexedVaultOutput) {
+    if (!previous) return "seed";
+    if (previous.arkTxId) return previous.arkTxId === current.txid ? "spend" : undefined;
+    const batch = previous.settledBy;
+    if (
+        isTransactionId(batch) &&
+        previous.value === current.value &&
+        !current.isPreconfirmed &&
+        Array.isArray(current.commitmentTxIds) &&
+        current.commitmentTxIds.includes(batch)
+    ) {
+        return batch;
+    }
+    return undefined;
+}
+
+/** Pin an already verified, ordered lineage for comparison with a freshly traced chain. */
+export function pinVaultLineage(chain: readonly IndexedVaultOutput[]) {
+    if (!chain.length) throw new Error("Empty vault lineage");
+    const seen = new Set<string>();
+    const pinned = Array.from(chain, (coin, i) => {
+        const { txid, value } = coin;
+        const link = incomingLink(chain[i - 1], coin);
+        if (
+            !link ||
+            seen.has(txid) ||
+            !isTransactionId(txid) ||
+            !Number.isSafeInteger(value) ||
+            value <= 0
+        ) {
+            throw new Error("Invalid vault lineage prefix");
+        }
+        seen.add(txid);
+        return { txid, value, link };
+    });
+    return Object.freeze({
+        version: 1 as const,
+        headTxid: pinned[pinned.length - 1].txid,
+        matchesPrefix(next: readonly IndexedVaultOutput[]): boolean {
+            return (
+                next.length >= pinned.length &&
+                pinned.every(({ txid, value, link }, i) => {
+                    const coin = next[i];
+                    return (
+                        coin?.txid === txid &&
+                        coin.value === value &&
+                        incomingLink(next[i - 1], coin) === link
+                    );
+                })
+            );
+        },
+    });
+}
+
 export interface TokenVaultActivityState {
     navSats: bigint;
     supply: bigint;

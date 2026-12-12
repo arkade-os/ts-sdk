@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
     MAX_TOKEN_VAULT_FEE_BPS,
     assertVaultActivityTotals,
+    pinVaultLineage,
     quoteVaultDeposit,
     quoteVaultPosition,
     quoteVaultWithdrawal,
@@ -167,6 +168,43 @@ describe("indexed vault history", () => {
             tip,
         ]);
         expect(traceVaultLineage(history, opening, admission)).toEqual([seed, funded]);
+    });
+
+    it("pins verified rows by value and incoming link while permitting a new spend of the tip", () => {
+        const seed = coin(opening, { arkTxId: admission });
+        const head = coin(admission);
+        const pin = pinVaultLineage([seed, head]);
+        expect(pin.version).toBe(1);
+        expect(pin.headTxid).toBe(admission);
+        expect(pin.matchesPrefix([seed])).toBe(false);
+        expect(pin.matchesPrefix([seed, { ...head, arkTxId: settlement }, coin(settlement)])).toBe(
+            true,
+        );
+        expect(pin.matchesPrefix([seed, { ...head, value: head.value + 1 }])).toBe(false);
+        seed.arkTxId = another;
+        expect(pin.matchesPrefix([seed, head])).toBe(false);
+        expect(pin.matchesPrefix([{ ...seed, arkTxId: admission }, head])).toBe(true);
+    });
+
+    it("detects an altered renewal even when output IDs and amounts are unchanged", () => {
+        const a = coin(opening, { settledBy: commitment });
+        const b = coin(renewed, { commitmentTxIds: [commitment] });
+        const pin = pinVaultLineage([a, b]);
+        expect(pin.matchesPrefix([a, { ...b, commitmentTxIds: [another, commitment] }])).toBe(true);
+        expect(pin.matchesPrefix([a, { ...b, isPreconfirmed: true }])).toBe(false);
+        expect(pin.matchesPrefix([{ ...a, arkTxId: renewed }, b])).toBe(false);
+        a.settledBy = another;
+        b.commitmentTxIds = [another];
+        expect(pin.matchesPrefix([a, b])).toBe(false);
+    });
+
+    it("refuses to pin empty, disconnected or repeated rows", () => {
+        const seed = coin(opening, { arkTxId: admission });
+        expect(() => pinVaultLineage([])).toThrow(/empty/i);
+        expect(() => pinVaultLineage([seed, coin(another)])).toThrow(/invalid/i);
+        expect(() => pinVaultLineage([seed, coin(admission, { arkTxId: opening }), seed])).toThrow(
+            /invalid/i,
+        );
     });
 
     it("ignores preconfirmed outputs as renewal candidates", () => {
