@@ -47,6 +47,31 @@ export async function resumeRelay(
     }
 }
 
+// The relay may already have forwarded the info event. Leave time for the app's
+// 60-second get_info request, even if the bus has no acknowledgement timeout.
+async function publishInfo(bus: EventBus, event: Event, expiresAt?: number) {
+    const expiry = (expiresAt ?? Infinity) * 1000;
+    const deadline = Math.min(Date.now() + 55_000, expiry);
+    const timeout =
+        deadline === expiry
+            ? new ConnectError("UNEXPLAINED", "Grant expired during pairing")
+            : new DOMException("Wallet announcement timed out", "TimeoutError");
+    if (Date.now() >= deadline) throw timeout;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        await Promise.race([
+            bus.publish(event),
+            new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(timeout), deadline - Date.now());
+            }),
+        ]);
+        // A suspended tab can receive the acknowledgement before its overdue timer runs.
+        if (Date.now() >= deadline) throw timeout;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 /** Wallet side. Use a fresh service key per pairing, since info events are replaceable by author.
  * The wallet serves requests only after the relay accepts the announcement. */
 export async function answerPairing(
@@ -74,7 +99,8 @@ export async function answerPairing(
         return connection.handle(request, expires);
     });
     try {
-        await bus.publish(
+        await publishInfo(
+            bus,
             finalizeEvent(
                 {
                     kind: INFO,
@@ -89,10 +115,7 @@ export async function answerPairing(
                 },
                 secret,
             ),
-        );
-        requireThat(
-            params.expires_at === undefined || params.expires_at > Date.now() / 1000,
-            "Grant expired during pairing",
+            params.expires_at,
         );
         active = true;
         return {

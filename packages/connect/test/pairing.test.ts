@@ -117,6 +117,44 @@ test("holds the first get_info until the relay acknowledges the wallet announcem
     expect(vi.getTimerCount()).toBe(0);
 });
 
+test.each([10, undefined])(
+    "bounds a stalled wallet announcement (grant seconds: %s)",
+    async (ttl) => {
+        vi.useFakeTimers();
+        const { app, bus, link, wallet, listeners, requests } = await setup();
+        const key = generateSecretKey();
+        const expires = ttl && Math.floor(Date.now() / 1000) + ttl;
+        const wait = expires ? expires * 1000 - Date.now() : 55_000;
+        let acknowledge!: () => void;
+        const publish = vi.fn(() => new Promise<void>((resolve) => (acknowledge = resolve)));
+        const answer = answerPairing(
+            { ...bus, publish },
+            key,
+            expires ? link + "&expires_at=" + expires : link,
+            wallet,
+        );
+        const rejected = expect(answer).rejects.toThrow(expires ? "Grant expired" : "timed out");
+        await vi.advanceTimersByTimeAsync(0);
+        const probe = relayTransport(bus, app, getPublicKey(key));
+        const waiting = expect(probe.request({ method: "get_info", params: {} })).rejects.toThrow(
+            "Relay closed",
+        );
+        await vi.advanceTimersByTimeAsync(wait - 1);
+        expect(requests()).toHaveLength(1);
+        expect(listeners.size).toBe(2);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(listeners.size).toBe(1);
+        await rejected;
+        acknowledge();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(publish).toHaveBeenCalledOnce();
+        probe.close();
+        await waiting;
+        expect(listeners.size).toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
+    },
+);
+
 test("releases the wallet subscription if the grant expires during publication", async () => {
     vi.useFakeTimers();
     const { bus, link, wallet, listeners } = await setup();
