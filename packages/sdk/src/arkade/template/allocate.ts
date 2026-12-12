@@ -73,7 +73,9 @@ export async function allocate(
         if (s.amount > MAX_AMOUNT) ineligible(`input "${name}" holds more than 21e14 satoshis`);
         for (const { id } of s.assets ?? []) {
             if (!ASSET_ID.test(id)) {
-                ineligible(`input "${name}" holds an asset id of ${id.length / 2} bytes`);
+                ineligible(
+                    `input "${name}" holds an asset id that is not 34 bytes of lowercase hex`,
+                );
             }
         }
         await routeSats(slot, await routeSats(slot, s.amount, true), false);

@@ -1686,13 +1686,17 @@ describe("build", () => {
         await refused(build(d, { onchainFeeRate, dust }), "unaffordable", reason);
     });
 
-    it("refuses a source asset id that is not 34 bytes", async () => {
+    it.each([
+        ["33 bytes", "00".repeat(33)],
+        ["uppercase hex", "AB".repeat(34)],
+        ["an odd number of digits", "0".repeat(67)],
+    ])("refuses a source asset id of %s", async (_, id) => {
         const d = doc("virtual", [input("a", multisig)]);
-        const source = { ...fund(d, 0), assets: [{ id: "00".repeat(33), amount: 1n }] };
+        const source = { ...fund(d, 0), assets: [{ id, amount: 1n }] };
         await refused(
             build(d, {}, [source]),
             "ineligible",
-            /input "a" holds an asset id of 33 bytes/,
+            /input "a" holds an asset id that is not 34 bytes of lowercase hex/,
         );
     });
 
