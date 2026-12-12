@@ -105,6 +105,33 @@ Only fetched pages are checked for invalid or duplicate offers. Recheck deadline
 
 Use `encodeBeaconBatch` and `decodeBeaconBatch` with the application's maximum number of tickets. The application supplies valid selections, spendable inputs, minimum amounts, capacities and risk limits. The quotes do not authorize a spend. The `renewal` subpath provides `buildExecutorRenewalTemplate` for a zero-fee `renew` leaf that preserves the script, assets, amount and specified packets. Use a packet guard for state-dependent packet sets and verify both operator identity and the returned registration before relying on an Executor. A template alone provides no uptime guarantee.
 
+An operator can register a set of watches through the SDK providers. Bind the contract locally and use the network and x-only key from the Arkade connection you already trust.
+
+```ts
+import { RestExecutorProvider } from "@arkade-os/sdk";
+import { registerExecutorRenewals } from "@arkade-os/spellbook/renewal";
+
+const watches = await registerExecutorRenewals(
+    {
+        network: client.network.name,
+        operatorKey: client.operatorKey,
+        registry: new RestExecutorProvider(adminUrl),
+        executor: new RestExecutorProvider(publicUrl),
+    },
+    {
+        subscription: {
+            artifact: subscriptionArtifact,
+            contract: subscription,
+            beforeExpirySeconds: 7200,
+            packetTypes: [40, 41],
+        },
+    },
+);
+console.log(watches.subscription.id);
+```
+
+Use the same provider instance for a combined endpoint. Both endpoints must report the expected network and operator before any uploads. Reusing the same artifact object for multiple watches uploads it once per call. Each returned watch matches a single input, script, address and active template. Registration requests a permanent delegation. It can partially succeed, so retry the entire set on failure and monitor actual renewed outputs separately. Keep registry access on the server.
+
 Use `traceRenewalChain(original, history, verifyContinuation)` to find the current output of a staged contract. Supply the complete indexed history for its script and a callback that checks each output and its application packets against the original commitment. The helper filters by settlement batch, script, amount and assets, rejects ambiguous chains and cycles, and stops on an ordinary spend. If it returns `undefined`, keep the journal and refresh the index. Never infer a refund or spendable balance from a missing continuation.
 
 When indexing a settled contract from its latest output, call `traceRenewalOrigin(latest, history, isRenewal, verifyPredecessor)`. It returns the original action before any proof renewals. Supply a function that identifies proof inputs from the decoded transaction and a verifier for the predecessor's committed state. A batch commitment alone cannot establish that the transaction was a renewal. The helper accepts an original preconfirmed action, ignores ordinary Ark spends as predecessors, and preserves the same missing, ambiguous and cyclic history behavior as forward traversal.

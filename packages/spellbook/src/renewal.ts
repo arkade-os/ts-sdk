@@ -121,6 +121,125 @@ export function buildExecutorRenewalTemplate(
     } as const;
 }
 
+interface RenewalEndpoint {
+    getInfo(): Promise<{ network: string; operatorPubkey: string }>;
+}
+
+/** Pass the SDK's RestExecutorProvider for each endpoint, or one shared provider. */
+export interface ExecutorRenewalConfig {
+    network: string;
+    /** Expected x-only Arkade operator key. */
+    operatorKey: Uint8Array;
+    registry: RenewalEndpoint & {
+        registerArtifact(
+            document: object,
+            options?: { signal?: AbortSignal },
+        ): Promise<{ id: string }>;
+        registerTemplate(
+            document: object,
+            options?: { signal?: AbortSignal },
+        ): Promise<{ id: string; status: string }>;
+    };
+    executor: RenewalEndpoint & {
+        registerDelegation(
+            templateId: string,
+            variables: Record<string, string>,
+            options?: { expiresAt?: number; signal?: AbortSignal },
+        ): Promise<{
+            id: number;
+            templateId: string;
+            status: string;
+            inputs: readonly { address: string; script: string }[];
+        }>;
+    };
+}
+
+export interface ExecutorRenewalWatch extends ExecutorRenewalOptions {
+    artifact: RenewalArtifact;
+    contract: {
+        address: string;
+        pkScript: Uint8Array;
+        args: Readonly<Record<string, unknown>>;
+    };
+}
+
+export interface ExecutorRenewalRegistration {
+    id: number;
+    templateId: string;
+    address: string;
+}
+
+/**
+ * Provision permanent proof renewals. Both endpoints must match the pinned operator
+ * before any upload. Reuse an artifact object for multiple guarded templates.
+ * Registration is idempotent on Executor, not atomic. Retry the full set on failure.
+ */
+export async function registerExecutorRenewals<K extends string>(
+    { network, operatorKey, registry, executor }: ExecutorRenewalConfig,
+    watches: Readonly<Record<K, ExecutorRenewalWatch>>,
+): Promise<Record<K, ExecutorRenewalRegistration>> {
+    const expected = bytesToHex(operatorKey);
+    if (!network || operatorKey.length !== 32)
+        throw new Error("Missing network or invalid operator key");
+    const providers = new Set<RenewalEndpoint>([registry, executor]);
+    await Promise.all(
+        Array.from(providers, async (provider) => {
+            const info = await provider.getInfo();
+            const key = /^(?:0[23])?([a-f0-9]{64})$/i.exec(info.operatorPubkey)?.[1];
+            if (info.network !== network || key?.toLowerCase() !== expected) {
+                throw new Error("Executor network or operator mismatch");
+            }
+        }),
+    );
+
+    const artifacts = new Map<RenewalArtifact, string>();
+    const registrations: [K, ExecutorRenewalRegistration][] = [];
+    // Serialize writes so a failed watch never leaves other uploads racing a retry.
+    for (const name of Object.keys(watches) as K[]) {
+        const watch = watches[name];
+        const { artifact, contract } = watch;
+        let id = artifacts.get(artifact);
+        if (!id) {
+            id = (
+                await registry.registerArtifact(artifact, { signal: AbortSignal.timeout(10_000) })
+            ).id;
+            artifacts.set(artifact, id);
+        }
+        const document = buildExecutorRenewalTemplate(artifact, id, contract.args, watch);
+        const template = await registry.registerTemplate(document, {
+            signal: AbortSignal.timeout(10_000),
+        });
+        if (!/^[a-f0-9]{64}$/.test(template.id) || template.status !== "active") {
+            throw new Error("Executor renewal template is unavailable");
+        }
+        const delegation = await executor.registerDelegation(
+            template.id,
+            {},
+            {
+                expiresAt: 0,
+                signal: AbortSignal.timeout(10_000),
+            },
+        );
+        const [input] = delegation.inputs;
+        if (
+            !Number.isSafeInteger(delegation.id) ||
+            delegation.id <= 0 ||
+            delegation.templateId !== template.id ||
+            delegation.status !== "active" ||
+            delegation.inputs.length !== 1 ||
+            input.address !== contract.address ||
+            input.script !== bytesToHex(contract.pkScript)
+        ) {
+            throw new Error("Executor returned a different renewal contract");
+        }
+        registrations.push([
+            name,
+            { id: delegation.id, address: input.address, templateId: template.id },
+        ]);
+    }
+    return Object.fromEntries(registrations) as Record<K, ExecutorRenewalRegistration>;
+}
+
 /** Indexer fields needed to trace same-script, full-value Executor renewals. */
 export interface RenewalCoin {
     txid: string;
