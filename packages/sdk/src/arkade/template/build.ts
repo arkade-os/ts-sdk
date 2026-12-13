@@ -755,6 +755,8 @@ export async function buildTemplate(input: BuildTemplateInput): Promise<BuiltTem
     const { template: t, keys, variables } = bindTemplate(compiled, input.keys, input.variables);
     const instance = new Instance(t, keys, variables, checkSources(input.sources, t.inputs.length));
     // Refuses a bad expression before the first one runs, which needs the VM.
+    // ponytail: with several defects this can report an expression's before an earlier stage's
+    // error; the upgrade is running it after instantiate's first stage.
     for (const expr of expressions(t)) prepare(expr, lookupIn(t, variables));
     await instance.instantiate();
     return instance.build(input.fee);

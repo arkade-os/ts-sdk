@@ -1786,6 +1786,17 @@ describe("build", () => {
             expect(tx.getOutput(0).amount).toBe(9_000n);
         });
 
+        vmIt("reads the shifted input and the expiry of a proof's source", async () => {
+            const d = doc("proof", [input("a", multisig)]);
+            d.outputs[0].value = [
+                { from: "a", amount: "$(OP_PUSHCURRENTINPUTINDEX OP_PUSHEXPIRY OP_ADD)" },
+            ];
+            d.outputs.push({ name: "rest", value: { from: "a" }, locking: { from: "a" } });
+            const sources = [{ ...fund(d, 0), expiry: 5_000 }];
+            const { tx } = await build(d, {}, sources);
+            expect(tx.getOutput(0).amount).toBe(5_001n);
+        });
+
         vmIt("refuses an expression that leaves two items", async () => {
             const d = doc("virtual", [input("a", multisig)]);
             d.outputs[0].value = [{ from: "a", amount: "$(1 2)" }];
