@@ -304,8 +304,14 @@ export interface TokenVaultActivityEvent {
     kind: "seed" | "deposit" | "withdrawal" | "admission" | "settlement" | "renewal";
     amountSats: bigint;
     feeSats: bigint;
+    /** A liquidity event carries newly locked stakes if it also admitted a batch. */
     stakeSats: bigint;
     payoutSats: bigint;
+}
+
+export interface TokenVaultActivityOptions {
+    /** Enable only for a verified vault whose contract supports atomic liquidity and admission. */
+    atomicLiquidity?: boolean;
 }
 
 function activityEvent(
@@ -313,6 +319,7 @@ function activityEvent(
     previous: TokenVaultActivityState,
     next: TokenVaultActivityState,
     fees: TokenVaultFees,
+    atomicLiquidity: boolean,
 ): TokenVaultActivityEvent {
     const navChange = next.navSats - previous.navSats;
     const supplyChange = next.supply - previous.supply;
@@ -332,7 +339,7 @@ function activityEvent(
                 stakeSats: before,
                 payoutSats: before - navChange,
             };
-    } else if (before === 0n && after === 0n) {
+    } else if (before === 0n && (after === 0n || atomicLiquidity)) {
         if (supplyChange > 0n && navChange > 0n) {
             const quote = quoteVaultDeposit(
                 previous.navSats,
@@ -346,6 +353,7 @@ function activityEvent(
                     kind: "deposit",
                     amountSats: navChange,
                     feeSats: quote.feeSats,
+                    stakeSats: after,
                 };
         }
         if (supplyChange < 0n && navChange < 0n) {
@@ -361,15 +369,22 @@ function activityEvent(
                     kind: "withdrawal",
                     amountSats: quote.payoutSats,
                     feeSats: quote.feeSats,
+                    stakeSats: after,
                 };
         }
     }
     throw new Error(`Invalid vault activity transition at index ${index}`);
 }
 
+/**
+ * Reconcile a sequence of verified vault positions, one event per position.
+ * A mixed admission reports the cash flow as its liquidity event and the new
+ * locked stake separately. Stakes and payouts contribute to P&L at settlement.
+ */
 export function summarizeVaultActivity(
     states: readonly TokenVaultActivityState[],
     fees: TokenVaultFees,
+    options: TokenVaultActivityOptions = {},
 ) {
     const policy = validateTokenVaultFees(fees);
     const first = states[0];
@@ -402,7 +417,13 @@ export function summarizeVaultActivity(
         stakedSats = 0n,
         paidSats = 0n;
     for (let index = 1; index < states.length; index++) {
-        const event = activityEvent(index, states[index - 1], states[index], policy);
+        const event = activityEvent(
+            index,
+            states[index - 1],
+            states[index],
+            policy,
+            options.atomicLiquidity === true,
+        );
         events.push(event);
         feesSats += event.feeSats;
         if (event.kind === "deposit") depositsSats += event.amountSats;

@@ -487,6 +487,95 @@ describe("token vault activity", () => {
         });
     });
 
+    it("accounts for one liquidity fill and its admission at the same history index", () => {
+        const opening = state(100_000n);
+        const deposit = state(110_000n, 109_950n, 500n);
+        const settlement = state(109_510n, 109_950n);
+        const withdrawal = state(99_626n, 99_950n, 2_000n);
+        const states = [opening, deposit, { ...deposit }, settlement, withdrawal];
+        const options = { atomicLiquidity: true };
+        expect(() => summarizeVaultActivity(states, fees)).toThrow("transition at index 1");
+        expect(summarizeVaultActivity(states.slice(0, -1), fees, options)).toMatchObject({
+            depositsSats: 10_000n,
+            withdrawalsSats: 0n,
+            feesSats: 50n,
+            stakedSats: 500n,
+            paidSats: 990n,
+            lockedStakeSats: 0n,
+        });
+        const result = summarizeVaultActivity(states, fees, options);
+        expect(result).toMatchObject({
+            depositsSats: 10_000n,
+            withdrawalsSats: 9_884n,
+            feesSats: 125n,
+            stakedSats: 500n,
+            paidSats: 990n,
+            gamePnlSats: -490n,
+            lockedStakeSats: 2_000n,
+        });
+        expect(result.events).toEqual([
+            {
+                index: 0,
+                kind: "seed",
+                amountSats: 100_000n,
+                feeSats: 0n,
+                stakeSats: 0n,
+                payoutSats: 0n,
+            },
+            {
+                index: 1,
+                kind: "deposit",
+                amountSats: 10_000n,
+                feeSats: 50n,
+                stakeSats: 500n,
+                payoutSats: 0n,
+            },
+            {
+                index: 2,
+                kind: "renewal",
+                amountSats: 0n,
+                feeSats: 0n,
+                stakeSats: 0n,
+                payoutSats: 0n,
+            },
+            {
+                index: 3,
+                kind: "settlement",
+                amountSats: -490n,
+                feeSats: 0n,
+                stakeSats: 500n,
+                payoutSats: 990n,
+            },
+            {
+                index: 4,
+                kind: "withdrawal",
+                amountSats: 9_884n,
+                feeSats: 75n,
+                stakeSats: 2_000n,
+                payoutSats: 0n,
+            },
+        ]);
+        assertVaultActivityTotals(result, withdrawal.navSats);
+    });
+
+    it("rejects mismatched liquidity accounting and changes while funded with opt-in", () => {
+        const idle = state(100_000n);
+        const funded = state(100_000n, 100_000n, 500n);
+        for (const history of [
+            [idle, state(110_000n, 110_000n, 500n)],
+            [idle, state(110_500n, 109_950n, 500n)],
+            [idle, state(90_000n, 90_000n, 500n)],
+            [idle, state(100_000n, 90_000n, 500n)],
+            [idle, state(0n, 0n, 500n)],
+            [idle, funded, state(110_000n, 109_950n, 500n)],
+            [idle, funded, state(110_000n, 109_950n)],
+        ]) {
+            expect(() =>
+                summarizeVaultActivity(history, fees, { atomicLiquidity: true }),
+            ).toThrow();
+        }
+    });
+
     it("rejects incomplete or inconsistent state transitions", () => {
         const idle = state(100_000n);
         const funded = state(100_000n, 100_000n, 1000n);
