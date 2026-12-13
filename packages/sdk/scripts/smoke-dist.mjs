@@ -320,26 +320,28 @@ if (failures.length) {
     }
 }
 
-// ── 6. compiler peer: present and absent ─────────────────────────────
-section("compiler: compiles with the peer, hints without it");
+// ── 6. optional peers: present and absent ────────────────────────────
+section("compiler and template: compile with the peer, hint without it");
 
-// Resolve the peer from an empty directory, so Node fails to find it exactly as
+// Resolve each peer from an empty directory, so Node fails to find it exactly as
 // it would in an application that never installed it.
-const noPeerDir = join(tmp, "no-compiler");
+const peers = ["@arkade-os/compiler", "@arkade-os/vm"];
+const noPeerDir = join(tmp, "no-peers");
 mkdirSync(noPeerDir);
 writeFileSync(
     join(tmp, "hooks.mjs"),
     `const parentURL = ${JSON.stringify(pathToFileURL(join(noPeerDir, "index.js")).href)};
+const peers = ${JSON.stringify(peers)};
 export function resolve(specifier, context, next) {
-    return next(specifier, specifier === "@arkade-os/compiler" ? { ...context, parentURL } : context);
+    return next(specifier, peers.includes(specifier) ? { ...context, parentURL } : context);
 }`,
 );
 writeFileSync(
-    join(tmp, "no-compiler.mjs"),
+    join(tmp, "no-peers.mjs"),
     `import { register } from "node:module";\nregister("./hooks.mjs", import.meta.url);`,
 );
 
-const noPeer = ["--import", pathToFileURL(join(tmp, "no-compiler.mjs")).href];
+const noPeer = ["--import", pathToFileURL(join(tmp, "no-peers.mjs")).href];
 
 const compilerProbe = (load, expected) => `
 (async () => {
@@ -369,6 +371,67 @@ for (const [label, args] of [
     const r = runNode(args, consumer);
     if (r.status === 0) ok(`compiler ${label}`);
     else fail(`compiler ${label}: ` + (r.stderr || r.stdout).trim());
+}
+
+// A virtual template with an inline definition and one source. With an expression the build
+// needs the VM; without one it fails at the source script, so it never imported the peer.
+const spendProbe = (load, argument, expected) => `
+(async () => {
+    const { Transaction } = ${load}("@arkade-os/sdk");
+    const { buildTemplateSpend } = ${load}("@arkade-os/sdk/template");
+    const hex = (b) => Buffer.from(b).toString("hex");
+    const funding = new Transaction({ version: 3 });
+    funding.addInput({ txid: new Uint8Array(32).fill(7), index: 0 });
+    funding.addOutput({ script: Uint8Array.of(0x51), amount: 1000n });
+    const definition = {
+        contractName: "A",
+        constructorInputs: [{ name: "k", type: "bytes" }],
+        structs: [],
+        functions: [{ name: "f", leaves: [{ name: "l",
+            asm: ["<k>", "OP_DROP", "<OPERATOR_KEY>", "OP_CHECKSIG"],
+            witness: [{ name: "operatorSig", type: "signature", encoding: "schnorr-64", injected: true }],
+        }] }],
+    };
+    const document = {
+        format: "template/v1",
+        type: "virtual",
+        inputs: [{ name: "a", contract: { definition, arguments: { k: ${JSON.stringify(argument)} } }, spend: { function: "f", leaf: "l" } }],
+        outputs: [{ name: "o", value: { from: "a" }, locking: "5120" + "ab".repeat(32) }],
+    };
+    const outcome = await buildTemplateSpend({
+        document,
+        artifacts: [],
+        keys: { server: Uint8Array.from(Buffer.from("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798", "hex")) },
+        variables: {},
+        sources: [{ txid: funding.id, vout: 0, tx: hex(funding.toBytes()), amount: 1000n }],
+    }).then(
+        () => "built",
+        (e) =>
+            /npm install --save-exact @arkade-os\\/vm/.test(e.message)
+                ? "hinted"
+                : e.name === "TemplateError" ? e.stage + "/" + e.code : e.stack,
+    );
+    if (outcome !== ${JSON.stringify(expected)}) throw new Error(outcome);
+})().catch((e) => {
+    console.error(e.message);
+    process.exit(1);
+});
+`;
+for (const [label, load, flags] of [
+    ["CJS", "require", ["-e"]],
+    ["ESM", "await import", ["--input-type=module", "-e"]],
+]) {
+    for (const [what, argument, expected] of [
+        ["expression needs the VM", "$(1)", "hinted"],
+        ["no expression never loads the VM", "01", "build/ineligible"],
+    ]) {
+        const r = runNode(
+            [...noPeer, ...flags.slice(0, -1), "-e", spendProbe(load, argument, expected)],
+            consumer,
+        );
+        if (r.status === 0) ok(`template ${label} without peer: ${what}`);
+        else fail(`template ${label} without peer, ${what}: ` + (r.stderr || r.stdout).trim());
+    }
 }
 
 // ── 7. wallet/expo/background: structural only ────────────────────────

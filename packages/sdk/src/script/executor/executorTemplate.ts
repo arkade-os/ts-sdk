@@ -149,12 +149,14 @@ export function defaultVariables(
     return encodeVariables(variablesOf(kind, owner, params));
 }
 
-/** Template variables in the canonical hex an Executor takes. */
-export function encodeVariables(variables: Record<string, Value>): Record<string, string> {
+/** Template variables in the canonical hex an Executor takes: an int or bool as a script number. */
+export function encodeVariables(
+    variables: Record<string, Value | bigint | boolean>,
+): Record<string, string> {
     return Object.fromEntries(
         Object.entries(variables).map(([name, v]) => [
             name,
-            hex.encode(typeof v === "number" ? ScriptNum().encode(BigInt(v)) : v),
+            hex.encode(v instanceof Uint8Array ? v : ScriptNum().encode(BigInt(v))),
         ]),
     );
 }
