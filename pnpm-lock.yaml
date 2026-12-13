@@ -35,8 +35,6 @@ overrides:
   cross-spawn@>=7: '>=7.1.0 <8.0.0'
   terser: '>=5.51.3 <6.0.0'
 
-pnpmfileChecksum: sha256-8wq42B1gYotLn48IXltA3ZOhwxAz22a1H0czQBjn3Rc=
-
 importers:
 
   .:
