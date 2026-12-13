@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { vmIt } from "../../../sdk/test/helpers/vm";
 import { linkWorkspace } from "../workspace";
 
 const BIN = fileURLToPath(new URL("../../dist/bin.js", import.meta.url));
@@ -84,9 +85,7 @@ describe.sequential("arkade, from init to an exit on chain", () => {
         );
     });
 
-    it("counts, unrolls a counter and pays its owner's exit on chain", {
-        timeout: 600_000,
-    }, async () => {
+    it("deploys a counter", { timeout: 300_000 }, async () => {
         const app = project("stateful");
         // As the Counter's own e2e does: a coin of a batch of its own funds the counter, so the
         // unroll takes none of the faucet's off-chain sends along.
@@ -96,9 +95,20 @@ describe.sequential("arkade, from init to an exit on chain", () => {
         );
         await arkade(app, "run", "settle.ts", ...OWNER);
         await arkade(app, "deploy", ...OWNER);
-        await arkade(app, "call", "Counter", "increment", ...OWNER);
-        expect(await arkade(app, "inspect", "Counter")).toContain("packet 2: 0100000000000000");
+    });
 
+    vmIt(
+        "counts an increment of the counter",
+        async () => {
+            const app = project("stateful");
+            await arkade(app, "call", "Counter", "increment", ...OWNER);
+            expect(await arkade(app, "inspect", "Counter")).toContain("packet 2: 0100000000000000");
+        },
+        120_000,
+    );
+
+    it("unrolls the counter and pays its owner's exit on chain", { timeout: 600_000 }, async () => {
+        const app = project("stateful");
         // Each unroll step waits for a block.
         let unrolled = false;
         const unrolling = arkade(app, "unroll", "Counter", ...OWNER).finally(
