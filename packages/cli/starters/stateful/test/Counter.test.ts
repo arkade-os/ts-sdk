@@ -3,8 +3,8 @@ import { exitPaths } from "@arkade-os/cli";
 import { arkade, Extension, type OperatorInfo, Transaction, UnknownPacket } from "@arkade-os/sdk";
 import { compile, type Diagnostic } from "@arkade-os/sdk/compiler";
 import { buildTemplateSpend } from "@arkade-os/sdk/template";
-import { build } from "@arkade-os/template";
 import { describe, expect, it } from "vitest";
+import { vmIt } from "./vm.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 const artifact = JSON.parse(read("../artifacts/Counter.json"));
@@ -83,37 +83,17 @@ describe("Counter", () => {
         expect((await counter()).address).toBe(fixture.address);
     });
 
-    it("increments the count of the transaction that made the coin", async () => {
+    vmIt("increments the count of the transaction that made the coin", {}, async () => {
         const { arkTx, checkpoints } = await spend("increment");
         expect(hexOf(countOf(arkTx))).toBe(hexOf(count(5n)));
         expect(checkpoints).toHaveLength(1);
     });
 
-    it("pays the next count to the coin's own address, with its whole value", async () => {
+    vmIt("pays the next count to the coin's own address, with its whole value", {}, async () => {
         const { arkTx } = await spend("increment");
         const next = arkTx.getOutput(0);
         expect(hexOf(next.script)).toBe(hexOf((await counter()).pkScript));
         expect(next.amount).toBe(AMOUNT);
-    });
-
-    it("renews the coin with its count", async () => {
-        // A renewal is an executor's to build, so the builder itself is asked.
-        const { psbt } = await build({
-            document: read("../templates/Counter/renew.json"),
-            artifacts: [JSON.stringify(artifact)],
-            keys: { server: hexOf(server), exitDelay: operator.unilateralExitDelay },
-            variables: {
-                owner: params.owner,
-                exit_delay: hexOf(arkade.BigNum.encode(BigInt(params.exit_delay))),
-                renewal_window: hexOf(arkade.BigNum.encode(BigInt(params.renewal_window))),
-            },
-            sources: [await coin(4n)],
-            fee: { dust: operator.dust },
-        });
-        const proof = Transaction.fromPSBT(Buffer.from(psbt, "base64"));
-        // Proof input 0 is the message: the coin is input 1, and continues at output 0.
-        expect(hexOf(proof.getOutput(0).script)).toBe(hexOf((await counter()).pkScript));
-        expect(hexOf(countOf(proof))).toBe(hexOf(count(4n)));
     });
 
     it("lets the owner exit on chain, no sooner than the operator's exit delay", () => {

@@ -3,18 +3,15 @@ import { join } from "node:path";
 import { account, argsFromVariables, type DeploymentRecord, mine } from "@arkade-os/cli";
 import {
     arkade,
-    EmulatorPacket,
     EsploraProvider,
-    Extension,
     OnchainWallet,
-    Proof,
     RestIndexerProvider,
     RestOperatorProvider,
     Transaction,
 } from "@arkade-os/sdk";
 import { buildTemplateSpend, submitTemplateSpend, templateSources } from "@arkade-os/sdk/template";
-import { build } from "@arkade-os/template";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { vmIt } from "../vm.ts";
 import { COUNT, cli, countBytes, deploy, freshCoin, live, root } from "./counter.ts";
 
 const operatorUrl = process.env.ARKADE_OPERATOR_URL || "http://localhost:7070";
@@ -90,18 +87,23 @@ async function unroll(owner: string): Promise<{ txid: string; height: number }> 
 describe.sequential("Counter", () => {
     let r: DeploymentRecord;
 
-    it("counts each increment in the packet of the coin it makes", {
-        timeout: 120_000,
-    }, async () => {
+    beforeAll(async () => {
         // The README's flow: the default account, dev0, owns the counter.
         r = await deploy();
-        expect(await live()).toEqual({ outpoint: `${r.funding.txid}:0`, count: 0n });
-        await cli("call", "Counter", "increment");
-        await cli("call", "Counter", "increment");
-        expect((await live()).count).toBe(2n);
-    });
+    }, 120_000);
 
-    it("refuses a spend that skips a count", { timeout: 120_000 }, async () => {
+    vmIt(
+        "counts each increment in the packet of the coin it makes",
+        { timeout: 120_000 },
+        async () => {
+            expect(await live()).toEqual({ outpoint: `${r.funding.txid}:0`, count: 0n });
+            await cli("call", "Counter", "increment");
+            await cli("call", "Counter", "increment");
+            expect((await live()).count).toBe(2n);
+        },
+    );
+
+    vmIt("refuses a spend that skips a count", { timeout: 120_000 }, async () => {
         // increment.json, but adding 2: it builds, and the owner signs it.
         const document = readFileSync(
             join(root, "templates/Counter/increment.json"),
@@ -137,77 +139,48 @@ describe.sequential("Counter", () => {
     });
 
     it("refuses a renewal that drops the count", { timeout: 120_000 }, async () => {
-        // renew.json without the rule that copies the count: an executor builds this proof.
-        const document = JSON.parse(
-            readFileSync(join(root, "templates/Counter/renew.json"), "utf8"),
-        );
-        delete document.packets.rules;
-        const [txid, vout] = (await live()).outpoint.split(":");
-        const info = await operator.getInfo();
-        const { psbt } = await build({
-            document: JSON.stringify(document),
-            artifacts: [readFileSync(join(root, r.artifact.path), "utf8")],
-            keys: { server: info.signerPubkey, exitDelay: info.unilateralExitDelay },
-            variables: r.variables,
-            sources: await templateSources(indexer, [{ txid, vout: Number(vout) }]),
-            fee: { dust: info.dust },
+        // The SDK's keyless renewal carries no packet 2, as renew.json would without its copy rule.
+        const before = await live();
+        const keeper = await arkade.Arkade.connect({ arkade: operator, indexer });
+        const program = arkade.programFromArtifact(artifact, {
+            singleOperatorKey: r.singleOperatorKey,
         });
-        const body = Transaction.fromPSBT(Buffer.from(psbt, "base64"));
-        // A cosigner nobody here will need: the registration fails first.
-        const message: Proof.RegisterMessage = {
-            type: "register",
-            onchain_output_indexes: [],
-            valid_at: 0,
-            expire_at: 0,
-            cosigners_public_keys: [
-                "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
-            ],
-        };
-        // An intent's message comes first, so the covenant runs for input 1, not 0.
-        const packets = Extension.fromTx(body)
-            .getPackets()
-            .map((p) =>
-                p instanceof EmulatorPacket
-                    ? EmulatorPacket.create(p.entries.map((e) => ({ ...e, vin: e.vin + 1 })))
-                    : p,
-            );
-        const outputs = Array.from({ length: body.outputsLength }, (_, i) => body.getOutput(i)).map(
-            (o) =>
-                Extension.isExtension(o.script as Uint8Array)
-                    ? Extension.create(packets).txOut()
-                    : o,
-        );
-        const proof = Proof.create(message, [body.getInput(0)], outputs);
+        const contract = keeper.contract(program, argsFromVariables(artifact, r.variables));
+        const { vtxos } = await indexer.getVtxos({ scripts: [r.pkScript], spendableOnly: true });
+        const coin = vtxos.find((v) => `${v.txid}:${v.vout}` === before.outpoint);
+        expect(coin).toBeDefined();
         // renew's check that the renewal carries a count fails.
         const refused = await refusedAt(r, "renew", (asm) => asm.indexOf("OP_INSPECTPACKET") + 1);
         await expect(
-            operator.registerIntent({
-                proof: Buffer.from(proof.toPSBT()).toString("base64"),
-                message,
-            }),
+            arkade.renewProgramContractOutputs(keeper, [{ contract, coin: coin! }]),
         ).rejects.toThrow(refused);
-        expect((await live()).count).toBe(2n);
+        expect(await live()).toEqual(before);
     });
 
-    it("follows its own coins, not one paid to its address with a forged count", {
-        timeout: 120_000,
-    }, async () => {
-        const forger = await account("dev:dev1");
-        try {
-            await forger.wallet.send({
-                address: r.address,
-                amount: 5_000,
-                extensions: [{ type: COUNT, payload: countBytes(99n) }],
+    vmIt(
+        "follows its own coins, not one paid to its address with a forged count",
+        { timeout: 120_000 },
+        async () => {
+            const forger = await account("dev:dev1");
+            try {
+                await forger.wallet.send({
+                    address: r.address,
+                    amount: 5_000,
+                    extensions: [{ type: COUNT, payload: countBytes(99n) }],
+                });
+            } finally {
+                await forger.wallet.dispose();
+            }
+            const { vtxos } = await indexer.getVtxos({
+                scripts: [r.pkScript],
+                spendableOnly: true,
             });
-        } finally {
-            await forger.wallet.dispose();
-        }
-        const { vtxos } = await indexer.getVtxos({ scripts: [r.pkScript], spendableOnly: true });
-        expect(vtxos).toHaveLength(2);
-        expect((await live()).count).toBe(2n);
-        await cli("call", "Counter", "increment");
-        expect((await live()).count).toBe(3n);
-    });
+            expect(vtxos).toHaveLength(2);
+            expect((await live()).count).toBe(2n);
+            await cli("call", "Counter", "increment");
+            expect((await live()).count).toBe(3n);
+        },
+    );
 
     it("lets the owner leave on chain after the exit delay", { timeout: 300_000 }, async () => {
         // Its own batch coin funds the counter, so the unroll takes no faucet coin along.
