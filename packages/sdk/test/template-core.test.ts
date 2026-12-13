@@ -1816,6 +1816,16 @@ describe("build", () => {
             await refused(build(d), "ineligible", /expression: stack holds 2 elements/);
         });
 
+        vmIt("refuses a malformed source asset id before an expression reads it", async () => {
+            const d = bytes(doc("virtual", [input("a", multisig)]), "5120$(<k> OP_SHA256)");
+            const source = { ...fund(d, 0), assets: [{ id: "zz", amount: 1n }] };
+            await refused(
+                build(d, {}, [source], { k: Uint8Array.of(0) }),
+                "ineligible",
+                /input "a" holds an asset id/,
+            );
+        });
+
         vmIt("carries the VM's error", async () => {
             const d = doc("virtual", [input("a", multisig)]);
             d.outputs[0].value = [{ from: "a", amount: "$(OP_0 OP_VERIFY 1)" }];

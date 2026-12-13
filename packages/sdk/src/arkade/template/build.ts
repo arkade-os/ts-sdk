@@ -184,10 +184,26 @@ const LOCK_NUM = ScriptNum(5, true);
 
 const ineligible = (message: string): never => fail("build", "ineligible", message);
 
-/** Each source's transaction created its outpoint holding its amount, and no outpoint repeats. */
-function checkSources(sources: TemplateSource[], n: number): Source[] {
+const ASSET_ID = /^[0-9a-f]{68}$/;
+
+/**
+ * Each source's transaction created its outpoint holding its amount, no outpoint repeats, and
+ * its assets have lowercase ids and no negative amount.
+ */
+function checkSources(sources: TemplateSource[], names: string[]): Source[] {
+    const n = names.length;
     if (sources.length !== n) ineligible(`${sources.length} sources for ${n} inputs`);
     return sources.map((s, i) => {
+        for (const { id, amount } of s.assets ?? []) {
+            if (!ASSET_ID.test(id)) {
+                ineligible(
+                    `input "${names[i]}" holds an asset id that is not 34 bytes of lowercase hex`,
+                );
+            }
+            if (amount < 0n) {
+                ineligible(`input "${names[i]}" holds a negative amount of asset ${id}`);
+            }
+        }
         let tx: Transaction;
         try {
             tx = Transaction.fromRaw(hex.decode(s.tx));
@@ -746,7 +762,15 @@ export async function buildTemplate(input: BuildTemplateInput): Promise<BuiltTem
         singleOperatorKey: input.singleOperatorKey,
     });
     const { template: t, keys, variables } = bindTemplate(compiled, input.keys, input.variables);
-    const instance = new Instance(t, keys, variables, checkSources(input.sources, t.inputs.length));
+    const instance = new Instance(
+        t,
+        keys,
+        variables,
+        checkSources(
+            input.sources,
+            t.inputs.map((i) => i.name),
+        ),
+    );
     // Refuses a bad expression before the first one runs, which needs the VM.
     // ponytail: with several defects this can report an expression's before an earlier stage's
     // error; the upgrade is running it after instantiate's first stage.

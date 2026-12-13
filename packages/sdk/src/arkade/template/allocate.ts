@@ -30,7 +30,6 @@ export interface Resolver {
 /** 21 million bitcoin in satoshis. */
 export const MAX_AMOUNT = 21n * 10n ** 14n;
 const MAX_UINT64 = 2n ** 64n - 1n;
-const ASSET_ID = /^[0-9a-f]{68}$/;
 
 const ineligible = (message: string): never => fail("build", "ineligible", message);
 const unaffordable = (message: string): never => fail("build", "unaffordable", message);
@@ -153,12 +152,6 @@ export async function allocate(
         if (s.amount > MAX_AMOUNT) ineligible(`input "${name}" holds more than 21e14 satoshis`);
         const held = new Map<string, bigint>();
         for (const { id, amount } of s.assets ?? []) {
-            if (!ASSET_ID.test(id)) {
-                ineligible(
-                    `input "${name}" holds an asset id that is not 34 bytes of lowercase hex`,
-                );
-            }
-            if (amount < 0n) ineligible(`input "${name}" holds a negative amount of asset ${id}`);
             credit(held, id, amount);
         }
         const left = await routeSats(slot, s.amount, true);
