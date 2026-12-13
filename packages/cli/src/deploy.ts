@@ -228,11 +228,11 @@ async function register(
         async () => {
             // The executor reads `<OPERATOR_KEY:f>` as the operator's key tweaked by `f`: a contract
             // derived beside an emulator goes up spelled out, as `call` builds it.
-            const spelled = async (document: string) =>
+            const spelled = (document: string) =>
                 ctx.singleOperatorKey
                     ? { document, artifacts: [artifact] }
                     : legacyOperatorTemplate(document, [artifact]);
-            await executor.registerArtifact((await spelled("{}")).artifacts[0]);
+            await executor.registerArtifact(spelled("{}").artifacts[0]);
             const templates: Record<string, string> = {};
             let delegation: string | undefined;
             for (const f of files.sort()) {
@@ -240,7 +240,7 @@ async function register(
                 const parsed = JSON.parse(document);
                 // An executor runs only a delegation; a template a party signs is built by `call`.
                 if (!parsed.delegation) continue;
-                const { id } = await executor.registerTemplate((await spelled(document)).document);
+                const { id } = await executor.registerTemplate(spelled(document).document);
                 templates[f.replace(/\.json$/, "")] = id;
                 const declared = Object.keys(parsed.variables ?? {}).filter((v) => v in variables);
                 const { id: delegationId } = await executor.registerDelegation(
@@ -342,7 +342,7 @@ export async function deploy(
             artifact: {
                 path: `artifacts/${contract}.json`,
                 codeHash: artifact.codeHash ?? "",
-                id: await artifactId(text),
+                id: artifactId(text),
             },
             variables,
             descriptors,

@@ -231,6 +231,15 @@ describe("call", () => {
             /no template .*templates\/Fixture\/nope\.json/,
         );
     });
+
+    it("names a template the builder refuses, and the stage that refused it", async () => {
+        const file = join(root, "templates/Fixture/release.json");
+        writeFileSync(file, readFileSync(file, "utf8").replace('"virtual"', '"proof"'));
+        await expect(call.run(release(), flags("dev:dev1"), io)).rejects.toMatchObject({
+            name: "UserError",
+            message: expect.stringMatching(/release\.json: build: a proof template is not built/),
+        });
+    });
 });
 
 describe("summary", () => {
@@ -664,7 +673,7 @@ contract Pinned(pubkey buyer, pubkey seller, bytes32 payout) {
         expect(String(artifact)).toContain("<EMULATOR_KEY:release>");
         const [document] = executor.registerTemplate.mock.calls[0];
         expect(JSON.parse(String(document)).inputs[0].contract.definition.artifact).toBe(
-            await artifactId(String(artifact)),
+            artifactId(String(artifact)),
         );
     });
 });

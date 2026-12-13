@@ -62,7 +62,7 @@ describe("buildProject", () => {
             /templates\/Fixture\/spend\.json/,
         );
         await buildProject(project, { check: false });
-        const id = await artifactId(read("artifacts/Fixture.json"));
+        const id = artifactId(read("artifacts/Fixture.json"));
         expect(
             JSON.parse(read("templates/Fixture/spend.json")).inputs[0].contract.definition,
         ).toEqual({ artifact: id });
@@ -71,7 +71,7 @@ describe("buildProject", () => {
 
     it("keeps a template reference to another contract's artifact", async () => {
         await buildProject(project, { check: false });
-        const other = await artifactId(read("artifacts/Packaged.json"));
+        const other = artifactId(read("artifacts/Packaged.json"));
         const path = join(root, "templates/Fixture/spend.json");
         const doc = JSON.parse(readFileSync(path, "utf8"));
         doc.inputs.push({ contract: { definition: { artifact: other } } });

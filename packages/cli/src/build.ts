@@ -133,7 +133,7 @@ export async function buildProject(
             diagnostics: output.diagnostics,
         });
 
-        ids[contract] = await artifactId(output.artifact);
+        ids[contract] = artifactId(output.artifact);
     }
 
     for (const { contract } of results) {
