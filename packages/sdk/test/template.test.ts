@@ -486,6 +486,19 @@ describe("@arkade-os/sdk/template", () => {
         });
     });
 
+    it("refuses a non-integer number variable", async () => {
+        const { input } = await delegated("forfeit");
+        for (const n of [Number.NaN, 1.5]) {
+            await expect(
+                buildTemplateSpend({ ...input, variables: { ...input.variables, max_fee: n } }),
+            ).rejects.toMatchObject({
+                stage: "bind",
+                code: "invalid_variables",
+                message: expect.stringMatching(/variable max_fee/),
+            });
+        }
+    });
+
     it("templateSources reads creating txs", async () => {
         const creating = new Transaction({ version: 3 });
         creating.addInput({ txid: new Uint8Array(32).fill(7), index: 0 });

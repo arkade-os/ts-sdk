@@ -1,5 +1,7 @@
+/** @experimental */
 export type TemplateStage = "decode" | "compile" | "bind" | "build";
 
+/** @experimental */
 export type TemplateErrorCode =
     | "invalid_template"
     | "invalid_artifact"

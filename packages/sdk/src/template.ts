@@ -150,6 +150,11 @@ export async function buildTemplateSpend(input: TemplateSpendInput): Promise<Tem
     if (decodeTemplate(input.document).document.type === "proof") {
         fail("build", "unsupported", "a proof template is not built into a spend");
     }
+    for (const [name, v] of Object.entries(input.variables)) {
+        if (typeof v === "number" && !Number.isInteger(v)) {
+            fail("bind", "invalid_variables", `variable ${name}: ${v} is not an integer`);
+        }
+    }
     const { keys, sources } = input;
     const { type, tx, fee } = await buildTemplate({
         document: input.document,
