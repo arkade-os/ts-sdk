@@ -487,9 +487,7 @@ class Instance {
     }
 
     allocate(fee: bigint, dust: bigint) {
-        return allocate(this.t, this.sources, fee, dust, this.feeCap(), (b, slot) =>
-            this.amount(b, slot),
-        );
+        return allocate(this.t, this.sources, fee, dust, this.feeCap(), this);
     }
 
     /** Each input's contract, checked against its source; then the locks. */
@@ -674,10 +672,8 @@ class Instance {
         let charged = t.type === "proof" ? await this.intentFee(scripts, fee) : 0n;
         let a = await this.allocate(charged, fee.dust);
 
-        const packets = extensionPackets(
-            t,
-            spends.flatMap((s) => (s.entry ? [s.entry] : [])),
-        );
+        const entries = spends.flatMap((s) => (s.entry ? [s.entry] : []));
+        const packets = await extensionPackets(t, this.sources, a, entries, this);
         if (packets.length === 0 && t.packets && t.packets.index >= 0) {
             ineligible("nothing to write in the extension");
         }
@@ -687,7 +683,13 @@ class Instance {
         t.outputs.forEach((_, k) => {
             outs[pos[k]] = { script: scripts[k], amount: a.sats[k] };
         });
-        if (extension >= 0) outs[extension] = Extension.create(packets).txOut();
+        if (extension >= 0) {
+            try {
+                outs[extension] = Extension.create(packets).txOut();
+            } catch (error) {
+                ineligible(`extension: ${errorText(error)}`);
+            }
+        }
 
         const tx = this.packet(outs, spends);
         if (t.type === "onchain") {

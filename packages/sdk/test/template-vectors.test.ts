@@ -141,25 +141,14 @@ const EXECUTOR_IDS: Record<string, { template_id: string; spend_id: string }> = 
     },
 };
 
-// Vectors whose tier no task has wired yet: those that run an expression or route assets. A vector
-// may also be in the ids tier, its id checked now and its outcome later.
-// Each later task removes the vectors it wires; the last one deletes the set.
-const LATER = new Set([
-    "counter",
-    "reject-example-vtxo-renew-unrouted-asset",
-    "renew-assets",
-    "renew-fee",
-    "renew-immediate",
-    "renew-undelegated",
-]);
-
 const decodeTier = vectors.filter((v) => outcome(v).startsWith("decode/"));
 const compileTier = vectors.filter((v) => outcome(v).startsWith("compile/"));
 const bindTier = vectors.filter((v) => outcome(v).startsWith("bind/"));
 const idsTier = vectors.filter((v) => v.expected.template_id && v.name !== "supplied-taptree");
-const buildable = vectors.filter((v) => /^build\/|^ok$/.test(outcome(v)) && !LATER.has(v.name));
+const buildable = vectors.filter((v) => /^build\/|^ok$/.test(outcome(v)));
 /** Vectors that run an expression in the VM; a static check refuses reject-splice-non-minimal first. */
 const VM_VECTORS = new Set([
+    "counter",
     "example-vhtlc-non-interactive-claim",
     "reject-splice-terms",
     "splice-locking",
@@ -306,6 +295,8 @@ const BUILD_ONLY = new Set([
 /** The SDK's reason for each vector refused at build; a plain Error counts as build/internal. */
 const BUILD_REASON: Record<string, RegExp> = {
     "reject-duplicate-source": /source 1 repeats an outpoint/,
+    "reject-example-vtxo-renew-unrouted-asset":
+        /input "funds" has 21 of asset (09){34} without a route/,
     "reject-fee-cap": /fee 12900 exceeds the cap 1000/,
     "reject-fee-program": /Unexpected token/,
     "reject-missing-fee": /no on-chain fee estimate/,
@@ -348,14 +339,11 @@ describe("build with the VM", () => {
 describe("classification", () => {
     it("classifies every vector", () => {
         expect(vectors).toHaveLength(80);
-        const names = new Set(vectors.map((v) => v.name));
-        for (const name of LATER) expect(names.has(name), name).toBe(true);
         const ids = new Set(idsTier.map((v) => v.name));
         for (const v of vectors) {
             const failed = [decodeTier, compileTier, bindTier].some((tier) => tier.includes(v));
-            const later = LATER.has(v.name);
-            expect(failed && (later || ids.has(v.name)), v.name).toBe(false);
-            expect(failed || later || buildable.includes(v), v.name).toBe(true);
+            expect(failed && ids.has(v.name), v.name).toBe(false);
+            expect(failed || buildable.includes(v), v.name).toBe(true);
         }
     });
 });

@@ -33,13 +33,24 @@ import {
     templateNames,
     type Value,
 } from "../src/arkade/template/expression";
+import { advertisement } from "../src/arkade/template/packets";
 import { TemplateError } from "../src/arkade/template/types";
 import { optionalPeerError } from "../src/utils/optionalPeer";
 import { vmIt } from "./helpers/vm";
 import { artifactId, templateId } from "../src/template";
 import { arkadeScriptHash, computeArkadeScriptPublicKey } from "../src/arkade/tweak";
 import { TapTreeCoder, VtxoScript } from "../src/script/base";
-import { Extension } from "../src/extension";
+import { Extension, type ExtensionPacket, UnknownPacket } from "../src/extension";
+import {
+    AssetGroup,
+    AssetId,
+    AssetInput,
+    AssetOutput,
+    AssetRef,
+    Metadata,
+    Packet,
+} from "../src/extension/asset";
+import { EmulatorPacket } from "../src/extension/emulator";
 import { exitDelaySequence } from "../src/utils/timelock";
 import { Transaction } from "../src/utils/transaction";
 import { getArkPsbtFields, OperatorKeyTweak } from "../src/utils/unknownFields";
@@ -1594,14 +1605,15 @@ describe("build", () => {
         })),
         ...extra,
     });
-    /** A source paying `amount` to the contract of input `slot`. */
-    const fund = (d: Doc, slot: number, amount = 10_000n) => {
+    /** A source paying `amount` to the contract of input `slot`, its transaction carrying `packets`. */
+    const fund = (d: Doc, slot: number, amount = 10_000n, packets: ExtensionPacket[] = []) => {
         const t = compileTemplate(decodeTemplate(d), [], { singleOperatorKey: true });
         const args = new Map([["owner", { type: "pubkey", raw: owner }]]);
         const { pkScript } = deriveContract(t.inputs[slot].contract.definition, args, { server });
         const tx = new Transaction();
         tx.addInput({ txid: new Uint8Array(32).fill(slot + 1), index: 0 });
         tx.addOutput({ script: pkScript, amount });
+        if (packets.length > 0) tx.addOutput(Extension.create(packets).txOut());
         return { txid: tx.id, vout: 0, tx: hex.encode(tx.unsignedTx), amount };
     };
     const build = (
@@ -1809,6 +1821,184 @@ describe("build", () => {
             d.outputs[0].value = [{ from: "a", amount: "$(OP_0 OP_VERIFY 1)" }];
             d.outputs.push({ name: "rest", value: { from: "a" }, locking: { from: "a" } });
             await refused(build(d), "ineligible", /expression: OP_VERIFY failed/);
+        });
+    });
+
+    describe("assets", () => {
+        const [ctrl, token, debit, tokenCtrl] = ["11", "22", "33", "44"].map(
+            (b) => `${b.repeat(32)}0000`,
+        );
+        const holding = (d: Doc, assets: { id: string; amount: bigint }[]) => ({
+            ...fund(d, 0),
+            assets,
+        });
+        const packetOf = (tx: Transaction) => Extension.fromTx(tx).getAssetPacket() as Packet;
+
+        it("mints a new asset under the control asset its input keeps", async () => {
+            const d = doc("virtual", [input("booth", multisig)], {
+                issues: [{ name: "ticket", control: "<ctrl>", metadata: { name: "5469636b6574" } }],
+            });
+            Object.assign(d.variables, { ctrl: "asset", buyer: "bytes32" });
+            d.outputs = [
+                {
+                    name: "booth_next",
+                    value: { from: "booth" },
+                    locking: { from: "booth" },
+                    assets: [{ from: "booth" }],
+                },
+                {
+                    name: "sold",
+                    value: { from: "booth", amount: 330 },
+                    locking: "5120<buyer>",
+                    assets: [{ issue: "ticket", amount: 1 }],
+                },
+            ];
+            const { tx } = await build(d, {}, [holding(d, [{ id: ctrl, amount: 1n }])], {
+                ctrl: hex.decode(ctrl),
+                buyer: pub(5).subarray(1),
+            });
+            expect([0, 1].map((i) => tx.getOutput(i).amount)).toEqual([9_670n, 330n]);
+            const id = AssetId.fromString(ctrl);
+            const name = Metadata.create(utf8.decode("name"), utf8.decode("Ticket"));
+            const ticket = [AssetOutput.create(1, 1)];
+            const kept = [AssetInput.create(0, 1)];
+            const expected = Packet.create([
+                AssetGroup.create(null, AssetRef.fromId(id), [], ticket, [name]),
+                AssetGroup.create(id, null, kept, [AssetOutput.create(0, 1)], []),
+            ]);
+            expect(packetOf(tx).toString()).toBe(expected.toString());
+        });
+
+        it("mints more of an existing asset and burns another", async () => {
+            const d = doc("virtual", [input("vault", multisig)], {
+                issues: [{ name: "supply", asset: "<token>" }],
+                burns: [{ from: "vault", asset: "<debit>", amount: "<amount>" }],
+            });
+            Object.assign(d.variables, { token: "asset", debit: "asset", amount: "int" });
+            d.outputs[0].assets = [{ issue: "supply", amount: "<amount>" }, { from: "vault" }];
+            const source = holding(d, [
+                { id: debit, amount: 10n },
+                { id: tokenCtrl, amount: 1n },
+            ]);
+            const { tx } = await build(d, {}, [source], {
+                token: hex.decode(token),
+                debit: hex.decode(debit),
+                amount: Uint8Array.of(3),
+            });
+            const { groups } = packetOf(tx);
+            expect(groups.map((g) => g.assetId?.toString())).toEqual([token, debit, tokenCtrl]);
+            const moves = groups.map((g) => [
+                g.inputs.map((i) => [i.vin, i.amount]),
+                g.outputs.map((o) => [o.vout, o.amount]),
+            ]);
+            expect(moves).toEqual([
+                [[], [[0, 3n]]],
+                [[[0, 10n]], [[0, 7n]]],
+                [[[0, 1n]], [[0, 1n]]],
+            ]);
+        });
+
+        it("refers a new asset's control to another new asset by its group", async () => {
+            const d = doc("virtual", [input("a", multisig)], {
+                issues: [
+                    { name: "ticket", control: { issue: "ctrl" } },
+                    { name: "supply", asset: "<token>" },
+                    { name: "ctrl" },
+                ],
+            });
+            d.variables.token = "asset";
+            d.outputs[0].assets = [
+                { issue: "ticket", amount: 5 },
+                { issue: "supply", amount: 4 },
+                { issue: "ctrl", amount: 1 },
+            ];
+            const { tx } = await build(d, {}, undefined, { token: hex.decode(token) });
+            const { groups } = packetOf(tx);
+            expect(groups.map((g) => g.assetId?.toString())).toEqual([undefined, undefined, token]);
+            expect(groups[0].controlAsset?.toString()).toBe(AssetRef.fromGroupIndex(1).toString());
+        });
+
+        it("refuses an asset left without a route", async () => {
+            const d = doc("virtual", [input("a", multisig)]);
+            await refused(
+                build(d, {}, [holding(d, [{ id: ctrl, amount: 5n }])]),
+                "ineligible",
+                /input "a" has 5 of asset (11){32}0000 without a route/,
+            );
+        });
+
+        it("refuses a fixed route above what the input holds", async () => {
+            const d = doc("virtual", [input("a", multisig)]);
+            d.variables.tok = "asset";
+            d.outputs[0].assets = [{ from: "a", asset: "<tok>", amount: 6 }];
+            await refused(
+                build(d, {}, [holding(d, [{ id: ctrl, amount: 5n }])], { tok: hex.decode(ctrl) }),
+                "ineligible",
+                /output "to_a" draws 6 of asset (11){32}0000, input "a" holds 5/,
+            );
+        });
+
+        const packet7 = new UnknownPacket(7, Uint8Array.of(1));
+        const withRules = (packets: Doc) => doc("virtual", [input("a", multisig)], { packets });
+
+        it("copies a source packet into the extension", async () => {
+            const d = withRules({ rules: [{ type: 7, action: "copy", from: "a" }] });
+            const { tx } = await build(d, {}, [fund(d, 0, 10_000n, [packet7])]);
+            const copied = Extension.fromTx(tx).getPacketByType(7)?.serialize();
+            expect(copied).toEqual(Uint8Array.of(1));
+        });
+
+        it("refuses to copy a packet the source lacks", async () => {
+            const d = withRules({ rules: [{ type: 7, action: "copy", from: "a" }] });
+            await refused(build(d), "ineligible", /input "a" has no packet 7 to copy/);
+        });
+
+        it("refuses to emit an empty packet", async () => {
+            const d = withRules({ rules: [{ type: 7, action: "emit", from: "a", data: "" }] });
+            await refused(build(d), "ineligible", /packet 7 is empty/);
+        });
+
+        it("refuses a source packet no rule handles when told to reject it", async () => {
+            const d = withRules({ unmatched: "reject" });
+            await refused(
+                build(d, {}, [fund(d, 0, 10_000n, [packet7])]),
+                "ineligible",
+                /source [0-9a-f]{64}:0 carries packet 7 that no rule handles/,
+            );
+        });
+
+        it("drops a source packet no rule handles by default", async () => {
+            const d = doc("virtual", [input("a", multisig)]);
+            const { extension } = await build(d, {}, [fund(d, 0, 10_000n, [packet7])]);
+            expect(extension).toBe(-1);
+        });
+
+        it("never counts a source's asset, emulator or advertisement packet", async () => {
+            const d = withRules({ unmatched: "reject" });
+            const generated = [
+                Packet.create([AssetGroup.create(null, null, [], [AssetOutput.create(0, 1)], [])]),
+                EmulatorPacket.create([{ vin: 0, script: Uint8Array.of(0x51) }]),
+                new UnknownPacket(
+                    5,
+                    advertisement([{ template: new Uint8Array(32), outputs: [0] }]),
+                ),
+            ];
+            const { extension } = await build(d, {}, [fund(d, 0, 10_000n, generated)]);
+            expect(extension).toBe(-1);
+        });
+
+        it("encodes an advertisement, its records ordered by their lowest output", () => {
+            const [a, b] = [0xaa, 0xbb].map((n) => new Uint8Array(32).fill(n));
+            expect(hex.encode(advertisement([{ template: a, outputs: [1, 0] }]))).toBe(
+                `012400${hex.encode(a)}01000000`,
+            );
+            const records = [
+                { template: a, outputs: [3] },
+                { template: b, outputs: [4, 2] },
+            ];
+            expect(hex.encode(advertisement(records))).toBe(
+                `012400${hex.encode(b)}04000200` + `2200${hex.encode(a)}0300`,
+            );
         });
     });
 });
