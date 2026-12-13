@@ -5,7 +5,7 @@ import { Estimator } from "../../arkfee/estimator.js";
 import type { FeeAmount, IntentFeeConfig } from "../../arkfee/types.js";
 import type { CompilerArtifact } from "../../compiler.js";
 import type { EmulatorEntry } from "../../extension/emulator/index.js";
-import { AssetGroup, AssetId, AssetInput, Packet } from "../../extension/asset/index.js";
+import { AssetGroup, AssetId, Packet } from "../../extension/asset/index.js";
 import { Extension } from "../../extension/index.js";
 import { scriptFromTapLeafScript, type TapLeafScript } from "../../script/base.js";
 import { decodeTapscript, TapscriptType } from "../../script/tapscript.js";
@@ -18,7 +18,7 @@ import {
     VtxoTaprootTree,
 } from "../../utils/unknownFields.js";
 import { arkadeScriptHash } from "../tweak.js";
-import { allocate, MAX_AMOUNT } from "./allocate.js";
+import { allocate, assetInputs, MAX_AMOUNT } from "./allocate.js";
 import {
     type CompiledConstruction,
     type CompiledInput,
@@ -351,21 +351,12 @@ function expressions(node: unknown, out: string[][] = []): string[][] {
 
 /** The assets the sources hold, a group per asset id in id order, inputs at their slot. */
 function heldAssets(sources: Source[]): Uint8Array | undefined {
-    const held = new Map<string, Map<number, bigint>>();
-    sources.forEach((s, slot) => {
-        for (const { id, amount } of s.assets ?? []) {
-            const slots = held.get(id) ?? new Map<number, bigint>();
-            slots.set(slot, (slots.get(slot) ?? 0n) + amount);
-            held.set(id, slots);
-        }
+    const ids = new Set(sources.flatMap((s) => (s.assets ?? []).map(({ id }) => id)));
+    const groups = [...ids].sort().flatMap((id) => {
+        const ins = assetInputs(sources, id);
+        return ins.length > 0 ? [AssetGroup.create(AssetId.fromString(id), null, ins, [], [])] : [];
     });
-    if (held.size === 0) return undefined;
-    const groups = [...held.keys()].sort().map((id) => {
-        const inputs = [...held.get(id)!].filter(([, n]) => n > 0n);
-        const ins = inputs.map(([slot, n]) => AssetInput.create(slot, n));
-        return AssetGroup.create(AssetId.fromString(id), null, ins, [], []);
-    });
-    return Packet.create(groups).serialize();
+    return groups.length > 0 ? Packet.create(groups).serialize() : undefined;
 }
 
 /** The virtual size once signed: 64-byte signatures, the bound items, leaf script and control block. */

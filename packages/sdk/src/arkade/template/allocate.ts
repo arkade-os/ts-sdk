@@ -199,6 +199,15 @@ async function mint(t: CompiledTemplate, a: Allocation, r: Resolver): Promise<vo
     }
 }
 
+/** The inputs of asset `id`: each source slot that holds some, with what it holds. */
+export function assetInputs(sources: TemplateSource[], id: string): AssetInput[] {
+    return sources.flatMap((s, slot) => {
+        let held = 0n;
+        for (const x of s.assets ?? []) if (x.id === id) held += x.amount;
+        return held > 0n ? [AssetInput.create(slot, held)] : [];
+    });
+}
+
 /**
  * The asset packet, undefined when no asset moves: the new issues first in the order listed, then
  * the existing assets by id; inputs at their slot, outputs at their template index.
@@ -240,11 +249,7 @@ export async function assetPacket(
     }
     for (const id of [...ids].sort()) {
         try {
-            const ins = sources.flatMap((s, slot) => {
-                let held = 0n;
-                for (const x of s.assets ?? []) if (x.id === id) held += x.amount;
-                return held > 0n ? [AssetInput.create(slot, held)] : [];
-            });
+            const ins = assetInputs(sources, id);
             const outs = t.outputs.flatMap((o, k) => {
                 const n = a.assets[k].get(id) ?? 0n;
                 return n > 0n ? [AssetOutput.create(o.index, n)] : [];
