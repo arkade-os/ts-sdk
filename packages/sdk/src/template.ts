@@ -13,7 +13,8 @@ import { type CompilerArtifact, withLegacyOperatorLeaves } from "./arkade/artifa
 import { buildTemplate } from "./arkade/template/build";
 import { readArtifact } from "./arkade/template/definition";
 import { decodeTemplate } from "./arkade/template/document";
-import { fail, type TemplateKeys, type TemplateSource } from "./arkade/template/types";
+import { parseJson } from "./arkade/template/json";
+import { errorText, fail, type TemplateKeys, type TemplateSource } from "./arkade/template/types";
 import { computeArkadeScriptPublicKey } from "./arkade/tweak";
 import { submitOnchainSpend } from "./contracts/onchainSpend";
 import { Extension, ExtensionNotFoundError } from "./extension";
@@ -105,6 +106,14 @@ export const artifactId = (artifact: CompilerArtifact | string): string =>
  */
 export const templateId = (document: string | object): string => decodeTemplate(document).id;
 
+const strictJson = (text: string) => {
+    try {
+        return parseJson(text);
+    } catch (error) {
+        return fail("decode", "invalid_template", errorText(error));
+    }
+};
+
 /**
  * `document` and `artifacts` as an Executor must read them for contracts derived with
  * `singleOperatorKey: false`: it reads `<OPERATOR_KEY:f>` as the operator's key tweaked by `f`, so
@@ -120,14 +129,15 @@ export function legacyOperatorTemplate(
 ): { document: string; artifacts: string[] } {
     const ids = new Map<string, string>();
     const rewritten = artifacts.map((artifact) => {
-        const parsed = typeof artifact === "string" ? JSON.parse(artifact) : artifact;
-        const legacy = JSON.stringify(withLegacyOperatorLeaves(parsed));
-        ids.set(artifactId(artifact), artifactId(legacy));
+        const id = artifactId(artifact);
+        const parsed = typeof artifact === "string" ? parseJson(artifact) : artifact;
+        const legacy = JSON.stringify(withLegacyOperatorLeaves(parsed as CompilerArtifact));
+        ids.set(id, artifactId(legacy));
         return legacy;
     });
     // A definition is a reference to an artifact or an artifact inline.
     const spelled = JSON.stringify(
-        typeof document === "string" ? JSON.parse(document) : document,
+        typeof document === "string" ? strictJson(document) : document,
         (key, value) =>
             key !== "definition" || typeof value !== "object" || value === null
                 ? value

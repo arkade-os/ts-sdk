@@ -460,6 +460,10 @@ describe("@arkade-os/sdk/template", () => {
         expect(templateId(renewDocument)).toBe(DEFAULT_TEMPLATE_IDS.renewal);
     });
 
+    it("refuses a document with a duplicate key as an invalid template", () => {
+        expect(() => legacyOperatorTemplate('{"a":1,"a":2}', [])).toThrow(/decode: .*duplicate/i);
+    });
+
     it("spells out <OPERATOR_KEY:f> for an executor beside an emulator", () => {
         const { document, artifacts } = legacyOperatorTemplate(renewDocument, [delegatedVtxo]);
         const [artifact] = artifacts.map((a) => JSON.parse(a));
