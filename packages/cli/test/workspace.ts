@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -26,4 +26,8 @@ export function linkWorkspace(dir: string): void {
         cwd: dir,
         stdio: "inherit",
     });
+    // ponytail: @arkade-os/vm is not on npm, so the project lists none; the checkout's link, where
+    // there is one, stands in until it is.
+    const vm = join(PACKAGES, "..", "node_modules", "@arkade-os", "vm");
+    if (existsSync(vm)) symlinkSync(vm, join(dir, "node_modules", "@arkade-os", "vm"));
 }
