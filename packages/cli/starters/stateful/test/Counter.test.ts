@@ -83,13 +83,13 @@ describe("Counter", () => {
         expect((await counter()).address).toBe(fixture.address);
     });
 
-    vmIt("increments the count of the transaction that made the coin", {}, async () => {
+    vmIt("increments the count of the transaction that made the coin", async () => {
         const { arkTx, checkpoints } = await spend("increment");
         expect(hexOf(countOf(arkTx))).toBe(hexOf(count(5n)));
         expect(checkpoints).toHaveLength(1);
     });
 
-    vmIt("pays the next count to the coin's own address, with its whole value", {}, async () => {
+    vmIt("pays the next count to the coin's own address, with its whole value", async () => {
         const { arkTx } = await spend("increment");
         const next = arkTx.getOutput(0);
         expect(hexOf(next.script)).toBe(hexOf((await counter()).pkScript));
