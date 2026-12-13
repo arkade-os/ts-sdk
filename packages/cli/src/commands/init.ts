@@ -52,7 +52,6 @@ export const run: Command["run"] = async (args, _flags, io) => {
         cliVersion: JSON.parse(readFileSync(own, "utf8")).version,
         sdkVersion: versionOf("@arkade-os/sdk"),
         compilerVersion: versionOf("@arkade-os/compiler"),
-        templateVersion: versionOf("@arkade-os/template"),
     };
     for (const e of readdirSync(dir, { recursive: true, withFileTypes: true })) {
         if (!e.isFile()) continue;

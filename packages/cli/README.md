@@ -10,7 +10,7 @@ npx arkade test --e2e      # end-to-end on the local regtest stack
 npx arkade deploy          # runs scripts/deploy.ts
 ```
 
-`init` makes one of three kinds of project: `stateless` (an `Escrow` app), `stateful` (a `Counter` whose state is carried from one spend to the next) or `lib` (Arkade Language code for other projects to import). The project pins the SDK, compiler, template builder and CLI it was made with, so run its own copy: `npx arkade`, `pnpm arkade` or `yarn arkade`.
+`init` makes one of three kinds of project: `stateless` (an `Escrow` app), `stateful` (a `Counter` whose state is carried from one spend to the next) or `lib` (Arkade Language code for other projects to import). The project pins the SDK, compiler and CLI it was made with, so run its own copy: `npx arkade`, `pnpm arkade` or `yarn arkade`.
 
 ## Project layout
 

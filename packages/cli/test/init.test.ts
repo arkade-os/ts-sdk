@@ -108,15 +108,12 @@ describe("init", () => {
         });
     }
 
-    it("pins the SDK, compiler, template and CLI it runs on", async () => {
+    it("pins the SDK, compiler and CLI it runs on", async () => {
         await init.run(["@me/demo", "--kind", "stateless"], flags, capture().io);
         const pkg = readJson(join(cwd, "demo", "package.json"));
         expect(pkg.name).toBe("@me/demo");
         const version = (p: string) => readJson(join(packages, p, "package.json")).version;
-        expect(pkg.dependencies).toMatchObject({
-            "@arkade-os/sdk": version("sdk"),
-            "@arkade-os/template": version("template"),
-        });
+        expect(pkg.dependencies["@arkade-os/sdk"]).toBe(version("sdk"));
         expect(pkg.devDependencies["@arkade-os/cli"]).toBe(version("cli"));
     });
 

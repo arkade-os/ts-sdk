@@ -13,8 +13,7 @@
     },
     "dependencies": {
         "@arkade-os/compiler": "{{compilerVersion}}",
-        "@arkade-os/sdk": "{{sdkVersion}}",
-        "@arkade-os/template": "{{templateVersion}}"
+        "@arkade-os/sdk": "{{sdkVersion}}"
     },
     "devDependencies": {
         "@arkade-os/cli": "{{cliVersion}}",

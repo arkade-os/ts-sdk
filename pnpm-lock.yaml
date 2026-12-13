@@ -72,9 +72,6 @@ importers:
       '@arkade-os/sdk':
         specifier: workspace:*
         version: link:../sdk
-      '@arkade-os/template':
-        specifier: workspace:*
-        version: link:../template
       '@noble/ciphers':
         specifier: 2.1.1
         version: 2.1.1
@@ -247,8 +244,6 @@ importers:
       fake-indexeddb:
         specifier: 6.2.5
         version: 6.2.5
-
-  packages/template: {}
 
 packages:
 
