@@ -5,6 +5,7 @@ import { Estimator } from "../../arkfee/estimator.js";
 import type { FeeAmount, IntentFeeConfig } from "../../arkfee/types.js";
 import type { CompilerArtifact } from "../../compiler.js";
 import type { EmulatorEntry } from "../../extension/emulator/index.js";
+import { AssetGroup, AssetId, AssetInput, Packet } from "../../extension/asset/index.js";
 import { Extension } from "../../extension/index.js";
 import { scriptFromTapLeafScript, type TapLeafScript } from "../../script/base.js";
 import { decodeTapscript, TapscriptType } from "../../script/tapscript.js";
@@ -30,7 +31,10 @@ import { flatFields, type Leaf, opcodeValue } from "./definition.js";
 import { decodeTemplate, MAX_UINT32, NAMED_VAR, type TemplateType } from "./document.js";
 import {
     type ByteTemplate,
+    type EvalContext,
     errorText,
+    evaluate,
+    prepare,
     MAX_SCRIPT_NUM,
     readInt,
     type Value,
@@ -328,6 +332,42 @@ function newDraft(type: TemplateType, sources: Source[], sequences?: number[], l
     return tx;
 }
 
+const lookupIn =
+    (t: CompiledTemplate, variables: Record<string, Uint8Array>) =>
+    (name: string): Value => ({ type: t.variables[name], raw: variables[name] });
+
+/** Every expression of a compiled template, found by walking it; its source document is skipped. */
+function expressions(node: unknown, out: string[][] = []): string[][] {
+    if (node instanceof Map) node = [...node.values()];
+    if (node === null || typeof node !== "object" || ArrayBuffer.isView(node)) return out;
+    if ("expr" in node) out.push((node as { expr: string[] }).expr);
+    else {
+        for (const [key, value] of Object.entries(node)) {
+            if (key !== "document") expressions(value, out);
+        }
+    }
+    return out;
+}
+
+/** The assets the sources hold, a group per asset id in id order, inputs at their slot. */
+function heldAssets(sources: Source[]): Uint8Array | undefined {
+    const held = new Map<string, Map<number, bigint>>();
+    sources.forEach((s, slot) => {
+        for (const { id, amount } of s.assets ?? []) {
+            const slots = held.get(id) ?? new Map<number, bigint>();
+            slots.set(slot, (slots.get(slot) ?? 0n) + amount);
+            held.set(id, slots);
+        }
+    });
+    if (held.size === 0) return undefined;
+    const groups = [...held.keys()].sort().map((id) => {
+        const inputs = [...held.get(id)!].filter(([, n]) => n > 0n);
+        const ins = inputs.map(([slot, n]) => AssetInput.create(slot, n));
+        return AssetGroup.create(AssetId.fromString(id), null, ins, [], []);
+    });
+    return Packet.create(groups).serialize();
+}
+
 /** The virtual size once signed: 64-byte signatures, the bound items, leaf script and control block. */
 function vsize(tx: Transaction, spends: Spending[]): number {
     let witness = 2; // marker and flag
@@ -348,7 +388,7 @@ class Instance {
     readonly contracts: DerivedContract[] = [];
     readonly sequences: number[] = [];
     locktime = 0;
-    /** Without locks until they are resolved. */
+    /** The spend's inputs without outputs, as expressions see it; locks are set once resolved. */
     draft: Transaction;
 
     constructor(
@@ -365,8 +405,28 @@ class Instance {
         return this.t.type === "proof" ? slot + 1 : slot;
     }
 
-    /** `b`'s pieces concatenated; an expression is refused as unsupported. */
-    async resolve(b: ByteTemplate, _slot: number): Promise<Uint8Array> {
+    /** What an expression of `slot` reads: the draft, each coin and the slot's expiry. */
+    context(slot: number): EvalContext {
+        const prevouts: EvalContext["prevouts"] = this.sources.map((s) => ({
+            amount: s.amount,
+            script: s.script,
+            arkTx: hex.decode(s.tx),
+        }));
+        // A proof's message input holds nothing and shows the first source's script.
+        if (this.t.type === "proof") {
+            prevouts.unshift({ amount: 0n, script: this.sources[0].script });
+        }
+        return {
+            tx: this.draft,
+            inputIndex: this.index(slot),
+            prevouts,
+            expiry: this.sources[slot].expiry,
+            assetPacket: heldAssets(this.sources),
+        };
+    }
+
+    /** `b`'s pieces concatenated; an expression runs in the VM on the draft. */
+    async resolve(b: ByteTemplate, slot: number): Promise<Uint8Array> {
         const parts: Uint8Array[] = [];
         for (const piece of b) {
             if ("hex" in piece) parts.push(piece.hex);
@@ -376,7 +436,10 @@ class Instance {
                 const { contract } = o.locking as { contract: CompiledConstruction };
                 const ct = await this.contractOf(contract, o.from, `output "${o.name}"`);
                 parts.push(ct.pkScript.subarray(2));
-            } else fail("build", "unsupported", "expressions need @arkade-os/vm");
+            } else {
+                const lookup = lookupIn(this.t, this.variables);
+                parts.push(await evaluate(piece.expr, lookup, this.context(slot)));
+            }
         }
         return concatBytes(...parts);
     }
@@ -691,6 +754,8 @@ export async function buildTemplate(input: BuildTemplateInput): Promise<BuiltTem
     });
     const { template: t, keys, variables } = bindTemplate(compiled, input.keys, input.variables);
     const instance = new Instance(t, keys, variables, checkSources(input.sources, t.inputs.length));
+    // Refuses a bad expression before the first one runs, which needs the VM.
+    for (const expr of expressions(t)) prepare(expr, lookupIn(t, variables));
     await instance.instantiate();
     return instance.build(input.fee);
 }

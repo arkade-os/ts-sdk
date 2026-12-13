@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { hex, utf8 } from "@scure/base";
 import { TAP_LEAF_VERSION } from "@scure/btc-signer/payment.js";
 import { concatBytes } from "@scure/btc-signer/utils.js";
@@ -24,6 +25,7 @@ import { deriveContract } from "../src/arkade/template/contract";
 import {
     assemble,
     checkExpression,
+    checkScript,
     encodeInt,
     isContextFree,
     parseByteTemplate,
@@ -32,6 +34,8 @@ import {
     type Value,
 } from "../src/arkade/template/expression";
 import { TemplateError } from "../src/arkade/template/types";
+import { optionalPeerError } from "../src/utils/optionalPeer";
+import { vmIt } from "./helpers/vm";
 import { artifactId, templateId } from "../src/template";
 import { arkadeScriptHash, computeArkadeScriptPublicKey } from "../src/arkade/tweak";
 import { TapTreeCoder, VtxoScript } from "../src/script/base";
@@ -1085,6 +1089,31 @@ describe("assemble", () => {
     });
 });
 
+describe("expression", () => {
+    it.each([
+        ["a non-minimal push", "4c0101", /non-minimal push/],
+        ["an unknown opcode", "c0", /Unknown opcode=c0/],
+        ["OP_TXID", "f3", /forbidden opcode OP_TXID/],
+        ["OP_INSPECTOUTPUTVALUE", "cf", /forbidden opcode OP_INSPECTOUTPUTVALUE/],
+    ])("checkScript refuses %s", (_, script, reason) => {
+        expect(() => checkScript(hex.decode(script))).toThrow(TemplateError);
+        expect(() => checkScript(hex.decode(script))).toThrow(reason);
+    });
+
+    it("checkScript accepts a one-byte push of zero", () => {
+        expect(() => checkScript(hex.decode("0100"))).not.toThrow();
+    });
+
+    it("names the missing peer", () => {
+        const error = Object.assign(new Error("Cannot find package '@arkade-os/vm' imported"), {
+            code: "ERR_MODULE_NOT_FOUND",
+        });
+        expect(optionalPeerError(error, "@arkade-os/vm", "template")).toMatchObject({
+            message: expect.stringContaining("npm install --save-exact @arkade-os/vm"),
+        });
+    });
+});
+
 describe("contract", () => {
     const pub = (n: number) => secp256k1.getPublicKey(new Uint8Array(32).fill(n), true);
     const SERVER = pub(1);
@@ -1579,12 +1608,13 @@ describe("build", () => {
         d: Doc,
         fee: { dust?: bigint; onchainFeeRate?: number } = {},
         sources = d.inputs.map((_: Doc, slot: number) => fund(d, slot)),
+        variables: Record<string, Uint8Array> = {},
     ) =>
         buildTemplate({
             document: d,
             artifacts: [],
             keys: { server },
-            variables: { owner },
+            variables: { owner, ...variables },
             sources,
             fee: { dust: 0n, ...fee },
             singleOperatorKey: true,
@@ -1725,5 +1755,49 @@ describe("build", () => {
             "ineligible",
             /input "a": source script differs from the contract/,
         );
+    });
+
+    describe("expressions", () => {
+        const bytes = (d: Doc, locking: string) => {
+            d.variables.k = "bytes";
+            d.outputs[0].locking = locking;
+            return d;
+        };
+        const withK = (d: Doc) => build(d, {}, undefined, { k: Uint8Array.of(0) });
+
+        vmIt("runs in an output locking", async () => {
+            const d = bytes(doc("virtual", [input("a", multisig)]), "5120$(<k> OP_SHA256)");
+            const { tx } = await withK(d);
+            expect(hex.encode(tx.getOutput(0).script!)).toBe(
+                "5120" + hex.encode(sha256(Uint8Array.of(0))),
+            );
+        });
+
+        vmIt("sees the coin it runs for", async () => {
+            const d = doc("virtual", [input("a", multisig)]);
+            d.outputs[0].value = [
+                {
+                    from: "a",
+                    amount: "$(OP_PUSHCURRENTINPUTINDEX OP_INSPECTINPUTVALUE 1000 OP_SUB)",
+                },
+            ];
+            d.outputs.push({ name: "rest", value: { from: "a" }, locking: { from: "a" } });
+            const { tx } = await build(d);
+            expect(tx.getOutput(0).amount).toBe(9_000n);
+        });
+
+        vmIt("refuses an expression that leaves two items", async () => {
+            const d = doc("virtual", [input("a", multisig)]);
+            d.outputs[0].value = [{ from: "a", amount: "$(1 2)" }];
+            d.outputs.push({ name: "rest", value: { from: "a" }, locking: { from: "a" } });
+            await refused(build(d), "ineligible", /expression: stack holds 2 elements/);
+        });
+
+        vmIt("carries the VM's error", async () => {
+            const d = doc("virtual", [input("a", multisig)]);
+            d.outputs[0].value = [{ from: "a", amount: "$(OP_0 OP_VERIFY 1)" }];
+            d.outputs.push({ name: "rest", value: { from: "a" }, locking: { from: "a" } });
+            await refused(build(d), "ineligible", /expression: OP_VERIFY failed/);
+        });
     });
 });

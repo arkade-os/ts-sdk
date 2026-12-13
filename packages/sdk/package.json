@@ -174,6 +174,7 @@
     },
     "peerDependencies": {
         "@arkade-os/compiler": "^0.1.0 || ^0.2.0",
+        "@arkade-os/vm": "^0.1.0",
         "@react-native-async-storage/async-storage": ">=1.0.0",
         "expo": ">=54.0.0",
         "expo-background-task": "~1.0.10 || >=55.0.0",
@@ -182,6 +183,9 @@
     },
     "peerDependenciesMeta": {
         "@arkade-os/compiler": {
+            "optional": true
+        },
+        "@arkade-os/vm": {
             "optional": true
         },
         "expo": {

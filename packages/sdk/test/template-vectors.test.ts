@@ -11,6 +11,7 @@ import {
     type TemplateSource,
 } from "../src/arkade/template/types";
 import { readPsbtMaps } from "../src/utils/transaction";
+import { vmIt } from "./helpers/vm";
 
 interface Vector {
     name: string;
@@ -145,25 +146,29 @@ const EXECUTOR_IDS: Record<string, { template_id: string; spend_id: string }> = 
 // Each later task removes the vectors it wires; the last one deletes the set.
 const LATER = new Set([
     "counter",
-    "example-vhtlc-non-interactive-claim",
     "reject-example-vtxo-renew-unrouted-asset",
-    "reject-splice-non-minimal",
-    "reject-splice-terms",
     "renew-assets",
     "renew-fee",
     "renew-immediate",
     "renew-undelegated",
-    "splice-locking",
-    "supplied-taptree-undelegated",
-    "vhtlc-claim-plaintext",
-    "vhtlc-claim",
 ]);
 
 const decodeTier = vectors.filter((v) => outcome(v).startsWith("decode/"));
 const compileTier = vectors.filter((v) => outcome(v).startsWith("compile/"));
 const bindTier = vectors.filter((v) => outcome(v).startsWith("bind/"));
 const idsTier = vectors.filter((v) => v.expected.template_id && v.name !== "supplied-taptree");
-const buildTier = vectors.filter((v) => /^build\/|^ok$/.test(outcome(v)) && !LATER.has(v.name));
+const buildable = vectors.filter((v) => /^build\/|^ok$/.test(outcome(v)) && !LATER.has(v.name));
+/** Vectors that run an expression in the VM; a static check refuses reject-splice-non-minimal first. */
+const VM_VECTORS = new Set([
+    "example-vhtlc-non-interactive-claim",
+    "reject-splice-terms",
+    "splice-locking",
+    "supplied-taptree-undelegated",
+    "vhtlc-claim-plaintext",
+    "vhtlc-claim",
+]);
+const buildTier = buildable.filter((v) => !VM_VECTORS.has(v.name));
+const vmTier = buildable.filter((v) => VM_VECTORS.has(v.name));
 
 describe("decode", () => {
     it.each(decodeTier.map((v) => [v.name, v] as const))("%s", (_, v) => {
@@ -307,29 +312,37 @@ const BUILD_REASON: Record<string, RegExp> = {
     "reject-source-index": /source 0 is not the output of its transaction/,
     "reject-source-txid": /source 0 is not the output of its transaction/,
     "reject-source-value": /source 0 is not the output of its transaction/,
+    "reject-splice-non-minimal": /expression: non-minimal push/,
+    "reject-splice-terms": /expression: OP_VERIFY failed/,
 };
 
+async function checkBuild(v: Vector) {
+    if (outcome(v) !== "ok") {
+        const error = await build(v).catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(Error);
+        const got =
+            error instanceof TemplateError ? `${error.stage}/${error.code}` : "build/internal";
+        expect(got).toBe(outcome(v));
+        expect(BUILD_REASON[v.name]).toBeDefined();
+        expect((error as Error).message).toMatch(BUILD_REASON[v.name]);
+        return;
+    }
+    const built = await build(v);
+    if (BUILD_ONLY.has(v.name)) return;
+    expect(hex.encode(built.tx.unsignedTx)).toBe(v.expected.unsigned_tx_hex);
+    expect(psbtMaps(built.tx.toPSBT())).toEqual(
+        psbtMaps(hex.decode(v.expected.psbt_hex as string)),
+    );
+    expect(built.fee).toBe(BigInt(v.expected.fee as string));
+    expect(built.extension).toBe(v.expected.extension);
+}
+
 describe("build", () => {
-    it.each(buildTier.map((v) => [v.name, v] as const))("%s", async (_, v) => {
-        if (outcome(v) !== "ok") {
-            const error = await build(v).catch((e: unknown) => e);
-            expect(error).toBeInstanceOf(Error);
-            const got =
-                error instanceof TemplateError ? `${error.stage}/${error.code}` : "build/internal";
-            expect(got).toBe(outcome(v));
-            expect(BUILD_REASON[v.name]).toBeDefined();
-            expect((error as Error).message).toMatch(BUILD_REASON[v.name]);
-            return;
-        }
-        const built = await build(v);
-        if (BUILD_ONLY.has(v.name)) return;
-        expect(hex.encode(built.tx.unsignedTx)).toBe(v.expected.unsigned_tx_hex);
-        expect(psbtMaps(built.tx.toPSBT())).toEqual(
-            psbtMaps(hex.decode(v.expected.psbt_hex as string)),
-        );
-        expect(built.fee).toBe(BigInt(v.expected.fee as string));
-        expect(built.extension).toBe(v.expected.extension);
-    });
+    it.each(buildTier.map((v) => [v.name, v] as const))("%s", (_, v) => checkBuild(v));
+});
+
+describe("build with the VM", () => {
+    for (const v of vmTier) vmIt(v.name, () => checkBuild(v));
 });
 
 describe("classification", () => {
@@ -342,7 +355,7 @@ describe("classification", () => {
             const failed = [decodeTier, compileTier, bindTier].some((tier) => tier.includes(v));
             const later = LATER.has(v.name);
             expect(failed && (later || ids.has(v.name)), v.name).toBe(false);
-            expect(failed || later || buildTier.includes(v), v.name).toBe(true);
+            expect(failed || later || buildable.includes(v), v.name).toBe(true);
         }
     });
 });

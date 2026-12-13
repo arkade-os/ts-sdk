@@ -1,9 +1,11 @@
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { hex } from "@scure/base";
 import { ScriptNum } from "@scure/btc-signer";
-import { concatBytes } from "@scure/btc-signer/utils.js";
+import { concatBytes, equalBytes } from "@scure/btc-signer/utils.js";
+import type { Transaction } from "../../utils/transaction.js";
+import { optionalPeerError } from "../../utils/optionalPeer.js";
 import { OPCODE_VALUES } from "../opcodes.js";
-import { ArkadeScript } from "../script.js";
+import { ARKADE_OPS, ArkadeScript } from "../script.js";
 import { DECIMAL, HEX, opcodeValue, PLACEHOLDER } from "./definition.js";
 import { NAME, type ScalarType } from "./document.js";
 import { fail } from "./types.js";
@@ -30,6 +32,7 @@ const MAX_SCRIPT = 10_000;
 const INT = ScriptNum(8, true);
 
 const bad = (message: string): never => fail("compile", "invalid_template", message);
+const ineligible = (message: string): never => fail("build", "ineligible", message);
 
 const isHex = (c: string) => (c >= "0" && c <= "9") || (c >= "a" && c <= "f");
 const tokenName = (token: string) => token.slice(1, -1).replace(/^!/, "");
@@ -272,4 +275,99 @@ export function assemble(tokens: string[], lookup: (name: string) => Value): Uin
             return part;
         }),
     );
+}
+
+/**
+ * Refuses a script that is not what `assemble` writes (known opcodes, minimal pushes) or holds an
+ * opcode that reads the transaction being built.
+ */
+export function checkScript(script: Uint8Array): void {
+    let ops: ReturnType<typeof ArkadeScript.decode>;
+    try {
+        ops = ArkadeScript.decode(script);
+        if (!equalBytes(ArkadeScript.encode(ops), script)) throw new Error("non-minimal push");
+    } catch (error) {
+        return ineligible(`expression: ${errorText(error)}`);
+    }
+    for (const op of ops) {
+        if (typeof op === "string" && FORBIDDEN.has(ARKADE_OPS[op])) {
+            ineligible(`expression: forbidden opcode OP_${op.replace(/^OP_/, "")}`);
+        }
+    }
+}
+
+/** What a script reads: the draft, its coins, and the input's expiry and held assets. */
+export interface EvalContext {
+    tx: Transaction;
+    inputIndex: number;
+    /** One per draft input. */
+    prevouts: { amount: bigint; script: Uint8Array; arkTx?: Uint8Array }[];
+    expiry?: number;
+    /** Serialized asset packet of the assets the inputs hold. */
+    assetPacket?: Uint8Array;
+}
+
+interface Vm {
+    execute(request: {
+        script: string;
+        tx: string;
+        inputIndex: number;
+        prevouts: { amount: bigint; script: string; arkTx?: string }[];
+        expiry?: number;
+        assetPacket?: string;
+    }): Promise<{ stack: string[]; error?: string }>;
+}
+
+const VM_PEER = "@arkade-os/vm";
+// ponytail: the package's own types replace this once it is a devDependency.
+let vm: Promise<Vm> | undefined;
+
+function loadVm(): Promise<Vm> {
+    vm ??= import(/* @vite-ignore */ VM_PEER).catch((error: unknown) => {
+        vm = undefined;
+        throw optionalPeerError(error, VM_PEER, "template");
+    });
+    return vm;
+}
+
+/** The script of `tokens`, checked: what runs in the VM, or the build/ineligible refusal. */
+export function prepare(tokens: string[], lookup: (name: string) => Value): Uint8Array {
+    let script: Uint8Array;
+    try {
+        script = assemble(tokens, lookup);
+    } catch (error) {
+        return ineligible(`expression: ${errorText(error)}`);
+    }
+    checkScript(script);
+    return script;
+}
+
+/**
+ * Assembles `tokens`, checks the script and runs it in the arkade VM against `context`; the
+ * script must leave exactly one item, which is returned.
+ */
+export async function evaluate(
+    tokens: string[],
+    lookup: (name: string) => Value,
+    context: EvalContext,
+): Promise<Uint8Array> {
+    const script = prepare(tokens, lookup);
+    const { tx, inputIndex, prevouts, expiry, assetPacket } = context;
+    const result = await (await loadVm()).execute({
+        script: hex.encode(script),
+        tx: hex.encode(tx.toBytes(true)),
+        inputIndex,
+        prevouts: prevouts.map((p) => ({
+            amount: p.amount,
+            script: hex.encode(p.script),
+            ...(p.arkTx && { arkTx: hex.encode(p.arkTx) }),
+        })),
+        ...(expiry !== undefined && { expiry }),
+        ...(assetPacket && { assetPacket: hex.encode(assetPacket) }),
+    });
+    if (result.error) return ineligible(`expression: ${result.error}`);
+    if (result.stack.length !== 1) {
+        return ineligible(`expression: stack holds ${result.stack.length} elements`);
+    }
+    return hex.decode(result.stack[0]);
 }
