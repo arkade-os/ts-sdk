@@ -26,7 +26,7 @@ import {
     verifyTapscriptSignatures,
     Wallet,
 } from "@arkade-os/sdk";
-import { artifactId, submitTemplateSpend } from "@arkade-os/sdk/template";
+import { artifactId, buildTemplateSpend, submitTemplateSpend } from "@arkade-os/sdk/template";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildProject } from "../src/build";
 import type { Io } from "../src/cli";
@@ -40,10 +40,14 @@ import { account, deploy } from "../src/index";
 import { loadProject } from "../src/project";
 import { missingSigners, readBundle, summary, writeBundle } from "../src/spend";
 
-vi.mock("@arkade-os/sdk/template", async (original) => ({
-    ...(await original<typeof import("@arkade-os/sdk/template")>()),
-    submitTemplateSpend: vi.fn(async () => "cd".repeat(32)),
-}));
+vi.mock("@arkade-os/sdk/template", async (original) => {
+    const sdk = await original<typeof import("@arkade-os/sdk/template")>();
+    return {
+        ...sdk,
+        buildTemplateSpend: vi.fn(sdk.buildTemplateSpend),
+        submitTemplateSpend: vi.fn(async () => "cd".repeat(32)),
+    };
+});
 
 const SIGNER = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
 const INFO = {
@@ -238,6 +242,19 @@ describe("call", () => {
         await expect(call.run(release(), flags("dev:dev1"), io)).rejects.toMatchObject({
             name: "UserError",
             message: expect.stringMatching(/release\.json: build: a proof template is not built/),
+        });
+    });
+
+    it("names the missing @arkade-os/vm without a stack", async () => {
+        // As the SDK reports a template's expression without its optional peer installed.
+        const hint = "@arkade-os/sdk/template needs the optional peer @arkade-os/vm";
+        const missing = Object.assign(new Error("Cannot find package '@arkade-os/vm'"), {
+            code: "ERR_MODULE_NOT_FOUND",
+        });
+        vi.mocked(buildTemplateSpend).mockRejectedValueOnce(new Error(hint, { cause: missing }));
+        await expect(call.run(release(), flags("dev:dev1"), io)).rejects.toMatchObject({
+            name: "UserError",
+            message: `templates/Fixture/release.json: ${hint}`,
         });
     });
 });

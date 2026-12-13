@@ -191,6 +191,12 @@ export async function callable(
     };
 }
 
+// The SDK reports its missing optional peer as a plain Error, caused by the failed import.
+const missingVm = (e: unknown) =>
+    e instanceof Error &&
+    (e.cause as { code?: unknown } | undefined)?.code === "ERR_MODULE_NOT_FOUND" &&
+    e.message.includes("@arkade-os/vm");
+
 /** Builds what `c`'s template describes from the contract's live coin, unsigned. */
 export async function buildBundle(
     ctx: ArkadeContext,
@@ -223,7 +229,9 @@ export async function buildBundle(
             singleOperatorKey: c.record.singleOperatorKey,
         });
     } catch (e) {
-        if (e instanceof TemplateError) throw new UserError(`${c.file}: ${e.message}`);
+        if (e instanceof TemplateError || missingVm(e)) {
+            throw new UserError(`${c.file}: ${(e as Error).message}`);
+        }
         throw e;
     }
     return {
