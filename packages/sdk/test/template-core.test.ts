@@ -1948,6 +1948,49 @@ describe("build", () => {
             expect(copied).toEqual(Uint8Array.of(1));
         });
 
+        it("writes the emitted packets by type, then the advertisement", async () => {
+            const target = "ab".repeat(32);
+            const d = withRules({
+                rules: [
+                    { type: 9, action: "emit", from: "a", data: "03" },
+                    { type: 7, action: "emit", from: "a", data: "0102" },
+                ],
+                advertise: [{ template: target, outputs: ["to_a"] }],
+            });
+            const { tx } = await build(d);
+            const packets = Extension.fromTx(tx)
+                .getPackets()
+                .map((p) => [p.type(), hex.encode(p.serialize())]);
+            const advert = advertisement([{ template: hex.decode(target), outputs: [0] }]);
+            expect(packets).toEqual([
+                [7, "0102"],
+                [9, "03"],
+                [5, hex.encode(advert)],
+            ]);
+        });
+
+        it("advertises self as the template id", async () => {
+            const d = doc("virtual", [input("a", multisig)], {
+                packets: { advertise: [{ template: "self", outputs: ["to_a"] }] },
+                delegation: { schedule: { a: { before_expiry_seconds: 1024 } } },
+            });
+            d.variables = {};
+            d.inputs[0].contract.arguments.owner = hex.encode(owner);
+            d.inputs[0].contract.definition.functions[0].leaves[0].witness[0].injected = true;
+            const { tx } = await buildTemplate({
+                document: d,
+                artifacts: [],
+                keys: { server },
+                variables: {},
+                sources: [fund(d, 0)],
+                fee: { dust: 0n },
+                singleOperatorKey: true,
+            });
+            const body = Extension.fromTx(tx).getPacketByType(5)?.serialize() as Uint8Array;
+            expect(templateId(d)).not.toBe(decodeTemplate(d).spendId);
+            expect(hex.encode(body.subarray(3, 35))).toBe(templateId(d));
+        });
+
         it("refuses to copy a packet the source lacks", async () => {
             const d = withRules({ rules: [{ type: 7, action: "copy", from: "a" }] });
             await refused(build(d), "ineligible", /input "a" has no packet 7 to copy/);
