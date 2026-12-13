@@ -18,6 +18,7 @@
  */
 
 import dia from "../lib/dia.ark";
+import evmnet from "../lib/evmnet.ark";
 import quicknet from "../lib/quicknet.ark";
 import tokenVault from "../lib/token_vault.ark";
 import beaconBatch from "../lib/beacon_batch.ark";
@@ -26,6 +27,7 @@ import order from "../contracts/beacon_order.ark";
 
 const sources = {
     "lib/dia.ark": dia,
+    "lib/evmnet.ark": evmnet,
     "lib/quicknet.ark": quicknet,
     "lib/token_vault.ark": tokenVault,
     "lib/beacon_batch.ark": beaconBatch,
@@ -51,6 +53,7 @@ function spell(name: keyof typeof sources) {
 export const DIA = spell("lib/dia.ark");
 /** Pinned drand Quicknet verifier and round clock. */
 export const Quicknet = spell("lib/quicknet.ark");
+export const Evmnet = spell("lib/evmnet.ark");
 /** Abstract fee-retaining, share-denominated vault for Arkade 0.3. */
 export const TokenVault = spell("lib/token_vault.ark");
 /** Control-token and renewal helpers for a batched TokenVault. */

@@ -4,7 +4,7 @@ import { compile } from "@arkade-os/sdk/compiler";
 import { describe, expect, it } from "vitest";
 import priceFloor from "./fixtures/price-floor.ark";
 import quicknetRelease from "./fixtures/quicknet.ark";
-import { BeaconBatch, BeaconMember, BeaconOrder, DIA, Quicknet, TokenVault } from "../src";
+import { BeaconBatch, BeaconMember, BeaconOrder, DIA, Evmnet, Quicknet, TokenVault } from "../src";
 
 const arkFiles = (dir: string) =>
     readdirSync(new URL(`../${dir}/`, import.meta.url)).filter((f) => f.endsWith(".ark"));
@@ -47,7 +47,15 @@ describe("spellbook", () => {
     });
 
     it("loads every spell with its imported sources", () => {
-        for (const spell of [DIA, BeaconMember, BeaconOrder, Quicknet, TokenVault, BeaconBatch]) {
+        for (const spell of [
+            DIA,
+            BeaconMember,
+            BeaconOrder,
+            Quicknet,
+            Evmnet,
+            TokenVault,
+            BeaconBatch,
+        ]) {
             expect(spell.files).toBe(DIA.files);
             expect(spell.files[spell.path]).toContain("pragma arkade");
         }

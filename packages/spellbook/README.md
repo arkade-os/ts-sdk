@@ -88,6 +88,16 @@ const proof = await createQuicknetVerifier().readRound(committedRound, { proofSt
 
 Choose a retention policy for the application's outstanding rounds. A single outstanding draw can use one row per pool. Stores should handle repeated and out-of-order writes. A local read or write failure does not invalidate a good proof. The verifier waits up to 250 ms for each asynchronous store operation, independently of relay timeouts. A timed-out write may still finish later. Keep the underlying storage fast and check durability separately when it matters. The proof does not establish that a payment succeeded.
 
+## EVMnet
+
+Use this verifier for compatibility testing with test funds only. The [Ethereum Foundation warns that BN254 should be treated as insecure](https://blog.ethereum.org/en/2026/12/06/bn254-security-warning). The live drand evmnet chain uses that curve.
+
+`Evmnet.verify(round, proof)` checks drand's BN254 signature against the pinned EVMnet group key. Add `...Evmnet.files` from the package root to your compile input, or import `Evmnet` from `@arkade-os/spellbook/lib/evmnet.ark` with the Arkade 0.3 compiler. Use `Evmnet.requireFuture(round)` when committing the round.
+
+In TypeScript, `@arkade-os/spellbook/evmnet` provides `verifyEvmnet`, `createEvmnetVerifier`, `fetchRound` and `waitForEvmnetRound`. It checks the 64-byte signature for the exact round and derives the randomness as SHA-256 of that signature. Use `@arkade-os/spellbook/evmnet-clock` for schedule calculations without loading cryptography. A persisted `EvmnetProofRecord` carries the chain hash and round. Give EVMnet and Quicknet separate storage keys.
+
+The verifier uses the drand construction implemented in the [Arkade Heroes beacon](https://github.com/Kukks/Arkade-Heroes/tree/2085b0491125616b007b511ddabd83534e138f88/packages/beacon).
+
 ## Token vault and batches
 
 | Import | Purpose |
