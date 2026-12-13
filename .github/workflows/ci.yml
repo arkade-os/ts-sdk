@@ -124,6 +124,7 @@ jobs:
             test_files: >-
               test/e2e/executor.test.ts
               test/e2e/arkade-board.test.ts
+              test/e2e/template-spend.test.ts
           - package: sdk
             group: onchain-cosign
             test_files: test/e2e/onchain-cosign.test.ts
