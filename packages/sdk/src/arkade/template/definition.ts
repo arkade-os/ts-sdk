@@ -2,7 +2,7 @@ import type { ArtifactParameter, ArtifactStruct } from "../artifact.js";
 import { flattenFields, NATIVE_STRUCTS } from "../artifact.js";
 import { getOpcodeValue } from "../opcodes.js";
 import { ARKADE_TYPE_ENCODINGS } from "../program.js";
-import type { CompilerArtifact } from "../../compiler.js";
+import type { CompilerArtifact } from "../artifact.js";
 import { type Json, jsonId, parseJson, toJson } from "./json.js";
 import { fail, type TemplateStage } from "./types.js";
 

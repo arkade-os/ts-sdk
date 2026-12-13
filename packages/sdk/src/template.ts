@@ -9,8 +9,7 @@ import { hex } from "@scure/base";
 import { Script } from "@scure/btc-signer";
 import { equalBytes } from "@scure/btc-signer/utils.js";
 
-import { withLegacyOperatorLeaves } from "./arkade/artifact";
-import type { CompilerArtifact } from "./compiler";
+import { type CompilerArtifact, withLegacyOperatorLeaves } from "./arkade/artifact";
 import { buildTemplate } from "./arkade/template/build";
 import { readArtifact } from "./arkade/template/definition";
 import { decodeTemplate } from "./arkade/template/document";
@@ -70,7 +69,7 @@ export interface TemplateSpendInput {
     sources: TemplateSource[];
     /** `onchainFeeRate` (sat/vB) is required for an `onchain` template; without `fee`, `dust` is 0. */
     fee?: { onchainFeeRate?: number; dust: bigint };
-    /** `OperatorInfo.checkpointTapscript`, required for a `virtual` template. */
+    /** The bytes of `OperatorInfo.checkpointTapscript`, required for a `virtual` template. */
     checkpointTapscript?: Uint8Array;
     /**
      * The mode the contracts were derived with. Under `false`, as beside an emulator, each

@@ -323,6 +323,13 @@ if (failures.length) {
 // ── 6. optional peers: present and absent ────────────────────────────
 section("compiler and template: compile with the peer, hint without it");
 
+// The template types must not import the optional compiler peer.
+for (const ext of ["d.ts", "d.cts"]) {
+    const dts = readFileSync(join(distRoot, `template.${ext}`), "utf8");
+    if (dts.includes("@arkade-os/compiler")) fail(`template.${ext} imports @arkade-os/compiler`);
+    else ok(`template.${ext} does not import @arkade-os/compiler`);
+}
+
 // Resolve each peer from an empty directory, so Node fails to find it exactly as
 // it would in an application that never installed it.
 const peers = ["@arkade-os/compiler", "@arkade-os/vm"];

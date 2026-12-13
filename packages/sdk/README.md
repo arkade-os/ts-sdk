@@ -842,12 +842,13 @@ assertClaimDelegation(delegation, claim.script, claim.templateId)
 
 ```typescript
 import { buildTemplateSpend, submitTemplateSpend, templateSources } from '@arkade-os/sdk/template'
+import { hex } from "@scure/base"
 
 const spend = await buildTemplateSpend({
   document, artifacts, variables,
-  keys: { server: serverPubkey },
+  keys: { server: hex.decode(info.signerPubkey) },
   sources: await templateSources(indexer, [{ txid, vout }]),
-  checkpointTapscript: info.checkpointTapscript,
+  checkpointTapscript: hex.decode(info.checkpointTapscript),
 })
 // sign spend.arkTx and spend.checkpoints with the parties' identities, then:
 const txid = await submitTemplateSpend(spend, { operator })

@@ -3,7 +3,7 @@ import { OP, RawWitness, ScriptNum, TaprootControlBlock } from "@scure/btc-signe
 import { concatBytes, equalBytes } from "@scure/btc-signer/utils.js";
 import { Estimator } from "../../arkfee/estimator.js";
 import type { FeeAmount, IntentFeeConfig } from "../../arkfee/types.js";
-import type { CompilerArtifact } from "../../compiler.js";
+import type { CompilerArtifact } from "../artifact.js";
 import type { EmulatorEntry } from "../../extension/emulator/index.js";
 import { AssetGroup, AssetId, Packet } from "../../extension/asset/index.js";
 import { Extension } from "../../extension/index.js";

@@ -1,6 +1,6 @@
 import { compareBytes, concatBytes } from "@scure/btc-signer/utils.js";
 import { hex, utf8 } from "@scure/base";
-import type { CompilerArtifact } from "../../compiler.js";
+import type { CompilerArtifact } from "../artifact.js";
 import { withLegacyOperatorLeaves } from "../artifact.js";
 import { OP } from "../opcodes.js";
 import {
