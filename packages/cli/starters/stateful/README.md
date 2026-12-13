@@ -47,6 +47,6 @@ A renewal keeps the coin's full value, so it works only on an operator that char
 
 ## Tests
 
-- `npx arkade test`: no network. The contract compiles to the committed artifact, its address under a pinned snapshot of the local operator (`test/fixtures/regtest.json`) is the recorded one, `increment.json` turns a fixture coin's count of 4 into 5 at the coin's own address, and the exit pays where the owner says.
+- `npx arkade test`: no network. The contract compiles to the committed artifact, its address under a pinned snapshot of the local operator (`test/fixtures/regtest.json`) is the recorded one, `increment.json` turns a fixture coin's count of 4 into 5 at the coin's own address, `renew.json` copies the count, and the exit pays where the owner says.
 - `npx arkade test --e2e`: the local stack. Two increments counted from 0; a spend that adds 2 and a renewal that drops the count, both refused by the operator; a coin paid to the address with a forged count of 99, which `call` passes over to count on from 2 to 3; and the owner's exit, refused before its delay and confirmed on chain after it.
 - `npx arkade test --e2e --executor`: the executor renews an incremented counter before it expires, the count with it, and the renewed coin counts on.

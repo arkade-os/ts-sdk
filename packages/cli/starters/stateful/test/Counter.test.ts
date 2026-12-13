@@ -96,6 +96,12 @@ describe("Counter", () => {
         expect(next.amount).toBe(AMOUNT);
     });
 
+    it("copies the count into a renewal", () => {
+        // A renewal is a proof, which only an executor builds: its template must carry the count.
+        const renew = JSON.parse(read("../templates/Counter/renew.json"));
+        expect(renew.packets.rules).toEqual([{ type: COUNT, action: "copy", from: "counter" }]);
+    });
+
     it("lets the owner exit on chain, no sooner than the operator's exit delay", () => {
         expect(exitPaths(artifact)).toEqual([
             expect.objectContaining({ function: "unilateralExit", csv: "<exit_delay>" }),
