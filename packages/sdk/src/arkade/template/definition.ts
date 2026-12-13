@@ -1,10 +1,10 @@
 import type { ArtifactParameter, ArtifactStruct } from "../artifact.js";
 import { flattenFields, NATIVE_STRUCTS } from "../artifact.js";
-import { getOpcodeValue } from "../opcodes.js";
+import { getOpcodeValue, OP } from "../opcodes.js";
 import { ARKADE_TYPE_ENCODINGS } from "../program.js";
 import type { CompilerArtifact } from "../artifact.js";
 import { type Json, jsonId, parseJson, toJson } from "./json.js";
-import { fail, type TemplateStage } from "./types.js";
+import { errorText, fail, type TemplateStage } from "./types.js";
 
 export interface Field {
     name: string;
@@ -34,7 +34,14 @@ export interface Definition {
 }
 
 const MAX_ARRAY = 1024;
-const MAX_SCRIPT_NUM = (1n << 53n) - 1n;
+export const MAX_SCRIPT_NUM = 2 ** 53 - 1;
+
+/** Whether `n` is beyond the largest script number the SDK encodes. */
+export const scriptNumOutOfRange = (n: bigint) =>
+    n > BigInt(MAX_SCRIPT_NUM) || n < -BigInt(MAX_SCRIPT_NUM);
+
+/** Whether `op` is a data push (`OP_PUSHBYTES_n` to `OP_PUSHDATA4`). */
+export const isPush = (op: number) => op >= 0x01 && op <= 0x4e;
 const ENCODINGS = ["schnorr-64", "raw", "raw-20", "raw-32", "scriptnum"];
 const METADATA = [
     "formatVersion",
@@ -68,6 +75,9 @@ const OPCODE_ALIASES = new Map([
 /** The byte of an `OP_` token, aliases included. */
 export const opcodeValue = (token: string): number | undefined =>
     token.startsWith("OP_") ? getOpcodeValue(OPCODE_ALIASES.get(token) ?? token) : undefined;
+
+/** Whether `token` is `OP_CHECKLOCKTIMEVERIFY`, aliases included. */
+export const isCLTV = (token: string) => opcodeValue(token) === OP.CHECKLOCKTIMEVERIFY;
 
 const isScalar = (type: string) => Object.hasOwn(ARKADE_TYPE_ENCODINGS, type);
 export const serviceKey = (name: string) =>
@@ -144,8 +154,7 @@ export function flatFields(
     try {
         return flattenFields(fields as ArtifactParameter[], def.structs as ArtifactStruct[]);
     } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        return invalid(stage, message.replace(/^programFromArtifact: /, ""));
+        return invalid(stage, errorText(error).replace(/^programFromArtifact: /, ""));
     }
 }
 
@@ -257,10 +266,10 @@ function checkAsm(
         if (token.startsWith("OP_")) {
             const op = opcodeValue(token);
             if (op === undefined) invalid(stage, `unknown opcode "${token}"`);
-            else if (op >= 0x01 && op <= 0x4e) invalid(stage, `push opcode "${token}"`);
+            else if (isPush(op)) invalid(stage, `push opcode "${token}"`);
         } else if (DECIMAL.test(token)) {
             const n = BigInt(token);
-            if (n > MAX_SCRIPT_NUM || n < -MAX_SCRIPT_NUM) {
+            if (scriptNumOutOfRange(n)) {
                 invalid(stage, `number "${token}" out of range`);
             }
         } else if (HEX.test(token)) {
@@ -393,7 +402,7 @@ export function readArtifact(
             json = toJson(kept);
         }
     } catch (error) {
-        return invalid(stage, error instanceof Error ? error.message : String(error));
+        return invalid(stage, errorText(error));
     }
     if (json === null || typeof json !== "object" || Array.isArray(json)) {
         return invalid(stage, "not an object");

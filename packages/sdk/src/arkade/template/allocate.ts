@@ -9,8 +9,8 @@ import {
     Packet,
 } from "../../extension/asset/index.js";
 import type { CompiledRoute, CompiledTemplate } from "./compile.js";
-import { type ByteTemplate, errorText } from "./expression.js";
-import { fail, type TemplateSource } from "./types.js";
+import type { ByteTemplate } from "./expression.js";
+import { errorText, fail, type TemplateSource } from "./types.js";
 
 /** Satoshis per output; assets per output then burn (hex id → amount); new units per issue and output. */
 export interface Allocation {

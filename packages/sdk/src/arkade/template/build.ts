@@ -27,21 +27,19 @@ import {
     tweakedBy,
 } from "./compile.js";
 import { type DerivedContract, deriveContract } from "./contract.js";
-import { flatFields, type Leaf, opcodeValue } from "./definition.js";
+import { flatFields, isCLTV, type Leaf, MAX_SCRIPT_NUM } from "./definition.js";
 import { decodeTemplate, MAX_UINT32, NAMED_VAR, type TemplateType } from "./document.js";
 import {
     type ByteTemplate,
     type EvalContext,
-    errorText,
     evaluate,
     prepare,
-    MAX_SCRIPT_NUM,
     readInt,
     type Value,
     valueError,
 } from "./expression.js";
 import { extensionPackets } from "./packets.js";
-import { fail, type TemplateKeys, type TemplateSource } from "./types.js";
+import { errorText, fail, type TemplateKeys, type TemplateSource } from "./types.js";
 
 /** A compiled template with keys and variables checked against it. */
 export interface BoundTemplate {
@@ -276,8 +274,6 @@ function pushedNum({ op, data }: Token): number | undefined {
         return undefined;
     }
 }
-
-const isCLTV = (token: string) => opcodeValue(token) === OP.CHECKLOCKTIMEVERIFY;
 
 /**
  * The emulator takes only closures on a leaf naming its key, and arkd takes a locktime only from a

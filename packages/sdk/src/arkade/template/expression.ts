@@ -6,9 +6,17 @@ import type { Transaction } from "../../utils/transaction.js";
 import { optionalPeerError } from "../../utils/optionalPeer.js";
 import { OPCODE_VALUES } from "../opcodes.js";
 import { ARKADE_OPS, ArkadeScript } from "../script.js";
-import { DECIMAL, HEX, opcodeValue, PLACEHOLDER } from "./definition.js";
+import {
+    DECIMAL,
+    HEX,
+    isPush,
+    MAX_SCRIPT_NUM,
+    opcodeValue,
+    PLACEHOLDER,
+    scriptNumOutOfRange,
+} from "./definition.js";
 import { NAME, type ScalarType } from "./document.js";
-import { fail } from "./types.js";
+import { errorText, fail } from "./types.js";
 
 /** One piece of a byte template; `program` is the position of an output in the template's outputs. */
 export type Piece =
@@ -26,7 +34,6 @@ export interface Value {
 }
 
 const SPLICE = /^<!([^<>!]+)>$/;
-export const MAX_SCRIPT_NUM = 2 ** 53 - 1;
 const MAX_PUSH = 520;
 const MAX_SCRIPT = 10_000;
 const INT = ScriptNum(8, true);
@@ -151,7 +158,7 @@ export function checkExpression(tokens: string[], variables: Record<string, Scal
         if (DECIMAL.test(token) || HEX.test(token) || PLACEHOLDER.test(token)) continue;
         const op = opcodeValue(token);
         if (op === undefined) return bad(`expression: unknown opcode "${token}"`);
-        if (op >= 0x01 && op <= 0x4e) bad(`expression: push opcode "${token}"`);
+        if (isPush(op)) bad(`expression: push opcode "${token}"`);
         if (FORBIDDEN.has(op)) bad(`expression: forbidden opcode ${token}`);
     }
 }
@@ -214,9 +221,6 @@ export function valueError(type: string, raw: Uint8Array): string | undefined {
     return `unknown type "${type}"`;
 }
 
-export const errorText = (error: unknown) =>
-    error instanceof Error ? error.message : String(error);
-
 function pushData(token: string, raw: Uint8Array): Uint8Array {
     if (raw.length > MAX_PUSH) {
         throw new Error(`${token}: push of ${raw.length} bytes exceeds ${MAX_PUSH}`);
@@ -241,12 +245,12 @@ export function assemble(tokens: string[], lookup: (name: string) => Value): Uin
         if (token.startsWith("OP_")) {
             const op = opcodeValue(token);
             if (op === undefined) throw new Error(`unknown opcode "${token}"`);
-            if (op >= 0x01 && op <= 0x4e) throw new Error(`push opcode "${token}"`);
+            if (isPush(op)) throw new Error(`push opcode "${token}"`);
             return Uint8Array.of(op);
         }
         if (DECIMAL.test(token)) {
             const n = BigInt(token);
-            if (n > MAX_SCRIPT_NUM || n < -MAX_SCRIPT_NUM) {
+            if (scriptNumOutOfRange(n)) {
                 throw new Error(`number "${token}" out of range`);
             }
             return ArkadeScript.encode([n]);
@@ -307,6 +311,7 @@ export interface EvalContext {
     assetPacket?: Uint8Array;
 }
 
+// ponytail: the package's own types replace this once it is a devDependency.
 interface Vm {
     execute(request: {
         script: string;
@@ -319,7 +324,6 @@ interface Vm {
 }
 
 const VM_PEER = "@arkade-os/vm";
-// ponytail: the package's own types replace this once it is a devDependency.
 let vm: Promise<Vm> | undefined;
 
 function loadVm(): Promise<Vm> {

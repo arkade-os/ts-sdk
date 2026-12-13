@@ -151,6 +151,8 @@ export function canonicalJson(value: Json): string {
     return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
 }
 
+/** Hex SHA-256 of `text`. */
+export const textId = (text: string): string => hex.encode(sha256(new TextEncoder().encode(text)));
+
 /** Hex SHA-256 of the canonical text. */
-export const jsonId = (value: Json): string =>
-    hex.encode(sha256(new TextEncoder().encode(canonicalJson(value))));
+export const jsonId = (value: Json): string => textId(canonicalJson(value));

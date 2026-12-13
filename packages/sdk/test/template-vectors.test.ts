@@ -66,9 +66,9 @@ const document = (v: Vector) => (v.template_text ?? v.template) as string | obje
 /**
  * Each SDK outcome that differs from the vector's own: the SDK reads a trigger in the spec's form
  * only, builds a leaf a party signs when there is no delegation, and takes sealed values as
- * plaintext. Later tiers reuse it.
+ * plaintext.
  */
-export const OUTCOME: Record<string, string> = {
+const OUTCOME: Record<string, string> = {
     "supplied-taptree": "decode/invalid_template",
     "reject-trigger-capture-variable": "decode/invalid_template",
     "reject-trigger-context": "decode/invalid_template",

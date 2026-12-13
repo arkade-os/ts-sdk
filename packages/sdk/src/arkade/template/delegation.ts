@@ -2,7 +2,7 @@ import { OPCODE_VALUES } from "../opcodes.js";
 import type { ByteTemplate } from "./expression.js";
 import { checkExpression, isContextFree } from "./expression.js";
 import type { CompiledTemplate } from "./compile.js";
-import { DECIMAL, HEX, opcodeValue } from "./definition.js";
+import { DECIMAL, HEX, isPush, opcodeValue } from "./definition.js";
 import { NAME, type TriggerRule } from "./document.js";
 import { fail } from "./types.js";
 
@@ -75,7 +75,7 @@ function checkTriggerExpression(
         } else if (!DECIMAL.test(token) && !HEX.test(token)) {
             const op = opcodeValue(token);
             if (op === undefined) bad(`${where}: unknown opcode "${token}"`);
-            else if (op >= 0x01 && op <= 0x4e) bad(`${where}: push opcode "${token}"`);
+            else if (isPush(op)) bad(`${where}: push opcode "${token}"`);
             else if (REFUSED.has(op))
                 bad(`${where}: ${token} reads outside the funding transaction`);
         }

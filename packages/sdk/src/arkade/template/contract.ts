@@ -6,8 +6,8 @@ import { toXOnly } from "../../utils/keys.js";
 import { exitDelaySequence } from "../../utils/timelock.js";
 import { computeArkadeScriptPublicKey } from "../tweak.js";
 import { type Definition, serviceKey } from "./definition.js";
-import { assemble, encodeInt, errorText, type Value } from "./expression.js";
-import { fail, type TemplateKeys } from "./types.js";
+import { assemble, encodeInt, type Value } from "./expression.js";
+import { errorText, fail, type TemplateKeys } from "./types.js";
 
 /** A contract's taproot output and scripts, for its definition, arguments and keys. */
 export interface DerivedContract {

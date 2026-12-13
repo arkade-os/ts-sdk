@@ -7,8 +7,8 @@ import { BufferWriter } from "../../extension/utils.js";
 import { Transaction } from "../../utils/transaction.js";
 import { type Allocation, assetPacket, type Resolver } from "./allocate.js";
 import type { CompiledTemplate } from "./compile.js";
-import { type ByteTemplate, errorText } from "./expression.js";
-import { fail, type TemplateSource } from "./types.js";
+import type { ByteTemplate } from "./expression.js";
+import { errorText, fail, type TemplateSource } from "./types.js";
 
 /** The packet naming the templates that claim outputs. */
 const ADVERTISEMENT = 5;

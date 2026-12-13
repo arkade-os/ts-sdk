@@ -1,8 +1,6 @@
-import { sha256 } from "@noble/hashes/sha2.js";
-import { hex } from "@scure/base";
-import { canonicalJson, parseJson, toJson, type Json } from "./json.js";
+import { canonicalJson, parseJson, textId, toJson, type Json } from "./json.js";
 import { definitionJson, parseDefinition, type Definition } from "./definition.js";
-import { fail } from "./types.js";
+import { errorText, fail } from "./types.js";
 
 export type TemplateType = "proof" | "virtual" | "onchain";
 export type SlotType = "offchain" | "onchain";
@@ -808,8 +806,6 @@ function documentJson(doc: TemplateDocument, withDelegation: boolean): Json {
     ]);
 }
 
-const sha = (text: string) => hex.encode(sha256(new TextEncoder().encode(text)));
-
 function artifactIdsOf(doc: TemplateDocument): string[] {
     const ids: string[] = [];
     const add = (c: Construction) => {
@@ -842,7 +838,7 @@ export function decodeTemplate(document: string | object): DecodedTemplate {
             json = toJson(document);
         }
     } catch (error) {
-        return bad(error instanceof Error ? error.message : String(error));
+        return bad(errorText(error));
     }
     if (!isObject(json)) return bad("document must be an object");
     const format = json.format;
@@ -860,8 +856,8 @@ export function decodeTemplate(document: string | object): DecodedTemplate {
     return {
         document: doc,
         canonical,
-        id: sha(canonical),
-        spendId: sha(spend),
+        id: textId(canonical),
+        spendId: textId(spend),
         artifactIds: artifactIdsOf(doc),
     };
 }

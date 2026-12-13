@@ -24,6 +24,10 @@ export class TemplateError extends Error {
     }
 }
 
+/** The message of a caught value. */
+export const errorText = (error: unknown) =>
+    error instanceof Error ? error.message : String(error);
+
 export function fail(stage: TemplateStage, code: TemplateErrorCode, message: string): never {
     throw new TemplateError(stage, code, message);
 }
