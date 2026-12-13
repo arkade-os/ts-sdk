@@ -1,0 +1,79 @@
+pragma arkade ^0.2.0;
+
+// The buyer funds the escrow. Buyer and seller together release it to the seller; from
+// refund_locktime the buyer alone takes it back. Either way the coin is paid in full to a pinned
+// address, and the operator co-signs only once that script passes. If the operator stops
+// co-signing, each path has a unilateral counterpart on chain, after `arkade unroll` and a delay.
+//
+// Trust: renew needs no party's signature, so that an executor can move the coin into a new batch
+// before it expires while nobody is online: the operator signs it alone, or with the emulator
+// where the network has one. They sign only when renew's script passes, which keeps the address,
+// the value and the assets; but they hold the keys, so a dishonest operator (with its emulator)
+// could spend the coin through renew, off chain or after an unroll. To rule that out, delete renew,
+// its template and renewal_window, here and in scripts/deploy.ts. Nothing can renew the coin then,
+// so release, refund or unroll it before its batch expires (see README.md).
+contract Escrow(
+  pubkey buyer,
+  pubkey seller,
+  // The witness programs of the buyer's and the seller's Arkade addresses: the refund and the
+  // release pay the script 5120<program>.
+  bytes32 buyer_program,
+  bytes32 seller_program,
+  // The block height, or unix time, from which the buyer may take the coin back.
+  int refund_locktime,
+  // BIP68 sequences, at least the operator's exit delay. A leaf holds only one timelock, so
+  // refund_delay also spans deployment to refund_locktime: counted from the unroll, it cannot end
+  // before refund_locktime either.
+  int refund_delay,
+  int exit_delay,
+  // Seconds before its batch expires from which the coin may be renewed.
+  int renewal_window
+) {
+  function release() {
+    paysInFull(seller_program);
+  }
+
+  function release(signature buyerSig, signature sellerSig, signature operatorSig) tapscript {
+    require(checkMultisig([buyer, seller, tweak(operator, release)], [buyerSig, sellerSig, operatorSig]));
+  }
+
+  function refund() {
+    paysInFull(buyer_program);
+  }
+
+  function refund(signature buyerSig, signature operatorSig) tapscript {
+    require(after(refund_locktime));
+    require(checkMultisig([buyer, tweak(operator, refund)], [buyerSig, operatorSig]));
+  }
+
+  // Into the next batch, at this address, with the same value and assets, within renewal_window
+  // of the expiry.
+  function renew() {
+    requireRenewal(renewal_window);
+  }
+
+  function renew(signature operatorSig) tapscript {
+    require(checkSig(operatorSig, tweak(operator, renew)));
+  }
+
+  // On chain no script pins the outputs: the two signatures agree on them.
+  function unilateralRelease(signature buyerSig, signature sellerSig) tapscript {
+    require(older(exit_delay));
+    require(checkMultisig([buyer, seller], [buyerSig, sellerSig]));
+  }
+
+  function unilateralRefund(signature buyerSig) tapscript {
+    require(older(refund_delay));
+    require(checkSig(buyerSig, buyer));
+  }
+
+  // The output at this input's own index pays program its whole value, so two escrows spent
+  // together cannot both count one output.
+  private function paysInFull(bytes32 program) {
+    int i = this.activeInputIndex;
+    let paid = tx.outputs[i].script;
+    require(paid.version == 1, "taproot output");
+    require(paid.program == program, "payee");
+    require(tx.outputs[i].value >= tx.input.current.value, "full value");
+  }
+}

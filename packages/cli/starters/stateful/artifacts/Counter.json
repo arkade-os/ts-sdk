@@ -1,0 +1,173 @@
+{
+  "formatVersion": 1,
+  "contractName": "Counter",
+  "constructorInputs": [
+    {
+      "name": "owner",
+      "type": "pubkey"
+    },
+    {
+      "name": "exit_delay",
+      "type": "int"
+    },
+    {
+      "name": "renewal_window",
+      "type": "int"
+    }
+  ],
+  "functions": [
+    {
+      "name": "increment",
+      "arkade": {
+        "inputs": [],
+        "asm": [
+          "OP_PUSHCURRENTINPUTINDEX",
+          "OP_DUP",
+          "OP_INSPECTOUTPUTSCRIPTPUBKEY",
+          "OP_SWAP",
+          "OP_PUSHCURRENTINPUTINDEX",
+          "OP_INSPECTINPUTSCRIPTPUBKEY",
+          "OP_SWAP",
+          "OP_ROT",
+          "OP_EQUALVERIFY",
+          "OP_NUMEQUALVERIFY",
+          "OP_DUP",
+          "OP_INSPECTOUTPUTVALUE",
+          "OP_PUSHCURRENTINPUTINDEX",
+          "OP_INSPECTINPUTVALUE",
+          "OP_GREATERTHANOREQUAL",
+          "OP_VERIFY",
+          "2",
+          "OP_INSPECTPACKET",
+          "OP_VERIFY",
+          "2",
+          "OP_ROT",
+          "OP_INSPECTINPUTPACKET",
+          "OP_VERIFY",
+          "OP_BIN2NUM",
+          "OP_1ADD",
+          "8",
+          "OP_NUM2BIN",
+          "OP_EQUAL"
+        ]
+      },
+      "leaves": [
+        {
+          "name": "increment",
+          "witness": [
+            {
+              "name": "ownerSig",
+              "type": "signature",
+              "encoding": "schnorr-64"
+            },
+            {
+              "name": "operatorSig",
+              "type": "signature",
+              "encoding": "schnorr-64",
+              "injected": true
+            }
+          ],
+          "asm": [
+            "<owner>",
+            "OP_CHECKSIGVERIFY",
+            "<OPERATOR_KEY:increment>",
+            "OP_CHECKSIG"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "renew",
+      "arkade": {
+        "inputs": [],
+        "asm": [
+          "OP_PUSHEXPIRY",
+          "<renewal_window>",
+          "OP_SUB",
+          "OP_CHECKTIME",
+          "OP_VERIFY",
+          "0x74797065",
+          "OP_INSPECTINTENTMESSAGE",
+          "OP_VERIFY",
+          "0x7265676973746572",
+          "OP_EQUALVERIFY",
+          "0x6f6e636861696e5f6f75747075745f696e6465786573",
+          "OP_INSPECTINTENTMESSAGE",
+          "OP_VERIFY",
+          "0x5b5d",
+          "OP_EQUALVERIFY",
+          "OP_PUSHCURRENTINPUTINDEX",
+          "1",
+          "OP_SUB",
+          "7",
+          "0",
+          "OP_TUNNEL",
+          "OP_VERIFY",
+          "2",
+          "OP_INSPECTPACKET",
+          "OP_VERIFY",
+          "2",
+          "OP_PUSHCURRENTINPUTINDEX",
+          "OP_INSPECTINPUTPACKET",
+          "OP_VERIFY",
+          "OP_EQUAL"
+        ]
+      },
+      "leaves": [
+        {
+          "name": "renew",
+          "witness": [
+            {
+              "name": "operatorSig",
+              "type": "signature",
+              "encoding": "schnorr-64",
+              "injected": true
+            }
+          ],
+          "asm": [
+            "<OPERATOR_KEY:renew>",
+            "OP_CHECKSIG"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "unilateralExit",
+      "leaves": [
+        {
+          "name": "unilateralExit",
+          "witness": [
+            {
+              "name": "ownerSig",
+              "type": "signature",
+              "encoding": "schnorr-64"
+            }
+          ],
+          "asm": [
+            "<exit_delay>",
+            "OP_CHECKSEQUENCEVERIFY",
+            "OP_DROP",
+            "<owner>",
+            "OP_CHECKSIG"
+          ]
+        }
+      ]
+    }
+  ],
+  "codeHash": "sha256:fa7f57149b21bdd89aa51c1a9f3a968e595a74a1476f80dab06e056d588283a8",
+  "source": {
+    "entry": "contracts/Counter.ark",
+    "files": {
+      "contracts/Counter.ark": "pragma arkade ^0.2.0;\n\n// A counter whose count lives in packet 2 of the transaction that made its coin, as 8 bytes,\n// little-endian. Each increment spends the coin into the next one, at this address and of at least\n// its value, in a transaction whose packet 2 holds the count plus one. The owner signs it, and the\n// operator co-signs only once that script passes. The owner leaves through unilateralExit, after\n// `arkade unroll` and a delay.\n//\n// Two limits come with it. The operator enforces the script off chain only: once unrolled, the coin\n// leaves the state machine through unilateralExit, where nothing checks a count. And anyone can pay\n// this address with any packet, so a count means something only along the chain of spends from the\n// funding outpoint that deployments/ records.\n//\n// Trust: renew needs no party's signature, so that an executor can move the coin into a new batch\n// before it expires while nobody is online: the operator signs it alone, or with the emulator where\n// the network has one. They sign only when renew's script passes, which keeps the address, the\n// value, the assets and the count; but they hold the keys, so a dishonest operator (with its\n// emulator) could spend the coin through renew, off chain or after an unroll. To rule that out,\n// delete renew, its template and renewal_window, here and in scripts/deploy.ts. Nothing can renew\n// the coin then, so unroll it before its batch expires (see README.md).\ncontract Counter(\n  pubkey owner,\n  // A BIP68 sequence, at least the operator's exit delay.\n  int exit_delay,\n  // Seconds before its batch expires from which the coin may be renewed.\n  int renewal_window\n) {\n  // The count's packet type.\n  const int COUNT = 2;\n\n  // The output at this input's own index continues the counter, so two counters spent together\n  // cannot both count one output.\n  function increment() {\n    int i = this.activeInputIndex;\n    require(tx.outputs[i].script == tx.input.current.script, \"same address\");\n    require(tx.outputs[i].value >= tx.input.current.value, \"same value\");\n    require(tx.packet(COUNT) == int2bytes(bytes2int(tx.inputs[i].packet(COUNT)) + 1, 8), \"count + 1\");\n  }\n\n  function increment(signature ownerSig, signature operatorSig) tapscript {\n    require(checkMultisig([owner, tweak(operator, increment)], [ownerSig, operatorSig]));\n  }\n\n  // Into the next batch, at this address, with the same value, assets and count, within\n  // renewal_window of the expiry. The operator copies the renewal's packets to the transaction\n  // that makes the renewed coin.\n  function renew() {\n    requireRenewal(renewal_window);\n    require(tx.packet(COUNT) == tx.inputs[this.activeInputIndex].packet(COUNT), \"same count\");\n  }\n\n  function renew(signature operatorSig) tapscript {\n    require(checkSig(operatorSig, tweak(operator, renew)));\n  }\n\n  // On chain no script reads a packet: the owner's signature alone decides where the coin goes.\n  function unilateralExit(signature ownerSig) tapscript {\n    require(older(exit_delay));\n    require(checkSig(ownerSig, owner));\n  }\n}\n"
+    }
+  },
+  "compiler": {
+    "name": "arkadec",
+    "version": "0.2.0",
+    "options": {
+      "optimize": true
+    }
+  },
+  "updatedAt": "2026-12-11T18:23:08.433+00:00",
+  "fingerprint": "sha256:2c9defbe587d85e29216aa01e031f95ff45ea4a7758d71a0ca5bb4a0511b9371"
+}

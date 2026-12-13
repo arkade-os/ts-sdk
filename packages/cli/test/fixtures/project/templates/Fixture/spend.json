@@ -1,0 +1,4 @@
+{
+    "version": "template/v1",
+    "inputs": [{ "contract": { "definition": { "artifact": "stale" } } }]
+}

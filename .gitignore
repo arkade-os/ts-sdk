@@ -23,6 +23,9 @@ TASKS.md
 CLAUDE.md
 .claude
 *.agents.md
+# ...except the agent guidance `arkade init` writes into new projects
+!packages/cli/starters/common/CLAUDE.md
+!packages/cli/starters/common/.claude
 
 # Per-package symlink to the shared regtest submodule (created by scripts/regtest.sh)
 packages/*/regtest

@@ -42,6 +42,16 @@ const PACKAGES = [
         order: 3,
         excludeFromAll: true,
     },
+    {
+        key: "cli",
+        name: "@arkade-os/cli",
+        dir: path.join(ROOT_DIR, "packages/cli"),
+        pkgJson: path.join(ROOT_DIR, "packages/cli/package.json"),
+        tagPrefix: "@arkade-os/cli/",
+        order: 4,
+        dependsOnSdk: true,
+        bumpFlag: "--cli-bump",
+    },
 ];
 
 const PACKAGE_BY_KEY = Object.fromEntries(PACKAGES.map((p) => [p.key, p]));
@@ -255,7 +265,7 @@ ${DEPENDENT_PACKAGES.map(
 Releasing SDK implies a dependent release of ${DEPENDENT_PACKAGES.map((p) => p.name).join(" and ")}
 because they depend on SDK via workspace:* (pnpm rewrites this to an exact
 version on pack/publish). The solver-discovery target releases independently.
-The all target releases the SDK and Swap.
+The all target releases the SDK, Swap and the CLI.
 
 Stable releases (patch/minor/major or a literal non-prerelease version) must
 be run from master, unless --allow-any-branch is passed. Prerelease releases

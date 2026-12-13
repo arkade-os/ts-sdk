@@ -1,0 +1,22 @@
+{
+    "format": "template/v1",
+    "type": "virtual",
+    "variables": { "buyer": "pubkey", "seller": "pubkey", "payout": "bytes32" },
+    "inputs": [
+        {
+            "name": "funds",
+            "contract": {
+                "definition": { "artifact": "unbuilt" },
+                "arguments": { "buyer": "<buyer>", "seller": "<seller>" }
+            },
+            "spend": { "function": "release", "leaf": "release" }
+        }
+    ],
+    "outputs": [
+        {
+            "name": "payout",
+            "value": { "from": "funds" },
+            "locking": "5120<payout>"
+        }
+    ]
+}
