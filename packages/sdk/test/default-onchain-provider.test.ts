@@ -6,19 +6,25 @@ const opened = vi.hoisted(() => [] as string[]);
 const closed = vi.hoisted(() => [] as string[]);
 const scriptEvents = vi.hoisted(() => [] as string[]);
 const heldUnsubscribe = vi.hoisted(() => ({ send: () => {} }));
+const sent = vi.hoisted(() => [] as string[]);
+const connect = vi.hoisted(() => ({ signet: () => {} }));
 
 vi.mock("ws-electrumx-client", () => ({
     ElectrumWS: class {
         constructor(private readonly url: string) {
             opened.push(url);
         }
+        on(event: string, callback: () => void) {
+            if (event !== "connected") return;
+            if (this.url === "wss://electrum.signet.arkade.sh") connect.signet = callback;
+            else queueMicrotask(callback);
+        }
         async close() {
             closed.push(this.url);
             return true;
         }
         async request(method: string) {
-            // a server that never connects: the library waits for it without a deadline
-            if (this.url === "wss://electrum.signet.arkade.sh") return new Promise(() => {});
+            sent.push(method);
             if (method === "blockchain.estimatefee") return 0.0001;
             if (method === "blockchain.scripthash.get_history") return [];
             throw new Error(`unexpected request ${method}`);
@@ -58,6 +64,7 @@ it("keeps the shared connection open when a caller closes it", async () => {
 it("rejects a read the server leaves unanswered for READ_TIMEOUT_MS", async () => {
     vi.useFakeTimers();
     try {
+        const before = [...sent];
         const read = defaultOnchainProvider("signet").getFeeRate();
         const outcome = expect(read).rejects.toMatchObject({
             message:
@@ -65,6 +72,10 @@ it("rejects a read the server leaves unanswered for READ_TIMEOUT_MS", async () =
         });
         await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS);
         await outcome;
+        // given up on, so a late connection does not send it
+        connect.signet();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sent).toEqual(before);
     } finally {
         vi.useRealTimers();
     }

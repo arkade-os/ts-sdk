@@ -5,7 +5,7 @@ import { ElectrumWS } from "ws-electrumx-client";
 import { getNetwork, type Network, type NetworkName } from "../networks";
 import { READ_TIMEOUT_MS } from "../utils/fetch";
 import type { Coin } from "../wallet";
-import type { ExplorerTransaction, OnchainProvider } from "./onchain";
+import { type ExplorerTransaction, type OnchainProvider, reconnectDelayMs } from "./onchain";
 
 /**
  * The Electrum client methods the providers call. `ElectrumWS` from
@@ -361,7 +361,8 @@ export class WsElectrumChainSource {
             if (subscription.listeners.size > 0) return;
         }
         this.scriptStatus.delete(scriptHash);
-        // A reconnect re-subscribes a newer watch before sending this parked unsubscribe.
+        // A caller's own `ElectrumWS` holds this while disconnected, and on reconnect sends it
+        // after re-subscribing a newer watch.
         const resubscribe = () => {
             const live = this.scriptStatus.get(scriptHash);
             if (live)
@@ -1189,15 +1190,87 @@ export class ElectrumOnchainProvider implements OnchainProvider {
     }
 }
 
-/** `ElectrumWS` connects in its constructor; this waits for the first call. */
-class LazyElectrumSocket implements ElectrumSocket {
+type Waiter = { resolve: (ws: ElectrumWS) => void; reject: (err: Error) => void };
+type KeptSubscription = {
+    method: string;
+    params: (string | number)[];
+    callback: (...payload: unknown[]) => unknown;
+};
+
+/**
+ * An {@link ElectrumSocket} that owns reconnection: `ws-electrumx-client` never dials again after a
+ * failed dial, so each attempt is a new `ElectrumWS`. Dials on first use. A request waits for a
+ * connection and rejects if its socket drops; a subscription is kept and sent to every new socket.
+ */
+export class ReconnectingElectrumSocket implements ElectrumSocket {
+    /** The socket being dialed or in use. */
     private ws?: ElectrumWS;
+    private connected = false;
+    private closed = false;
+    private failures = 0;
+    private redial?: ReturnType<typeof setTimeout>;
+    private readonly waiting = new Set<Waiter>();
+    private readonly subscriptions = new Map<string, KeptSubscription>();
 
-    constructor(private readonly url: string) {}
+    constructor(
+        private readonly url: string,
+        private readonly backoffBaseMs?: number,
+    ) {}
 
-    private open(): ElectrumWS {
-        this.ws ??= new ElectrumWS(this.url);
-        return this.ws;
+    private dial(): void {
+        if (this.closed || this.ws || this.redial !== undefined) return;
+        let ws: ElectrumWS;
+        try {
+            ws = new ElectrumWS(this.url);
+        } catch {
+            this.scheduleRedial();
+            return;
+        }
+        // Private in the library, whose instances all share one options object that `close()`
+        // writes to. Its own copy, so that no other socket's `close()` reaches this one.
+        Object.assign(ws, { options: { reconnect: false, verbose: false } });
+        this.ws = ws;
+        ws.on("connected", () => this.onConnected(ws));
+        ws.on("close", () => this.drop(ws));
+    }
+
+    private onConnected(ws: ElectrumWS): void {
+        if (this.ws !== ws) return;
+        this.connected = true;
+        for (const waiter of this.waiting) waiter.resolve(ws);
+        this.waiting.clear();
+        const kept = [...this.subscriptions.values()];
+        // After the library's own resubscribe loop, which would otherwise send these twice.
+        queueMicrotask(() => {
+            Promise.all(kept.map((s) => ws.subscribe(s.method, s.callback, ...s.params))).then(
+                // Not before: a server refusing the replay would be re-dialed at the base delay.
+                () => (this.failures = 0),
+                () => this.drop(ws),
+            );
+        });
+    }
+
+    private drop(ws: ElectrumWS): void {
+        if (this.ws !== ws) return;
+        this.ws = undefined;
+        this.connected = false;
+        // Rejects the requests in flight, which the library leaves to their timeout.
+        ws.close("disconnected").catch(() => {});
+        this.scheduleRedial();
+    }
+
+    private scheduleRedial(): void {
+        this.redial = setTimeout(
+            () => {
+                this.redial = undefined;
+                this.dial();
+            },
+            reconnectDelayMs(this.failures++, this.backoffBaseMs),
+        );
+    }
+
+    private closedError(): Error {
+        return new Error(`Electrum ${this.url} socket is closed`);
     }
 
     // `ElectrumWS` waits for a connection with no deadline; Esplora reads give up at this one.
@@ -1216,34 +1289,76 @@ class LazyElectrumSocket implements ElectrumSocket {
         method: string,
         ...params: (boolean | string | number | (string | number)[])[]
     ): Promise<T> {
-        return this.bounded(method, this.open().request<T>(method, ...params));
+        let waiter: Waiter | undefined;
+        const socket = new Promise<ElectrumWS>((resolve, reject) => {
+            if (this.closed) return reject(this.closedError());
+            if (this.ws && this.connected) return resolve(this.ws);
+            waiter = { resolve, reject };
+            this.waiting.add(waiter);
+            this.dial();
+        });
+        const answer = socket.then((ws) => ws.request<T>(method, ...params));
+        // A request given up on must not be sent later: it may be a broadcast.
+        return this.bounded(method, answer).finally(() => waiter && this.waiting.delete(waiter));
     }
 
-    subscribe(
+    async subscribe(
         method: string,
         callback: (...payload: unknown[]) => unknown,
         ...params: (string | number)[]
     ): Promise<void> {
-        return this.open().subscribe(method, callback, ...params);
+        if (this.closed) throw this.closedError();
+        this.subscriptions.set(subscriptionKey(method, params), { method, params, callback });
+        const ws = this.ws;
+        if (!ws || !this.connected) return this.dial();
+        try {
+            await ws.subscribe(method, callback, ...params);
+        } catch (err) {
+            // Dropped rather than refused: the next socket gets it.
+            if (this.ws === ws || this.closed) throw err;
+        }
     }
 
     // Unbounded: settling triggers a newer watch's re-subscribe, which must follow the send.
-    unsubscribe(method: string, ...params: (string | number)[]): Promise<unknown> {
-        return this.open().unsubscribe(method, ...params);
+    async unsubscribe(method: string, ...params: (string | number)[]): Promise<unknown> {
+        this.subscriptions.delete(subscriptionKey(method, params));
+        // Disconnected, there is nothing to send: the next socket never learns of the entry.
+        if (!this.ws || !this.connected) return;
+        return this.ws.unsubscribe(method, ...params);
     }
 
     async close(): Promise<boolean> {
+        this.closed = true;
+        this.connected = false;
+        clearTimeout(this.redial);
+        for (const waiter of this.waiting) waiter.reject(this.closedError());
+        this.waiting.clear();
+        this.subscriptions.clear();
+        const ws = this.ws;
+        this.ws = undefined;
+        return ws ? ws.close("close") : true;
+    }
+}
+
+/** Every wallet in the realm reads through it: one caller must not end another's watches. */
+class SharedElectrumSocket extends ReconnectingElectrumSocket {
+    override async close(): Promise<boolean> {
         return true;
     }
+}
+
+/** As `ElectrumWS` keys its subscriptions. */
+function subscriptionKey(method: string, params: (string | number)[]): string {
+    return typeof params[0] === "string" ? `${method}-${params[0]}` : method;
 }
 
 const defaultProviders = new Map<NetworkName, ElectrumOnchainProvider>();
 
 /**
  * The onchain provider when the caller passes none: one per network per realm, opened on first use
- * and never closed. Its `close()` does nothing, since `ws-electrumx-client`'s `close()` turns off
- * reconnect for every socket in the realm. A read the server leaves unanswered rejects after
- * `READ_TIMEOUT_MS`. Throws for testnet, whose listed server takes no WebSocket connections.
+ * and never closed, re-dialing with backoff after a failed dial or an outage. Its `close()` does
+ * nothing, since every wallet in the realm shares it. A read the server leaves unanswered rejects
+ * after `READ_TIMEOUT_MS`. Throws for testnet, whose listed server takes no WebSocket connections.
  */
 export function defaultOnchainProvider(network: NetworkName): ElectrumOnchainProvider {
     let provider = defaultProviders.get(network);
@@ -1256,7 +1371,7 @@ export function defaultOnchainProvider(network: NetworkName): ElectrumOnchainPro
                 `No default onchain provider for network '${network}': pass one explicitly`,
             );
         }
-        provider = new ElectrumOnchainProvider(new LazyElectrumSocket(url), getNetwork(network));
+        provider = new ElectrumOnchainProvider(new SharedElectrumSocket(url), getNetwork(network));
         defaultProviders.set(network, provider);
     }
     return provider;
