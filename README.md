@@ -19,6 +19,7 @@ The [`regtest/`](regtest/) directory is a shared regtest environment, vendored a
 
 - Node.js >= 24.22.1 < 27 (LTS; see `.nvmrc`)
 - pnpm >= 10.25.0 < 11
+- Go >= 1.21, to build `@arkade-os/vm` (it fetches the version `packages/vm/go/go.mod` names)
 
 ```bash
 corepack enable
