@@ -12,11 +12,7 @@ func main() {
 			if len(args) > 0 {
 				req = args[0].String()
 			}
-			out, err := Handle(op, []byte(req))
-			if err != nil {
-				return `{"fault":"internal error"}`
-			}
-			return string(out)
+			return string(handle(op, []byte(req)))
 		}))
 	}
 	js.Global().Set("arkadeVm", api)

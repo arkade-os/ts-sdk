@@ -77,7 +77,7 @@ func (f *fetcher) FetchVtxoPrevOutPkScript(op wire.OutPoint) []byte {
 	return nil
 }
 
-// ops are the operations Handle runs, by name.
+// ops are the operations main exposes, by name.
 var ops = map[string]func([]byte) (any, error){
 	"execute": execute,
 	"version": func([]byte) (any, error) {
@@ -85,25 +85,21 @@ var ops = map[string]func([]byte) (any, error){
 	},
 }
 
-// Handle runs one op over JSON. A malformed request, an unknown op or a panic comes back as
-// {"fault": message}, so one bad request cannot stop the WebAssembly runtime that serves every
-// later call. A script that fails is not a fault: it is reported in the result.
-func Handle(op string, req []byte) (resp []byte, err error) {
+// handle runs one op over JSON. A malformed request or a panic comes back as {"fault": message},
+// so one bad request cannot stop the WebAssembly runtime that serves every later call. A script
+// that fails is not a fault: it is reported in the result.
+func handle(op string, req []byte) (resp []byte) {
 	defer func() {
 		if r := recover(); r != nil {
-			resp, err = json.Marshal(map[string]string{"fault": fmt.Sprintf("%s: %v", op, r)})
+			resp, _ = json.Marshal(map[string]string{"fault": fmt.Sprintf("%s: %v", op, r)})
 		}
 	}()
-	var out any
-	if run, ok := ops[op]; ok {
-		out, err = run(req)
-	} else {
-		err = fmt.Errorf("unknown op %q", op)
-	}
+	out, err := ops[op](req)
 	if err != nil {
 		out = map[string]string{"fault": err.Error()}
 	}
-	return json.Marshal(out)
+	resp, _ = json.Marshal(out)
+	return resp
 }
 
 func decodeTx(h string) (*wire.MsgTx, error) {
