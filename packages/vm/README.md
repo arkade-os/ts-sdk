@@ -4,7 +4,7 @@ The Arkade script VM (the Go module `github.com/arkade-os/emulator/pkg/arkade`, 
 
 Two uses:
 
-- Evaluating a binding expression of a template, as the SDK's template builder does.
+- Evaluating a binding expression of a `template/v1` document.
 - Running a contract's script with a witness against a spend in a contract test, as the operator runs it, signatures included.
 
 ## Examples
@@ -47,7 +47,7 @@ version(): Promise<string> // the VM module's version, as go/go.mod pins it
 
 The fields of `ExecuteRequest` and `ExecuteResult` are documented in [`src/index.ts`](src/index.ts).
 
-A script that fails is a result with `error` set. A malformed request (bad hex, `inputIndex` out of range, a number of prevouts that differs from the number of inputs, two inputs spending one outpoint) rejects with `VmError`. The script, stack and element size limits apply. Without `leaf` the script runs with no tapscript context, so the signature opcodes (`OP_CHECKSIG`, `OP_CHECKSIGVERIFY`, `OP_CHECKSIGADD`, `OP_CODESEPARATOR`, `OP_SIGHASH`) fail; with it the run is the operator's spend through that leaf, as `leaf` in `src/index.ts` says.
+Check `valid`, not only `error`: a script that fails sets `error`, but without `leaf` one that ends on a false stack is just `valid: false`. A malformed request (bad hex, `inputIndex` out of range, a number of prevouts that differs from the number of inputs, two inputs spending one outpoint) rejects with `VmError`. The script, stack and element size limits apply. Without `leaf` the script runs with no tapscript context, so the signature opcodes (`OP_CHECKSIG`, `OP_CHECKSIGVERIFY`, `OP_CHECKSIGADD`, `OP_CODESEPARATOR`, `OP_SIGHASH`) fail; with it the run is the operator's spend through that leaf, as `leaf` in `src/index.ts` says.
 
 ## Loading
 
