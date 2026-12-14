@@ -9,6 +9,7 @@ TypeScript packages for the Arkade Bitcoin wallet ecosystem: onchain and offchai
 | [`@arkade-os/sdk`](packages/sdk/) | Bitcoin wallet SDK with Taproot and Arkade support |
 | [`@arkade-os/swap`](packages/swap/) | Client-side Arkade Intents asset swaps: state a route, get an outcome — pay, receive, exchange |
 | [`@arkade-os/solver-discovery`](packages/solver-discovery/) | Solver-card discovery from registries, pinned cards, and Nostr |
+| [`@arkade-os/vm`](packages/vm/) | The Arkade script VM compiled to WebAssembly |
 | [`@arkade-os/spellbook`](packages/spellbook/) | Reusable Arkade Language spells to import into your own contracts |
 
 The [`regtest/`](regtest/) directory is a shared regtest environment, vendored as the
@@ -66,7 +67,7 @@ After regenerating, sanity-check that source links in the generated HTML point t
 ## Releasing
 
 Releases run from the repository root. Releasing `sdk` also bumps its dependent
-`swap` package. The `solver-discovery` target releases the discovery client independently.
+`swap` package. The `solver-discovery` and `vm` targets release independently; `vm` needs Go.
 
 ```bash
 pnpm run release -- sdk patch           # SDK + dependent swap patch

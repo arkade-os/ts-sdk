@@ -1,0 +1,46 @@
+{
+    "name": "@arkade-os/vm",
+    "version": "0.0.0",
+    "description": "The Arkade script VM compiled to WebAssembly.",
+    "license": "MIT",
+    "type": "module",
+    "sideEffects": false,
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "types": "./dist/index.d.ts",
+    "main": "./dist/index.js",
+    "files": [
+        "dist",
+        "README.md"
+    ],
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/arkade-os/ts-sdk.git",
+        "directory": "packages/vm"
+    },
+    "bugs": {
+        "url": "https://github.com/arkade-os/ts-sdk/issues"
+    },
+    "homepage": "https://github.com/arkade-os/ts-sdk/tree/master/packages/vm#readme",
+    "engines": {
+        "node": ">=22"
+    },
+    "scripts": {
+        "build": "node build.mjs && tsc -p tsconfig.json",
+        "format": "biome format --write src test.mjs build.mjs tsconfig.json",
+        "lint": "biome format src test.mjs build.mjs tsconfig.json",
+        "test": "pnpm run test:unit",
+        "test:unit": "go -C go test . && node --test test.mjs",
+        "prepack": "pnpm run build"
+    },
+    "devDependencies": {
+        "typescript": "5.9.2"
+    },
+    "publishConfig": {
+        "access": "public"
+    }
+}
