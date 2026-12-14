@@ -151,8 +151,11 @@ const ASSET_GROUP_RECORD: [string, string][] = [
     ["amount", "int"],
 ];
 
-/** Native result structs, in the field order the compiler flattens them. */
-const NATIVE_STRUCTS: Record<string, [string, string][]> = {
+/**
+ * Native result structs, in the field order the compiler flattens them.
+ * @internal
+ */
+export const NATIVE_STRUCTS: Record<string, [string, string][]> = {
     AssetId: [
         ["txid", "bytes32"],
         ["gidx", "int"],
@@ -339,6 +342,17 @@ function flatten(
     }
 
     return [inputDef(param.name, param.type)];
+}
+
+/**
+ * The scalars of `fields` in place, arrays by index and structs in field order, against a fresh
+ * layout budget.
+ * @internal
+ */
+export function flattenFields(fields: ArtifactParameter[], structs: ArtifactStruct[]): InputDef[] {
+    const byName = new Map(structs.map((struct) => [struct.name, struct] as const));
+    const budget = { left: MAX_LAYOUT_CHARS };
+    return fields.flatMap((field) => flatten(field, byName, budget));
 }
 
 /** Artifact opcodes are `OP_`-prefixed; @scure keeps that prefix only on OP_0..OP_16. */
@@ -648,6 +662,17 @@ function legacyOperatorLeaf(asm: string[]): string[] {
             ? [...server, token.replace("OPERATOR_KEY:", "EMULATOR_KEY:")]
             : [token],
     );
+}
+
+/** `artifact` with every leaf spelled out as `singleOperatorKey: false` reads it. */
+export function withLegacyOperatorLeaves(artifact: CompilerArtifact): CompilerArtifact {
+    return {
+        ...artifact,
+        functions: artifact.functions.map((group) => ({
+            ...group,
+            leaves: group.leaves.map((leaf) => ({ ...leaf, asm: legacyOperatorLeaf(leaf.asm) })),
+        })),
+    };
 }
 
 /** `condition? · timelock? · N-of-N`. Anything else is refused. */

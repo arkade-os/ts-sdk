@@ -836,6 +836,26 @@ assertClaimDelegation(delegation, claim.script, claim.templateId)
   the solver could settle the invoice without the lockup being funded, the same trust covclaimd
   had. It also learns the amount, the payout program and the timing.
 
+#### Spending from a template (experimental)
+
+`buildTemplateSpend` turns a `template/v1` document, its artifacts, keys, variables and sources into an unsigned virtual or onchain spend, and `submitTemplateSpend` sends it once signed: to the operator, or through the emulator when an input runs a covenant. Only a template with binding expressions needs the optional peer `@arkade-os/vm`; the rest builds without WebAssembly. The `@arkade-os/sdk/template` API is unstable and may change in any release.
+
+```typescript
+import { buildTemplateSpend, submitTemplateSpend, templateSources } from '@arkade-os/sdk/template'
+import { hex } from "@scure/base"
+
+const spend = await buildTemplateSpend({
+  document, artifacts, variables,
+  keys: { server: hex.decode(info.signerPubkey) },
+  sources: await templateSources(indexer, [{ txid, vout }]),
+  checkpointTapscript: hex.decode(info.checkpointTapscript),
+})
+// sign spend.arkTx and spend.checkpoints with the parties' identities, then:
+const txid = await submitTemplateSpend(spend, { operator })
+```
+
+See the TSDoc of the exports for the rest.
+
 ### Delegation
 
 > **Deprecated**: the delegator is retired; use the [executor](#executor).

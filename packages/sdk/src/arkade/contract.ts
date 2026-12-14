@@ -79,8 +79,7 @@ import {
 } from "../script/tapscript";
 import type { TapLeafScript } from "../script/base";
 import { toXOnly } from "../utils/keys";
-import { timelockToSequence } from "../utils/timelock";
-import { toTimelock } from "../wallet/timelockPolicy";
+import { exitDelaySequence, timelockToSequence } from "../utils/timelock";
 import { assertValidServerUnrollScript } from "../wallet/checkpointExitDelay";
 import {
     buildOffchainTx,
@@ -89,7 +88,6 @@ import {
     type ArkTxInput,
     type OffchainTxSubmitProvider,
 } from "../utils/arkTransaction";
-import { ConditionWitness, PrevArkTxField, setArkPsbtField } from "../utils/unknownFields";
 import { attachPrevArkTxs, attachPrevoutTxs, PrevTxUnavailableError } from "../utils/prevoutTx";
 import { prepareOwnedInput, submitOnchainSpend } from "../contracts/onchainSpend";
 import { Transaction } from "../utils/transaction";
@@ -1190,18 +1188,18 @@ export class ArkadeTransactionBuilder {
                     tapLeafScript: unlocker.fn.tapLeafScript,
                     tapTree: unlocker.contract.tapTree,
                     operatorKeyTweaks: unlocker.contract.vtxoScript.operatorKeyTweaks(unlocker.fn),
+                    // Set first: the resolver below skips inputs already carrying the field (the
+                    // emulator refuses an input bearing two).
+                    prevArkTx: coin.sourceTx,
+                    conditionWitness: (unlocker.fn.def.tapscript.witness ?? []).map((w) =>
+                        witnessBytes(unlocker, "tapscript", w),
+                    ),
                 })),
                 ...this.fundingCoins,
             ],
             outputs,
             this.client.checkpoint,
         );
-
-        // Set first: the resolver below skips inputs already carrying the field (the emulator
-        // refuses an input bearing two).
-        inputs.forEach(({ coin }, i) => {
-            if (coin.sourceTx) setArkPsbtField(arkTx, i, PrevArkTxField, coin.sourceTx);
-        });
 
         // Emulator v0.0.7+ requires PrevArkTx on every input. Ark input i spends checkpoint i,
         // which spends inputs[i], so carry the coin's own creating tx, not the checkpoint.
@@ -1219,15 +1217,6 @@ export class ArkadeTransactionBuilder {
                 indexer,
             );
         }
-
-        inputs.forEach(({ unlocker }, i) => {
-            const condition = (unlocker.fn.def.tapscript.witness ?? []).map((w) =>
-                witnessBytes(unlocker, "tapscript", w),
-            );
-            if (condition.length === 0) return;
-            setArkPsbtField(arkTx, i, ConditionWitness, condition);
-            setArkPsbtField(checkpoints[i], 0, ConditionWitness, condition);
-        });
 
         // Asset (type 0), emulator (type 1), then caller packets, in one OP_RETURN extension.
         const packets: ExtensionPacket[] = [];
@@ -1575,19 +1564,6 @@ function witnessBytes(
     ref: WitnessRef,
 ): Uint8Array {
     return witnessRefToBytes(ref, args[segment], contract.args);
-}
-
-/** The operator's exit delay as the BIP68 sequence `<OPERATOR_EXIT_DELAY>` binds. */
-function exitDelaySequence(delay: bigint | undefined): bigint {
-    if (delay === undefined || delay <= 0n)
-        throw new Error("compiler artifact: the operator must provide a positive exit delay");
-    const typed = toTimelock(delay);
-    if (typed.type === "seconds" && delay % 512n !== 0n) {
-        throw new Error(
-            `compiler artifact: the operator's exit delay ${delay}s must be a multiple of 512 seconds`,
-        );
-    }
-    return BigInt(timelockToSequence(typed));
 }
 
 /** A contract instantiated by another, compiled, under its program's name. */
