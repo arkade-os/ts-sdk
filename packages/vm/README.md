@@ -4,7 +4,7 @@ The Arkade script VM (the Go module `github.com/arkade-os/emulator/pkg/arkade`, 
 
 Two uses:
 
-- Evaluating a binding expression of a template, as the executor's template builder does.
+- Evaluating a binding expression of a template, as the SDK's template builder does.
 - Running a leaf script with a witness against a transaction in a contract test, if it checks no signature (see below).
 
 ## Examples
