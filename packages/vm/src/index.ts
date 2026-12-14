@@ -3,7 +3,7 @@ export interface Prevout {
     amount: bigint;
     /** Hex scriptPubKey of the coin being spent. */
     script: string;
-    /** Hex serialized previous ark transaction. */
+    /** Hex serialized previous ark transaction, for the opcodes that read it. */
     arkTx?: string;
 }
 
@@ -18,9 +18,9 @@ export interface ExecuteRequest {
     inputIndex: number;
     /** One per tx input, in input order. */
     prevouts: Prevout[];
-    /** Unix seconds: the coin's expiry. */
+    /** Unix seconds: the coin's expiry, read by `OP_PUSHEXPIRY`. */
     expiry?: number;
-    /** Hex serialized asset packet of the assets the inputs hold. */
+    /** Hex serialized asset packet of the assets the inputs hold; absent means an empty one. */
     assetPacket?: string;
     /** Record each step. */
     trace?: boolean;
@@ -31,7 +31,7 @@ export interface ExecuteResult {
     stack: string[];
     /** The VM's error; absent when every step succeeded. */
     error?: string;
-    /** No error and the final-state check passes. */
+    /** No error and the final stack is exactly one true item. */
     valid: boolean;
     /** With trace: the opcode before each step and the stack after it. */
     steps?: { opcode: string; stack: string[] }[];
@@ -113,7 +113,7 @@ export async function execute(request: ExecuteRequest): Promise<ExecuteResult> {
     return out as unknown as ExecuteResult;
 }
 
-/** The version the wasm was built at. */
+/** The version of the VM's Go module, as `go/go.mod` pins it. */
 export async function version(): Promise<string> {
     return (await call("version", "")).version as string;
 }

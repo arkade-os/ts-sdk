@@ -45,23 +45,7 @@ execute(request: ExecuteRequest): Promise<ExecuteResult>
 version(): Promise<string> // the VM module's version, as go/go.mod pins it
 ```
 
-`ExecuteRequest`:
-
-- `script`: hex script to run.
-- `stack`: hex initial stack, bottom first. An item over 520 bytes fails the run, as in BIP342.
-- `tx`: hex serialized wire transaction, which may hold no outputs.
-- `inputIndex`: the input whose context the script runs in.
-- `prevouts`: one per tx input, in input order: `amount` (`bigint` satoshis), `script` (hex scriptPubKey), and `arkTx` (hex previous ark transaction, for the opcodes that read it).
-- `expiry`: unix seconds, read by `OP_PUSHEXPIRY`.
-- `assetPacket`: hex serialized asset packet of the assets the inputs hold, read by the asset opcodes. Absent means an empty packet.
-- `trace`: record each step.
-
-`ExecuteResult`:
-
-- `stack`: hex final stack, bottom first, also set when the run fails.
-- `error`: the VM's error, absent when every step succeeded.
-- `valid`: no error and the final stack is exactly one true item.
-- `steps`: with `trace`, the disassembly of each opcode before it runs and the stack after it.
+The fields of `ExecuteRequest` and `ExecuteResult` are documented in [`src/index.ts`](src/index.ts).
 
 A script that fails is a result with `error` set. A malformed request (bad hex, `inputIndex` out of range, a number of prevouts that differs from the number of inputs) rejects with `VmError`. The script, stack and element size limits apply. The VM has no tapscript context, which the Go module grants only to a leaf read from a PSBT: the signature opcodes (`OP_CHECKSIG`, `OP_CHECKSIGVERIFY`, `OP_CHECKSIGADD`, `OP_CODESEPARATOR`, `OP_SIGHASH`) fail, and the emulator's per-input compute limits do not apply.
 
