@@ -73,4 +73,4 @@ Size of `vm.wasm`: 10.6 MB raw, 3.1 MB gzipped.
 
 ## Building
 
-`pnpm run build` needs Go (the version in `go/go.mod`, fetched on demand). `pnpm test` runs the Go tests, then the Node tests against the build. To embed another VM release, change its version in `go/go.mod` and run `go mod tidy` in `go/`.
+`pnpm run build` needs Go (the version in `go/go.mod`, fetched on demand). `pnpm test` runs the tests against the build. To embed another VM release, change its version in `go/go.mod` and run `go mod tidy` in `go/`.

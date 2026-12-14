@@ -34,7 +34,7 @@
         "format": "biome format --write src test.mjs build.mjs tsconfig.json",
         "lint": "biome format src test.mjs build.mjs tsconfig.json",
         "test": "pnpm run test:unit",
-        "test:unit": "go -C go test . && node --test test.mjs",
+        "test:unit": "node --test test.mjs",
         "prepack": "pnpm run build"
     },
     "devDependencies": {

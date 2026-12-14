@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { inspect } from "node:util";
 import { VmError, execute, version } from "./dist/index.js";
 
 const OP = {
@@ -24,8 +25,10 @@ const prevouts = [
 ];
 const run = (req) => execute({ tx, prevouts, inputIndex: 0, ...req });
 
-test("version names the VM module's version", async () => {
-    assert.match(await version(), /^v\d/);
+test("concurrent first calls resolve, and version names the VM module's version", async () => {
+    const [v, res] = await Promise.all([version(), run({ script: script(1) })]);
+    assert.match(v, /^v\d/);
+    assert.equal(res.valid, true);
 });
 
 test("arithmetic", async () => {
@@ -87,15 +90,13 @@ test("malformed requests reject with VmError", async () => {
         { script: "zz" },
         { stack: ["q"] },
         { inputIndex: 2 },
+        { inputIndex: -1 },
         { prevouts: [] },
+        { prevouts: [{ amount: -1n, script: "" }, prevouts[1]] },
         { tx: "00" },
         { assetPacket: "00ff" },
     ]) {
-        await assert.rejects(run({ script: script(1), ...bad }), VmError, JSON.stringify(bad));
+        await assert.rejects(run({ script: script(1), ...bad }), VmError, inspect(bad));
     }
-});
-
-test("the runtime survives a rejected request and concurrent first use", async () => {
-    const [a, b] = await Promise.all([run({ script: script(1) }), run({ script: script(1) })]);
-    assert.equal(a.valid && b.valid, true);
+    assert.equal((await run({ script: script(1) })).valid, true, "the runtime survives");
 });
