@@ -177,9 +177,11 @@ func execute(raw []byte) (any, error) {
 	}
 
 	res := executeResult{Stack: []string{}}
+	// ponytail: NewEngine grants no tapscript context (only arkade.ArkadeScript sets one, from a
+	// PSBT leaf), so the signature opcodes fail and the per-input compute limits are off, and no
+	// sighash midstate is needed. Taking a tapleaf needs an exported engine option upstream.
 	vm, err := arkade.NewEngine(
-		script, tx, r.InputIndex, nil, txscript.NewTxSigHashes(tx, f),
-		f.outs[tx.TxIn[r.InputIndex].PreviousOutPoint].Value, f,
+		script, tx, r.InputIndex, nil, nil, f.outs[tx.TxIn[r.InputIndex].PreviousOutPoint].Value, f,
 	)
 	if err != nil {
 		res.Error = err.Error()

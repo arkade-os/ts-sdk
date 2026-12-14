@@ -5,7 +5,7 @@ The Arkade script VM (the Go module `github.com/arkade-os/emulator/pkg/arkade`, 
 Two uses:
 
 - Evaluating a binding expression of a template, as the executor's template builder does.
-- Running a leaf script with a witness against a transaction in a contract test.
+- Running a leaf script with a witness against a transaction in a contract test, if it checks no signature (see below).
 
 ## Examples
 
@@ -63,7 +63,7 @@ version(): Promise<string> // the VM module's version, as go/go.mod pins it
 - `valid`: no error and the final stack is exactly one true item.
 - `steps`: with `trace`, the disassembly of each opcode before it runs and the stack after it.
 
-A script that fails is a result with `error` set. A malformed request (bad hex, `inputIndex` out of range, a number of prevouts that differs from the number of inputs) rejects with `VmError`. The VM's default limits apply.
+A script that fails is a result with `error` set. A malformed request (bad hex, `inputIndex` out of range, a number of prevouts that differs from the number of inputs) rejects with `VmError`. The script, stack and element size limits apply. The VM has no tapscript context, which the Go module grants only to a leaf read from a PSBT: the signature opcodes (`OP_CHECKSIG`, `OP_CHECKSIGVERIFY`, `OP_CHECKSIGADD`, `OP_CODESEPARATOR`, `OP_SIGHASH`) fail, and the emulator's per-input compute limits do not apply.
 
 ## Loading
 
