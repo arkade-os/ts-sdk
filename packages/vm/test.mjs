@@ -8,6 +8,7 @@ const OP = {
     1: "51",
     2: "52",
     ADD: "93",
+    DROP: "75",
     VERIFY: "69",
     NUMINPUTS: "d4",
     INPUTVALUE: "c9",
@@ -40,6 +41,14 @@ test("the witness is the initial stack", async () => {
     const res = await run({ script: script("ADD"), stack: ["02", "03"] });
     assert.deepEqual(res.stack, ["05"]);
     assert.equal(res.valid, true);
+});
+
+test("a witness item over 520 bytes fails the run", async () => {
+    const ok = await run({ script: script("DROP", 1), stack: ["00".repeat(520)] });
+    assert.equal(ok.valid, true);
+    const res = await run({ script: script("DROP", 1), stack: ["00".repeat(521)] });
+    assert.ok(res.error);
+    assert.equal(res.valid, false);
 });
 
 test("introspection reads the tx and prevouts", async () => {

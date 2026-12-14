@@ -10,7 +10,7 @@ export interface Prevout {
 export interface ExecuteRequest {
     /** Hex script to run. */
     script: string;
-    /** Hex initial stack, bottom first (a witness). */
+    /** Hex initial stack, bottom first (a witness); an item over 520 bytes fails the run. */
     stack?: string[];
     /** Hex serialized wire transaction; may hold no outputs. */
     tx: string;

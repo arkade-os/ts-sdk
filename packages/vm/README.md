@@ -48,7 +48,7 @@ version(): Promise<string> // the VM module's version, as go/go.mod pins it
 `ExecuteRequest`:
 
 - `script`: hex script to run.
-- `stack`: hex initial stack, bottom first.
+- `stack`: hex initial stack, bottom first. An item over 520 bytes fails the run, as in BIP342.
 - `tx`: hex serialized wire transaction, which may hold no outputs.
 - `inputIndex`: the input whose context the script runs in.
 - `prevouts`: one per tx input, in input order: `amount` (`bigint` satoshis), `script` (hex scriptPubKey), and `arkTx` (hex previous ark transaction, for the opcodes that read it).

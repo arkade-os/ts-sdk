@@ -189,9 +189,15 @@ func execute(raw []byte) (any, error) {
 		arkade.WithExpiry(*r.Expiry)(vm)
 	}
 	vm.SetAssetPacket(packet)
-	if len(witness) > 0 {
-		vm.SetStack(witness)
+	// As in BIP342 and the emulator, witness items obey the push size limit.
+	for i, item := range witness {
+		if len(item) > txscript.MaxScriptElementSize {
+			res.Error = fmt.Sprintf("witness item %d size %d exceeds max allowed size %d",
+				i, len(item), txscript.MaxScriptElementSize)
+			return res, nil
+		}
 	}
+	vm.SetStack(witness)
 	for done := false; !done && err == nil; {
 		var op string
 		if r.Trace {
