@@ -120,10 +120,17 @@ describe("resolveCorridorDeps", () => {
             ).toThrow(/the onchain corridor has no chain source/);
         });
 
-        it("has no default on testnet, so one must be passed", () => {
-            expect(() =>
-                resolveCorridorDeps("onchain", undefined, corridorBaseFor("testnet")),
-            ).toThrow("No default onchain provider for network 'testnet': pass one explicitly");
+        it("defaults on testnet too, where the SDK's provider reads Esplora", async () => {
+            const getChainTip = vi
+                .spyOn(defaultOnchainProvider("testnet"), "getChainTip")
+                .mockResolvedValue({ height: 7, time: 42, hash: "tip" });
+            try {
+                const base = corridorBaseFor("testnet");
+                const { chain } = resolveCorridorDeps("onchain", undefined, base);
+                expect(await chain.getMtp()).toBe(42);
+            } finally {
+                getChainTip.mockRestore();
+            }
         });
     });
 

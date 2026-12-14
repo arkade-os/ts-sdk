@@ -3,7 +3,7 @@
  *
  * Built from an esplora URL, not the wallet's provider: `onchainProvider` exists only on the
  * concrete `Wallet`, never on `IWallet`, which every swap entry point takes. The default is
- * `chainSourceFrom` over the SDK's shared Electrum provider.
+ * `chainSourceFrom` over the SDK's `defaultOnchainProvider`.
  *
  * `getMtp` reads `/blocks`, where `mediantime` is explicit: an MTP that runs high makes
  * `classifyOnchainHtlc` report `refundable` early and abandons a still-live L1 claim.

@@ -1325,9 +1325,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
         const onchainProvider =
             typeof config.onchainProvider === "function"
                 ? config.onchainProvider(info.network as NetworkName)
-                : config.onchainProvider ||
-                  resolvedService?.onchainProvider ||
-                  defaultOnchainProvider(info.network as NetworkName);
+                : config.onchainProvider || defaultOnchainProvider(info.network as NetworkName);
 
         if (config.exitTimelock) {
             const { value, type } = config.exitTimelock;

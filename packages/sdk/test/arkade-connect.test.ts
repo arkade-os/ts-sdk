@@ -174,12 +174,19 @@ describe("resolveOperator", () => {
         );
     });
 
-    it("throws on reading the onchain provider of a network with no default", async () => {
+    it("throws for an operator on a network with no default onchain provider", async () => {
         vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info("testnet4"));
-        const r = await arkade.resolveOperator({ operatorUrl: "http://localhost:7070" });
-        expect(() => r.onchainProvider).toThrow(
+        await expect(
+            arkade.resolveOperator({ operatorUrl: "http://localhost:7070" }),
+        ).rejects.toThrow(
             "No default onchain provider for network 'testnet4': pass one explicitly",
         );
+    });
+
+    it("resolves a testnet operator to plain fields, reading Esplora", async () => {
+        vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info("testnet"));
+        const r = await arkade.resolveOperator({ operatorUrl: "http://localhost:7070" });
+        expect({ ...r }.onchainProvider).toBe(defaultOnchainProvider("testnet"));
     });
 
     it("server arm yields an emulator only with emulatorUrl", async () => {
@@ -239,7 +246,7 @@ describe("Arkade.connect with service", () => {
         expect(own.isOperatorKey(own.emulatorKey)).toBe(false);
     });
 
-    it("takes the caller's onchain provider on a network with no default", async () => {
+    it("takes the caller's onchain provider over the default", async () => {
         vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info("testnet"));
         const onchain = { getRawTransaction: vi.fn(), broadcastTransaction: vi.fn() };
         const ark = await arkade.Arkade.connect({

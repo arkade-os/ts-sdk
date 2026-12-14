@@ -5,7 +5,13 @@ import { ElectrumWS } from "ws-electrumx-client";
 import { getNetwork, type Network, type NetworkName } from "../networks";
 import { READ_TIMEOUT_MS } from "../utils/fetch";
 import type { Coin } from "../wallet";
-import { type ExplorerTransaction, type OnchainProvider, reconnectDelayMs } from "./onchain";
+import {
+    ESPLORA_URL,
+    EsploraProvider,
+    type ExplorerTransaction,
+    type OnchainProvider,
+    reconnectDelayMs,
+} from "./onchain";
 
 /**
  * The Electrum client methods the providers call. `ElectrumWS` from
@@ -31,9 +37,10 @@ export interface ElectrumSocket {
  * point at Ark Labs–operated Fulcrum 2.1 deployments (which support
  * `blockchain.transaction.broadcast_package` for atomic 1P1C TRUC
  * relay; see `ElectrumOnchainProvider.broadcastTransaction`). Testnet
- * defaults to Blockstream's public Fulcrum because Ark doesn't host
- * it. Regtest assumes the Fulcrum WebSocket endpoint exposed by the
- * local `arkade-regtest` stack.
+ * lists Blockstream's public Fulcrum, which takes no WebSocket
+ * connections: `defaultOnchainProvider` reads Esplora there. Regtest
+ * assumes the Fulcrum WebSocket endpoint exposed by the local
+ * `arkade-regtest` stack.
  *
  * @example
  * ```typescript
@@ -46,7 +53,6 @@ export interface ElectrumSocket {
  */
 export const ELECTRUM_WS_URL: Record<NetworkName, string> = {
     bitcoin: "wss://electrum.arkade.sh",
-    // Takes no WebSocket connections: `defaultOnchainProvider` skips it, so change both together.
     testnet: "wss://electrum.blockstream.info:60004",
     signet: "wss://electrum.signet.arkade.sh",
     mutinynet: "wss://electrum.mutinynet.arkade.sh",
@@ -1352,26 +1358,31 @@ function subscriptionKey(method: string, params: (string | number)[]): string {
     return typeof params[0] === "string" ? `${method}-${params[0]}` : method;
 }
 
-const defaultProviders = new Map<NetworkName, ElectrumOnchainProvider>();
+const defaultProviders = new Map<NetworkName, OnchainProvider>();
 
 /**
- * The onchain provider when the caller passes none: one per network per realm, opened on first use
- * and never closed, re-dialing with backoff after a failed dial or an outage. Its `close()` does
- * nothing, since every wallet in the realm shares it. A read the server leaves unanswered rejects
- * after `READ_TIMEOUT_MS`. Throws for testnet, whose listed server takes no WebSocket connections.
+ * The onchain provider when the caller passes none, one per network per realm. Testnet reads Esplora
+ * at `ESPLORA_URL.testnet`. Every other network reads Electrum over a connection opened on first use
+ * and never closed, re-dialing with backoff after a failed dial or an outage: its `close()` does
+ * nothing, since every wallet in the realm shares it, and a read the server leaves unanswered rejects
+ * after `READ_TIMEOUT_MS`.
  */
-export function defaultOnchainProvider(network: NetworkName): ElectrumOnchainProvider {
+export function defaultOnchainProvider(network: NetworkName): OnchainProvider {
     let provider = defaultProviders.get(network);
     if (!provider) {
-        // The testnet entry's server takes no WebSocket connections: failing here beats hanging.
-        const url: string | undefined =
-            network === "testnet" ? undefined : ELECTRUM_WS_URL[network];
-        if (!url) {
-            throw new Error(
-                `No default onchain provider for network '${network}': pass one explicitly`,
-            );
+        if (network === "testnet") {
+            // Its `ELECTRUM_WS_URL` entry takes no WebSocket connections.
+            provider = new EsploraProvider(ESPLORA_URL.testnet);
+        } else {
+            const url: string | undefined = ELECTRUM_WS_URL[network];
+            if (!url) {
+                throw new Error(
+                    `No default onchain provider for network '${network}': pass one explicitly`,
+                );
+            }
+            const socket = new SharedElectrumSocket(url);
+            provider = new ElectrumOnchainProvider(socket, getNetwork(network));
         }
-        provider = new ElectrumOnchainProvider(new SharedElectrumSocket(url), getNetwork(network));
         defaultProviders.set(network, provider);
     }
     return provider;

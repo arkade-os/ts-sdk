@@ -37,8 +37,7 @@ export type ArkadeService = OperatorConfig;
 export interface ResolvedOperator {
     arkProvider: OperatorProvider;
     indexerProvider: IndexerProvider;
-    /** `defaultOnchainProvider` for the operator's network, built on first read, which throws for a
-     * network with none, such as testnet. */
+    /** `defaultOnchainProvider` for the operator's network. */
     onchainProvider: OnchainProvider;
     /** The operator's cosigner that emulates Arkade Script; absent for an `operatorUrl` config
      * without `emulatorUrl`. */
@@ -85,10 +84,7 @@ export async function resolveOperator(
     return {
         arkProvider,
         indexerProvider: new RestIndexerProvider(operatorUrl),
-        // Read lazily: a caller with its own provider must not need a default, which testnet lacks.
-        get onchainProvider() {
-            return defaultOnchainProvider(info.network as NetworkName);
-        },
+        onchainProvider: defaultOnchainProvider(info.network as NetworkName),
         emulator,
         info,
     };

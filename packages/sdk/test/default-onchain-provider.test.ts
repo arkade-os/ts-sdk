@@ -1,5 +1,12 @@
 import { expect, it, vi } from "vitest";
-import { OnchainWallet, READ_TIMEOUT_MS, SingleKey } from "../src";
+import {
+    ElectrumOnchainProvider,
+    ESPLORA_URL,
+    EsploraProvider,
+    OnchainWallet,
+    READ_TIMEOUT_MS,
+    SingleKey,
+} from "../src";
 import { defaultOnchainProvider } from "../src/providers/electrum";
 
 const opened = vi.hoisted(() => [] as string[]);
@@ -54,7 +61,7 @@ it("shares one Electrum connection per network, opened on its first request", as
 });
 
 it("keeps the shared connection open when a caller closes it", async () => {
-    const provider = defaultOnchainProvider("mutinynet");
+    const provider = defaultOnchainProvider("mutinynet") as ElectrumOnchainProvider;
     await provider.getFeeRate();
     await provider.close();
     expect(closed).toEqual([]);
@@ -104,10 +111,11 @@ it("throws for a network with no default Electrum URL", () => {
     );
 });
 
-it("has no testnet default, since that entry's server never answers", () => {
-    expect(() => defaultOnchainProvider("testnet")).toThrow(
-        "No default onchain provider for network 'testnet': pass one explicitly",
-    );
+it("reads Esplora on testnet, whose Electrum entry never answers", () => {
+    const provider = defaultOnchainProvider("testnet");
+    expect(defaultOnchainProvider("testnet")).toBe(provider);
+    expect(provider).toBeInstanceOf(EsploraProvider);
+    expect(provider).toMatchObject({ baseUrl: ESPLORA_URL.testnet });
 });
 
 it("is what OnchainWallet.create reads through without a provider", async () => {

@@ -344,7 +344,8 @@ is needed only by `accept()` with `selectedVtxos`; React Native without it needs
 The client takes no operator URL. Operator info, Arkade chain reads and broadcast are all derived
 from the wallet, which is the single place that knows which operator it speaks to. The onchain
 corridor is the exception: `IWallet` carries no L1 provider, so it reads bitcoin through the SDK's
-shared Electrum provider for the network, `defaultOnchainProvider(network)`. Read Esplora instead
+shared provider for the network, `defaultOnchainProvider(network)`: Electrum, or Esplora on testnet.
+Pick your own Esplora
 with `corridors: { onchain: { chain: { esploraUrl } } }`, or pass `{ provider }` to read through
 your own `OnchainProvider`: the wallet then watches and claims the HTLC over its own backend.
 

@@ -85,7 +85,7 @@ export interface CorridorOverrides {
          * would reveal the preimage before the depth the quote asked for.
          */
         executor?: { provider: ExecutorProvider };
-        /** Default: the SDK's shared Electrum provider for the network (`defaultOnchainProvider`).
+        /** Default: the SDK's shared provider for the network (`defaultOnchainProvider`).
          * `{ esploraUrl }` reads Esplora there; `{ provider }` reads through the caller's own
          * `OnchainProvider`: `IWallet` carries none to borrow. */
         chain?: { esploraUrl: string } | { provider: OnchainProvider } | null;
