@@ -123,7 +123,8 @@ func hexStack(stack [][]byte) []string {
 }
 
 func execute(raw []byte) (any, error) {
-	var r executeRequest
+	// A missing or null index (NaN in JavaScript) stays -1 and fails the range check.
+	r := executeRequest{InputIndex: -1}
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return nil, err
 	}

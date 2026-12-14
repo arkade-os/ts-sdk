@@ -100,6 +100,8 @@ test("malformed requests reject with VmError", async () => {
         { stack: ["q"] },
         { inputIndex: 2 },
         { inputIndex: -1 },
+        { inputIndex: undefined },
+        { inputIndex: Number.NaN },
         { prevouts: [] },
         { prevouts: [{ amount: -1n, script: "" }, prevouts[1]] },
         { tx: "00" },
