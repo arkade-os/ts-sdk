@@ -9,7 +9,7 @@ const dist = path.join(root, "dist");
 rmSync(dist, { recursive: true, force: true });
 
 const wasm = path.join(dist, "vm.wasm");
-execFileSync("go", ["build", "-trimpath", "-ldflags=-s -w", "-o", wasm, "."], {
+execFileSync("go", ["build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w", "-o", wasm, "."], {
     cwd: go,
     stdio: "inherit",
     env: { ...process.env, GOOS: "js", GOARCH: "wasm" },
