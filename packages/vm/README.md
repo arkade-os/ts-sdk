@@ -53,6 +53,8 @@ A script that fails is a result with `error` set. A malformed request (bad hex, 
 
 The module imports `wasm_exec.js` and loads `vm.wasm` from next to `index.js` on the first call, and shares one instance afterwards. A `file:` URL is read with `readFile` (Node 22.3 or later); any other is fetched and compiled with `WebAssembly.instantiateStreaming`, or with `instantiate` when the server does not send `application/wasm`. A bundler that understands `new URL("./vm.wasm", import.meta.url)`, such as Vite, emits `vm.wasm` itself; with any other, serve `vm.wasm` beside the bundle. Vite's dev server needs `optimizeDeps: { exclude: ["@arkade-os/vm"] }`: its prebundled copy looks for `vm.wasm` in its own cache directory.
 
+The package is ESM only. CommonJS, such as a NestJS server, can `require` it from Node 22.12. Jest needs `NODE_OPTIONS=--experimental-vm-modules` and a `transformIgnorePatterns` that leaves `@arkade-os/vm` untransformed.
+
 Size of `vm.wasm`: 10.6 MB raw, 3.1 MB gzipped.
 
 ## Building
