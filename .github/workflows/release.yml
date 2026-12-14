@@ -3,10 +3,7 @@ name: Release
 on:
   push:
     tags:
-      - "@arkade-os/sdk/**"
-      - "@arkade-os/swap/**"
-      - "@arkade-os/solver-discovery/**"
-      - "@arkade-os/vm/**"
+      - "@arkade-os/**"
 
 permissions:
   contents: write
