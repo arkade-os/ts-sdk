@@ -49,7 +49,6 @@ type Op = (request: string) => string;
 type Api = Record<"execute" | "version", Op>;
 
 interface GoRuntime {
-    env: Record<string, string>;
     importObject: WebAssembly.Imports;
     run(instance: WebAssembly.Instance): Promise<void>;
 }
@@ -66,11 +65,8 @@ function load(): Promise<Api> {
 
 async function instantiate(imports: WebAssembly.Imports): Promise<WebAssembly.Instance> {
     const url = new URL("./vm.wasm", import.meta.url);
-    if (typeof process !== "undefined" && process.versions?.node) {
-        // The specifier is not a literal so bundlers leave it alone.
-        const fs = "node:fs/promises";
-        const { readFile } = (await import(fs)) as typeof import("node:fs/promises");
-        const bytes = await readFile(url);
+    if (url.protocol === "file:") {
+        const bytes = await process.getBuiltinModule("node:fs/promises").readFile(url);
         return (await WebAssembly.instantiate(bytes as Uint8Array<ArrayBuffer>, imports)).instance;
     }
     const response = await fetch(url);
@@ -83,13 +79,10 @@ async function instantiate(imports: WebAssembly.Imports): Promise<WebAssembly.In
 }
 
 async function init(): Promise<Api> {
-    // wasm_exec.js is a plain script that defines globalThis.Go.
-    const execPath = "./wasm_exec.js";
-    await import(execPath);
+    // @ts-expect-error build.mjs copies wasm_exec.js, which defines globalThis.Go, into dist.
+    await import("./wasm_exec.js");
     const Go = (globalThis as unknown as { Go: new () => GoRuntime }).Go;
     const go = new Go();
-    // wasm_exec.js rejects a large environment.
-    go.env = {};
     const instance = await instantiate(go.importObject);
     // The Go program registers its ops and then blocks, so run() is not awaited. If it exits,
     // the next call loads a fresh instance.

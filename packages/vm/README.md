@@ -67,7 +67,7 @@ A script that fails is a result with `error` set. A malformed request (bad hex, 
 
 ## Loading
 
-The module loads `vm.wasm` and `wasm_exec.js` from next to `index.js` on the first call and shares one instance afterwards. Node 22 or later reads the file with `readFile`. A browser uses `fetch` and `WebAssembly.instantiateStreaming`, falling back to `instantiate` when the server does not send `application/wasm`. The bundler or server must emit `vm.wasm` and `wasm_exec.js` beside `index.js`.
+The module imports `wasm_exec.js` and loads `vm.wasm` from next to `index.js` on the first call, and shares one instance afterwards. A `file:` URL is read with `readFile` (Node 22.3 or later); any other is fetched and compiled with `WebAssembly.instantiateStreaming`, or with `instantiate` when the server does not send `application/wasm`. A bundler that understands `new URL("./vm.wasm", import.meta.url)`, such as Vite, emits `vm.wasm` itself; with any other, serve `vm.wasm` beside the bundle. Vite's dev server needs `optimizeDeps: { exclude: ["@arkade-os/vm"] }`: its prebundled copy looks for `vm.wasm` in its own cache directory.
 
 Size of `vm.wasm`: 10.6 MB raw, 3.1 MB gzipped.
 

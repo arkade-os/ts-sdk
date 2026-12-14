@@ -27,7 +27,7 @@
     },
     "homepage": "https://github.com/arkade-os/ts-sdk/tree/master/packages/vm#readme",
     "engines": {
-        "node": ">=22"
+        "node": ">=22.3"
     },
     "scripts": {
         "build": "node build.mjs && tsc -p tsconfig.json",
