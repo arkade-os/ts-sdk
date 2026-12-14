@@ -351,7 +351,7 @@ describe("Indexer provider", () => {
             },
             { timeout: 30_000, interval: 500 },
         );
-        await verifyVtxoChain({ vtxo: aliceVtxo, resolver, onchain });
+        await verifyVtxoChain({ vtxo: aliceVtxo, resolver, onchain, operatorPubkey: null });
 
         // then alice sends a vtxo to herself via an offchain tx
         const aliceOffchainAddress = await alice.wallet.getAddress();
@@ -402,7 +402,12 @@ describe("Indexer provider", () => {
         expect(firstTx.spends).toHaveLength(1);
         expect(firstTx.spends[0]).toBe(checkpointTx.txid);
 
-        await verifyVtxoChain({ vtxo: aliceVtxosAfterArkTx[0], resolver, onchain });
+        await verifyVtxoChain({
+            vtxo: aliceVtxosAfterArkTx[0],
+            resolver,
+            onchain,
+            operatorPubkey: alice.wallet.operatorPubkey,
+        });
     });
 
     it("should get vtxo tree txs", { timeout: 60000 }, async () => {

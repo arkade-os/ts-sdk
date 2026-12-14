@@ -81,7 +81,7 @@ describe("verifyVtxoChain", () => {
             getVtxoChain: async () => chain,
             getVirtualTxs: async () => [base64.encode(tree.toPSBT())],
         };
-        return { vtxo, resolver, onchain };
+        return { vtxo, resolver, onchain, operatorPubkey: null };
     }
 
     function offchain(conflicting = false) {
@@ -117,7 +117,7 @@ describe("verifyVtxoChain", () => {
             getVirtualTxs: async () => txs.map((tx) => base64.encode(tx.toPSBT())),
         };
         const vtxo = { txid: arkTx.id, vout: 0, value: 20_000, script };
-        return { vtxo, resolver, onchain, checkpoints, arkTx };
+        return { vtxo, resolver, onchain, operatorPubkey: serverPubKey, checkpoints, arkTx };
     }
 
     it("accepts a signed TREE without PSBT prevout or internal key metadata", async () => {
@@ -210,5 +210,61 @@ describe("verifyVtxoChain", () => {
         const proof = branch();
         proof.resolver.getVirtualTxs = async () => [];
         await expect(verifyVtxoChain(proof)).rejects.toThrow(/missing/i);
+    });
+
+    it("rejects an offchain chain signed only by attacker keys", async () => {
+        const expectedOperator = schnorr.getPublicKey(new Uint8Array(32).fill(4));
+        const proof = offchain();
+        await verifyVtxoChain({ ...proof, operatorPubkey: null });
+        await expect(
+            verifyVtxoChain({ ...proof, operatorPubkey: expectedOperator }),
+        ).rejects.toThrow(/operator/i);
+    });
+    it("rejects a TREE target in strict mode before fetching PSBTs", async () => {
+        const proof = branch();
+        const getVirtualTxs = vi.spyOn(proof.resolver, "getVirtualTxs");
+        await expect(verifyVtxoChain({ ...proof, operatorPubkey: serverPubKey })).rejects.toThrow(
+            /TREE/i,
+        );
+        expect(getVirtualTxs).not.toHaveBeenCalled();
+    });
+    it("accepts a compressed operator signer key", async () => {
+        const compressed = new Uint8Array([0x02, ...serverPubKey]);
+        await verifyVtxoChain({ ...offchain(), operatorPubkey: compressed });
+    });
+    it("does not silently opt out when the operator key is missing", async () => {
+        const { vtxo, resolver } = branch();
+        // @ts-expect-error JavaScript callers can omit this required field.
+        await expect(verifyVtxoChain({ vtxo, resolver, onchain })).rejects.toThrow(
+            /operatorPubkey/,
+        );
+    });
+    it("rejects a malformed operator key before querying the indexer", async () => {
+        const proof = branch();
+        const getChain = vi.spyOn(proof.resolver, "getVtxoChain");
+        const malformed = new Uint8Array([0x04, ...serverPubKey]);
+        await expect(verifyVtxoChain({ ...proof, operatorPubkey: malformed })).rejects.toThrow(
+            /operatorPubkey/,
+        );
+        expect(getChain).not.toHaveBeenCalled();
+    });
+    it("accepts a chain at the 1024-entry limit with repeated shared ancestors", async () => {
+        const proof = offchain();
+        const chain = await proof.resolver.getVtxoChain();
+        while (chain.length < 1024) chain.push(root);
+        await verifyVtxoChain(proof);
+    });
+    it("rejects a chain over the 1024-entry limit before fetching PSBTs", async () => {
+        const proof = offchain();
+        const chain = await proof.resolver.getVtxoChain();
+        while (chain.length < 1025) chain.push(root);
+        const getVirtualTxs = vi.spyOn(proof.resolver, "getVirtualTxs");
+        await expect(verifyVtxoChain(proof)).rejects.toThrow(/1024/);
+        expect(getVirtualTxs).not.toHaveBeenCalled();
+    });
+    it("rejects an oversized PSBT response before parsing", async () => {
+        const proof = branch();
+        proof.resolver.getVirtualTxs = async () => ["not-base64!!!", "also-not-base64!!!"];
+        await expect(verifyVtxoChain(proof)).rejects.toThrow(/at most 1/i);
     });
 });

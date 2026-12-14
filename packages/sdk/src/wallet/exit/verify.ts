@@ -9,6 +9,7 @@ import { scriptFromTapLeafScript } from "../../script/base";
 import { MultisigTapscript } from "../../script/tapscript";
 import { findP2AOutput } from "../../utils/anchor";
 import { verifyTapscriptSignatures } from "../../utils/arkTransaction";
+import { toXOnly } from "../../utils/keys";
 import { Transaction } from "../../utils/transaction";
 import type { VirtualCoin } from "../index";
 import type { ExitChainResolver } from "./resolver";
@@ -17,9 +18,16 @@ export interface VerifyVtxoChainParams {
     vtxo: Pick<VirtualCoin, "txid" | "vout" | "value" | "script">;
     resolver: ExitChainResolver;
     onchain: Pick<OnchainProvider, "getTxStatus" | "getRawTransaction">;
+    /**
+     * Trusted operator signer key (x-only or compressed) required on every
+     * CHECKPOINT and ARK input, or explicit `null` for ancestry-only checks.
+     */
+    operatorPubkey: Uint8Array | null;
 }
 
 const TXID = /^[0-9a-f]{64}$/;
+// arkd limits page size only. Bound verification work before requesting PSBTs.
+const MAX_VTXO_CHAIN_NODES = 1024;
 
 function isP2TR(script: Uint8Array): boolean {
     return script.length === 34 && script[0] === 0x51 && script[1] === 0x20;
@@ -47,7 +55,7 @@ async function readCommitment(txid: string, onchain: VerifyVtxoChainParams["onch
     return tx;
 }
 
-function verifySignatures(tx: Transaction, type: ChainTxType) {
+function verifySignatures(tx: Transaction, type: ChainTxType, operatorPubkey: string | null) {
     if (type === ChainTxType.TREE) {
         const { tapKeySig, witnessUtxo } = tx.getInput(0);
         const { script, amount } = witnessUtxo!;
@@ -77,33 +85,51 @@ function verifySignatures(tx: Transaction, type: ChainTxType) {
         if (new Set(keys).size !== keys.length || (tapScriptSig?.length ?? 0) > keys.length) {
             throw new Error(`Unexpected multisig signers for ${tx.id} input ${i}`);
         }
+        if (operatorPubkey !== null && !keys.includes(operatorPubkey)) {
+            throw new Error(`Missing expected operator signer for ${tx.id} input ${i}`);
+        }
         verifyTapscriptSignatures(tx, i, keys, [], [SigHash.DEFAULT], tapLeafHash(script));
     }
 }
 
 /**
  * Check a received output against its signed ancestry and confirmed commitments.
- * Pass the expected amount and script and a trusted onchain provider. Use
- * `createExitChainResolver({ indexer })` to avoid caching PSBTs before verification.
+ * Pass the expected amount and script and a trusted onchain provider.
+ * Use `createExitChainResolver({ indexer })` to avoid caching PSBTs before verification.
  * Throws if any link is missing, invalid or unsupported.
  *
+ * Pass a trusted `operatorPubkey` to require its signature on every CHECKPOINT and
+ * ARK input. A TREE target cannot prove this because arkd uses a separate MuSig
+ * cosigner key. Pass `null` to verify ancestry without authenticating the operator.
+ *
  * Supports TREE key spends and plain multisig CHECKPOINT and ARK spends with
- * SIGHASH_DEFAULT. This does not establish current spendability or check expiry.
+ * SIGHASH_DEFAULT. Each must have a P2A anchor. The SDK checks up to 1,024 chain
+ * entries, including commitments and repeated ancestors. It does not check expiry
+ * or current spendability.
  */
 export async function verifyVtxoChain({
     vtxo,
     resolver,
     onchain,
+    operatorPubkey,
 }: VerifyVtxoChainParams): Promise<void> {
     const { txid: target, vout, value, script } = vtxo;
     if (!TXID.test(target) || !Number.isInteger(vout) || vout < 0 || vout > 0xffffffff) {
         throw new Error("Invalid VTXO outpoint");
     }
     if (!Number.isSafeInteger(value) || value < 0) throw new Error("Invalid VTXO value");
+    if (operatorPubkey !== null && !(operatorPubkey instanceof Uint8Array)) {
+        throw new Error("operatorPubkey must be a Uint8Array or null");
+    }
+    const expectedOperator =
+        operatorPubkey === null ? null : hex.encode(toXOnly(operatorPubkey, "operatorPubkey"));
 
     // arkd can list a shared ancestor once per branch. Only its type is used here:
     // logical spends can differ from the physical prevouts of checkpoints.
     const chain = await resolver.getVtxoChain({ txid: target, vout });
+    if (chain.length > MAX_VTXO_CHAIN_NODES) {
+        throw new Error(`VTXO chain exceeds limit of ${MAX_VTXO_CHAIN_NODES} entries`);
+    }
     const typeByTxid = new Map<string, ChainTxType>();
     for (const { txid, type } of chain) {
         if (!TXID.test(txid)) throw new Error("Invalid transaction id in VTXO chain");
@@ -116,13 +142,20 @@ export async function verifyVtxoChain({
     if (targetType !== ChainTxType.TREE && targetType !== ChainTxType.ARK) {
         throw new Error(`Missing TREE or ARK transaction for ${target}`);
     }
+    if (expectedOperator !== null && targetType === ChainTxType.TREE) {
+        throw new Error(`Cannot verify operator signature for TREE target ${target}`);
+    }
 
     const virtualTxids = [...typeByTxid.keys()].filter(
         (id) => typeByTxid.get(id) !== ChainTxType.COMMITMENT,
     );
     const pending = new Set(virtualTxids);
+    const psbts = await resolver.getVirtualTxs(virtualTxids);
+    if (psbts.length > pending.size) {
+        throw new Error(`Expected at most ${pending.size} virtual transaction PSBTs`);
+    }
     const transactions = new Map<string, Transaction>();
-    for (const psbt of await resolver.getVirtualTxs(virtualTxids)) {
+    for (const psbt of psbts) {
         const tx = Transaction.fromPSBT(base64.decode(psbt));
         const id = tx.id;
         if (!pending.delete(id)) throw new Error(`Unexpected or duplicate PSBT for ${id}`);
@@ -203,7 +236,7 @@ export async function verifyVtxoChain({
         // Even when the operator charges a fee, it goes to the P2A output.
         findP2AOutput(tx);
         if (totalOut !== totalIn) throw new Error(`Inputs and outputs do not balance in ${txid}`);
-        verifySignatures(tx, type);
+        verifySignatures(tx, type, expectedOperator);
     }
     if (visited.size !== typeByTxid.size) throw new Error("Unrelated transactions in VTXO chain");
     if (visited.size === virtualTxids.length) throw new Error("Missing commitment in VTXO chain");
