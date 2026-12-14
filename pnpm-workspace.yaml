@@ -3,17 +3,20 @@ packages:
 
 overrides:
   esbuild: ">=0.28.1"
-  minimatch: ">=11.0.1"
+  minimatch: ">=11.0.10"
   "typedoc>minimatch": "^10.2.5"
-  "glob@>=13": ">=14.0.2"
+  "glob@>=13": ">=14.0.6 <15.0.0"
   "@ungap/structured-clone": ">=1.3.1"
   "@xmldom/xmldom": ^0.8.15
-  node-forge: ^1.4.1
+  node-forge: ^1.4.4
   postcss: ">=8.5.23"
   vite: ^7.3.7
   brace-expansion: ">=5.0.11"
   shell-quote: ">=1.11.0"
-  "ws@8": ">=8.20.1"
+  "ws@7": ">=7.5.14 <8.0.0"
+  "ws@8": ">=8.23.0 <9.0.0"
+  # The ws@7 override would otherwise claim this wildcard peer.
+  "isomorphic-ws>ws": ">=8.23.0 <9.0.0"
   "js-yaml@<4": ">=3.15.2 <4.0.0"
   "js-yaml@>=4": ">=4.3.2 <5.0.0"
   linkify-it: ">=5.0.1 <6.0.0"
@@ -27,6 +30,8 @@ overrides:
   "@expo/cli>zod": ">=4.6.6"
   nanoid: ">=3.3.18 <4.0.0"
   source-map-js: ">=1.2.2"
+  "cross-spawn@>=7": ">=7.1.0 <8.0.0"
+  terser: ">=5.51.3 <6.0.0"
 
 onlyBuiltDependencies:
   - canvas

@@ -1,7 +1,7 @@
 /**
  * The serializable projection of a monitored RFQ swap.
  *
- * {@link RfqSwap} holds `Uint8Array`s and a `VHTLC.ScriptV2` instance, and IndexedDB's structured
+ * {@link RfqSwap} holds `Uint8Array`s and an `ArkadeProgramScript` instance, and IndexedDB's structured
  * clone strips prototypes, so a consumer stores THIS and rebuilds the live record at boot.
  *
  * **The covenant is not stored here.** Every RFQ lockup registers a contract row (keyed by the
@@ -12,31 +12,24 @@
  * **No record written here carries a private key.** The descriptor and the per-swap salt P derives
  * from are public; `preimageHex` appears only when the SDK says P cannot be re-derived at all.
  */
-import { ArkAddress, VHTLCV2ContractHandler, type VHTLC } from "@arkade-os/sdk";
+import { ArkAddress, ArkadeContractHandler } from "@arkade-os/sdk";
+import { isUnifiedLockup, lockupTerms, type SwapLockupScript } from "./lockupContract";
 import { hex } from "@scure/base";
-import type {
-    LightningReceiveSwap,
-    LightningSendSwap,
-    OnchainReceiveSwap,
-    OnchainSendSwap,
-} from "./swapManager";
+import type { LightningReceiveSwap, LightningSendSwap, OnchainSendSwap } from "./swapManager";
 // Not from `swapManager`: the manager persists through this file, so that edge would be a cycle.
 import { isRfqSwapTerminal, type RfqSwapState } from "./rfqSwapState";
+import { UNIFIED_HTLC_V1 } from "./rfq-contract";
 import { rfqCorridorHandlers } from "./rfqCorridor";
 import "./rfqCorridors";
 
 /**
- * The swap kinds this projection covers — all four the manager monitors. The onchain legs' L1 keys
- * ride in their profiles, since no contract row or `OnchainHtlc` field can give them back.
+ * The swap kinds this projection covers — all three the manager monitors. The onchain legs' L1 keys
+ * ride in their profiles, since no contract row or HTLC field can give them back.
  */
-export type PersistableRfqSwap =
-    | LightningSendSwap
-    | LightningReceiveSwap
-    | OnchainSendSwap
-    | OnchainReceiveSwap;
+export type PersistableRfqSwap = LightningSendSwap | LightningReceiveSwap | OnchainSendSwap;
 
 /**
- * The serialized covenant parameters a rebuild is given: `VHTLCV2ContractHandler`'s own wire shape,
+ * The serialized covenant parameters a rebuild is given: `ArkadeContractHandler`'s own wire shape,
  * exactly what a lockup's contract row stores under `params`.
  */
 export type LockupParams = Record<string, string>;
@@ -67,6 +60,8 @@ export interface RfqSwapOrigin {
      * by, and, being taken from the entry point, the check that supplied params are THIS swap's.
      */
     lockupAddress: string;
+
+    contractVersion?: string;
 
     /**
      * The corridor's own half, as plain JSON — written by the caller from the
@@ -262,6 +257,9 @@ export function rfqSwapOriginOf(record: RfqSwapRecord): RfqSwapOrigin {
     return {
         kind: stored.kind,
         lockupAddress: stored.lockupAddress,
+        ...(stored.contractVersion === undefined
+            ? {}
+            : { contractVersion: stored.contractVersion }),
         profile: { ...stored.profile },
         ...(stored.amount !== undefined ? { amount: stored.amount } : {}),
         ...(stored.fundingTxid ? { fundingTxid: stored.fundingTxid } : {}),
@@ -278,8 +276,15 @@ export function rfqSwapOriginOf(record: RfqSwapRecord): RfqSwapOrigin {
 function lockupScript(
     params: LockupParams,
     lockupAddress: string,
-): InstanceType<typeof VHTLC.ScriptV2> {
-    const script = VHTLCV2ContractHandler.createScript(params);
+    contractVersion: string | undefined,
+): SwapLockupScript {
+    if (contractVersion !== UNIFIED_HTLC_V1) {
+        throw new Error(`unsupported HTLC contract version ${contractVersion ?? "(none)"}`);
+    }
+    const script = ArkadeContractHandler.createScript(params);
+    if (!isUnifiedLockup(script)) {
+        throw new Error(`unified HTLC contract version mismatch for ${lockupAddress}`);
+    }
     const funded = ArkAddress.decode(lockupAddress).pkScript;
     if (hex.encode(funded) !== hex.encode(script.pkScript)) {
         throw new Error(
@@ -297,7 +302,7 @@ function lockupScript(
  */
 export function rebuildRfqSwap(record: RfqSwapRecord, params: LockupParams): PersistableRfqSwap {
     const stored = normalizeRfqSwapRecord(record);
-    const script = lockupScript(params, stored.lockupAddress);
+    const script = lockupScript(params, stored.lockupAddress, stored.contractVersion);
 
     const common = {
         rfqId: stored.rfqId,
@@ -306,7 +311,7 @@ export function rebuildRfqSwap(record: RfqSwapRecord, params: LockupParams): Per
         lockup: { script, address: stored.lockupAddress },
         // From the covenant, which binds it: the record's own copy would be a
         // second source for the deadline the refund is gated on.
-        refundLocktime: Number(script.options.refundLocktime),
+        refundLocktime: Number(lockupTerms(script).refundLocktime),
         createdAt: stored.createdAt,
         updatedAt: stored.updatedAt,
         ...mutableFields(stored),
@@ -318,7 +323,12 @@ export function rebuildRfqSwap(record: RfqSwapRecord, params: LockupParams): Per
     return {
         ...common,
         kind: stored.kind,
-        ...handler.hydrate(stored.profile, { lockup: script }),
+        ...handler.hydrate(stored.profile, {
+            lockup: script,
+            ...(stored.contractVersion === undefined
+                ? {}
+                : { contractVersion: stored.contractVersion }),
+        }),
     } as PersistableRfqSwap;
 }
 

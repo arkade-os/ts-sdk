@@ -162,9 +162,7 @@ describe("boarding contract: persistence through the contract-manager path", () 
         expect(contract.script).toEqual(hex.encode(wallet.boardingTapscript.pkScript));
         // Contract.address holds the Arkade address derived from the script.
         expect(contract.address).toEqual(
-            wallet.boardingTapscript
-                .address(wallet.network.hrp, wallet.arkServerPublicKey)
-                .encode(),
+            wallet.boardingTapscript.address(wallet.network.hrp, wallet.operatorPubkey).encode(),
         );
         // The script re-derived from the persisted params matches the stored script.
         const handler = contractHandlers.get(contract.type)!;

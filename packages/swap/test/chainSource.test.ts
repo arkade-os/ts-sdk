@@ -8,26 +8,34 @@ import { hex } from "@scure/base";
 import * as btc from "@scure/btc-signer";
 import type { ExplorerTransaction, OnchainProvider } from "@arkade-os/sdk";
 import { chainSourceFrom } from "../src/chainSource";
-import {
-    buildHtlcClaim,
-    classifyOnchainHtlc,
-    onchainHtlcScript,
-    paymentHashOf,
-} from "../src/onchainHtlc";
+import { classifyOnchainHtlc, paymentHashOf } from "../src/onchainHtlc";
+import { covenantOnchainHtlc } from "../src/unifiedOnchainHtlc";
+import { l1Spend } from "./helpers/l1Spend";
 import { schnorr } from "@noble/curves/secp256k1.js";
 
 const priv = (fill: number): Uint8Array => new Uint8Array(32).fill(fill);
 const key = (fill: number): Uint8Array => schnorr.getPublicKey(priv(fill));
+const p2tr = (program: Uint8Array): Uint8Array => Uint8Array.from([0x51, 0x20, ...program]);
 
 const PREIMAGE = new Uint8Array(32).fill(7);
 
-const HTLC = onchainHtlcScript(
+const HTLC = covenantOnchainHtlc(
     {
         paymentHash: paymentHashOf(PREIMAGE),
         claimKey: key(15),
         refundKey: key(11),
         refundLocktime: 1_800_000_000,
     },
+    {
+        serverKey: hex.encode(key(9)),
+        payoutPkScript: hex.encode(p2tr(key(5))),
+        refundPkScript: hex.encode(p2tr(key(11))),
+        refundDelay: 8192,
+        claimDelay: 8704,
+        maxNetworkFee: "1000",
+        boardingExitDelay: 4096,
+    },
+    100_000n,
     "regtest",
 );
 
@@ -160,6 +168,38 @@ describe("chainSourceFrom.getScriptUtxos", () => {
     });
 });
 
+describe("chainSourceFrom.getScriptFundings", () => {
+    it("lists every output the address history pays it, with its vout and amount", async () => {
+        const paying = (txid: string, outputs: [string, number][]) =>
+            ({
+                txid,
+                // No `prevout`, as the electrum provider builds it.
+                vin: [{ txid: "earlier", vout: 0 }],
+                vout: outputs.map(([scriptpubkey_address, value]) => ({
+                    scriptpubkey_address,
+                    value,
+                })),
+                status: { confirmed: true, block_time: 1 },
+            }) as ExplorerTransaction;
+        const getTransactions = vi.fn(async () => [
+            paying("claim", [["elsewhere", 99_000]]),
+            paying("fill", [
+                ["change", 5],
+                [HTLC.address, 100_000],
+                ["", 0],
+                [HTLC.address, 330],
+            ]),
+        ]);
+        const chain = chainSourceFrom(providerWith({ getTransactions }), "regtest");
+
+        expect(await chain.getScriptFundings?.(HTLC.pkScript)).toEqual([
+            { txid: "fill", vout: 1, amount: 100_000n },
+            { txid: "fill", vout: 3, amount: 330n },
+        ]);
+        expect(getTransactions).toHaveBeenCalledWith(HTLC.address);
+    });
+});
+
 describe("chainSourceFrom.getSpendingTx", () => {
     it("resolves the spender of the requested vout and returns its hex", async () => {
         const getRawTransaction = vi.fn(async () => Uint8Array.from([0xde, 0xad, 0xbe, 0xef]));
@@ -276,14 +316,11 @@ describe("chainSourceFrom.getSpendingTx", () => {
 
 describe("a claimed HTLC on a deployment that omits the spender txid", () => {
     it("classifies as claimed with the preimage, not as unfunded", async () => {
-        const claim = await buildHtlcClaim({
-            htlc: HTLC,
-            utxo: { txid: "aa".repeat(32), vout: 0, amount: 100_000n },
-            preimage: PREIMAGE,
-            payoutPkScript: Uint8Array.from([0x51, 0x20, ...key(5)]),
-            feeRateSatVb: 1,
-            sign: async (sighash) => schnorr.sign(sighash, priv(15)),
-        });
+        const claim = l1Spend(
+            { txid: "aa".repeat(32), vout: 0, amount: 100_000n },
+            [new Uint8Array(64), PREIMAGE],
+            p2tr(key(5)),
+        );
         const chain = chainSourceFrom(
             providerWith({
                 getCoins: vi.fn(async () => []),
@@ -303,6 +340,71 @@ describe("a claimed HTLC on a deployment that omits the spender txid", () => {
                 funding: { txid: "aa".repeat(32), vout: 0 },
             }),
         ).toEqual({ phase: "claimed", txid: claim.txid, preimage: PREIMAGE });
+    });
+});
+
+describe("a funding the solver replaced by fee bump", () => {
+    const refused = vi.fn(async () => {
+        throw new Error("Failed to get transaction outspends");
+    });
+
+    it("classifies by the replacement output, since the backend refuses the gone tx's outspends", async () => {
+        const chain = chainSourceFrom(
+            providerWith({
+                getTxOutspends: refused,
+                getTransactions: vi.fn(async () => [historyTx("replacement", [])]),
+                getCoins: vi.fn(async () => [
+                    {
+                        txid: "replacement",
+                        vout: 0,
+                        value: 50_000,
+                        status: { confirmed: true, block_height: 90 },
+                    },
+                ]),
+            }) as OnchainProvider,
+            "regtest",
+        );
+
+        expect(
+            await classifyOnchainHtlc(chain, {
+                htlc: HTLC,
+                minConfirmations: 1,
+                funding: { txid: "replaced", vout: 0 },
+            }),
+        ).toEqual({
+            phase: "claimable",
+            utxo: { txid: "replacement", vout: 0, amount: 50_000n, confirmations: 11 },
+        });
+    });
+
+    it("still fails the lookup for a funding the backend knows", async () => {
+        const chain = chainSourceFrom(
+            providerWith({
+                getTxOutspends: refused,
+                getTransactions: vi.fn(async () => [historyTx("funding", [])]),
+            }) as OnchainProvider,
+            "regtest",
+        );
+
+        await expect(chain.getSpendingTx("funding", 0, HTLC.pkScript)).rejects.toThrow(
+            "Failed to get transaction outspends",
+        );
+    });
+
+    it("reports the outspend refusal when the history check fails too", async () => {
+        const chain = chainSourceFrom(
+            providerWith({
+                getTxOutspends: refused,
+                getTransactions: vi.fn(async () => {
+                    throw new Error("history unreachable");
+                }),
+            }) as OnchainProvider,
+            "regtest",
+        );
+
+        await expect(chain.getSpendingTx("funding", 0, HTLC.pkScript)).rejects.toThrow(
+            "Failed to get transaction outspends",
+        );
     });
 });
 

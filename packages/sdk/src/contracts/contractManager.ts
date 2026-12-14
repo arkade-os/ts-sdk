@@ -1,10 +1,6 @@
 import { collectContracts } from "../repositories/contractRepository";
 import { hex } from "@scure/base";
-import {
-    IndexerProvider,
-    IndexerUtxosUnsupportedError,
-    type IndexerUtxo,
-} from "../providers/indexer";
+import { IndexerProvider, type IndexerUtxo } from "../providers/indexer";
 import { isRetryableProviderError } from "../providers/availability";
 import { WalletRepository } from "../repositories/walletRepository";
 import {
@@ -27,10 +23,13 @@ import {
     hasCandidates,
     isContractVtxoEvent,
     isDiscoverable,
+    isWatchedContract,
     watchStateOf,
 } from "./types";
 import { ContractWatcher, ContractWatcherConfig } from "./contractWatcher";
-import { contractHandlers } from "./handlers";
+import { ArkadeContractHandler, contractHandlers, ExecutorContractHandler } from "./handlers";
+import { equalBytes } from "@scure/btc-signer/utils.js";
+import { proofTapLeafScriptOf, scriptFromTapLeafScript, type TapLeafScript } from "../script/base";
 import { speculativeReceiveMetadata } from "./handlers/helpers";
 import { Coin, ExtendedVirtualCoin, Outpoint, VirtualCoin } from "../wallet";
 import {
@@ -90,6 +89,16 @@ export function areCoalescibleContractTypes(a: string, b: string): boolean {
     return (a === "default" && b === "boarding") || (a === "boarding" && b === "default");
 }
 
+/**
+ * The rows a read syncs. An unfiltered read covers what background monitoring covers; a caller
+ * that names any field (`script`, `watch`, `type`, ...) asked for exactly those rows, retained
+ * included. `{}` and a structured clone of a filter with `undefined` fields count as unfiltered.
+ */
+function syncScope(filter: GetContractsFilter | undefined, contracts: Contract[]): Contract[] {
+    const unfiltered = filter === undefined || Object.values(filter).every((v) => v === undefined);
+    return unfiltered ? contracts.filter(isWatchedContract) : contracts;
+}
+
 /** A {@link Contract} for {@link ContractWatcher.addContract} only; never persisted. */
 function toWatchOnlyContract(params: CreateContractParams): Contract {
     return { ...params, state: params.state ?? "active", createdAt: Date.now() };
@@ -101,9 +110,39 @@ type TapscriptMemo = Map<
 >;
 const TAPSCRIPT_MEMO_MAX_ENTRIES = 1024;
 
+/**
+ * Only Arkade programs name tweaked operator keys, and the Executor's contracts no emulator
+ * co-signs; deriving any other contract is wasted work.
+ */
+const carriesOperatorKeyTweaks = (contract: Contract): boolean =>
+    contract.type === ArkadeContractHandler.type ||
+    (contract.type === ExecutorContractHandler.type &&
+        contract.params.emulatorPubKey === undefined);
+
+const sameLeaf = (a: TapLeafScript, b: TapLeafScript): boolean => equalBytes(a[1], b[1]);
+
+/** The hashes `derived` holds for the leaves `coin` carries, if it holds any. */
+function operatorKeyTweaksFor(coin: ExtendedVirtualCoin, derived: ContractTapscripts) {
+    const forfeit = coin.forfeitTapLeafScript;
+    const proof = proofTapLeafScriptOf(coin);
+    if (
+        sameLeaf(forfeit, derived.forfeitTapLeafScript) &&
+        sameLeaf(proof, derived.proofTapLeafScript)
+    ) {
+        return derived.operatorKeyTweaks;
+    }
+    if (!sameLeaf(forfeit, proof)) return undefined;
+    return derived.operatorKeyTweaksByLeaf?.get(hex.encode(scriptFromTapLeafScript(forfeit)));
+}
+
 /** Deriving a contract's script is pure in this key, so memoized verdicts are keyed by it. */
 function contractKey(contract: Contract): string {
     return `${contract.type}\u0000${contract.script}\u0000${JSON.stringify(contract.params)}`;
+}
+
+/** Distinct from {@link contractKey}: a handler registered later must not read this verdict back. */
+function noHandlerKey(contract: Contract): string {
+    return `${contractKey(contract)}\u0000no-handler`;
 }
 
 /**
@@ -122,7 +161,7 @@ function annotatableIn(
     scripts: Set<string>;
     cache: ContractTapscriptCache;
     failures: Map<string, string>;
-    /** Rows in a program version this SDK cannot read, as `script → { key, reason }`. */
+    /** Rows this SDK cannot read (no handler, or an unsupported program version), as `script → { key, reason }`. */
     unsupported: Map<string, { key: string; reason: string }>;
 } {
     const scripts = new Set<string>();
@@ -136,6 +175,13 @@ function annotatableIn(
             // Pure in (type, params) under one handler; a swapped or removed handler must re-derive.
             const key = contractKey(contract);
             const handler = contractHandlers.get(contract.type);
+            if (!handler) {
+                unsupported.set(script, {
+                    key: noHandlerKey(contract),
+                    reason: `'${contract.type}' at ${script}: no handler registered`,
+                });
+                continue;
+            }
             const hit = memo?.get(script);
             let tapscripts: ContractTapscripts;
             if (hit && hit.key === key && hit.handler === handler) {
@@ -322,14 +368,15 @@ export interface IContractManager extends Disposable {
      *
      * @example
      * ```typescript
-     * const vhtlcs = await manager.getContracts({ type: "vhtlc" });
      * const active = await manager.getContracts({ state: "active" });
      * ```
      */
     getContracts(filter?: GetContractsFilter): Promise<Contract[]>;
 
     /** List contracts (all when no filter) with their current virtual outputs. `unspentOnly`
-     * omits spent VTXOs from the repository result; it does not narrow the provider sync. */
+     * omits spent VTXOs from the repository result; it does not narrow the provider sync.
+     * An unfiltered read syncs watched rows only and returns retained rows' stored VTXOs; pass
+     * `watch` or `script` (any filter field) to refresh retained rows too. */
     getContractsWithVtxos(
         filter?: GetContractsFilter,
         pageSize?: number,
@@ -343,7 +390,8 @@ export interface IContractManager extends Disposable {
      * Contracts with their repository VTXOs, answered without waiting on the indexer. A sync
      * older than `vtxoSyncMaxAgeMs` is requested in the background (skipped while the lazy boot
      * runs); check {@link getSyncState} before trusting the result. For display, never coin
-     * selection.
+     * selection. An unfiltered read requests a sync for watched rows only; pass `watch` or
+     * `script` to refresh retained rows.
      *
      * The read itself never waits, but reaching the manager can: without `lazyInitialization`
      * its construction runs the boot sync, and a read racing it (a worker still handling
@@ -384,6 +432,18 @@ export interface IContractManager extends Disposable {
     ): Promise<void>;
 
     /**
+     * `vtxos` with the `operatorKeyTweaks` their contract derives for the leaf they carry.
+     *
+     * The field is never persisted, so a coin read other than through this manager (the service
+     * worker's repository read, a caller's own store) arrives without it, and the operator refuses
+     * the spend. Coins that already carry tweaks, or leaves the contract derives none for, are
+     * returned unchanged. The result keeps the order and length of `vtxos`.
+     *
+     * Optional so embedders' own `IContractManager`s keep compiling.
+     */
+    withOperatorKeyTweaks?<T extends ExtendedVirtualCoin>(vtxos: readonly T[]): Promise<T[]>;
+
+    /**
      * Throw when one of `vtxos` belongs to a contract that provably cannot be spent right now,
      * asking each owning handler's {@link ContractHandler.assertSpendableNow}.
      *
@@ -399,8 +459,8 @@ export interface IContractManager extends Disposable {
     ): Promise<void>;
 
     /**
-     * Which of `vtxos` their owning handler refuses right now, keyed by outpoint (`txid:vout`)
-     * with the handler's reason. The predicate form of {@link assertSpendableNow}, for callers
+     * Which of `vtxos` their owning handler refuses right now, or that no registered handler can
+     * spend, keyed by outpoint (`txid:vout`) with the reason. The predicate form of {@link assertSpendableNow}, for callers
      * that drop a refused input rather than fail the batch.
      *
      * Keyed per outpoint, not per script: a CSV timelock is measured from each coin's own
@@ -428,8 +488,9 @@ export interface IContractManager extends Disposable {
      * resubscribe); a missing `watch` field counts as `watched`.
      *
      * `retained` drops the script from the subscription and sweep while keeping the row (history,
-     * annotation, restore). `awaiting-funds` watches only until funded, then the manager demotes
-     * it to `retained`.
+     * annotation, restore). It syncs the script once first, while still watched, and throws,
+     * leaving the state unchanged, if that sync fails. `awaiting-funds` watches only until
+     * funded, then the manager demotes it to `retained`.
      *
      * @see ContractWatchState
      */
@@ -449,10 +510,10 @@ export interface IContractManager extends Disposable {
     getAllSpendingPaths(options: GetAllSpendingPathsOptions): Promise<PathSelection[]>;
 
     /**
-     * Rows whose program version this SDK cannot read. They are kept but not synced, spent or
-     * exited, and do not degrade {@link getSyncState}. Recover one with an SDK that reads its
-     * version, or call {@link createContract} with current params for the same script, which
-     * replaces the row in place.
+     * Rows this SDK cannot read: a type with no registered handler, or a program version it does
+     * not support. They are kept but not synced, spent or exited, and do not degrade
+     * {@link getSyncState}. Recover one with an SDK that reads it, or, for a program version, call
+     * {@link createContract} with current params for the same script, which replaces the row in place.
      */
     getUnsupportedContracts(): Promise<Contract[]>;
 
@@ -662,6 +723,8 @@ export interface ContractManagerConfig {
     /** Enables onchain coin discovery and watching; needs `network` too. */
     onchainProvider?: OnchainProvider;
     network?: Network;
+    /** Fired after a new onchain-scoped contract is saved: the onchain address set changed. */
+    onOnchainContractCreated?: () => void;
 }
 
 /**
@@ -729,11 +792,11 @@ type SyncContractsOptions = {
  *   contractRepository: wallet.contractRepository,
  * });
  *
- * // Create a new VHTLC contract
+ * // Register a contract under a registered handler type
  * const contract = await manager.createContract({
  *   label: "Lightning Receive",
- *   type: "vhtlc",
- *   params: { sender: "ark1q...", receiver: "ark1q...", ... },
+ *   type: "arkade",
+ *   params: { ... },
  *   script: "5120...",
  *   address: "ark1q...",
  * });
@@ -894,7 +957,7 @@ export class ContractManager implements IContractManager {
     private annotationFailures = new Map<string, string>();
 
     /**
-     * Rows in a program version this SDK cannot read, as `script → contractKey`. Kept out of
+     * Rows this SDK cannot read, as `script → contractKey` (or {@link noHandlerKey}). Kept out of
      * {@link annotationFailures}: they are expected after an upgrade, so they must not degrade sync.
      */
     private unsupportedContracts = new Map<string, string>();
@@ -931,15 +994,18 @@ export class ContractManager implements IContractManager {
     }
 
     /**
-     * Whether `contract` is in a program version this SDK cannot read. Memoized per
-     * {@link contractKey}, so a re-created row is never answered from its predecessor's verdict.
+     * Whether this SDK cannot read `contract`: no handler is registered for its type, or its
+     * program version is unsupported. The version verdict is memoized per {@link contractKey}, so a
+     * re-created row is never answered from its predecessor's verdict.
      */
     private isUnsupported(contract: Contract): boolean {
+        const handler = contractHandlers.get(contract.type);
+        if (!handler) return true;
         const key = contractKey(contract);
         if (this.unsupportedContracts.get(contract.script) === key) return true;
         if (this.tapscriptMemo.get(contract.script)?.key === key) return false;
         try {
-            contractHandlers.get(contract.type)?.createScript(contract.params);
+            handler.createScript(contract.params);
             return false;
         } catch (err) {
             if (!(err instanceof UnsupportedProgramVersionError)) return false;
@@ -1325,6 +1391,7 @@ export class ContractManager implements IContractManager {
             // Best-effort hydration so wallet construction survives an offline operator; the
             // contract is still watched and hydrates on the next reconcile.
             await this.trySync(() => this.fetchContractVxosFromIndexer([contract]));
+            await this.syncNewOnchain([contract]);
             await this.watcher.addContract(contract);
         }
         return contract;
@@ -1357,6 +1424,7 @@ export class ContractManager implements IContractManager {
             const fresh = upserted.filter((u) => u.persisted).map((u) => u.contract);
             if (fresh.length > 0) {
                 await this.trySync(() => this.fetchContractVxosFromIndexer(fresh));
+                await this.syncNewOnchain(fresh);
                 for (const contract of fresh) await this.watcher.addContract(contract);
             }
             return upserted.map((u) => u.contract);
@@ -1446,6 +1514,14 @@ export class ContractManager implements IContractManager {
         };
 
         await this.config.contractRepository.saveContract(contract);
+        if (isOnchainScoped(contract)) {
+            // The row is saved: a throwing callback must not skip its hydration and watching.
+            try {
+                this.config.onOnchainContractCreated?.();
+            } catch (e) {
+                console.warn("onOnchainContractCreated failed", e);
+            }
+        }
         return { contract, persisted: true };
     }
 
@@ -1665,9 +1741,6 @@ export class ContractManager implements IContractManager {
      *
      * @example
      * ```typescript
-     * // Get all VHTLC contracts
-     * const vhtlcs = await manager.getContracts({ type: 'vhtlc' });
-     *
      * // Get all active contracts
      * const active = await manager.getContracts({ state: 'active' });
      * ```
@@ -1690,18 +1763,22 @@ export class ContractManager implements IContractManager {
     ): Promise<ContractWithVtxos[]> {
         assertNonNegativeMs("maxSyncAgeMs", options?.maxSyncAgeMs);
         const contracts = await this.getContracts(filter);
+        // The read returns every resolved row; only the indexer fetch narrows.
+        const syncSet = syncScope(filter, contracts);
         // Best-effort: a retryable failure serves repository state (no partial write or cursor move).
         if (
             this.syncedWithin(
-                contracts,
+                syncSet,
                 options?.maxSyncAgeMs ??
                     (options?.requireSynced ? 0 : (this.config.vtxoSyncMaxAgeMs ?? 0)),
             )
         ) {
             // Skipping the fetch must not skip the repository-only demotion it carries.
-            await this.demoteFundedAwaitingContracts(contracts);
+            await this.demoteFundedAwaitingContracts(syncSet);
         } else {
-            const failure = await this.trySync(() => this.syncContracts({ contracts, pageSize }));
+            const failure = await this.trySync(() =>
+                this.syncContracts({ contracts: syncSet, pageSize }),
+            );
             if (failure && options?.requireSynced) {
                 throw new Error("Spendable VTXO read requires an online contract sync", {
                     cause: failure,
@@ -1723,8 +1800,9 @@ export class ContractManager implements IContractManager {
 
     async getStoredContractsWithVtxos(filter?: GetContractsFilter): Promise<ContractWithVtxos[]> {
         const contracts = await this.getContracts(filter);
-        if (!this.syncedWithin(contracts, this.config.vtxoSyncMaxAgeMs ?? 0)) {
-            this.requestCatchUpSync(contracts);
+        const syncSet = syncScope(filter, contracts);
+        if (!this.syncedWithin(syncSet, this.config.vtxoSyncMaxAgeMs ?? 0)) {
+            this.requestCatchUpSync(syncSet);
         }
         const vtxos = await this.getVtxosForContracts(contracts);
         return contracts.map((contract) => ({
@@ -1802,6 +1880,30 @@ export class ContractManager implements IContractManager {
     }
 
     /** @inheritdoc */
+    async withOperatorKeyTweaks<T extends ExtendedVirtualCoin>(vtxos: readonly T[]): Promise<T[]> {
+        const bare = vtxos.filter((vtxo) => !vtxo.operatorKeyTweaks);
+        if (bare.length === 0) return [...vtxos];
+        const contracts = await collectContracts(this.config.contractRepository, {
+            script: Array.from(new Set(bare.map((vtxo) => vtxo.script))),
+        });
+        const { cache } = annotatableIn(
+            new Map(
+                contracts
+                    .filter(carriesOperatorKeyTweaks)
+                    .map((contract) => [contract.script, contract]),
+            ),
+            bare,
+            this.tapscriptMemo,
+        );
+        return vtxos.map((vtxo) => {
+            const derived = cache.get(vtxo.script);
+            if (vtxo.operatorKeyTweaks || !derived) return vtxo;
+            const tweaks = operatorKeyTweaksFor(vtxo, derived);
+            return tweaks ? { ...vtxo, operatorKeyTweaks: tweaks.map((h) => h.slice()) } : vtxo;
+        });
+    }
+
+    /** @inheritdoc */
     async assertSpendableNow(
         vtxos: readonly AssertSpendableInput[],
         walletDescriptor?: () => Promise<string | undefined>,
@@ -1827,6 +1929,16 @@ export class ContractManager implements IContractManager {
             script: Array.from(new Set(vtxos.map((vtxo) => vtxo.script))),
         });
         const byScript = new Map(contracts.map((contract) => [contract.script, contract]));
+        // Nothing can sign these, so a batch that took one would fail as a whole.
+        for (const vtxo of vtxos) {
+            const type = byScript.get(vtxo.script)?.type;
+            if (type !== undefined && !contractHandlers.has(type)) {
+                refused.set(
+                    `${vtxo.txid}:${vtxo.vout}`,
+                    `no contract handler registered for type '${type}'`,
+                );
+            }
+        }
 
         // Contracts with no opinion must cost nothing: no chain-tip read and no identity access,
         // which is why `walletDescriptor` is a thunk.
@@ -1934,6 +2046,34 @@ export class ContractManager implements IContractManager {
 
     /** @see IContractManager.setContractWatchState */
     async setContractWatchState(script: string, watch: ContractWatchState): Promise<void> {
+        if (watch === "retained") {
+            const [existing] = await collectContracts(this.config.contractRepository, { script });
+            // Last look, while still watched: no unfiltered read refreshes a retained row, so a
+            // spend nobody recorded yet would stay unspent in the repository for good.
+            if (existing && watchStateOf(existing) !== "retained") {
+                // A row this build cannot annotate drops its VTXOs without failing the fetch.
+                try {
+                    deriveContractTapscripts(existing);
+                } catch (err) {
+                    throw new Error(`Cannot retire ${script}: its VTXOs cannot be read`, {
+                        cause: err,
+                    });
+                }
+                const failure = await this.trySync(() =>
+                    this.fetchContractVxosFromIndexer([existing]),
+                );
+                // Stay watched: polling longer costs requests, retiring over a gap costs correctness.
+                if (failure) {
+                    throw new Error(`Cannot retire ${script}: its last sync failed`, {
+                        cause: failure,
+                    });
+                }
+            }
+        }
+        await this.writeWatchState(script, watch);
+    }
+
+    private async writeWatchState(script: string, watch: ContractWatchState): Promise<void> {
         await this.updateExistingContract(script, (existing) =>
             watchStateOf(existing) === watch ? undefined : { ...existing, watch },
         );
@@ -2148,6 +2288,21 @@ export class ContractManager implements IContractManager {
     /** @see IContractManager.getWatchedScripts */
     async getWatchedScripts(): Promise<WatchedScript[]> {
         return this.watcher.getWatchedScripts();
+    }
+
+    /**
+     * The onchain side of hydrating new executor contracts: stores their coins, and the sync's
+     * retarget adds their addresses to the onchain watch. Best-effort: the next sync retries.
+     */
+    private async syncNewOnchain(contracts: Contract[]): Promise<void> {
+        // Executor only: a plain boarding row is created inside the settle lock.
+        const scripts = contracts
+            .filter((c) => c.type === ExecutorContractHandler.type && isOnchainScoped(c))
+            .map((c) => c.script);
+        if (scripts.length === 0) return;
+        await this.syncOnchain(scripts).catch((e) =>
+            console.warn("[contracts] onchain sync of new contracts failed", e),
+        );
     }
 
     /** @see IContractManager.syncOnchain */
@@ -2437,7 +2592,6 @@ export class ContractManager implements IContractManager {
                 } while (pageIndex !== undefined);
             }
         } catch (e) {
-            if (e instanceof IndexerUtxosUnsupportedError) return found;
             console.warn("[contracts] arkd spend lookup failed; using the explorer", e);
             return undefined;
         }
@@ -2503,8 +2657,13 @@ export class ContractManager implements IContractManager {
             this.markSyncDegraded(err);
             synced = false;
         }
-        // An unannotatable contract's VTXOs are dropped, so its repository rows never catch up.
-        if (isContractVtxoEvent(event) && this.annotationFailures.has(event.contract.script)) {
+        // An unannotatable or unsupported contract's VTXOs are dropped, so its repository rows
+        // never catch up, and a poll diffing them would report phantom spends.
+        const script = isContractVtxoEvent(event) ? event.contract.script : undefined;
+        if (
+            script !== undefined &&
+            (this.annotationFailures.has(script) || this.unsupportedContracts.has(script))
+        ) {
             synced = false;
         }
 
@@ -2516,17 +2675,34 @@ export class ContractManager implements IContractManager {
         contracts: Contract[],
         options?: { unspentOnly?: boolean },
     ): Promise<ExtendedContractVtxo[]> {
+        // Re-derived rather than read back: no repository backend persists `operatorKeyTweaks`.
+        // Spends re-derive them too (`withOperatorKeyTweaks`), for coins read elsewhere.
+        const tweaked = contracts.filter(carriesOperatorKeyTweaks);
+        const { cache } = annotatableIn(
+            new Map(tweaked.map((contract) => [contract.script, contract])),
+            tweaked,
+            this.tapscriptMemo,
+        );
         const res = await Promise.all(
-            contracts.map((contract) =>
-                getVtxosForContract(this.config.walletRepository, contract, options).then((vtxos) =>
-                    vtxos.map(
-                        (vtxo): ExtendedContractVtxo => ({
-                            ...vtxo,
-                            contractScript: contract.script,
-                        }),
-                    ),
-                ),
-            ),
+            contracts.map((contract) => {
+                const operatorKeyTweaks = cache.get(contract.script)?.operatorKeyTweaks;
+                return getVtxosForContract(this.config.walletRepository, contract, options).then(
+                    (vtxos) =>
+                        vtxos.map(
+                            (vtxo): ExtendedContractVtxo => ({
+                                ...vtxo,
+                                contractScript: contract.script,
+                                ...(operatorKeyTweaks
+                                    ? {
+                                          operatorKeyTweaks: operatorKeyTweaks.map((hash) =>
+                                              hash.slice(),
+                                          ),
+                                      }
+                                    : {}),
+                            }),
+                        ),
+                );
+            }),
         );
         return res.flat();
     }
@@ -2605,7 +2781,15 @@ export class ContractManager implements IContractManager {
         for (const contract of awaiting) {
             try {
                 if (!(await hasVtxosForContract(this.config.walletRepository, contract))) continue;
-                await this.setContractWatchState(contract.script, "retained");
+                // Coins stored by an earlier build: this one's syncs drop them, so retiring would
+                // freeze them stale once a handler appears.
+                try {
+                    deriveContractTapscripts(contract);
+                } catch {
+                    continue;
+                }
+                // No last look: the funding was just persisted, or synced within budget.
+                await this.writeWatchState(contract.script, "retained");
             } catch (err) {
                 console.warn(
                     `[contracts] could not demote funded contract ${contract.script}`,

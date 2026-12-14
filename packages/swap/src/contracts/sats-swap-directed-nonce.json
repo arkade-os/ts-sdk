@@ -1,0 +1,116 @@
+{
+  "formatVersion": 1,
+  "contractName": "SatsSwapDirectedNonce",
+  "constructorInputs": [
+    {
+      "name": "receiver",
+      "type": "pubkey"
+    },
+    {
+      "name": "amount",
+      "type": "int"
+    },
+    {
+      "name": "user",
+      "type": "pubkey"
+    },
+    {
+      "name": "taker",
+      "type": "pubkey"
+    },
+    {
+      "name": "nonce",
+      "type": "bytes32"
+    }
+  ],
+  "functions": [
+    {
+      "name": "fulfill",
+      "arkade": {
+        "inputs": [],
+        "asm": [
+          "<nonce>",
+          "OP_DROP",
+          "OP_PUSHCURRENTINPUTINDEX",
+          "OP_DUP",
+          "OP_INSPECTOUTPUTVALUE",
+          "<amount>",
+          "OP_GREATERTHANOREQUAL",
+          "OP_VERIFY",
+          "OP_INSPECTOUTPUTSCRIPTPUBKEY",
+          "1",
+          "OP_NUMEQUALVERIFY",
+          "<receiver>",
+          "OP_EQUAL"
+        ]
+      },
+      "leaves": [
+        {
+          "name": "fulfill",
+          "witness": [
+            {
+              "name": "takerSig",
+              "type": "signature",
+              "encoding": "schnorr-64"
+            },
+            {
+              "name": "operatorSig",
+              "type": "signature",
+              "encoding": "schnorr-64",
+              "injected": true
+            }
+          ],
+          "asm": [
+            "<taker>",
+            "OP_CHECKSIGVERIFY",
+            "<OPERATOR_KEY:fulfill>",
+            "OP_CHECKSIG"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "cancel",
+      "leaves": [
+        {
+          "name": "cancel",
+          "witness": [
+            {
+              "name": "userSig",
+              "type": "signature",
+              "encoding": "schnorr-64"
+            },
+            {
+              "name": "operatorSig",
+              "type": "signature",
+              "encoding": "schnorr-64",
+              "injected": true
+            }
+          ],
+          "asm": [
+            "<user>",
+            "OP_CHECKSIGVERIFY",
+            "<OPERATOR_KEY>",
+            "OP_CHECKSIG"
+          ]
+        }
+      ]
+    }
+  ],
+  "codeHash": "sha256:4b54f36ad674cc4bbcfebf8b3cd8de2d099191288c57e2781cbb8816807f63bc",
+  "source": {
+    "entry": "sats-swap-directed-nonce.ark",
+    "files": {
+      "sats-swap-directed-nonce.ark": "pragma arkade ^0.1.0;\n\ncontract SatsSwapDirectedNonce(\n    pubkey receiver,\n    int amount,\n    pubkey user,\n    pubkey taker,\n    bytes32 nonce\n) {\n    function fulfill() {\n        @allow(self-comparison, \"commits the nonce without imposing a spend condition\")\n        require(nonce == nonce);\n        int i = this.activeInputIndex;\n        require(tx.outputs[i].value >= amount);\n        let paid = tx.outputs[i].script;\n        require(paid.version == 1);\n        require(paid.program == receiver);\n    }\n\n    function fulfill(signature takerSig, signature operatorSig) tapscript {\n        require(checkMultisig([taker, tweak(operator, fulfill)], [takerSig, operatorSig]));\n    }\n\n    function cancel(signature userSig, signature operatorSig) tapscript {\n        require(checkMultisig([user, operator], [userSig, operatorSig]));\n    }\n}\n"
+    }
+  },
+  "compiler": {
+    "name": "arkadec",
+    "version": "0.1.1",
+    "options": {
+      "optimize": true
+    }
+  },
+  "updatedAt": "2026-11-26T16:15:28.646609400+00:00",
+  "fingerprint": "sha256:4f8f7636e6c63b4f339d204e7a4de02dbfa691c6b73d62d8213cafae591fc0a5"
+}

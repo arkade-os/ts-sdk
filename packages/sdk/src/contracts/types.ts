@@ -7,6 +7,7 @@ import type { RelativeTimelock } from "../script/tapscript";
 import type { IndexerProvider } from "../providers/indexer";
 import type { OnchainProvider } from "../providers/onchain";
 import type { Network } from "../networks";
+import type { ExecutorWatchTemplate } from "../script/executor/executorTemplate";
 
 /**
  * Contract lifecycle state. Governs receive-address selection only: `inactive` does **not**
@@ -54,31 +55,12 @@ export function isWatchedContract(contract: Pick<Contract, "watch">): boolean {
  * A contract that can receive and manage virtual outputs. Its type and parameters determine the
  * VtxoScript (spending paths); the wallet's default receiving address is a `"default"` contract,
  * and external services (swaps, etc.) register their own types.
- *
- * @example
- * ```typescript
- * const vhtlcContract: Contract = {
- *   type: "vhtlc",
- *   params: {
- *     sender: "ab12...",
- *     receiver: "cd34...",
- *     server: "ef56...",
- *     hash: "1234...",
- *     refundLocktime: "800000",
- *     // ... timelocks
- *   },
- *   script: "5120...",
- *   address: "ark1q...",
- *   state: "active",
- *   createdAt: 1704067200000,
- * };
- * ```
  */
 export interface Contract {
     /** Human-readable label for display purposes. */
     label?: string;
 
-    /** Contract type identifier (e.g. "default", "vhtlc"); custom types add a ContractHandler. */
+    /** Contract type identifier (e.g. "default", "arkade"); custom types add a ContractHandler. */
     type: string;
 
     /**
@@ -148,6 +130,9 @@ export interface PathSelection {
     /** Additional witness elements, for example a preimage for HTLC-like paths. */
     extraWitness?: Bytes[];
 
+    /** Arkade Script hashes this spend reveals in its `arkadetweak` PSBT input field. */
+    operatorKeyTweaks?: Bytes[];
+
     /**
      * nSequence for the spending input, BIP-68 encoded when the leaf
      * uses CSV. Decode with `sequenceToTimelock`; do NOT use as an
@@ -174,7 +159,7 @@ export interface PathContext {
     walletDescriptor?: string;
 
     /**
-     * Explicit role override for multi-party contracts such as VHTLC. If absent, handlers may
+     * Explicit role override for multi-party contracts such as an HTLC. If absent, handlers may
      * match {@link walletDescriptor} against the contract's sender/receiver params.
      */
     role?: string;
@@ -193,29 +178,10 @@ export interface PathContext {
 /**
  * Handler for a specific contract type.
  *
- * Each contract type (`default`, `vhtlc`, etc.) has a handler that knows how to:
+ * Each contract type (`default`, `arkade`, etc.) has a handler that knows how to:
  * 1. Create the VtxoScript from parameters
  * 2. Serialize/deserialize parameters for storage
  * 3. Select the appropriate spending path based on context
- *
- * @example
- * ```typescript
- * const vhtlcHandler: ContractHandler = {
- *   type: "vhtlc",
- *   createScript(params) {
- *     return new VHTLC.Script(this.deserializeParams(params));
- *   },
- *   selectPath(script, contract, context) {
- *     const vhtlc = script as VHTLC.Script;
- *     const preimage = contract.data?.preimage;
- *     if (context.collaborative && preimage) {
- *       return { leaf: vhtlc.claim(), extraWitness: [hex.decode(preimage)] };
- *     }
- *     // ... other paths
- *   },
- *   // ...
- * };
- * ```
  */
 export interface ContractHandler<P = Record<string, unknown>, S extends VtxoScript = VtxoScript> {
     /** Contract type managed by this handler. */
@@ -283,6 +249,7 @@ export interface DiscoveredContract {
     address: string;
     metadata?: Record<string, unknown>;
     label?: string;
+    scope?: ContractScope;
 }
 
 /**
@@ -318,8 +285,12 @@ export interface DiscoveryDeps {
      * no-ops.
      */
     boardingTimelock?: RelativeTimelock;
-    /** Present only for delegate wallets. */
+    /** The configured delegator's key (x-only), the one new `delegate` contracts are minted with. */
     delegatePubKey?: Uint8Array;
+    /** Retired delegators' keys (x-only). Discovery only, never minted. */
+    retiredDelegatePubKeys?: Uint8Array[];
+    /** The wallet's executor delegations, probed at every index; none when absent. */
+    executorWatches?: readonly ExecutorWatchTemplate[];
 }
 
 /**
@@ -328,7 +299,10 @@ export interface DiscoveryDeps {
  * {@link Discoverable.candidatesAt} serves the scan and the look-ahead band.
  */
 export type CandidateDeps = Pick<DiscoveryDeps, "network" | "serverPubKey" | "csvTimelocks"> &
-    Pick<Partial<DiscoveryDeps>, "deprecatedSignerPubKeys" | "delegatePubKey">;
+    Pick<
+        Partial<DiscoveryDeps>,
+        "deprecatedSignerPubKeys" | "delegatePubKey" | "retiredDelegatePubKeys"
+    >;
 
 /**
  * Optional {@link ContractHandler} capability for `wallet.restore()`'s gap-limit scan. The scanner
@@ -389,6 +363,13 @@ export interface DerivedContractTapscripts {
     /** @deprecated Use {@link proofTapLeafScript}. */
     intentTapLeafScript?: TapLeafScript;
     tapTree: Bytes;
+    /** Arkade Script hashes that a spend through the chosen function reveals; absent when none. */
+    operatorKeyTweaks?: Bytes[];
+    /**
+     * The same for each leaf a wallet may spend through, keyed by leaf script hex, for a coin
+     * carrying another leaf than the chosen one. Never stamped onto a coin.
+     */
+    operatorKeyTweaksByLeaf?: ReadonlyMap<string, Bytes[]>;
 }
 
 /**

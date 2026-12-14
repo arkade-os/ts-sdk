@@ -5,6 +5,9 @@ import {
     ArkAddress,
     CSVMultisigTapscript,
     MultisigTapscript,
+    RestEmulatorProvider,
+    RestIndexerProvider,
+    RestOperatorProvider,
     Transaction,
     VtxoScript,
     asset,
@@ -22,6 +25,8 @@ const state = vi.hoisted(() => ({
     vtxos: [] as unknown[],
     managed: null as unknown,
     emulatorSubmits: 0,
+    operatorFinalizes: 0,
+    deprecatedSigners: [] as { pubkey: string; cutoffDate: bigint }[],
     arkTx: undefined as string | undefined,
     prevTxs: new Map<string, string>(),
 }));
@@ -35,7 +40,20 @@ vi.mock("@arkade-os/sdk", async (importOriginal) => {
                 return {
                     signerPubkey: `02${hex.encode(SERVER_KEY)}`,
                     checkpointTapscript: CHECKPOINT,
+                    network: "regtest",
+                    deprecatedSigners: state.deprecatedSigners,
                 };
+            }
+            async submitTx(arkTx: string, checkpointTxs: string[]) {
+                state.arkTx = arkTx;
+                return {
+                    arkTxid: mod.Transaction.fromPSBT(base64.decode(arkTx)).id,
+                    finalArkTx: arkTx,
+                    signedCheckpointTxs: checkpointTxs,
+                };
+            }
+            async finalizeTx() {
+                state.operatorFinalizes += 1;
             }
         },
         RestIndexerProvider: class {
@@ -113,11 +131,20 @@ const identity = {
     xOnlyPublicKey: async () => takerKey,
     sign: vi.fn(async (tx: Transaction) => tx),
 };
+const operator = new RestOperatorProvider("http://ark");
+const indexer = new RestIndexerProvider("http://ark");
+const emulator = new RestEmulatorProvider("http://emulator.test");
 const wallet = {
     identity,
     getAddress: async () =>
         new ArkAddress(SERVER_KEY, hex.decode("22".repeat(32)), "tark").encode(),
     getContractManager: async () => state.managed,
+    getOperatorInfo: () => operator.getInfo(),
+    getOutputIndexer: async () => indexer,
+    getSubmitProvider: async () => ({
+        submitTx: operator.submitTx.bind(operator),
+        finalizeTx: operator.finalizeTx.bind(operator),
+    }),
 } as unknown as IWallet;
 
 const fundingCoin = (value: number) => {
@@ -135,6 +162,8 @@ const deposit = () => ({
 const reset = () => {
     state.managed = null;
     state.emulatorSubmits = 0;
+    state.operatorFinalizes = 0;
+    state.deprecatedSigners = [];
     state.arkTx = undefined;
     identity.sign.mockClear();
 };
@@ -145,12 +174,25 @@ describe("fillOffer against the REAL Arkade builder", () => {
     it("reaches the emulator instead of refusing to submit", async () => {
         reset();
         state.vtxos = [deposit()];
-        const txid = await fillOffer(wallet, "http://ark", offerHex, {
+        const txid = await fillOffer(wallet, offerHex, {
             fund: [fundingCoin(80_000)] as never,
-            emulator: "http://emulator.test",
+            emulator,
             payoutScript: TAKER_PAYOUT,
         });
         expect(state.emulatorSubmits).toBe(1);
+        expect(txid).toBe(built().id);
+    });
+
+    it("goes to the operator, needing no emulator, once it holds the offer's emulator key", async () => {
+        reset();
+        state.vtxos = [deposit()];
+        state.deprecatedSigners = [{ pubkey: hex.encode(offer.emulatorPubkey), cutoffDate: 0n }];
+        const txid = await fillOffer(wallet, offerHex, {
+            fund: [fundingCoin(80_000)] as never,
+            payoutScript: TAKER_PAYOUT,
+        });
+        expect(state.emulatorSubmits).toBe(0);
+        expect(state.operatorFinalizes).toBe(1);
         expect(txid).toBe(built().id);
     });
 
@@ -160,9 +202,9 @@ describe("fillOffer against the REAL Arkade builder", () => {
     it("puts the maker at output 0 and the taker's payout at output 1", async () => {
         reset();
         state.vtxos = [deposit()];
-        await fillOffer(wallet, "http://ark", offerHex, {
+        await fillOffer(wallet, offerHex, {
             fund: [fundingCoin(80_000)] as never,
-            emulator: "http://emulator.test",
+            emulator,
             payoutScript: TAKER_PAYOUT,
         });
 
@@ -189,9 +231,9 @@ describe("fillOffer against the REAL Arkade builder", () => {
         // 1-sat deposit carrying the asset, funded to exactly wantAmount:
         // 1 + 50_000 in, 50_000 to the maker, so surplus is 1.
         state.vtxos = [{ ...mintCoin(1), assets: [{ assetId: DEPOSIT_ASSET, amount: 2_000 }] }];
-        await fillOffer(wallet, "http://ark", offerHex, {
+        await fillOffer(wallet, offerHex, {
             fund: [fundingCoin(50_000)] as never,
-            emulator: "http://emulator.test",
+            emulator,
             payoutScript: TAKER_PAYOUT,
         });
 
@@ -209,9 +251,9 @@ describe("fillOffer against the REAL Arkade builder", () => {
             getContracts: async () => [{ script: hex.encode(script.pkScript) }],
             getContractsWithVtxos: async () => [{ vtxos: [registered] }],
         };
-        await fillOffer(wallet, "http://ark", offerHex, {
+        await fillOffer(wallet, offerHex, {
             fund: [fundingCoin(80_000)] as never,
-            emulator: "http://emulator.test",
+            emulator,
             payoutScript: TAKER_PAYOUT,
         });
         expect(state.emulatorSubmits).toBe(1);
@@ -224,9 +266,9 @@ describe("fillOffer against the REAL Arkade builder", () => {
         reset();
         state.vtxos = [deposit()];
         await expect(
-            fillOffer(wallet, "http://ark", offerHex, {
+            fillOffer(wallet, offerHex, {
                 fund: [fundingCoin(80_000)] as never,
-                emulator: "http://emulator.test",
+                emulator,
                 emulatorPubkey: "not-a-pubkey",
                 payoutScript: TAKER_PAYOUT,
             }),

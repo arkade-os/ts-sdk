@@ -12,7 +12,10 @@ import { describe, expect, it } from "vitest";
 import { base64, hex } from "@scure/base";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
+import { ripemd160 } from "@noble/hashes/legacy.js";
 import {
+    UnifiedHTLC,
+    OperatorKeyTweak,
     CSVMultisigTapscript,
     ConditionWitness,
     SingleKey,
@@ -22,7 +25,7 @@ import {
     type OperatorProvider,
 } from "@arkade-os/sdk";
 
-import { lightningReceiveContract } from "../src/rfq";
+import { unifiedLightningReceive } from "./e2e/unifiedLightningLockup";
 import {
     LockupAmountMismatchError,
     finalizePendingClaim,
@@ -49,20 +52,23 @@ const RECEIVER = SingleKey.fromPrivateKey(priv(13));
 const DESTINATION_PK_SCRIPT = p2tr(key(21));
 
 /** The same role-inverted participant set rfqReceive.test.ts pins against the
- * reference solver: solver = key(1) (VHTLC sender), trader = key(13)
- * (receiver), server = key(3), emulator = key(9). */
+ * reference solver: solver = key(1) (sender), trader = key(13)
+ * (receiver), server = key(3). */
 const swapScript = () =>
-    lightningReceiveContract({
-        solverPubkey: key(1),
-        refundLocktime: REFUND_LOCKTIME,
-        operatorPubkey: key(3),
-        paymentHash: hex.encode(sha256(PREIMAGE)),
-        claimDelay: 4096,
-        emulatorPubkey: key(9),
-        solverRefundPkScript: p2tr(key(8)),
-        payoutPubkey: key(13),
-        payoutPkScript: p2tr(key(5)),
-    });
+    unifiedLightningReceive(
+        {
+            solverPubkey: key(1),
+            refundLocktime: REFUND_LOCKTIME,
+            operatorPubkey: key(3),
+            paymentHash: hex.encode(sha256(PREIMAGE)),
+            claimDelay: 4096,
+            solverRefundPkScript: p2tr(key(8)),
+            payoutPubkey: key(13),
+            payoutPkScript: p2tr(key(5)),
+            refundWithoutReceiverDelay: 8192,
+        },
+        EXPECTED_AMOUNT,
+    );
 
 const checkpointTapscriptOf = (
     timelock: { type: "blocks" | "seconds"; value: bigint },
@@ -145,6 +151,41 @@ const spentLeafOf = (psbt: string): string => {
 };
 
 describe("pushClaim", () => {
+    it("uses the unified HTLC claim leaf and reveals the co-signer tweaks", async () => {
+        const contract = UnifiedHTLC.script({
+            rail: "arkade",
+            sender: key(1),
+            receiver: key(13),
+            operatorKey: key(3),
+            preimageHash: ripemd160(sha256(PREIMAGE)),
+            refundLocktime: BigInt(REFUND_LOCKTIME),
+            claimDelay: { type: "seconds", value: 4096n },
+            jointRefundDelay: { type: "seconds", value: 4096n },
+            soloRefundDelay: { type: "seconds", value: 8192n },
+            receiverScript: DESTINATION_PK_SCRIPT.slice(2),
+            senderScript: key(21),
+            minClaimSat: BigInt(EXPECTED_AMOUNT),
+            claimFeeCapSat: 0n,
+        });
+        const operator = fakeOperator();
+        const result = await pushClaim(operator, {
+            contract,
+            receiver: RECEIVER,
+            preimage: PREIMAGE,
+            vtxos: VTXOS,
+            destinationPkScript: DESTINATION_PK_SCRIPT,
+            expectedAmount: EXPECTED_AMOUNT,
+        });
+
+        expect(result.amount).toBe(EXPECTED_AMOUNT);
+        const fn = contract.functionByName("claim")!;
+        expect(spentLeafOf(operator.submitted[0]!.tx)).toBe(hex.encode(fn.leafScript));
+        const tx = Transaction.fromPSBT(base64.decode(operator.submitted[0]!.tx));
+        const tweaks = contract.operatorKeyTweaks(fn);
+        expect(tweaks).toHaveLength(2);
+        expect(getArkPsbtFields(tx, 0, OperatorKeyTweak)).toEqual([tweaks]);
+    });
+
     it("spends the claim leaf, signed by the trader's receiver key, preimage attached", async () => {
         const contract = swapScript();
         const operator = fakeOperator();
@@ -160,7 +201,9 @@ describe("pushClaim", () => {
         expect(operator.submitted).toHaveLength(1);
         // The exact leaf bytes, control block stripped — the claim leaf and no
         // other.
-        expect(spentLeafOf(operator.submitted[0]!.tx)).toBe(contract.claimScript);
+        expect(spentLeafOf(operator.submitted[0]!.tx)).toBe(
+            hex.encode(contract.functionByName("claim")!.leafScript),
+        );
         // One aggregate output to the trader's destination, for the full amount.
         const tx = Transaction.fromPSBT(base64.decode(operator.submitted[0]!.tx));
         expect(tx.outputsLength).toBeGreaterThan(0);
@@ -359,6 +402,8 @@ describe("pushClaim", () => {
     it.each([
         ["NaN", Number.NaN],
         ["missing from an older record", undefined as unknown as number],
+        ["zero", 0],
+        ["negative", -1],
     ])("refuses an expectedAmount that is %s instead of comparing against it", async (_, bad) => {
         const operator = fakeOperator();
         await expect(

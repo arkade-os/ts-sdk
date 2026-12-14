@@ -19,7 +19,7 @@ import {
 } from "./errors";
 import type { IntentFeeConfig } from "../arkfee";
 import { Proof } from "../proof";
-import { DEFAULT_ARKADE_SERVER_URL } from "../networks";
+import { DEFAULT_OPERATOR_URL } from "../networks";
 import { ARKADE_VERSION_HEADERS, fetch } from "../utils/fetch";
 import { rateGate } from "./rateGate";
 
@@ -38,8 +38,8 @@ export class DigestMismatchError extends Error {
     }
 }
 
-export const ONCHAIN_COSIGN_UNSUPPORTED_PREFIX = "Arkade server does not support onchain cosigning";
-export const ONCHAIN_COSIGN_REJECTED_PREFIX = "Arkade server refused to cosign onchain tx: ";
+export const ONCHAIN_COSIGN_UNSUPPORTED_PREFIX = "The operator does not support onchain cosigning";
+export const ONCHAIN_COSIGN_REJECTED_PREFIX = "The operator refused to cosign onchain tx: ";
 
 export class OnchainCosignUnsupportedError extends Error {
     constructor() {
@@ -417,7 +417,7 @@ export class RestOperatorProvider implements OperatorProvider {
     protected readonly eventSource?: EventSourceFactory;
 
     constructor(
-        public serverUrl: string = DEFAULT_ARKADE_SERVER_URL,
+        public serverUrl: string = DEFAULT_OPERATOR_URL,
         options: EventSourceCapable = {},
     ) {
         this.eventSource = options.eventSource;
@@ -429,7 +429,6 @@ export class RestOperatorProvider implements OperatorProvider {
      * stale. Empty until the first {@link getInfo}.
      */
     private _digest = "";
-    private _onchainCosignUnsupported = false;
     private _hasServerInfo = false;
     private _suppressNextGetInfoChangeEmit = false;
 
@@ -448,7 +447,6 @@ export class RestOperatorProvider implements OperatorProvider {
     }
 
     private emitServerInfoChanged(info: OperatorInfo): void {
-        this._onchainCosignUnsupported = false;
         for (const listener of this._serverInfoListeners) {
             try {
                 listener(info);
@@ -537,8 +535,8 @@ export class RestOperatorProvider implements OperatorProvider {
         }
         this.emitServerInfoChanged(info);
         throw new DigestMismatchError(
-            "Arkade server reported a configuration digest mismatch; server info was " +
-                "refreshed. Rebuild and retry the request under the new server info.",
+            "The operator reported a configuration digest mismatch; its info was " +
+                "refreshed. Rebuild and retry the request under the new operator info.",
         );
     }
 
@@ -683,7 +681,6 @@ export class RestOperatorProvider implements OperatorProvider {
     }
 
     async cosignOnchainTx(psbtB64: string): Promise<string> {
-        if (this._onchainCosignUnsupported) throw new OnchainCosignUnsupportedError();
         let response: Response;
         let text: string;
         try {
@@ -707,10 +704,6 @@ export class RestOperatorProvider implements OperatorProvider {
             });
         }
         const arkError = maybeArkError(new Error(text));
-        if (!arkError && (response.status === 404 || response.status === 501)) {
-            this._onchainCosignUnsupported = true;
-            throw new OnchainCosignUnsupportedError();
-        }
         // arkd answers INTERNAL_ERROR even after a successful broadcast (failed db write).
         if (!arkError || arkError.name === ArkErrorName.INTERNAL_ERROR) {
             throw new OnchainCosignAmbiguousError(
@@ -1328,7 +1321,9 @@ export function isFetchTimeoutError(err: any): boolean {
         );
     };
 
-    return checkError(err) || checkError((err as any).cause);
+    // Optional: callers classify inside a catch, and a `Promise.reject()` carries no
+    // value — reading `.cause` off it would replace their failure with a TypeError.
+    return checkError(err) || checkError(err?.cause);
 }
 
 function mapTxNotification(data: ProtoTypes.TxNotificationData): TxNotification {

@@ -26,7 +26,13 @@ export { SwapRefusal };
  * transport but *run* as a check, so verification cannot be skipped by configuring a dev
  * transport that authenticates nobody. Published RFQ (§10) attributes bids by signature instead.
  */
-export type QuoteCheck = "pair" | "lockup_address" | "invoice" | "refund_window" | "responder";
+export type QuoteCheck =
+    | "pair"
+    | "lockup_address"
+    | "invoice"
+    | "refund_window"
+    | "responder"
+    | "amount";
 
 /**
  * `to` is underdetermined — it parses as nothing, as more than one thing, or as one thing the
@@ -97,11 +103,10 @@ export class AmountMismatch extends Error {
 }
 
 /**
- * The amount cannot cross this encoding without an unsafe narrowing — a quote
- * field arriving as a JSON number past 2^53, a non-canonical decimal string, or
- * a `bigint` too large for a foreign `number` amount.
- *
- * Boundary: the RFQ adapter, both directions; core's payment rails.
+ * An unsafe amount encoding: a JSON number past 2^53, non-canonical decimal string,
+ * or bigint too large for a foreign number. Applies to RFQ adapters and core payment rails.
+ * With solver routing, malformed incoming RFQ replies wrap this error in
+ * `SolverResponseInvalid.cause` so the client can try another solver.
  */
 export class AmountEncodingUnsupported extends Error {
     override readonly name = "AmountEncodingUnsupported";
@@ -257,7 +262,7 @@ export class InconsistentRoute extends Error {
 }
 
 /**
- * `getArkadeInfo({ requireLive: true })` failed while deriving a covenant. A
+ * `getOperatorInfo({ requireLive: true })` failed while deriving a covenant. A
  * snapshot would bind the covenant to a signer key the operator may no longer
  * co-sign for, so this fails closed rather than falling back.
  *
@@ -272,8 +277,7 @@ export class OperatorUnreachable extends Error {
 
 /**
  * A corridor's dependency was explicitly overridden to nothing (`null`; `undefined` takes the
- * default), or is required on this network and absent — e.g. the arkade co-signer key on
- * `testnet`/`signet`, which `EMULATOR_PUBKEYS` does not pin.
+ * default), or is required and absent — e.g. the arkade repository at `accept()`.
  *
  * Boundary: dep resolution, when a route first touches that corridor. Never construction: a
  * missing dep for a corridor nobody uses is not an error.

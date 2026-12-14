@@ -17,23 +17,23 @@
  */
 import {
     ArkAddress,
+    ArkadeContractHandler,
     contractSigner,
     getNetwork,
-    identityDescriptor,
     type IWallet,
     type Network,
     type SettlementEvent,
 } from "@arkade-os/sdk";
-import { fundingWasNotSubmitted } from "./record";
+import { fundingWasNotSubmitted, isCurrentContractVersion } from "./record";
 import { assetPaymentOf } from "./assetPayment";
-import { retireUnsubmittedFunding } from "./fundingNotSubmitted";
+import { retireNeverSent, retireUnsubmittedFunding } from "./fundingNotSubmitted";
 import { hex } from "@scure/base";
 import { finalizePendingClaim, findPendingClaims, pushClaim } from "../claim";
-import { buildHtlcRefund, claimOnchainFill, nextClaimFeeRate } from "../onchainHtlc";
+import { claimCovenantOnchainFill } from "../unifiedOnchainHtlc";
 import { RETIRABLE, retireSettledOfferContracts } from "../coverage";
-import { migrateV0OfferRows } from "../migrateOfferRows";
 import { restoreOfferCoverage } from "../offer";
-import { LockupContractMissing, lockupContractParams } from "../lockupContract";
+import { LockupContractMissing, lockupContractParams, lockupTerms } from "../lockupContract";
+import { UNIFIED_HTLC_V1 } from "../rfq-contract";
 import { arkadeRefunder } from "../arkadeRefunder";
 import {
     LockupNeedsRecoveryError,
@@ -54,13 +54,15 @@ import {
     RfqSwapManager,
     isRfqConfigurationRefusal,
     type AvailableRfqSwapManagerCallbacks,
-    type ReceiveLockupSwap,
+    type LightningReceiveSwap,
     type RfqSwap,
     type RfqSwapManagerCallbacks,
     type RfqSwapManagerDeps,
     type SwapContractRegistry,
 } from "../swapManager";
 import { watchOfferSwaps, type OfferSwapWatcher } from "../watch";
+import { cancelSwap } from "./cancel";
+import { executorBudget, pendingExecutorClaim, registerExecutorClaim } from "./offlineClaim";
 import type { CorridorSet } from "./corridors/registry";
 import { ClientDisposed } from "./errors";
 import type { NetworkRef } from "./assetId";
@@ -69,6 +71,7 @@ import {
     fateMoved,
     offerFactsOf,
     offerRecordSource,
+    reopenedDeposit,
     restoredCorridorRecord,
     restoredOfferRecord,
     rfqRecordOf,
@@ -85,6 +88,7 @@ import {
 import {
     LOCKUP_OWNER,
     corridorOutcome,
+    isCorridorKind,
     readsChain,
     recordOutcome,
     type Outcome,
@@ -115,7 +119,9 @@ export type DriveRefusal =
      * (includes the `needs_counterparty` sources of `needs_recovery`). */
     | "nothing-swept"
     /** This wallet exposes no VTXO manager, so no recovery round can be run. */
-    | "no-recovery-support";
+    | "no-recovery-support"
+    /** The swap uses a removed contract version (`LEGACY_SWAP_CONTRACT`). */
+    | "legacy-contract";
 
 /**
  * The drive declined, with the reason as a value a caller can branch on. Not a §7 taxonomy
@@ -215,6 +221,12 @@ export interface SwapDrive {
 const OFFER_LIVE = (status: OfferSwapRecord["status"]): boolean =>
     status === "pending" || status === "cancelling";
 
+/** A down Executor would otherwise hold a poll slot for its whole budget on every pass. */
+const OFFLINE_CLAIM_BACKOFF_SECONDS = 5 * 60;
+
+/** How long past a directed quote's `valid_until` the solver's fill is still waited for. */
+const DIRECTED_CANCEL_GRACE_SECONDS = 60;
+
 /** The trader's own claim on a swap, whichever leg holds it. */
 const traderClaimTxid = (swap: RfqSwap): string | undefined =>
     swap.kind === "lightning_send" ? undefined : swap.claimTxid;
@@ -233,9 +245,16 @@ export const readableRecord = (record: SwapRecord): boolean => {
         }
     }
     if (record.family === "rfq") {
-        return typeof record.rfqId === "string" && typeof record.lockupAddress === "string";
+        return (
+            isCorridorKind(record.kind) &&
+            typeof record.rfqId === "string" &&
+            typeof record.lockupAddress === "string"
+        );
     }
-    return record.family === "offer" && typeof record.offerHex === "string";
+    return (
+        record.family === "offer" &&
+        (typeof record.offerHex === "string" || record.binding !== undefined)
+    );
 };
 
 export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
@@ -361,7 +380,14 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
     const outcomeOfEntry = (record: SwapRecord, current?: RfqSwap): Outcome => {
         if (fundingWasNotSubmitted(record)) return "cancelled";
         // Offers have no live object (the watcher works over the store): the record IS the state.
-        if (record.family === "offer") return recordOutcome(record);
+        if (record.family === "offer") {
+            return OFFER_LIVE(record.status) && !isCurrentContractVersion(record)
+                ? "needs_recovery"
+                : recordOutcome(record);
+        }
+        if (!isRfqSwapTerminal(record.state) && !isCurrentContractVersion(record)) {
+            return "needs_recovery";
+        }
         if (current === undefined) {
             // Not `recordOutcome` for a terminal record: it ignores state and would report a
             // settled swap as `funding`.
@@ -481,14 +507,12 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
     });
 
     /**
-     * The L1 seams, resolved the first time a swap that reads them (either onchain direction)
-     * appears. A refusal is reported and the record left undriven. `null` = refused.
+     * The L1 seams, resolved the first time a swap that reads them appears. A refusal is reported and the record left undriven. `null` = refused.
      */
     let onchainSeams:
         | {
               chain: RfqSwapManagerDeps["chain"];
               claim?: RfqSwapManagerCallbacks["claimOnchain"];
-              refund?: RfqSwapManagerCallbacks["refundOnchain"];
           }
         | null
         | undefined;
@@ -506,8 +530,7 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
     /**
      * The wallet-backed default L1 claim, synthesized when the caller wired none and the corridor
      * can price one. HTLC and payout script come off the rebuilt swap (the store's word), the
-     * preimage via the lightning claim's readers, and the signer is the identity key that
-     * `provisionRefundKey` bound at quote time. Lives here so dep resolution stays pure.
+     * preimage via the lightning claim's readers. Lives here so dep resolution stays pure.
      */
     const defaultOnchainClaim = (
         chain: NonNullable<RfqSwapManagerDeps["chain"]>,
@@ -524,91 +547,20 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
             if (!secret) throw new Error(`rfq swap ${swap.rfqId} carries no claim secret`);
             const preimage = await preimageForSwapRecord(wallet, secret);
 
-            // The record stores the payout pubkey but not its descriptor; the equality check turns
-            // a drift from identity-key provisioning into a loud refusal, not a rejected signature.
-            const signer = await contractSigner(wallet, await identityDescriptor(wallet.identity));
-            const claimKey = record.profile.claimKey as string | undefined;
-            if (typeof claimKey === "string") {
-                const held = hex.encode(await signer.xOnlyPublicKey());
-                if (held !== claimKey) {
-                    throw new Error(
-                        `this wallet's identity key ${held} is not the payout key ` +
-                            `${claimKey} rfq swap ${swap.rfqId} was quoted against — ` +
-                            "a wrong seed, or key provisioning has drifted from the identity key",
-                    );
-                }
-            }
-            if (!swap.payoutPkScript) {
-                // Optional only so older records still restore; no claim can be built without it.
-                throw new Error(`rfq swap ${swap.rfqId} carries no claim payout script`);
-            }
-            // The agreed rate is the relay floor on every network — a claim that can sit
-            // unconfirmed until the solver's refund leaf replaces it.
-            const rate = nextClaimFeeRate({
-                configuredSatVb: feeRateSatVb,
-                utxoAmount: utxo.amount,
-                estimateSatVb: await liveFeeRate(chain),
-                ...(swap.claimFeeRateSatVb === undefined
-                    ? {}
-                    : { lastSatVb: swap.claimFeeRateSatVb }),
-                ...(options?.bump ? { bump: true } : {}),
-            });
-            // `now` stays wall-clock: the claim's own deadline check is a consensus-margin probe,
-            // not the drive's (injectable) window clock.
-            // Tracked so `idle()`/`dispose()` drain this money-moving broadcast.
-            const { txid } = await track(
-                claimOnchainFill(chain, {
+            return track(
+                claimCovenantOnchainFill({
+                    wallet,
+                    chain,
                     htlc: swap.htlc,
                     utxo,
                     preimage,
-                    payoutPkScript: swap.payoutPkScript,
-                    feeRateSatVb: rate,
-                    sign: (sighash) => signer.signMessage(sighash, "schnorr"),
-                    ...(swap.claimTxid ? { republish: true } : {}),
+                    feeRateSatVb: Math.max(feeRateSatVb, (await liveFeeRate(chain)) ?? 0),
+                    ...(swap.claimTxid || swap.claimSubmittedAt !== undefined
+                        ? { republish: true }
+                        : {}),
+                    ...(options?.beforeSubmit ? { beforeSubmit: options.beforeSubmit } : {}),
                 }),
             );
-            return { txid, feeRateSatVb: rate };
-        };
-    };
-
-    /**
-     * The wallet-backed default L1 refund. Signs through the descriptor `provisionRefundKey` bound
-     * at quote time, checked against the key the HTLC was derived with, and pays the record's own
-     * `refundPkScript`. The manager calls it only once the refund leaf has matured on MTP.
-     */
-    const defaultOnchainRefund = (
-        chain: NonNullable<RfqSwapManagerDeps["chain"]>,
-        feeRateSatVb: number,
-    ): RfqSwapManagerCallbacks["refundOnchain"] => {
-        return async (swap, utxo) => {
-            const record = await corridorStore().getRfqSwap(swap.rfqId);
-            if (!record) {
-                throw new Error(`rfq swap ${swap.rfqId} has no stored record to refund from`);
-            }
-            const descriptor = record.profile.refundDescriptor;
-            if (typeof descriptor !== "string") {
-                throw new Error(
-                    `rfq swap ${swap.rfqId} carries no refund descriptor; wire the onchain ` +
-                        "corridor's refund callback to take its L1 funding back",
-                );
-            }
-            const signer = await contractSigner(wallet, descriptor);
-            const held = hex.encode(await signer.xOnlyPublicKey());
-            if (held !== record.profile.refundKey) {
-                throw new Error(
-                    `the key behind ${descriptor} is ${held}, not the refund key ` +
-                        `${String(record.profile.refundKey)} rfq swap ${swap.rfqId}'s HTLC was derived with`,
-                );
-            }
-            const { txHex } = await buildHtlcRefund({
-                htlc: swap.htlc,
-                utxo,
-                payoutPkScript: swap.refundPkScript,
-                feeRateSatVb,
-                sign: (sighash) => signer.signMessage(sighash, "schnorr"),
-            });
-            // Tracked so `idle()`/`dispose()` drain this money-moving broadcast.
-            return { txid: await track(chain.broadcast(txHex)) };
         };
     };
 
@@ -622,15 +574,9 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
                 (deps.claimFeeRateSatVb === undefined
                     ? undefined
                     : defaultOnchainClaim(deps.chain, deps.claimFeeRateSatVb));
-            const refund =
-                deps.refund ??
-                (deps.claimFeeRateSatVb === undefined
-                    ? undefined
-                    : defaultOnchainRefund(deps.chain, deps.claimFeeRateSatVb));
             onchainSeams = {
                 chain: deps.chain,
                 ...(claim ? { claim } : {}),
-                ...(refund ? { refund } : {}),
             };
             managerDeps.chain = deps.chain;
             return true;
@@ -644,8 +590,10 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
         }
     };
 
-    const drivable = async (record: Pick<CorridorSwapRecord, "kind">): Promise<boolean> =>
-        !readsChain(record.kind) || (await resolveOnchain());
+    const drivable = async (
+        record: Pick<CorridorSwapRecord, "kind" | "contractVersion">,
+    ): Promise<boolean> =>
+        isCurrentContractVersion(record) && (!readsChain(record.kind) || (await resolveOnchain()));
 
     // ── the money-moving half ────────────────────────────────────────────────
 
@@ -653,7 +601,7 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
      * response it is checking. @see operatorUnrollScript */
     const pinnedNetwork = async (): Promise<Network> => getNetwork(await config.network());
 
-    const claimSecretOf = async (swap: ReceiveLockupSwap) => {
+    const claimSecretOf = async (swap: LightningReceiveSwap) => {
         const record = await corridorStore().getRfqSwap(swap.rfqId);
         if (!record) throw new Error(`rfq swap ${swap.rfqId} has no stored record to claim from`);
         const secret = rfqClaimSecretOf(record);
@@ -710,6 +658,29 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
                 oneShot: wallet.oneShotSubmit,
             }),
         );
+    };
+
+    /** When each receive's Executor claim may next be tried, by `rfqId`. */
+    const claimRetryAt = new Map<string, number>();
+
+    /** Resends the claim `accept()` sealed and could not register. */
+    const ensureOfflineClaim: NonNullable<RfqSwapManagerCallbacks["ensureOfflineClaim"]> = async (
+        swap,
+    ) => {
+        if (now() < (claimRetryAt.get(swap.rfqId) ?? 0)) return;
+        const id = bridge?.quoteIdOf(swap.rfqId);
+        if (id === undefined) return;
+        const record = await storage().getSwapRecord(id);
+        if (record?.family !== "rfq" || !pendingExecutorClaim(record)) return;
+        // Set before the attempt, so a throw backs off too; a recorded outcome ends the retries.
+        claimRetryAt.set(swap.rfqId, now() + OFFLINE_CLAIM_BACKOFF_SECONDS);
+        const corridor = swap.kind === "onchain_send" ? "onchain" : "lightning";
+        const { executor } = (await corridors()).get(corridor).deps;
+        if (!executor) return;
+        const updated = await track(
+            registerExecutorClaim(executor, storage(), record, executorBudget()),
+        );
+        if (updated) remember(updated);
     };
 
     /**
@@ -771,8 +742,8 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
             claimLockup,
             pendingClaims,
             finalizeClaim,
+            ensureOfflineClaim,
             ...(onchainSeams?.claim ? { claimOnchain: onchainSeams.claim } : {}),
-            ...(onchainSeams?.refund ? { refundOnchain: onchainSeams.refund } : {}),
         });
     };
 
@@ -812,11 +783,23 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
             reopened.size === 0
                 ? scanned
                 : new Set([...scanned].filter((txid) => !reopened.has(txid)));
+        // A directed deposit may be funded with no packet for the history scan to find, so a
+        // record that holds a binding answers for its own deposit.
+        const bound = [...records.values()].flatMap((record) =>
+            record.family === "offer" &&
+            record.binding !== undefined &&
+            record.fundingTxid !== undefined &&
+            !RETIRABLE.includes(record.status) &&
+            isCurrentContractVersion(record)
+                ? [reopenedDeposit(record, record.fundingTxid)]
+                : [],
+        );
         const { restored, scannedTxids } = await restoreAssetSwaps(indexer, txs, new Set(), {
             operatorPubkey,
             scanned: cursor,
             hrp,
             recoveredIn,
+            reopen: bound,
         });
 
         // After the scan: a record `accept()` persisted meanwhile is matched, not rebuilt.
@@ -827,10 +810,16 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
                 .filter((record) => record.fundingTxid !== undefined)
                 .map((record) => [`${record.swapPkScript}:${record.fundingTxid}`, record]),
         );
-        // Identical offers derive one script, so each unstamped record is matched once.
+        // Identical offers derive one script, so each unstamped record is matched once. An unsent
+        // record never sent, so a deposit at its script belongs to another swap.
         const unstamped = new Map<string, OfferSwapRecord[]>();
         for (const record of offer) {
-            if (record.fundingTxid !== undefined || !OFFER_LIVE(record.status)) continue;
+            if (
+                record.fundingTxid !== undefined ||
+                record.fundingSend === "unsent" ||
+                !OFFER_LIVE(record.status)
+            )
+                continue;
             unstamped.set(record.swapPkScript, [
                 ...(unstamped.get(record.swapPkScript) ?? []),
                 record,
@@ -893,7 +882,11 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
         }
         const contracts = await contractsOf();
         const stored = rfqRecordOf(record);
-        const params = await lockupContractParams(contracts, record.lockupAddress);
+        const params = await lockupContractParams(
+            contracts,
+            record.lockupAddress,
+            record.contractVersion,
+        );
         const swap = rebuildRfqSwap(stored, params);
         live.set(record.id, swap);
         // Idempotent; its immediate poll matters for a resumed swap already past a deadline.
@@ -933,6 +926,86 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
                 onUpdate: (swap) => emit(swap.id),
             });
         }
+        if (!lapseTimer) {
+            lapseTimer = setInterval(() => {
+                cancelLapsed();
+                retireLapsedUnsent();
+            }, config.pollIntervalMs ?? 5_000);
+            cancelLapsed();
+            retireLapsedUnsent();
+        }
+    };
+
+    /** Directed deposits whose cancel is in flight; one attempt per deposit at a time. */
+    const lapsing = new Set<QuoteId>();
+    let lapseTimer: ReturnType<typeof setInterval> | undefined;
+
+    /**
+     * Only the quoting solver can fill a directed deposit, and it fills nothing past `valid_until`,
+     * so once the grace is over the cancel is the only way the deposit comes back. A cancel that
+     * loses to a late fill resolves as filled. Restored records are skipped: their deadline is a
+     * placeholder.
+     */
+    const cancelLapsed = (): void => {
+        if (disposed || !repository) return;
+        for (const record of records.values()) {
+            if (
+                record.family !== "offer" ||
+                record.binding?.taker === undefined ||
+                !isCurrentContractVersion(record) ||
+                record.market.kind === "restored" ||
+                record.fundingTxid === undefined ||
+                !OFFER_LIVE(record.status) ||
+                fundingWasNotSubmitted(record) ||
+                now() <= record.expiresAt + DIRECTED_CANCEL_GRACE_SECONDS ||
+                lapsing.has(record.id)
+            ) {
+                continue;
+            }
+            lapsing.add(record.id);
+            void track(
+                cancelSwap({
+                    wallet,
+                    repository,
+                    record,
+                    drive: { ingest: remember },
+                    indexer,
+                    now,
+                })
+                    .catch((error: unknown) => {
+                        console.warn(`[swap] could not cancel lapsed swap ${record.id}`, error);
+                    })
+                    .finally(() => lapsing.delete(record.id)),
+            );
+        }
+    };
+
+    /** Retire swaps whose funding never started and whose quote lapsed, so nobody watches their
+     * covenant forever. */
+    const retireLapsedUnsent = (): void => {
+        if (disposed || !repository || mode === "readonly") return;
+        for (const record of records.values()) {
+            if (
+                record.fundingSend !== "unsent" ||
+                record.fundingTxid !== undefined ||
+                now() <= record.expiresAt ||
+                lapsing.has(record.id)
+            ) {
+                continue;
+            }
+            lapsing.add(record.id);
+            void track(
+                retireNeverSent({ wallet, drive: { ingest: remember } }, repository, record)
+                    .then((fresh) => {
+                        // A lost claim answers with the stored record; stop retrying on our copy.
+                        if (records.get(record.id) === record) remember(fresh);
+                    })
+                    .catch((error: unknown) => {
+                        console.warn(`[swap] could not retire unsent swap ${record.id}`, error);
+                    })
+                    .finally(() => lapsing.delete(record.id)),
+            );
+        }
     };
 
     const registerRestoredOffers = async (offers: OfferSwapRecord[]): Promise<void> => {
@@ -940,7 +1013,10 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
         // Not `OFFER_LIVE`: a swept (`recoverable`) deposit is still the trader's money and must
         // stay watched, which is why `RETIRABLE` excludes it.
         const live = offers.filter(
-            (record) => record.fundingTxid !== undefined && !RETIRABLE.includes(record.status),
+            (record) =>
+                record.fundingTxid !== undefined &&
+                !RETIRABLE.includes(record.status) &&
+                isCurrentContractVersion(record),
         );
         if (live.length === 0) return;
         try {
@@ -966,14 +1042,25 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
             const contracts = await contractsOf();
             for (const v1 of toAdopt) {
                 try {
-                    const params = await lockupContractParams(contracts, v1.lockupAddress).catch(
-                        (error: unknown) => {
-                            if (error instanceof LockupContractMissing) return undefined;
-                            throw error;
-                        },
-                    );
+                    const params = await lockupContractParams(
+                        contracts,
+                        v1.lockupAddress,
+                        v1.contractVersion,
+                    ).catch((error: unknown) => {
+                        if (error instanceof LockupContractMissing) return undefined;
+                        throw error;
+                    });
                     if (params === undefined && !isRfqSwapTerminal(v1.state)) continue;
-                    const refundLocktime = params ? Number(params.refundLocktime) : 0;
+                    // Raw for legacy rows, so they still adopt once their handlers are removed.
+                    const refundLocktime =
+                        params === undefined
+                            ? 0
+                            : v1.contractVersion === UNIFIED_HTLC_V1
+                              ? Number(
+                                    lockupTerms(ArkadeContractHandler.createScript(params))
+                                        .refundLocktime,
+                                )
+                              : Number(params.refundLocktime);
                     await store.saveSwapRecord(restoredCorridorRecord(v1, network, refundLocktime));
                 } catch (error) {
                     console.warn(`[swap] could not adopt v1 rfq swap ${v1.rfqId}`, error);
@@ -984,23 +1071,7 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
         }
     };
 
-    /** Needs no repository. Never throws. */
-    const migrateOfferRows = async (): Promise<void> => {
-        if (mode === "readonly") return;
-        try {
-            const { skipped } = await migrateV0OfferRows(await wallet.getContractManager());
-            for (const { script, reason } of skipped) {
-                console.warn(`[swap] could not migrate Program v0 offer row ${script}: ${reason}`);
-            }
-        } catch (error) {
-            console.warn("[swap] Program v0 offer row migration did not complete", error);
-        }
-    };
-
     const restore = async (): Promise<void> => {
-        // Not awaited: each migrated row hydrates from the indexer, which `ready` must not wait
-        // on. Racing the record path is safe: both verify the script and write the same program.
-        void track(migrateOfferRows());
         if (!repository) return;
         await adoptLegacyRfqSwaps(repository);
         // The one read `ready` may reject on: unreadable records cannot be driven safely.
@@ -1029,7 +1100,10 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
         const liveCorridor = corridor.filter((record) => !isRfqSwapTerminal(record.state));
         const recheckable = corridor.filter(isRecheckableRefundedSend);
         const store = corridorStore();
-        for (const record of [...liveCorridor, ...recheckable]) store.index(record);
+        for (const record of [...liveCorridor, ...recheckable]) {
+            store.index(record);
+            if (!isCurrentContractVersion(record)) undrivable.add(record.id);
+        }
         // LEGACY(v1)
         const liveLegacy = await legacyLiveRfqSwaps(repository);
 
@@ -1067,7 +1141,9 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
         try {
             offers = await restoreOfferDeposits(
                 offer.flatMap((record) =>
-                    record.status === "recoverable" && record.fundingTxid !== undefined
+                    record.status === "recoverable" &&
+                    record.fundingTxid !== undefined &&
+                    isCurrentContractVersion(record)
                         ? [record.fundingTxid]
                         : [],
                 ),
@@ -1112,6 +1188,8 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
         // money actions run to completion — stop/start is a pause.
         await queue;
         await manager.stop();
+        clearInterval(lapseTimer);
+        lapseTimer = undefined;
         // Contract rows are NOT undone: dropping one unwatches a funded lockup.
         watcher?.stop();
         await watcher?.idle();
@@ -1149,6 +1227,13 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
             throw new SwapDriveRefusedError("unknown-swap", `no swap record for ${id}`, id);
         }
         records.set(record.id, record);
+        if (!isCurrentContractVersion(record)) {
+            throw new SwapDriveRefusedError(
+                "legacy-contract",
+                `swap ${id} uses a removed contract version and cannot be recovered here`,
+                id,
+            );
+        }
 
         if (record.family === "rfq") {
             // `recoverVtxos` has no CLTV awareness: an early attempt could fail the whole batch.

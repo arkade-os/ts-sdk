@@ -169,7 +169,7 @@ async function connectArkade(contractManager?: any) {
 
 function handlerKeys() {
     return {
-        serverKey: TEST_SERVER_PUB_KEY,
+        operatorKey: TEST_SERVER_PUB_KEY,
         userKey: TEST_PUB_KEY,
         emulatorKey: EMULATOR_KEY,
     };
@@ -194,7 +194,7 @@ describe("ArkadeContractHandler", () => {
         }
 
         const typed = ArkadeContractHandler.deserializeParams(params);
-        expect(typed.serverKey).toEqual(TEST_SERVER_PUB_KEY);
+        expect(typed.operatorKey).toEqual(TEST_SERVER_PUB_KEY);
         expect(typed.userKey).toEqual(TEST_PUB_KEY);
         expect(typed.emulatorKey).toEqual(EMULATOR_KEY);
         expect(typed.args.amount).toBe(10_000n);
@@ -226,9 +226,9 @@ describe("ArkadeContractHandler", () => {
         );
     });
 
-    it("stringifyArtifact emits parseArtifact-compatible JSON (0x-hex bytes)", () => {
-        const json = arkade.stringifyArtifact(htlcProgram());
-        const parsed = arkade.parseArtifact(JSON.parse(json));
+    it("stringifyProgram emits parseProgram-compatible JSON (0x-hex bytes)", () => {
+        const json = arkade.stringifyProgram(htlcProgram());
+        const parsed = arkade.parseProgram(JSON.parse(json));
         // bytes come back as Uint8Array, bigints as bigint
         const claim = parsed.functions.claim;
         expect(claim.tapscript.signers).toEqual(["$server"]);
@@ -345,6 +345,22 @@ describe("ArkadeContractHandler", () => {
             const selected = ArkadeContractHandler.selectPath(script, contract, mature);
             expect(selected?.sequence).toBe(Number(test.sequence));
             expect(selected?.leaf).toEqual(script.compiled[0].tapLeafScript);
+        });
+
+        it("matches a wallet key given as raw x-only hex, as unroll and estimate pass it", () => {
+            const contract = makeContract(sequenceExitProgram(), {
+                user: TEST_PUB_KEY,
+                exit: 144n,
+            });
+            const script = ArkadeContractHandler.createScript(contract.params);
+            const unilateral = (walletDescriptor: string) =>
+                ArkadeContractHandler.getAllSpendingPaths(script, contract, {
+                    ...baseContext,
+                    collaborative: false,
+                    walletDescriptor,
+                });
+            expect(unilateral(TEST_PUB_KEY_HEX)).toHaveLength(1);
+            expect(unilateral("ab".repeat(32))).toEqual([]);
         });
 
         it.each([86_016n, 0x80000000n, -1n])(

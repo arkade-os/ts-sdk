@@ -159,7 +159,12 @@ export const eligibleMarkets = (
     };
 
     // Give-as-base first, matching `findMarket`'s own preference order.
-    return [...oriented("base"), ...oriented("quote")];
+    const candidates = [...oriented("base"), ...oriented("quote")];
+    if (!snapshot.ref.live) return candidates;
+    return candidates.sort(
+        (a, b) =>
+            Number(a.card.sourceType === "transport") - Number(b.card.sourceType === "transport"),
+    );
 };
 
 /**

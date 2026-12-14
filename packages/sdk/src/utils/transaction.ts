@@ -21,14 +21,15 @@ export class Transaction extends BtcSignerTransaction {
 
     /**
      * Decode a PSBT. PSBTs carrying a legacy `PSBT_OUT_TAP_TREE` (see
-     * {@link repairLegacyOutputTapTrees}) are repaired and decoded again
-     * instead of being rejected.
+     * {@link repairLegacyOutputTapTrees}) or a witness script on a taproot
+     * input are repaired and decoded again instead of being rejected.
      */
     static fromPSBT(psbt_: Bytes, opts?: TxOpts): Transaction {
         try {
             return BtcSignerTransaction.fromPSBT(psbt_, withArkOpts(opts));
         } catch (err) {
-            const repaired = repairLegacyOutputTapTrees(psbt_);
+            const legacy = repairLegacyOutputTapTrees(psbt_);
+            const repaired = dropTaprootWitnessScripts(legacy ?? psbt_) ?? legacy;
             if (!repaired) throw err;
             return BtcSignerTransaction.fromPSBT(repaired, withArkOpts(opts));
         }
@@ -46,6 +47,8 @@ function withArkOpts(opts?: TxOpts): TxOpts {
 const PSBT_MAGIC = new Uint8Array([0x70, 0x73, 0x62, 0x74, 0xff]);
 const PSBT_GLOBAL_UNSIGNED_TX = 0x00;
 const PSBT_GLOBAL_INPUT_COUNT = 0x04;
+const PSBT_IN_WITNESS_UTXO = 0x01;
+const PSBT_IN_WITNESS_SCRIPT = 0x05;
 const PSBT_OUT_TAP_TREE = 0x06;
 
 type PsbtKeyValue = { key: Uint8Array; value: Uint8Array };
@@ -106,6 +109,50 @@ function legacyTapTreeToBIP371(value: Uint8Array): Uint8Array | undefined {
         // Not a tree VtxoScript can rebuild: leave it, so the caller surfaces
         // the original decode error rather than this one.
         return undefined;
+    }
+}
+
+/**
+ * Drop `PSBT_IN_WITNESS_SCRIPT`, where some wallets wrote the spent tapleaf, from inputs spending
+ * P2TR: scure >= 2.4 rejects it outside P2WSH. Other inputs keep it, so a wrong one still fails.
+ * @returns The repaired PSBT, or `undefined` if no input needed repair.
+ */
+function dropTaprootWitnessScripts(psbt: Bytes): Uint8Array | undefined {
+    let maps: PsbtKeyValue[][];
+    let inputsCount: number;
+    try {
+        maps = readPsbtMaps(psbt);
+        inputsCount = psbtInputsCount(maps[0]);
+    } catch {
+        return undefined;
+    }
+
+    const keyed = (type: number) => (kv: PsbtKeyValue) => kv.key.length === 1 && kv.key[0] === type;
+    let dropped = false;
+    for (const input of maps.slice(1, 1 + inputsCount)) {
+        const at = input.findIndex(keyed(PSBT_IN_WITNESS_SCRIPT));
+        if (at === -1) continue;
+        const utxo = input.find(keyed(PSBT_IN_WITNESS_UTXO));
+        if (!utxo || !isP2TRWitnessUtxo(utxo.value)) continue;
+        input.splice(at, 1);
+        dropped = true;
+    }
+    return dropped ? writePsbtMaps(maps) : undefined;
+}
+
+/** A `PSBT_IN_WITNESS_UTXO` value is an 8-byte amount, then the script with its length. */
+function isP2TRWitnessUtxo(value: Uint8Array): boolean {
+    try {
+        const [length, start] = readCompactSize(value, 8);
+        // OP_1 <32 bytes>
+        return (
+            length === 34 &&
+            start + length === value.length &&
+            value[start] === 0x51 &&
+            value[start + 1] === 0x20
+        );
+    } catch {
+        return false;
     }
 }
 

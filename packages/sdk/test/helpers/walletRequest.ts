@@ -1,11 +1,11 @@
 import { expect } from "vitest";
-import { DEFAULT_ARKADE_SERVER_URL, type NetworkName } from "../../src/networks";
+import { DEFAULT_OPERATOR_URL, type NetworkName } from "../../src/networks";
 import type { WalletRequestBinding } from "../../src/wallet/serviceWorker/wallet-request";
 import { vtxoReservationScope } from "../../src/wallet/vtxoReservationScope";
 
 export function testWalletBinding(
     publicKey: Uint8Array,
-    operatorUrl: string = DEFAULT_ARKADE_SERVER_URL,
+    operatorUrl: string = DEFAULT_OPERATOR_URL,
     network: NetworkName = "bitcoin",
 ): WalletRequestBinding {
     return { scope: vtxoReservationScope(operatorUrl, publicKey), network };

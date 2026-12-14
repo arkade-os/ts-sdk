@@ -4,17 +4,20 @@ import { hex } from "@scure/base";
 import { schnorr } from "@noble/curves/secp256k1.js";
 
 import {
+    instantiatedContracts,
     programFromArtifact,
-    type ContractArtifact,
+    type CompilerArtifact,
     type ContractDebugInfo,
 } from "../src/arkade/artifact";
 import {
     ArkadeProgramScript,
-    parseArtifact,
+    parseProgram,
     deserializeArkadeContractParams,
     serializeArkadeContractParams,
-    stringifyArtifact,
+    rewriteToTweakedOperatorKey,
+    stringifyProgram,
     type ArkadeParamValue,
+    type Program,
 } from "../src/arkade/program";
 import { ArkadeScript } from "../src/arkade/script";
 import { computeArkadeScriptPublicKey } from "../src/arkade/tweak";
@@ -22,7 +25,7 @@ import { VtxoScript } from "../src/script/base";
 import { CSVMultisigTapscript, MultisigTapscript } from "../src/script/tapscript";
 import { networks } from "../src/networks";
 
-const artifact: ContractArtifact = JSON.parse(
+const artifact: CompilerArtifact = JSON.parse(
     readFileSync(new URL("./fixtures/arkadec/escrow.artifact.json", import.meta.url), "utf8"),
 );
 
@@ -64,7 +67,7 @@ function assemble(tokens: string[], extra: Record<string, Uint8Array> = {}): Uin
     );
 }
 
-const demo = (extra: Record<string, unknown> = {}): ContractArtifact =>
+const demo = (extra: Record<string, unknown> = {}): CompilerArtifact =>
     ({
         contractName: "T",
         constructorInputs: [],
@@ -72,7 +75,7 @@ const demo = (extra: Record<string, unknown> = {}): ContractArtifact =>
             { name: "spend", leaves: [{ name: "spend", asm: ["<SERVER_KEY>", "OP_CHECKSIG"] }] },
         ],
         ...extra,
-    }) as ContractArtifact;
+    }) as CompilerArtifact;
 
 describe("reading an arkadec artifact", () => {
     it.each([
@@ -103,8 +106,8 @@ describe("reading an arkadec artifact", () => {
             );
             expect(program.params![0]).toEqual({ name: "value", type });
             expect(program.functions.spend.arkadeScript?.inputs).toEqual([{ name: "input", type }]);
-            const keys = { serverKey: SERVER_KEY, emulatorKey: EMULATOR_KEY };
-            const args = { value, server: SERVER_KEY };
+            const keys = { operatorKey: SERVER_KEY, emulatorKey: EMULATOR_KEY };
+            const args = { value, operatorKey: SERVER_KEY };
             const script = new ArkadeProgramScript(program, args, keys);
             const restored = deserializeArkadeContractParams(
                 serializeArkadeContractParams({ program, args, ...keys }),
@@ -117,8 +120,8 @@ describe("reading an arkadec artifact", () => {
         },
     );
 
-    it("parseArtifact points at the reader for the array shape", () => {
-        expect(() => parseArtifact(artifact as never)).toThrow(/programFromArtifact/);
+    it("parseProgram points at the reader for the array shape", () => {
+        expect(() => parseProgram(artifact as never)).toThrow(/programFromArtifact/);
     });
 
     it("reads the escrow artifact into the same program and the same bytes", () => {
@@ -136,7 +139,7 @@ describe("reading an arkadec artifact", () => {
             csv: { type: "sequence", value: "$exit" },
         });
         const script = new ArkadeProgramScript(program, ARGS, {
-            serverKey: SERVER_KEY,
+            operatorKey: SERVER_KEY,
             emulatorKey: EMULATOR_KEY,
         });
         for (const compiled of script.compiled) {
@@ -158,6 +161,139 @@ describe("reading an arkadec artifact", () => {
         expect(script.address(networks.bitcoin.hrp, SERVER_KEY).encode()).toBe(
             "ark1qqqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqykuzqulnz07mglnukt7crj22pg7t8vey9lyqdxq2dr5w5y003ew4flny",
         );
+    });
+
+    it("reads 0.1.0 default leaves into the same escrow program", () => {
+        const operator: CompilerArtifact = {
+            ...artifact,
+            functions: artifact.functions.map((group) =>
+                group.arkade
+                    ? {
+                          ...group,
+                          leaves: [
+                              {
+                                  name: group.name,
+                                  witness: [
+                                      {
+                                          name: "operatorSig",
+                                          type: "signature",
+                                          encoding: "schnorr-64",
+                                          injected: true,
+                                      },
+                                  ],
+                                  asm: [`<OPERATOR_KEY:${group.name}>`, "OP_CHECKSIG"],
+                              },
+                          ],
+                      }
+                    : group,
+            ),
+        };
+        expect(programFromArtifact(operator)).toEqual(programFromArtifact(artifact));
+    });
+
+    it.each([
+        [
+            "between other keys",
+            ["<owner>", "<OPERATOR_KEY:claim>", "<taker>"],
+            ["<owner>", "<SERVER_KEY>", "<EMULATOR_KEY:claim>", "<taker>"],
+            [],
+        ],
+        [
+            "beside the untweaked key",
+            ["<OPERATOR_KEY>", "<OPERATOR_KEY:claim>"],
+            ["<SERVER_KEY>", "<EMULATOR_KEY:claim>"],
+            [],
+        ],
+        [
+            "beside the rc.1 server key",
+            ["<SERVER_KEY>", "<OPERATOR_KEY:claim>"],
+            ["<SERVER_KEY>", "<EMULATOR_KEY:claim>"],
+            [],
+        ],
+        [
+            "in a CSV leaf",
+            ["<owner>", "<OPERATOR_KEY:claim>"],
+            ["<owner>", "<EMULATOR_KEY:claim>"],
+            ["144", "OP_CHECKSEQUENCEVERIFY", "OP_DROP"],
+        ],
+    ])("reads an operator key %s like its rc.1 leaf", (_label, keys, legacy, timelock) => {
+        const read = (operands: string[]) =>
+            programFromArtifact(
+                demo({
+                    constructorInputs: [
+                        { name: "owner", type: "pubkey" },
+                        { name: "taker", type: "pubkey" },
+                    ],
+                    functions: [
+                        {
+                            name: "claim",
+                            arkade: { inputs: [], asm: ["OP_1"] },
+                            leaves: [
+                                {
+                                    name: "claim",
+                                    asm: [
+                                        ...timelock,
+                                        ...operands.flatMap((operand, i) => [
+                                            operand,
+                                            i === operands.length - 1
+                                                ? "OP_CHECKSIG"
+                                                : "OP_CHECKSIGVERIFY",
+                                        ]),
+                                    ],
+                                },
+                            ],
+                        },
+                    ],
+                }),
+            );
+        expect(read(keys)).toEqual(read(legacy));
+    });
+
+    it("reads a 0.1.0 constructor key named SERVER_KEY as that key, not the server", () => {
+        const program = programFromArtifact(
+            demo({
+                constructorInputs: [{ name: "SERVER_KEY", type: "pubkey" }],
+                functions: [
+                    {
+                        name: "claim",
+                        arkade: { inputs: [], asm: ["<SERVER_KEY>", "OP_DROP", "OP_1"] },
+                        leaves: [
+                            {
+                                name: "claim",
+                                asm: [
+                                    "<SERVER_KEY>",
+                                    "OP_CHECKSIGVERIFY",
+                                    "<OPERATOR_KEY:claim>",
+                                    "OP_CHECKSIG",
+                                ],
+                            },
+                        ],
+                    },
+                    {
+                        name: "exit",
+                        leaves: [
+                            {
+                                name: "exit",
+                                asm: [
+                                    "<SERVER_KEY>",
+                                    "OP_CHECKSIGVERIFY",
+                                    "<OPERATOR_KEY>",
+                                    "OP_CHECKSIG",
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            }),
+        );
+        expect(program.params?.map((param) => param.name)).toEqual(["SERVER_KEY", "operatorKey"]);
+        expect(program.functions.claim.arkadeScript?.asm[0]).toBe("$SERVER_KEY");
+        expect(program.functions.claim.tapscript).toMatchObject({
+            signers: ["$SERVER_KEY", "$operatorKey"],
+            emulator: "claim",
+            emulatorIndex: 2,
+        });
+        expect(program.functions.exit.tapscript.signers).toEqual(["$SERVER_KEY", "$operatorKey"]);
     });
 
     it("keeps every leaf in a multi-leaf covenant group", () => {
@@ -211,7 +347,7 @@ describe("reading an arkadec artifact", () => {
             const script = new ArkadeProgramScript(
                 program,
                 { exitDelay, server: SERVER_KEY },
-                { serverKey: SERVER_KEY, emulatorKey: EMULATOR_KEY },
+                { operatorKey: SERVER_KEY, emulatorKey: EMULATOR_KEY },
             );
             const expectedLeaf = assemble(csvLeaf(exitDelay.toString()), { SERVER_KEY });
             expect(hex.encode(script.compiled[0].leafScript)).toBe(hex.encode(expectedLeaf));
@@ -229,7 +365,7 @@ describe("reading an arkadec artifact", () => {
                     new ArkadeProgramScript(
                         programFromArtifact(csvParamDemo),
                         { exitDelay, server: SERVER_KEY },
-                        { serverKey: SERVER_KEY, emulatorKey: EMULATOR_KEY },
+                        { operatorKey: SERVER_KEY, emulatorKey: EMULATOR_KEY },
                     ),
             ).toThrow(/\$exitDelay.*canonical BIP68 sequence/);
         },
@@ -260,7 +396,7 @@ describe("reading an arkadec artifact", () => {
         const script = new ArkadeProgramScript(
             program,
             { exitDelay: 4_194_472n, senderKey, operatorSignerKey, server: SERVER_KEY },
-            { serverKey: SERVER_KEY, emulatorKey: EMULATOR_KEY },
+            { operatorKey: SERVER_KEY, emulatorKey: EMULATOR_KEY },
         );
         const expectedLeaf = assemble(
             exitAsm.map((token) => (token === "<exitDelay>" ? "4194472" : token)),
@@ -277,7 +413,7 @@ describe("reading an arkadec artifact", () => {
         ["512-second units (bit 22 set)", "4194314"],
     ])("builds the artifact's own bytes for a CSV literal in %s", (_, literal) => {
         const program = programFromArtifact(csvDemo(literal));
-        const keys = { serverKey: SERVER_KEY, emulatorKey: EMULATOR_KEY };
+        const keys = { operatorKey: SERVER_KEY, emulatorKey: EMULATOR_KEY };
         const script = new ArkadeProgramScript(program, { server: SERVER_KEY }, keys);
         expect(hex.encode(script.compiled[0].leafScript)).toBe(
             hex.encode(assemble(csvLeaf(literal), { SERVER_KEY })),
@@ -316,7 +452,7 @@ describe("reading an arkadec artifact", () => {
         new ArkadeProgramScript(
             programFromArtifact(csvOwnerParamDemo),
             { exitDelay, owner: OWNER, server: SERVER_KEY },
-            { serverKey: SERVER_KEY, emulatorKey: EMULATOR_KEY },
+            { operatorKey: SERVER_KEY, emulatorKey: EMULATOR_KEY },
         ).compiled[0].leafScript;
 
     it("binds a $param CSV as the BIP68 sequence the compiler pushes", () => {
@@ -361,7 +497,7 @@ describe("reading an arkadec artifact", () => {
         expect(() => csvParamLeaf(sequence)).toThrow(/exitDelay.*canonical BIP68 sequence/);
     });
 
-    it("reads hash conditions and flattens structs, natives, arrays, and child outputs", () => {
+    it("reads hash conditions and flattens structs, natives and arrays", () => {
         const hash = programFromArtifact(
             demo({
                 constructorInputs: [
@@ -420,7 +556,7 @@ describe("reading an arkadec artifact", () => {
                         name: "spend",
                         arkade: {
                             inputs: [{ name: "request", type: "Policy" }],
-                            asm: ["<CONTRACT:SingleSig(<policy.owner>,<exit>)>", "OP_DROP"],
+                            asm: ["<policy.owner>", "OP_DROP"],
                         },
                         leaves: [collab("spend")],
                     },
@@ -435,8 +571,7 @@ describe("reading an arkadec artifact", () => {
             { name: "votes.0", type: "bool" },
             { name: "votes.1", type: "bool" },
             { name: "exit", type: "int" },
-            { name: "server", type: "pubkey" },
-            { name: "contract_SingleSig_policy_owner_exit", type: "bytes32" },
+            { name: "operatorKey", type: "pubkey" },
         ]);
         expect(program.functions.spend.arkadeScript?.witness).toEqual([
             "request.threshold",
@@ -482,7 +617,7 @@ describe("reading an arkadec artifact", () => {
         const script = new ArkadeProgramScript(
             program,
             { hash: ARGS.oracleMessageHash, server: SERVER_KEY },
-            { serverKey: SERVER_KEY },
+            { operatorKey: SERVER_KEY },
         );
         expect(script.compiled[0].leafScript).toEqual(
             assemble(asm, { hash: ARGS.oracleMessageHash as Uint8Array, SERVER_KEY }),
@@ -538,7 +673,7 @@ describe("reading an arkadec artifact", () => {
             "policies.1.owners.0.vout",
             "policies.1.owners.1.txid",
             "policies.1.owners.1.vout",
-            "server",
+            "operatorKey",
         ]);
         expect(program.functions.spend.arkadeScript!.witness).toEqual(names.slice(0, 6).reverse());
     });
@@ -642,8 +777,32 @@ describe("reading an arkadec artifact", () => {
             }),
             /recursive struct/,
         ],
+        [
+            demo({
+                constructorInputs: [{ name: "x", type: "S[64]" }],
+                structs: [{ name: "S", fields: [{ name: "a", type: "int[512]" }] }],
+            }),
+            /name characters/,
+        ],
+        [
+            demo({
+                constructorInputs: [{ name: "x", type: "S0" }],
+                structs: Array.from({ length: 13 }, (_, i) => ({
+                    name: `S${i}`,
+                    fields: ["a", "b"].map((name) => ({
+                        name,
+                        type: i < 12 ? `S${i + 1}` : "int",
+                    })),
+                })),
+            }),
+            /name characters/,
+        ],
+        [
+            demo({ constructorInputs: [{ name: "x", type: `int${"[1]".repeat(4_000_000)}` }] }),
+            /name characters/,
+        ],
     ])("validates artifact boundaries %#", (artifact, error) => {
-        expect(() => programFromArtifact(artifact as ContractArtifact)).toThrow(error as RegExp);
+        expect(() => programFromArtifact(artifact as CompilerArtifact)).toThrow(error as RegExp);
     });
 
     it("tweaks a constructor pubkey by the named covenant", () => {
@@ -675,13 +834,13 @@ describe("reading an arkadec artifact", () => {
             }),
         );
         expect(program.functions.race.tapscript.signers).toEqual([
-            "$server",
+            "$operatorKey",
             { tweak: "$insurer", fn: "claim" },
         ]);
         const script = new ArkadeProgramScript(
             program,
             { insurer, server: SERVER_KEY },
-            { serverKey: SERVER_KEY, emulatorKey: EMULATOR_KEY },
+            { operatorKey: SERVER_KEY, emulatorKey: EMULATOR_KEY },
         );
         const tweaked = computeArkadeScriptPublicKey(
             insurer,
@@ -710,7 +869,7 @@ describe("reading an arkadec artifact", () => {
                 new ArkadeProgramScript(
                     program,
                     { insurer, server: SERVER_KEY },
-                    { serverKey: SERVER_KEY, emulatorKey: EMULATOR_KEY },
+                    { operatorKey: SERVER_KEY, emulatorKey: EMULATOR_KEY },
                 ),
         ).toThrow(/tweaks 'claim', which has no arkade script/);
     });
@@ -743,7 +902,7 @@ describe("reading an arkadec artifact", () => {
         expect(Object.keys(program.functions)).toEqual(["claim", "race"]);
         expect(program.functions.claim.tapscript.emulator).toBe("claim");
         expect(program.functions.race.tapscript).toMatchObject({
-            signers: ["$server", { tweak: "$insurer", fn: "claim" }],
+            signers: ["$operatorKey", { tweak: "$insurer", fn: "claim" }],
             emulator: null,
         });
         expect(program.functions.race.arkadeScript).toEqual(program.functions.claim.arkadeScript);
@@ -751,7 +910,7 @@ describe("reading an arkadec artifact", () => {
         const script = new ArkadeProgramScript(
             program,
             { insurer, server: SERVER_KEY },
-            { serverKey: SERVER_KEY, emulatorKey: EMULATOR_KEY },
+            { operatorKey: SERVER_KEY, emulatorKey: EMULATOR_KEY },
         );
         const covenant = script.functionByName("claim")!.arkadeScript!;
         const tweaked = computeArkadeScriptPublicKey(insurer, covenant);
@@ -763,14 +922,14 @@ describe("reading an arkadec artifact", () => {
             hex.encode(MultisigTapscript.encode({ pubkeys: [SERVER_KEY, emulator] }).script),
         );
 
-        const roundTrip = parseArtifact(JSON.parse(stringifyArtifact(program)));
+        const roundTrip = parseProgram(JSON.parse(stringifyProgram(program)));
         expect(roundTrip.functions.race.tapscript.emulator).toBeNull();
         expect(
             hex.encode(
                 new ArkadeProgramScript(
                     roundTrip,
                     { insurer, server: SERVER_KEY },
-                    { serverKey: SERVER_KEY, emulatorKey: EMULATOR_KEY },
+                    { operatorKey: SERVER_KEY, emulatorKey: EMULATOR_KEY },
                 ).functionByName("race")!.leafScript,
             ),
         ).toBe(hex.encode(MultisigTapscript.encode({ pubkeys: [SERVER_KEY, tweaked] }).script));
@@ -796,10 +955,10 @@ describe("reading an arkadec artifact", () => {
             }),
         );
         const args = { server: SERVER_KEY, owner: key(0x04) };
-        const keys = { serverKey: SERVER_KEY, emulatorKey: EMULATOR_KEY };
+        const keys = { operatorKey: SERVER_KEY, emulatorKey: EMULATOR_KEY };
         const script = new ArkadeProgramScript(program, args, keys);
         expect(program.functions.claim.tapscript.emulatorIndex).toBe(position);
-        expect(program.functions.claim.tapscript.signers).toEqual(["$server", "$owner"]);
+        expect(program.functions.claim.tapscript.signers).toEqual(["$operatorKey", "$owner"]);
         expect(script.compiled[0].leafScript).toEqual(
             assemble(asm, {
                 SERVER_KEY,
@@ -811,7 +970,7 @@ describe("reading an arkadec artifact", () => {
             }),
         );
         const restored = new ArkadeProgramScript(
-            parseArtifact(JSON.parse(stringifyArtifact(program))),
+            parseProgram(JSON.parse(stringifyProgram(program))),
             args,
             keys,
         );
@@ -824,7 +983,7 @@ describe("reading an arkadec artifact", () => {
             { name: "late", asm: ["<TWEAK:insurer:claim>", "OP_CHECKSIG"] },
             collab("claim"),
         ];
-        const convert = (leaves: ContractArtifact["functions"][number]["leaves"]) =>
+        const convert = (leaves: CompilerArtifact["functions"][number]["leaves"]) =>
             programFromArtifact(
                 demo({
                     constructorInputs: [{ name: "insurer", type: "pubkey" }],
@@ -836,7 +995,7 @@ describe("reading an arkadec artifact", () => {
         expect(Object.keys(convert([...leaves].reverse()).functions)).toEqual(["claim", "late"]);
         const args = { insurer, server: SERVER_KEY };
         const script = new ArkadeProgramScript(program, args, {
-            serverKey: SERVER_KEY,
+            operatorKey: SERVER_KEY,
             emulatorKey: EMULATOR_KEY,
         });
         const covenant = script.functionByName("claim")!.arkadeScript!;
@@ -845,7 +1004,7 @@ describe("reading an arkadec artifact", () => {
                 .script,
         );
         const onlyTweak = new ArkadeProgramScript(convert([leaves[0]]), args, {
-            serverKey: SERVER_KEY,
+            operatorKey: SERVER_KEY,
         });
         expect(onlyTweak.compiled[0].leafScript).toEqual(script.compiled[0].leafScript);
     });
@@ -873,7 +1032,7 @@ describe("reading an arkadec artifact", () => {
         const script = new ArkadeProgramScript(
             program,
             { server: SERVER_KEY },
-            { serverKey: SERVER_KEY, emulatorKey: EMULATOR_KEY },
+            { operatorKey: SERVER_KEY, emulatorKey: EMULATOR_KEY },
         );
         expect(script.compiled[0].leafScript).toEqual(
             assemble(asm, {
@@ -914,7 +1073,7 @@ describe("reading an arkadec artifact", () => {
         expect(program.functions.spend.tapscript.signatures).toEqual([
             { name: "userSig", type: "signature" },
         ]);
-        expect(parseArtifact(JSON.parse(stringifyArtifact(program)))).toEqual(program);
+        expect(parseProgram(JSON.parse(stringifyProgram(program)))).toEqual(program);
     });
 
     it.each([
@@ -933,7 +1092,7 @@ describe("reading an arkadec artifact", () => {
                     { name: "server", type: "pubkey" },
                 ],
             },
-            /duplicate program parameter 'server'/,
+            /'server' is reserved by the SDK/,
         ],
         [
             "a struct named pubkey",
@@ -971,6 +1130,60 @@ describe("reading an arkadec artifact", () => {
                 ],
             }),
             /emulator or a tweaked constructor key/,
+        ],
+        [
+            "a constructor input named SERVER_EXIT_DELAY",
+            demo({ constructorInputs: [{ name: "SERVER_EXIT_DELAY", type: "int" }] }),
+            /'SERVER_EXIT_DELAY' is reserved by the SDK/,
+        ],
+        [
+            "a constructor input named operatorKey",
+            demo({ constructorInputs: [{ name: "operatorKey", type: "pubkey" }] }),
+            /'operatorKey' is reserved by the SDK/,
+        ],
+        [
+            "a constructor input named OPERATOR_EXIT_DELAY",
+            demo({ constructorInputs: [{ name: "OPERATOR_EXIT_DELAY", type: "int" }] }),
+            /'OPERATOR_EXIT_DELAY' is reserved by the SDK/,
+        ],
+        [
+            "an operator key in a covenant",
+            demo({
+                functions: [
+                    {
+                        name: "spend",
+                        arkade: { inputs: [], asm: ["<OPERATOR_KEY:spend>", "OP_DROP", "OP_1"] },
+                        leaves: [collab("spend")],
+                    },
+                ],
+            }),
+            /signer role/,
+        ],
+        [
+            "an untweaked operator key in a covenant",
+            demo({
+                functions: [
+                    {
+                        name: "spend",
+                        arkade: { inputs: [], asm: ["<OPERATOR_KEY>", "OP_DROP", "OP_1"] },
+                        leaves: [collab("spend")],
+                    },
+                ],
+            }),
+            /signer role/,
+        ],
+        [
+            "an operator key tweaked by another group's covenant",
+            demo({
+                functions: [
+                    {
+                        name: "spend",
+                        arkade: { inputs: [], asm: ["OP_1"] },
+                        leaves: [{ name: "spend", asm: ["<OPERATOR_KEY:other>", "OP_CHECKSIG"] }],
+                    },
+                ],
+            }),
+            /must match group/,
         ],
         [
             "two child outputs that sanitize to one name",
@@ -1085,10 +1298,262 @@ describe("reading a debug file", () => {
             }),
             /range/,
         ],
-    ] as [string, ContractArtifact, ContractDebugInfo, RegExp][])(
+    ] as [string, CompilerArtifact, ContractDebugInfo, RegExp][])(
         "refuses %s",
         (_label, art, debug, pattern) => {
             expect(() => programFromArtifact(art, debug)).toThrow(pattern);
         },
     );
+});
+
+describe("rewriteToTweakedOperatorKey", () => {
+    const pub = (byte: number) => schnorr.getPublicKey(new Uint8Array(32).fill(byte));
+    const server = pub(0x11);
+    const asOperator = { operatorKey: server, emulatorKey: hex.decode(`03${hex.encode(server)}`) };
+    const leafKeys = (script: ArkadeProgramScript, name: string) =>
+        MultisigTapscript.decode(script.functionByName(name)!.leafScript).params.pubkeys.map(
+            hex.encode,
+        );
+    const sig = (key: string, last = false) => [
+        `<${key}>`,
+        last ? "OP_CHECKSIG" : "OP_CHECKSIGVERIFY",
+    ];
+
+    it("names the operator key only tweaked by its Arkade Script, in the operator key's place", () => {
+        const escrow = programFromArtifact(artifact);
+        const rewritten = rewriteToTweakedOperatorKey(escrow, asOperator);
+        const { emulatorIndex: _, ...complete } = escrow.functions.complete.tapscript;
+        expect(rewritten.functions.complete.tapscript).toEqual({
+            ...complete,
+            signers: [{ tweak: "$operatorKey", fn: "complete" }],
+            emulator: null,
+        });
+        expect(rewritten.functions.unilateral).toBe(escrow.functions.unilateral);
+        expect(rewriteToTweakedOperatorKey(rewritten, asOperator)).toEqual(rewritten);
+
+        const args = { ...ARGS, server };
+        const before = new ArkadeProgramScript(escrow, args, asOperator);
+        const after = new ArkadeProgramScript(rewritten, args, asOperator);
+        for (const name of ["complete", "cancel"]) {
+            const script = after.functionByName(name)!.arkadeScript!;
+            const tweaked = hex.encode(computeArkadeScriptPublicKey(server, script));
+            expect(leafKeys(before, name)).toEqual([hex.encode(server), tweaked]);
+            expect(leafKeys(after, name)).toEqual([tweaked]);
+        }
+        expect(after.functionByName("unilateral")!.leafScript).toEqual(
+            before.functionByName("unilateral")!.leafScript,
+        );
+    });
+
+    it("keeps every other key in order, across the functions of one group", () => {
+        const [user, owner] = [pub(0x12), pub(0x13)];
+        const program = programFromArtifact(
+            demo({
+                constructorInputs: [
+                    { name: "user", type: "pubkey" },
+                    { name: "owner", type: "pubkey" },
+                ],
+                functions: [
+                    {
+                        name: "g",
+                        arkade: { inputs: [], asm: ["OP_1"] },
+                        leaves: [
+                            {
+                                name: "a",
+                                asm: [
+                                    ...sig("user"),
+                                    ...sig("SERVER_KEY"),
+                                    ...sig("EMULATOR_KEY:g"),
+                                    ...sig("owner", true),
+                                ],
+                            },
+                            {
+                                name: "b",
+                                asm: [...sig("EMULATOR_KEY:g"), ...sig("SERVER_KEY", true)],
+                            },
+                        ],
+                    },
+                ],
+            }),
+        );
+        const rewritten = rewriteToTweakedOperatorKey(program, asOperator);
+        expect(rewritten.functions.a.tapscript.signers).toEqual([
+            "$user",
+            { tweak: "$operatorKey", fn: "g" },
+            "$owner",
+        ]);
+
+        const args = { user, owner, server };
+        const before = new ArkadeProgramScript(program, args, asOperator);
+        const after = new ArkadeProgramScript(rewritten, args, asOperator);
+        const [u, x, o] = [user, server, owner].map(hex.encode);
+        const t = leafKeys(before, "a")[2];
+        expect(leafKeys(before, "a")).toEqual([u, x, t, o]);
+        expect(leafKeys(after, "a")).toEqual([u, t, o]);
+        expect(leafKeys(before, "b")).toEqual([t, x]);
+        expect(leafKeys(after, "b")).toEqual([t]);
+    });
+
+    it("leaves the program alone when the emulator key is not the operator's", () => {
+        const escrow = programFromArtifact(artifact);
+        expect(
+            rewriteToTweakedOperatorKey(escrow, { operatorKey: server, emulatorKey: EMULATOR_KEY }),
+        ).toBe(escrow);
+        expect(rewriteToTweakedOperatorKey(escrow, { operatorKey: server })).toBe(escrow);
+    });
+
+    it("keeps a splice that names another function's Arkade Script, which compiling still refuses", () => {
+        const program = {
+            version: 1,
+            params: [{ name: "server", type: "pubkey" }],
+            functions: {
+                a: {
+                    group: "g",
+                    tapscript: { signers: ["$server"], emulator: "b" },
+                    arkadeScript: { asm: [1] },
+                },
+                b: { tapscript: { signers: ["$server"] }, arkadeScript: { asm: [2] } },
+            },
+        } satisfies Program;
+        const rewritten = rewriteToTweakedOperatorKey(program, asOperator);
+        expect(rewritten.functions.a).toBe(program.functions.a);
+        expect(rewritten.functions.b.tapscript.signers).toEqual([{ tweak: "$server", fn: "b" }]);
+        expect(() => new ArkadeProgramScript(rewritten, { server }, asOperator)).toThrow(
+            /invalid emulator covenant 'b'/,
+        );
+    });
+});
+
+describe("singleOperatorKey", () => {
+    const operatorKey = schnorr.getPublicKey(new Uint8Array(32).fill(0x11));
+    const asOperator = { operatorKey, emulatorKey: hex.decode(`03${hex.encode(operatorKey)}`) };
+    const claimLeaf = (operands: string[], timelock: string[] = []) =>
+        demo({
+            constructorInputs: [{ name: "owner", type: "pubkey" }],
+            functions: [
+                {
+                    name: "claim",
+                    arkade: { inputs: [], asm: ["OP_1"] },
+                    leaves: [
+                        {
+                            name: "claim",
+                            asm: [
+                                ...timelock,
+                                ...operands.flatMap((operand, i) => [
+                                    operand,
+                                    i === operands.length - 1 ? "OP_CHECKSIG" : "OP_CHECKSIGVERIFY",
+                                ]),
+                            ],
+                        },
+                    ],
+                },
+            ],
+        });
+
+    it.each([
+        ["alone", ["<OPERATOR_KEY:claim>"]],
+        ["beside a constructor key", ["<owner>", "<OPERATOR_KEY:claim>"]],
+    ])("reads an operator key %s as the program the operator key rewrite gives", (_label, keys) => {
+        const art = claimLeaf(keys);
+        expect(programFromArtifact(art, { singleOperatorKey: true })).toEqual(
+            rewriteToTweakedOperatorKey(programFromArtifact(art), asOperator),
+        );
+    });
+
+    it("keeps a plain operator key where it stands, which the operator key rewrite merges away", () => {
+        const art = claimLeaf(["<OPERATOR_KEY>", "<owner>", "<OPERATOR_KEY:claim>"]);
+        const tweak = { tweak: "$operatorKey", fn: "claim" };
+        expect(
+            programFromArtifact(art, { singleOperatorKey: true }).functions.claim.tapscript.signers,
+        ).toEqual(["$operatorKey", "$owner", tweak]);
+        expect(
+            rewriteToTweakedOperatorKey(programFromArtifact(art), asOperator).functions.claim
+                .tapscript.signers,
+        ).toEqual([tweak, "$owner"]);
+    });
+
+    it("reads an operator key in a CSV leaf as the operator key tweaked by its function", () => {
+        const art = claimLeaf(
+            ["<owner>", "<OPERATOR_KEY:claim>"],
+            ["144", "OP_CHECKSEQUENCEVERIFY", "OP_DROP"],
+        );
+        const { tapscript } = programFromArtifact(art, { singleOperatorKey: true }).functions.claim;
+        expect(tapscript.signers).toEqual(["$owner", { tweak: "$operatorKey", fn: "claim" }]);
+        expect(tapscript.emulator).toBeNull();
+    });
+
+    it("refuses an operator key tweak in a leaf without a covenant, as the default read does", () => {
+        const art = demo({
+            functions: [
+                {
+                    name: "spend",
+                    leaves: [{ name: "spend", asm: ["<OPERATOR_KEY:spend>", "OP_CHECKSIG"] }],
+                },
+            ],
+        });
+        expect(() => programFromArtifact(art)).toThrow(/needs a covenant/);
+        expect(() => programFromArtifact(art, { singleOperatorKey: true })).toThrow(
+            /needs a covenant/,
+        );
+    });
+
+    it.each([
+        ["names another function's covenant", ["<OPERATOR_KEY:other>"], /must match group 'claim'/],
+        ["names no function", ["<OPERATOR_KEY:nope>"], /must match group 'claim'/],
+        [
+            "repeats a covenant",
+            ["<OPERATOR_KEY:claim>", "<OPERATOR_KEY:claim>"],
+            /duplicate emulator signer/,
+        ],
+        [
+            "precedes the emulator key",
+            ["<OPERATOR_KEY:claim>", "<EMULATOR_KEY:claim>"],
+            /duplicate emulator signer/,
+        ],
+        [
+            "follows the emulator key",
+            ["<EMULATOR_KEY:claim>", "<OPERATOR_KEY:claim>"],
+            /duplicate emulator signer/,
+        ],
+    ])("refuses an operator key that %s, as the default read does", (_label, keys, error) => {
+        const art = claimLeaf(keys);
+        expect(() => programFromArtifact(art)).toThrow(error);
+        expect(() => programFromArtifact(art, { singleOperatorKey: true })).toThrow(error);
+    });
+
+    it("reads a linked child contract's operator keys the same way", () => {
+        const fixture = (name: string): CompilerArtifact =>
+            JSON.parse(
+                readFileSync(
+                    new URL(`./fixtures/arkadec/${name}.artifact.json`, import.meta.url),
+                    "utf8",
+                ),
+            );
+        const parent = programFromArtifact(fixture("htlc"), {
+            contracts: [fixture("single_sig")],
+            singleOperatorKey: true,
+        });
+        const children = Object.values(instantiatedContracts(parent));
+        expect(children).not.toHaveLength(0);
+        for (const { program } of children) {
+            expect(program).toEqual(
+                programFromArtifact(fixture("single_sig"), { singleOperatorKey: true }),
+            );
+        }
+    });
+
+    it("signs a covenant leaf with the operator key tweaked by its function alone", () => {
+        const program = programFromArtifact(claimLeaf(["<OPERATOR_KEY:claim>"]), {
+            singleOperatorKey: true,
+        });
+        const owner = schnorr.getPublicKey(new Uint8Array(32).fill(0x22));
+        const compiled = new ArkadeProgramScript(
+            program,
+            { operatorKey, owner },
+            asOperator,
+        ).functionByName("claim")!;
+        expect(MultisigTapscript.decode(compiled.leafScript).params.pubkeys).toEqual([
+            computeArkadeScriptPublicKey(operatorKey, compiled.arkadeScript!),
+        ]);
+    });
 });

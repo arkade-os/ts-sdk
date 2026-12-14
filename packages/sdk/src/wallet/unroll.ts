@@ -12,6 +12,7 @@ import { TxWeightEstimator } from "../utils/txSizeEstimator";
 import { Wallet } from "./wallet";
 import { Transaction } from "../utils/transaction";
 import { DUST_AMOUNT } from "./utils";
+import { providerFeeRate } from "./onchain";
 import { chainTxTypeToChainedExit } from "./exit/chain";
 import { finalizeVirtualTx } from "./exit/finalizeVirtualTx";
 import { resolveUnilateralPath } from "./exit/path";
@@ -364,12 +365,11 @@ export async function prepareUnrollTransaction(
     }
 
     // The wallet's key has to come along: a handler that cannot place the
-    // wallet among a contract's parties answers wrongly in one of two ways —
-    // VHTLC offers no path at all, so the sweep fails with no-unilateral-path,
-    // while the Arkade handler drops its signer filter and offers leaves this
-    // wallet cannot sign, one of which the shortest-delay pick would pre-sign.
+    // wallet among a contract's parties answers wrongly: the Arkade handler drops
+    // its signer filter and offers leaves this wallet cannot sign, one of which
+    // the shortest-delay pick would pre-sign.
     // Raw x-only hex is what the rest of the SDK passes as the descriptor (see
-    // `assertSpendableNow`); `resolveRole` accepts it alongside `tr(...)`.
+    // `assertSpendableNow`); handlers accept it alongside `tr(...)`.
     // Settled in list order so the first coin's failure is still the one thrown.
     const prepared = await Promise.allSettled(
         vtxos.map(async (vtxo) => {
@@ -432,10 +432,7 @@ export async function prepareUnrollTransaction(
 
     txWeightEstimator.addOutputAddress(outputAddress, wallet.network);
 
-    let feeRate = await wallet.onchainProvider.getFeeRate();
-    if (!feeRate || feeRate < Wallet.MIN_FEE_RATE) {
-        feeRate = Wallet.MIN_FEE_RATE;
-    }
+    const feeRate = await providerFeeRate(wallet.onchainProvider);
     // Esplora returns a `number` and bitcoind regtest sometimes reports
     // fractional sat/vB (e.g. 1.006). `BigInt(1.006)` throws RangeError
     // — round up so we always pay AT LEAST the advertised rate and

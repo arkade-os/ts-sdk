@@ -46,11 +46,6 @@ export {
     pushClaim,
 } from "./claim";
 export {
-    type ClaimPacketInput,
-    sealClaimPacket,
-    type SealedClaimPacket,
-} from "./claimPacket";
-export {
     LockupContractMissing,
     lockupContractParams,
     type LockupContractReader,
@@ -58,7 +53,6 @@ export {
     registerLockupContract,
     SWAP_LOCKUP_CONTRACT_KIND,
     SWAP_LOCKUP_CONTRACT_LABEL,
-    SWAP_LOCKUP_CONTRACT_TYPE,
 } from "./lockupContract";
 export {
     discoverMarkets,
@@ -72,6 +66,8 @@ export {
 } from "./markets";
 export {
     ASSET_CARRIER_SATS,
+    bindingFromOffer,
+    bindingProgram,
     cancelOffer,
     createOffer,
     decodeOffer,
@@ -79,28 +75,30 @@ export {
     fillOffer,
     type FillFunding,
     type FillOutpoint,
+    type LegacyOfferBinding,
     offerVtxoScript,
     NoSpendableDepositError,
     type Offer,
+    type OfferBinding,
     OFFER_PACKET_TYPE,
     offerContract,
     OfferCovenantMismatchError,
+    offerFromBinding,
     swapPrograms,
 } from "./offer";
 export {
     ASSET_SWAP_BASELINE,
     ASSET_SWAP_CONTRACT_VERSIONS,
+    ASSET_SWAP_DERIVABLE_VERSIONS,
     ASSET_SWAP_V2,
-    ASSET_SWAP_V3,
+    ASSET_SWAP_DIRECTED_NONCE_V2,
     type AssetSwapContractVersion,
+    assetRfqNonce,
     assetSwapContractVersion,
 } from "./program";
 export {
     awaitOnchainFill,
-    buildHtlcClaim,
-    buildHtlcRefund,
     type ChainUtxo,
-    claimOnchainFill,
     classifyOnchainHtlc,
     extractPreimage,
     type HtlcUtxo,
@@ -112,10 +110,8 @@ export {
     ONCHAIN_DUST_SATS,
     ONCHAIN_ORDER_MARGIN_SECONDS,
     ONCHAIN_SECONDS_PER_BLOCK,
-    type OnchainHtlc,
     type OnchainHtlcParams,
     type OnchainHtlcPhase,
-    onchainHtlcScript,
     type OnchainNetwork,
     paymentHashOf,
 } from "./onchainHtlc";
@@ -126,24 +122,6 @@ export {
     type CrossAssetRailDeps,
     type CrossAssetSwap,
 } from "./payment/crossAsset";
-export {
-    solverRendezvous,
-    type SolverRendezvous,
-} from "./payment/rendezvous";
-export {
-    SOLVER_LIGHTNING_RAIL,
-    solverLightningRail,
-    type SolverLightningRailDeps,
-    solverLightningRendezvous,
-    type SolverLightningSend,
-} from "./payment/solverLightning";
-export {
-    SOLVER_ONCHAIN_RAIL,
-    solverOnchainRail,
-    type SolverOnchainRailDeps,
-    solverOnchainRendezvous,
-    type SolverOnchainSend,
-} from "./payment/solverOnchain";
 export {
     awaitRfqResolution,
     findLockupVtxos,
@@ -165,6 +143,8 @@ export {
 export {
     classifyDepositSpend,
     classifySpend,
+    type OfferRecoverySource,
+    packetRecoverySource,
     restoreAssetSwaps,
     type RestoreIndexer,
     type SpendKind,
@@ -179,32 +159,22 @@ export {
     assertArkadeFundable,
     canonicalAssetAmount,
     deriveLightningReceive,
-    deriveOnchainReceive,
-    deriveOnchainSend,
     httpTransport,
     LIGHTNING_BTC,
     LIGHTNING_RECEIVE_PAIR,
     LIGHTNING_SEND_PAIR,
-    lightningReceiveContract,
     type LightningReceiveContractParams,
     lightningReceiveRequest,
-    lightningSendContract,
     type LightningSendContractParams,
     lightningSendRequest,
     normalizeMakerPkScript,
     normalizeMakerPublicKey,
     ONCHAIN_BTC,
-    ONCHAIN_RECEIVE_PAIR,
     ONCHAIN_SEND_PAIR,
-    onchainReceiveRequest,
     onchainSendRequest,
     type RelaySocket,
     relayTransport,
-    requestLightningReceive,
-    requestLightningSend,
     requestArkadeSwap,
-    requestOnchainReceive,
-    requestOnchainSend,
     type RfqQuote,
     type RfqRefusalReason,
     type RfqStatus,
@@ -220,8 +190,6 @@ export {
 export {
     type LightningReceiveProfile,
     type LightningSendProfile,
-    onchainReceiveProfile,
-    type OnchainReceiveProfile,
     onchainSendProfile,
     type OnchainSendProfile,
 } from "./rfqCorridors";
@@ -264,13 +232,8 @@ export {
     type LightningReceiveSwap,
     type LightningSendSwap,
     nextOnchainAction,
-    nextOnchainReceiveAction,
-    type OnchainReceiveAction,
-    OnchainReceiveNeedsChainSource,
-    type OnchainReceiveSwap,
     type OnchainSendAction,
     type OnchainSendSwap,
-    type ReceiveLockupSwap,
     type RfqRestoreFailure,
     type RfqRestoreOptions,
     type RfqRestoreResult,

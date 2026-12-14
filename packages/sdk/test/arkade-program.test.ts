@@ -19,7 +19,7 @@ function xOnly(): Uint8Array {
 
 const server = xOnly();
 const user = xOnly();
-const keys = { serverKey: server };
+const keys = { operatorKey: server };
 
 describe("Native scalar validation", () => {
     it.each([
@@ -65,7 +65,7 @@ describe("Native scalar validation", () => {
         (type) => {
             const def = { name: "value", type };
             expect(() => validateParamValue(def as never, user)).toThrow(/unknown type/);
-            expect(() => arkade.parseArtifact({ params: [def] as never, functions: {} })).toThrow(
+            expect(() => arkade.parseProgram({ params: [def] as never, functions: {} })).toThrow(
                 /typed.*declarations/,
             );
         },
@@ -86,7 +86,7 @@ describe("Program timelocks — literal and $param values", () => {
                 },
             },
         };
-        const rt = arkade.parseArtifact(JSON.parse(arkade.stringifyArtifact(program)));
+        const rt = arkade.parseProgram(JSON.parse(arkade.stringifyProgram(program)));
         expect(rt).toEqual(program);
         const script = new arkade.ArkadeProgramScript(rt, { user, exit: 4_194_472n }, keys);
         const expected = CSVMultisigTapscript.encode({
@@ -283,7 +283,7 @@ describe("Program timelocks — literal and $param values", () => {
                 },
             },
         };
-        const rt = arkade.parseArtifact(JSON.parse(arkade.stringifyArtifact(program)));
+        const rt = arkade.parseProgram(JSON.parse(arkade.stringifyProgram(program)));
         expect(rt).toEqual(program);
         expect(rt.functions.exit.tapscript.csv?.value).toBe("$exit");
         expect(rt.functions.refund.tapscript.cltv).toBe(900_000n);
@@ -302,7 +302,7 @@ describe("Program timelocks — literal and $param values", () => {
                 },
             },
         };
-        const rt = arkade.parseArtifact(JSON.parse(arkade.stringifyArtifact(program)));
+        const rt = arkade.parseProgram(JSON.parse(arkade.stringifyProgram(program)));
         expect(rt).toEqual(program);
         const script = new arkade.ArkadeProgramScript(rt, { user, exit: 4_194_472n }, keys);
         const expected = CSVMultisigTapscript.encode({
@@ -337,11 +337,11 @@ describe("Typed program params — authoritative when present", () => {
 
     it("defaults omitted JSON versions to v1 and rejects explicit v0", () => {
         const artifact = { functions: { spend: { tapscript: { signers: [user] } } } };
-        const program = arkade.parseArtifact(artifact);
+        const program = arkade.parseProgram(artifact);
         expect(program.version).toBe(1);
         expect(Object.getPrototypeOf(program.functions)).toBe(null);
-        expect(JSON.parse(arkade.stringifyArtifact(program)).version).toBe(1);
-        expect(() => arkade.parseArtifact({ ...artifact, version: 0 })).toThrow(
+        expect(JSON.parse(arkade.stringifyProgram(program)).version).toBe(1);
+        expect(() => arkade.parseProgram({ ...artifact, version: 0 })).toThrow(
             /unsupported program version 0/,
         );
         expect(() => new arkade.ArkadeProgramScript({ ...program, version: 0 }, {}, keys)).toThrow(
@@ -350,7 +350,7 @@ describe("Typed program params — authoritative when present", () => {
         const stored = arkade.serializeArkadeContractParams({
             program: { ...program, version: 0 },
             args: {},
-            serverKey: server,
+            operatorKey: server,
         });
         expect(() => arkade.deserializeArkadeContractParams(stored)).toThrow(
             /unsupported program version 0/,
@@ -437,7 +437,7 @@ describe("Typed program params — authoritative when present", () => {
 
     it("rejects bare parameter declarations", () => {
         const functions = { spend: { tapscript: { signers: [user] } } };
-        expect(() => arkade.parseArtifact({ params: ["user"] as never, functions })).toThrow(
+        expect(() => arkade.parseProgram({ params: ["user"] as never, functions })).toThrow(
             /typed.*declarations/,
         );
     });
@@ -460,7 +460,7 @@ describe("Type-directed persistence", () => {
         const stored = arkade.serializeArkadeContractParams({
             program,
             args: { user, exit: 144n },
-            serverKey: server,
+            operatorKey: server,
         });
         expect(JSON.parse(stored.args).exit).toBe("144"); // persisted as decimal string
         const typed = arkade.deserializeArkadeContractParams(stored);
@@ -478,7 +478,7 @@ describe("Type-directed persistence", () => {
             { name: "payload", type: "bytes" },
         ]);
         const stored = {
-            program: arkade.stringifyArtifact(program),
+            program: arkade.stringifyProgram(program),
             args: JSON.stringify({ user: "0x" + hex.encode(user), exit: "144", payload: "1234" }),
             serverKey: hex.encode(server),
         };
@@ -495,7 +495,7 @@ describe("Type-directed persistence", () => {
         ]);
         program.functions.exit.tapscript.asm = ["$__proto__", "DROP", 1];
         const args = { user, exit: 144n, ["__proto__"]: new Uint8Array([1, 2, 3]) };
-        const stored = arkade.serializeArkadeContractParams({ program, args, serverKey: server });
+        const stored = arkade.serializeArkadeContractParams({ program, args, operatorKey: server });
         const recovered = arkade.deserializeArkadeContractParams(stored);
         expect(Object.hasOwn(JSON.parse(stored.args), "__proto__")).toBe(true);
         expect(Object.hasOwn(recovered.args, "__proto__")).toBe(true);
@@ -512,24 +512,43 @@ describe("Type-directed persistence", () => {
                 { name: "exit", type: "int" },
             ]),
             args: { user, exit: 144n, unknown: 1n },
-            serverKey: server,
+            operatorKey: server,
         });
         expect(() => arkade.deserializeArkadeContractParams(stored)).toThrow(
             /undeclared argument 'unknown'/,
         );
     });
+
+    it("accepts the operator key under its deprecated name, serverKey", () => {
+        const program = baseProgram([
+            { name: "user", type: "pubkey" },
+            { name: "exit", type: "int" },
+        ]);
+        const args = { user, exit: 144n };
+        const legacy = new arkade.ArkadeProgramScript(program, args, { serverKey: server });
+        expect(legacy.keys).toEqual({ operatorKey: server });
+        expect(arkade.serializeArkadeContractParams({ program, args, serverKey: server })).toEqual(
+            arkade.serializeArkadeContractParams({ program, args, operatorKey: server }),
+        );
+    });
 });
 
-describe("parseArtifact — structural validation", () => {
+it("keeps the names from before the rename as aliases", () => {
+    expect(arkade.parseArtifact).toBe(arkade.parseProgram);
+    expect(arkade.stringifyArtifact).toBe(arkade.stringifyProgram);
+    expect(arkade.isContractArtifact).toBe(arkade.isCompilerArtifact);
+});
+
+describe("parseProgram — structural validation", () => {
     it.each([[null], [42], [true], ["spend"], [[]]])("rejects function entry %j", (fn) => {
-        expect(() => arkade.parseArtifact({ functions: { spend: fn } })).toThrow(
-            /parseArtifact: function 'spend' must be an object/,
+        expect(() => arkade.parseProgram({ functions: { spend: fn } })).toThrow(
+            /parseProgram: function 'spend' must be an object/,
         );
     });
 
     it.each([[null], [42], [true], ["spend"], [[]]])("rejects tapscript %j", (tapscript) => {
-        expect(() => arkade.parseArtifact({ functions: { spend: { tapscript } } })).toThrow(
-            /parseArtifact: function 'spend' tapscript must be an object/,
+        expect(() => arkade.parseProgram({ functions: { spend: { tapscript } } })).toThrow(
+            /parseProgram: function 'spend' tapscript must be an object/,
         );
     });
 
@@ -549,8 +568,8 @@ describe("parseArtifact — structural validation", () => {
                         },
                     },
                 };
-                expect(() => arkade.parseArtifact(artifact as never)).toThrow(
-                    /parseArtifact: .*typed.*declarations/,
+                expect(() => arkade.parseProgram(artifact as never)).toThrow(
+                    /parseProgram: .*typed.*declarations/,
                 );
             }
         },
@@ -563,8 +582,8 @@ describe("parseArtifact — structural validation", () => {
                 version: 1,
                 functions: { spend: { tapscript: { signers: [user], emulatorIndex } } },
             };
-            expect(() => arkade.parseArtifact(artifact)).toThrow(
-                /parseArtifact: function 'spend' has an invalid emulator position/,
+            expect(() => arkade.parseProgram(artifact)).toThrow(
+                /parseProgram: function 'spend' has an invalid emulator position/,
             );
             expect(() =>
                 arkade.deserializeArkadeContractParams({
@@ -572,7 +591,7 @@ describe("parseArtifact — structural validation", () => {
                     args: "{}",
                     serverKey: hex.encode(server),
                 }),
-            ).toThrow(/parseArtifact: function 'spend' has an invalid emulator position/);
+            ).toThrow(/parseProgram: function 'spend' has an invalid emulator position/);
         },
     );
 
@@ -580,7 +599,7 @@ describe("parseArtifact — structural validation", () => {
         "rejects signer %j before compilation",
         (signer) => {
             expect(() =>
-                arkade.parseArtifact({
+                arkade.parseProgram({
                     version: 1,
                     functions: { exit: { tapscript: { signers: [signer] } } },
                 }),
@@ -590,13 +609,13 @@ describe("parseArtifact — structural validation", () => {
 
     it("round-trips a valid TweakedSigner", () => {
         const tweaked = { tweak: "$insurer", fn: "claim" };
-        const program = arkade.parseArtifact({
+        const program = arkade.parseProgram({
             version: 1,
             functions: { exit: { tapscript: { signers: [tweaked] } } },
         });
         expect(program.functions.exit.tapscript.signers[0]).toEqual(tweaked);
         expect(
-            arkade.parseArtifact(JSON.parse(arkade.stringifyArtifact(program))).functions.exit
+            arkade.parseProgram(JSON.parse(arkade.stringifyProgram(program))).functions.exit
                 .tapscript.signers[0],
         ).toEqual(tweaked);
     });
@@ -694,7 +713,7 @@ describe("Program name & full-feature artifact round-trip", () => {
             },
         };
 
-        const rt = arkade.parseArtifact(JSON.parse(arkade.stringifyArtifact(program)));
+        const rt = arkade.parseProgram(JSON.parse(arkade.stringifyProgram(program)));
 
         // Bigint tokens above Number.MAX_SAFE_INTEGER canonicalize to their
         // minimal script-num byte push (the script encoder pushes both forms
@@ -719,12 +738,12 @@ describe("Program name & full-feature artifact round-trip", () => {
         };
         expect(rt).toEqual(expected);
         // ...and the parsed form is a fixpoint of the round trip.
-        expect(arkade.parseArtifact(JSON.parse(arkade.stringifyArtifact(rt)))).toEqual(rt);
+        expect(arkade.parseProgram(JSON.parse(arkade.stringifyProgram(rt)))).toEqual(rt);
 
         // The canonicalization is semantics-preserving: both forms compile to
         // the same taproot tree.
         const args = { user, server, hash, amount: 10_000n, exit: 144n };
-        const fullKeys = { serverKey: server, userKey: user, emulatorKey: xOnly() };
+        const fullKeys = { operatorKey: server, userKey: user, emulatorKey: xOnly() };
         const a = new arkade.ArkadeProgramScript(program, args, fullKeys);
         const b = new arkade.ArkadeProgramScript(rt, args, fullKeys);
         expect(hex.encode(b.pkScript)).toBe(hex.encode(a.pkScript));

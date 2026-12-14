@@ -141,7 +141,7 @@ describe("deprecated-signer migration (real rotation)", () => {
         const toX = await xonly(B_SEC);
         const wallet = await makeWallet(useMnemonic);
         // The wallet derived its server key from the baseline (A) signer.
-        expect(hex.encode(wallet.arkServerPublicKey)).toBe(fromX);
+        expect(hex.encode(wallet.operatorPubkey)).toBe(fromX);
 
         const amount = 10_000;
         faucetOffchain(await wallet.getAddress(), amount);
@@ -236,7 +236,7 @@ describe("deprecated-signer migration (real rotation)", () => {
                 expect(report.vtxos?.migrated.map((m) => `${m.txid}:${m.vout}`)).toContain(stale);
 
                 // Wallet re-derived onto the active (B) signer; nothing left under A.
-                expect(hex.encode(wallet.arkServerPublicKey)).toBe(toX);
+                expect(hex.encode(wallet.operatorPubkey)).toBe(toX);
                 // The migration's spend reaches the repository via a fresh
                 // indexer sync that lags the just-submitted ark tx (the sync
                 // re-writes VTXO rows indexer-wins), so poll until no
@@ -316,7 +316,7 @@ describe("deprecated-signer migration (real rotation)", () => {
                 // The migrated ref carries the advertised cutoff.
                 expect(report.vtxos?.migrated[0].cutoffDate).toBe(BigInt(cutoff));
 
-                expect(hex.encode(wallet.arkServerPublicKey)).toBe(toX);
+                expect(hex.encode(wallet.operatorPubkey)).toBe(toX);
                 // The migration's spend reaches the repository via a fresh
                 // indexer sync that lags the just-submitted ark tx (the sync
                 // re-writes VTXO rows indexer-wins), so poll until no
@@ -388,7 +388,7 @@ describe("deprecated-signer migration (real rotation)", () => {
                 // submitted — the stale VTXO is reported as expired (it recovers via
                 // the server batch sweep, not a cooperative settle).
                 const report = await vtxoManager.migrateDeprecatedSignerVtxos();
-                expect(hex.encode(wallet.arkServerPublicKey)).toBe(toX);
+                expect(hex.encode(wallet.operatorPubkey)).toBe(toX);
                 // Past cutoff: no migratable inputs → neither leg, global skip.
                 expect(report.vtxos).toBeUndefined();
                 expect(report.boarding).toBeUndefined();
@@ -433,7 +433,7 @@ describe("deprecated-signer migration (real rotation)", () => {
                 expect(before.filter((c) => c.state === "active")).toHaveLength(2);
                 expect(before).toHaveLength(2);
 
-                expect(hex.encode(wallet.arkServerPublicKey)).toBe(fromX);
+                expect(hex.encode(wallet.operatorPubkey)).toBe(fromX);
 
                 // Fund a real confirmed boarding UTXO under A (no VTXO — isolates
                 // the boarding-input migration path from the VTXO one).
@@ -485,7 +485,7 @@ describe("deprecated-signer migration (real rotation)", () => {
                 // migrates the boarding input into a fresh VTXO under B.
                 const stale = `${boarding[0].txid}:${boarding[0].vout}`;
                 const report = await vtxoManager.migrateDeprecatedSignerVtxos();
-                expect(hex.encode(wallet.arkServerPublicKey)).toBe(toX);
+                expect(hex.encode(wallet.operatorPubkey)).toBe(toX);
                 // Boarding migrates through its OWN settle leg (separate from
                 // the send-based VTXO leg); its txid is a settle commitment.
                 expect(report.vtxos).toBeUndefined();
@@ -530,7 +530,7 @@ describe("deprecated-signer migration (real rotation)", () => {
         const wallet = await makeWallet(false, boardingTimelock);
         let sweeper: VtxoManager | undefined;
         try {
-            expect(hex.encode(wallet.arkServerPublicKey)).toBe(await xonly(A_SEC));
+            expect(hex.encode(wallet.operatorPubkey)).toBe(await xonly(A_SEC));
 
             faucetOnchain(await wallet.getBoardingAddress(), 100_000);
             await waitFor(

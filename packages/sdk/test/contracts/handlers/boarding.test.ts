@@ -42,7 +42,7 @@ describe("BoardingContractHandler registration", () => {
     it("is exported from the package root (the only public entrypoint)", () => {
         // package.json exposes only "." for the core API, so consumers must be
         // able to import the built-in handler from the root entry like the
-        // default/delegate/vhtlc handlers.
+        // default/delegate handlers.
         expect(RootBoardingContractHandler).toBe(BoardingContractHandler);
         expect(RootBoardingContractHandler.type).toBe("boarding");
     });

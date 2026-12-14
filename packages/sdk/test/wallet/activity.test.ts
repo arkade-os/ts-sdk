@@ -188,7 +188,7 @@ describe("ActivityRegistry", () => {
 
 describe("wallet.getActivityHistory", () => {
     // Wallet.create resolves the ark /info over the global fetch; stub it
-    // (and EventSource) so the test never reaches a live :7070 ark server.
+    // (and EventSource) so the test never reaches a live :7070 operator.
     beforeEach(installRestoreHarness);
     afterEach(teardownRestoreHarness);
 

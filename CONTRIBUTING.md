@@ -17,8 +17,10 @@ want a quick one.
 ```bash
 pnpm run test:integration              # Every package, end-to-end
 pnpm run test:integration:sdk          # sdk only
+pnpm run test:integration:sdk-executor  # sdk executor e2e, on its own stack
 pnpm run test:integration:swap         # swap only
 pnpm run test:integration:swap-rfq     # swap's RFQ corridor only
+pnpm run test:integration:spellbook    # spellbook only
 ```
 
 Each package's stack is configured by its own env file — `packages/<pkg>/.env.regtest` — except
@@ -30,7 +32,7 @@ matrix jobs.
 
 ### Per-package stack control
 
-Replace `:sdk` with `:swap` or `:swap-rfq` for the other packages.
+Replace `:sdk` with `:swap`, `:swap-rfq` or `:spellbook` for the other packages.
 
 ```bash
 pnpm run regtest:up:sdk
@@ -45,6 +47,19 @@ CI fans the sdk e2e suite out across parallel groups by passing each group's fil
 `regtest:test` (see the `integration` matrix in `.github/workflows/ci.yml`). That matrix is the only
 definition of the groups: `scripts/e2e-groups.mjs` reads it so the local `groups` run matches CI, and
 `--check` (wired into `pnpm lint`) fails when an e2e file belongs to no group or to two.
+
+### Executor e2e
+
+`packages/sdk/test/e2e/executor.test.ts` runs on its own stack, `sdk-executor`: arkade-regtest's
+`executor` profile (the executor daemon on :7280) with seconds-typed arkd timelocks, set in
+`packages/sdk/.env.regtest.executor`. It skips with a message when no executor answers.
+
+```bash
+pnpm run regtest:up:sdk-executor
+pnpm run regtest:test:sdk-executor test/e2e/executor.test.ts
+```
+
+`EXECUTOR_URL` (default `http://localhost:7280`) and `ESPLORA_URL` adjust it.
 
 ### The stack itself
 
@@ -62,13 +77,14 @@ Run `git submodule update --init` after cloning.
 
 ## Releasing
 
-Package-scoped release orchestrator. Target is `sdk`, `swap`, or `all`.
+The release script accepts `sdk`, `swap`, `solver-discovery`, and `all`. The `all` target releases SDK and Swap. Release solver discovery separately. Swap installs `@arkade-os/solver-discovery` from npm, not from the workspace: release discovery first, then bump Swap's exact pin in a separate change.
 
 ```bash
 pnpm run release -- swap patch                # Swap bugfix only
 pnpm run release -- sdk patch                 # SDK + dependent swap patch
 pnpm run release -- sdk prepatch --preid beta # Mirrors prerelease into the dependents
-pnpm run release -- all patch                 # Bump every package
+pnpm run release -- all patch                 # SDK and Swap
+pnpm run release -- solver-discovery patch    # Discovery client only
 pnpm run release:dry-run -- sdk patch         # Preview without changes
 pnpm run release:cleanup                      # Auto-detect dirty release artifacts
 ```

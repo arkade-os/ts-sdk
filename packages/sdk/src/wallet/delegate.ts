@@ -40,6 +40,7 @@ import { getNetwork, NetworkName } from "../networks";
 import { createAssetPacket } from "./asset";
 import { Extension } from "../extension";
 
+/** @deprecated The delegator is retired; use {@link getExecutorManager}. */
 export interface IDelegateManager {
     /**
      * Delegate virtual outputs to the remote delegation service.
@@ -66,6 +67,7 @@ export interface IDelegateManager {
     getDelegateInfo(): Promise<DelegateInfo>;
 }
 
+/** @deprecated The delegator is retired; use {@link getExecutorManager}. */
 export class DelegateManagerImpl implements IDelegateManager {
     /** Create a delegate manager from the configured provider, Arkade info source, and wallet identity. */
     constructor(
@@ -291,6 +293,11 @@ async function delegate(
         throw new Error("Amount is below dust limit, cannot delegate");
     }
     amount -= BigInt(outputFee);
+    if (delegateFee < 0n || delegateFee * 10n > amount) {
+        throw new Error(
+            `unable to delegate: delegate fee ${delegateFee} is not within 0-10% of ${amount}`,
+        );
+    }
 
     amount -= delegateFee;
     if (isSubdust(amount, dust)) {

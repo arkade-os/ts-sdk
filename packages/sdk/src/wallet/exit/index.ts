@@ -12,6 +12,8 @@ export type { ExitOptions } from "./estimate";
 export type { ExitCaptureMode } from "./capture";
 export type { ExitChainResolver, ExitDataSource } from "./resolver";
 export { createExitChainResolver } from "./resolver";
+export { verifyVtxoChain } from "./verify";
+export type { VerifyVtxoChainParams } from "./verify";
 
 /**
  * Pre-signed unilateral exit.

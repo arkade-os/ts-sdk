@@ -72,7 +72,7 @@ async function main() {
     });
 
     console.log("[Bob]\tWallet created successfully!");
-    console.log("[Bob]\tArk Address:", bobWallet.arkAddress.encode());
+    console.log("[Bob]\tArk Address:", await bobWallet.getAddress());
 
     // SQLite-persisted wallet. Alice gets a new key every run, so start from an empty file:
     // contracts left by a previous run belong to a key this wallet cannot sign for.
@@ -93,7 +93,7 @@ async function main() {
     });
 
     console.log("[Alice]\tWallet created successfully!");
-    console.log("[Alice]\tArk Address:", aliceWallet.arkAddress.encode());
+    console.log("[Alice]\tArk Address:", await aliceWallet.getAddress());
 
     const state: WalletState = {
         settings: { theme: "dark" },

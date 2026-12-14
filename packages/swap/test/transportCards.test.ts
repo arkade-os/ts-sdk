@@ -24,7 +24,15 @@ vi.mock("@arkade-os/solver-discovery", async (importOriginal) => ({
 const REGISTRY = "https://registry.example/regtest.json";
 const PUBKEY = "ab".repeat(32);
 
-const handed = () => vi.mocked(discover).mock.calls.at(-1)?.[0].transportCards;
+const handed = () => vi.mocked(discover).mock.calls.at(-1)?.[0];
+
+const resolveCards = (...[solvers, network]: Parameters<TransportCardFetcher["fetch"]>) => {
+    const options = handed();
+    return (
+        options?.transportCards?.fetch(solvers, network) ??
+        options?.cardTransports?.[0]?.resolve?.({ network, now: 0 }, solvers)
+    );
+};
 
 beforeEach(() => {
     vi.mocked(discover).mockClear();
@@ -67,14 +75,15 @@ describe.each([
             discovery_pubkey: PUBKEY,
             transports: { nostr: { relays: ["wss://relay.example"] } },
         };
-        expect(await handed()?.fetch([solver], "regtest")).toEqual([]);
+        expect(await resolveCards([solver], "regtest")).toEqual([]);
         expect(filters).toEqual([{ kinds: [38859], authors: [PUBKEY], "#d": ["regtest"] }]);
     });
 
     it("hands it no fetcher when transport cards are opted out", async () => {
         await discoverWith({ transportCards: null });
         expect(discover).toHaveBeenCalledTimes(1);
-        expect(handed()).toBeUndefined();
+        expect(handed()?.transportCards).toBeUndefined();
+        expect(handed()?.cardTransports).toBeUndefined();
     });
 
     // wrapped only to learn which solvers it got no card from
@@ -82,7 +91,7 @@ describe.each([
         const own = { fetch: vi.fn<TransportCardFetcher["fetch"]>(async () => []) };
         await discoverWith({ transportCards: own });
         const solver = { name: "solver", discovery_pubkey: PUBKEY };
-        expect(await handed()?.fetch([solver], "regtest")).toEqual([]);
+        expect(await resolveCards([solver], "regtest")).toEqual([]);
         expect(own.fetch).toHaveBeenCalledWith([solver], "regtest");
     });
 });

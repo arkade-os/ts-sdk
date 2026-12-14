@@ -1,4 +1,4 @@
-import type { IReadonlyWallet, IWallet, Recipient } from ".";
+import type { IReadonlyWallet, IWallet, OperatorKeyTweaks, Recipient } from ".";
 import {
     ArkAddress,
     type Coin,
@@ -6,7 +6,7 @@ import {
     type ExtendedVirtualCoin,
     type VirtualCoin,
 } from "..";
-import type { Contract } from "../contracts/types";
+import type { Contract, DerivedContractTapscripts } from "../contracts/types";
 import type { BoardingUtxoGroup } from "./wallet";
 import { isTapscriptDeriving } from "../contracts/types";
 import { contractHandlers } from "../contracts/handlers";
@@ -40,14 +40,16 @@ export function getDustAmount(wallet: IReadonlyWallet | undefined): bigint {
  * each UTXO is extended with the tapscript of its own address (plan §6-III.2).
  */
 export function extendCoinWithTapscript(
-    boardingTapscript: DefaultVtxo.Script,
+    boardingTapscript: DefaultVtxo.Script & OperatorKeyTweaks,
     utxo: Coin,
 ): ExtendedCoin {
+    const { operatorKeyTweaks } = boardingTapscript;
     return {
         ...utxo,
         forfeitTapLeafScript: boardingTapscript.forfeit(),
         proofTapLeafScript: boardingTapscript.forfeit(),
         tapTree: boardingTapscript.encode(),
+        ...(operatorKeyTweaks?.length ? { operatorKeyTweaks } : {}),
     };
 }
 
@@ -58,8 +60,9 @@ export function extendCoinWithTapscript(
  */
 export type ContractTapscripts = Pick<
     ExtendedVirtualCoin,
-    "forfeitTapLeafScript" | "proofTapLeafScript" | "tapTree"
->;
+    "forfeitTapLeafScript" | "proofTapLeafScript" | "tapTree" | "operatorKeyTweaks"
+> &
+    Pick<DerivedContractTapscripts, "operatorKeyTweaksByLeaf">;
 
 /**
  * Cache of per-contract tapscript data, keyed by `contract.script`. Building
@@ -90,6 +93,10 @@ export function deriveContractTapscripts(contract: Contract): ContractTapscripts
             forfeitTapLeafScript: derived.forfeitTapLeafScript,
             proofTapLeafScript: proofTapLeafScriptOf(derived),
             tapTree: derived.tapTree,
+            ...(derived.operatorKeyTweaks ? { operatorKeyTweaks: derived.operatorKeyTweaks } : {}),
+            ...(derived.operatorKeyTweaksByLeaf
+                ? { operatorKeyTweaksByLeaf: derived.operatorKeyTweaksByLeaf }
+                : {}),
         };
     }
     const legacy = script as DefaultVtxo.Script | DelegateVtxo.Script;
@@ -114,11 +121,19 @@ function cloneTapLeafScript([
     ];
 }
 
-function cloneContractTapscripts(tapscripts: ContractTapscripts): ContractTapscripts {
+/** A copy of the fields a coin carries; `operatorKeyTweaksByLeaf` is contract-wide, so left out. */
+function coinTapscripts(tapscripts: ContractTapscripts): ContractTapscripts {
     return {
         forfeitTapLeafScript: cloneTapLeafScript(tapscripts.forfeitTapLeafScript),
         proofTapLeafScript: cloneTapLeafScript(tapscripts.proofTapLeafScript),
         tapTree: new Uint8Array(tapscripts.tapTree),
+        ...(tapscripts.operatorKeyTweaks
+            ? {
+                  operatorKeyTweaks: tapscripts.operatorKeyTweaks.map(
+                      (hash) => new Uint8Array(hash),
+                  ),
+              }
+            : {}),
     };
 }
 
@@ -128,7 +143,7 @@ function extendVtxoFromContract<T extends VirtualCoin>(
     cache?: ContractTapscriptCache,
 ): T & ExtendedVirtualCoin {
     if (!cache) {
-        return { ...vtxo, ...deriveContractTapscripts(contract) };
+        return { ...vtxo, ...coinTapscripts(deriveContractTapscripts(contract)) };
     }
 
     let tapscripts = cache.get(contract.script);
@@ -137,7 +152,7 @@ function extendVtxoFromContract<T extends VirtualCoin>(
         cache.set(contract.script, tapscripts);
     }
 
-    return { ...vtxo, ...cloneContractTapscripts(tapscripts) };
+    return { ...vtxo, ...coinTapscripts(tapscripts) };
 }
 
 /**
@@ -211,6 +226,19 @@ export function isSdkPicked(params: object | undefined): boolean {
 }
 
 /**
+ * Where the boarding sweeps send coins: a `Wallet`'s own boarding address, never the delegated one
+ * a deposit may have been swept off; any other `IWallet` answers {@link IWallet.getBoardingAddress}.
+ */
+export function getOwnBoardingAddress(
+    wallet: Pick<IWallet, "getBoardingAddress">,
+): Promise<string> {
+    const own = (wallet as { ownBoardingAddress?: () => string }).ownBoardingAddress;
+    return typeof own === "function"
+        ? Promise.resolve(own.call(wallet))
+        : wallet.getBoardingAddress();
+}
+
+/**
  * Boarding UTXOs an SDK pick may take. A `Wallet` leaves out those an in-flight settle is
  * spending; any other `IWallet` answers with its full list, and its `settle` refuses a clash.
  */
@@ -230,7 +258,7 @@ export function getSelectableBoardingUtxos(
 export async function getSelectableBoardingUtxoGroups(
     wallet: Pick<IWallet, "getBoardingUtxos">,
     currentSigner: string,
-): Promise<Pick<BoardingUtxoGroup, "serverPubKey" | "coins">[]> {
+): Promise<Pick<BoardingUtxoGroup, "serverPubKey" | "coins" | "delegated">[]> {
     const groups = (
         wallet as { getSelectableBoardingUtxoGroups?: () => Promise<BoardingUtxoGroup[]> }
     ).getSelectableBoardingUtxoGroups;
@@ -328,6 +356,10 @@ export function validateRecipients(
         const amount = recipient.amount || dustAmount;
         if (amount <= 0) {
             throw new Error("Amount must be positive");
+        }
+        // Below dust the output goes to OP_RETURN, which would burn the asset.
+        if ((recipient.assets?.length ?? 0) > 0 && amount < dustAmount) {
+            throw new Error(`Asset recipient amount ${amount} is below dust ${dustAmount}`);
         }
 
         if (recipient.tapTree) {

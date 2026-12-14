@@ -12,6 +12,7 @@ import {
     type ContractSyncState,
 } from "../../src";
 import { ServiceWorkerWallet } from "../../src/wallet/serviceWorker/wallet";
+import { ExecutorManagerImpl } from "../../src/wallet/executor";
 import { mnemonicToSeedSync } from "@scure/bip39";
 import { base64, hex } from "@scure/base";
 import { Transaction } from "../../src/utils/transaction";
@@ -26,7 +27,7 @@ import {
     DEFAULT_MESSAGE_TAG,
 } from "../../src/wallet/serviceWorker/wallet-message-handler";
 import { MESSAGE_BUS_NOT_INITIALIZED, ServiceWorkerTimeoutError } from "../../src/worker/errors";
-import { DEFAULT_ARKADE_SERVER_URL } from "../../src/networks";
+import { DEFAULT_OPERATOR_URL } from "../../src/networks";
 import { registerWalletRestoreHook } from "../../src/wallet/restoreHooks";
 import {
     bindTestWallet,
@@ -156,11 +157,11 @@ const createServiceWorkerHarness = (
         }),
     };
 
-    let operatorUrl = DEFAULT_ARKADE_SERVER_URL;
+    let operatorUrl = DEFAULT_OPERATOR_URL;
     const serviceWorker = {
         postMessage: vi.fn((wireMessage: any) => {
             if (wireMessage.tag === "INITIALIZE_MESSAGE_BUS") {
-                operatorUrl = wireMessage.config.arkServer.url;
+                operatorUrl = wireMessage.config.operatorUrl;
             }
             const message = walletRequestOf(wireMessage);
             if (handlePing && message.tag === "PING") {
@@ -252,7 +253,7 @@ describe("ServiceWorkerReadonlyWallet", () => {
         await ServiceWorkerReadonlyWallet.setup({
             serviceWorkerPath: "/sw.js",
             serviceWorkerActivationTimeoutMs: 30_000,
-            arkServer: { url: "https://ark.example" },
+            operatorUrl: "https://ark.example",
             identity: {} as any,
         });
 
@@ -452,7 +453,7 @@ describe("ServiceWorkerReadonlyWallet", () => {
         expect("payload" in last).toBe(false);
     });
 
-    it("proxies getArkadeReader over its own INDEXER_* messages", async () => {
+    it("proxies getOutputIndexer over its own INDEXER_* messages", async () => {
         // The page holds no provider, so the reader has to be an RPC proxy.
         // `INDEXER_GET_VTXOS`, not `GET_VTXOS`: the latter answers the wallet's
         // own outputs from repositories, and answering an arbitrary-script
@@ -481,7 +482,7 @@ describe("ServiceWorkerReadonlyWallet", () => {
         vi.stubGlobal("navigator", { serviceWorker: navigatorServiceWorker } as any);
 
         const wallet = createWallet(serviceWorker as any, messageTag);
-        const reader = await wallet.getArkadeReader();
+        const reader = await wallet.getOutputIndexer();
 
         // Normalized page-side, not passed through: the worker normalizes too,
         // but a page can run against an older installed worker, so the seam's
@@ -895,6 +896,7 @@ const createSWWallet = (
     serviceWorker: ServiceWorker,
     messageTag: string = DEFAULT_MESSAGE_TAG,
     hasDelegate: boolean = false,
+    executorUrl?: string,
 ) =>
     bindTestWallet(
         new (ServiceWorkerWallet as any)(
@@ -904,6 +906,8 @@ const createSWWallet = (
             new InMemoryContractRepository(),
             messageTag,
             hasDelegate,
+            undefined,
+            executorUrl,
         ) as ServiceWorkerWallet,
         testWalletBinding(STUB_XONLY_PUBLIC_KEY),
     );
@@ -916,7 +920,7 @@ describe("ServiceWorkerWallet", () => {
         vi.unstubAllGlobals();
     });
 
-    it("proxies getArkadeBroadcaster over SUBMIT_TX and FINALIZE_TX", async () => {
+    it("proxies getSubmitProvider over SUBMIT_TX and FINALIZE_TX", async () => {
         // The broadcast leg of the seam, end to end from the page. Worth its own
         // round-trip test rather than leaning on the worker-side handler cases:
         // this is the only money-moving path the page can reach, and the client
@@ -945,7 +949,7 @@ describe("ServiceWorkerWallet", () => {
         vi.stubGlobal("navigator", { serviceWorker: navigatorServiceWorker } as any);
 
         const wallet = createSWWallet(serviceWorker as any, messageTag, false);
-        const broadcaster = await wallet.getArkadeBroadcaster();
+        const broadcaster = await wallet.getSubmitProvider();
 
         await expect(broadcaster.submitTx("70736274ff", ["aa"])).resolves.toEqual(submitted);
         expect(serviceWorker.postMessage).toHaveBeenCalledWith(
@@ -1042,6 +1046,23 @@ describe("ServiceWorkerWallet", () => {
                 }),
             ),
         );
+    });
+
+    it("getExecutorManager runs on the page, only with an Executor URL", async () => {
+        const { serviceWorker } = createServiceWorkerHarness(() => null);
+        await expect(
+            createSWWallet(serviceWorker as any, messageTag).getExecutorManager(),
+        ).resolves.toBeUndefined();
+        const manager = await createSWWallet(
+            serviceWorker as any,
+            messageTag,
+            false,
+            "https://executor.test",
+        ).getExecutorManager();
+        expect(manager).toBeInstanceOf(ExecutorManagerImpl);
+        expect((manager as ExecutorManagerImpl).executorProvider).toMatchObject({
+            url: "https://executor.test",
+        });
     });
 
     it("cosignOnchainTx sends a Transaction as base64 PSBT and sendOnchain forwards params", async () => {
@@ -1170,7 +1191,7 @@ describe("ServiceWorkerWallet", () => {
         expect(isCosignFallback(err)).toBe(false);
     });
 
-    it("restore() forwards gapLimit and resolves on RESTORE_WALLET_SUCCESS", async () => {
+    it("restore() forwards its options and resolves on RESTORE_WALLET_SUCCESS", async () => {
         const { navigatorServiceWorker, serviceWorker } = createServiceWorkerHarness((message) => {
             if (message.type === "RESTORE_WALLET") {
                 return {
@@ -1187,13 +1208,15 @@ describe("ServiceWorkerWallet", () => {
         } as any);
 
         const wallet = createSWWallet(serviceWorker as any, messageTag);
-        await expect(wallet.restore({ gapLimit: 30 })).resolves.toBeUndefined();
+        await expect(
+            wallet.restore({ gapLimit: 30, ignoreBirthday: true }),
+        ).resolves.toBeUndefined();
         expect(serviceWorker.postMessage).toHaveBeenCalledWith(
             scopedRequestMatching(
                 expect.objectContaining({
                     tag: messageTag,
                     type: "RESTORE_WALLET",
-                    payload: { gapLimit: 30 },
+                    payload: { gapLimit: 30, ignoreBirthday: true },
                 }),
             ),
         );
@@ -1220,6 +1243,30 @@ describe("ServiceWorkerWallet", () => {
                 }),
             ),
         );
+    });
+
+    it("restore() joins a pending scan, but sends a birthday bypass of its own", async () => {
+        const { navigatorServiceWorker, serviceWorker } = createServiceWorkerHarness((message) => ({
+            id: message.id,
+            tag: messageTag,
+            type: "RESTORE_WALLET_SUCCESS",
+        }));
+
+        vi.stubGlobal("navigator", {
+            serviceWorker: navigatorServiceWorker,
+        } as any);
+
+        const wallet = createSWWallet(serviceWorker as any, messageTag);
+        await Promise.all([
+            wallet.restore(),
+            wallet.restore(),
+            wallet.restore({ ignoreBirthday: true }),
+        ]);
+        const payloads = (serviceWorker.postMessage as ReturnType<typeof vi.fn>).mock.calls
+            .map(([message]) => walletRequestOf(message))
+            .filter((message) => message.type === "RESTORE_WALLET")
+            .map((message) => message.payload);
+        expect(payloads).toEqual([{}, { ignoreBirthday: true }]);
     });
 
     it("restore() reconstructs a worker-side AggregateError on the page", async () => {
@@ -1392,11 +1439,10 @@ describe("sendMessage reinitialize on SW restart", () => {
     const stubConfig = {
         initConfig: {
             wallet: { publicKey: "deadbeef" },
-            arkServer: { url: "https://ark.test" },
+            operatorUrl: "https://ark.test",
         },
         initWalletPayload: {
             key: { publicKey: "deadbeef" },
-            arkServerUrl: "https://ark.test",
         },
     };
 
@@ -1404,7 +1450,7 @@ describe("sendMessage reinitialize on SW restart", () => {
         const wallet = createWallet(serviceWorker, tag);
         bindTestWallet(
             wallet,
-            testWalletBinding(STUB_XONLY_PUBLIC_KEY, stubConfig.initConfig.arkServer.url),
+            testWalletBinding(STUB_XONLY_PUBLIC_KEY, stubConfig.initConfig.operatorUrl),
         );
         (wallet as any).initConfig = stubConfig.initConfig;
         (wallet as any).initWalletPayload = stubConfig.initWalletPayload;
@@ -1415,7 +1461,7 @@ describe("sendMessage reinitialize on SW restart", () => {
         const wallet = createSWWallet(serviceWorker, tag);
         bindTestWallet(
             wallet,
-            testWalletBinding(STUB_XONLY_PUBLIC_KEY, stubConfig.initConfig.arkServer.url),
+            testWalletBinding(STUB_XONLY_PUBLIC_KEY, stubConfig.initConfig.operatorUrl),
         );
         (wallet as any).initConfig = stubConfig.initConfig;
         (wallet as any).initWalletPayload = stubConfig.initWalletPayload;
@@ -1882,11 +1928,10 @@ describe("preflight ping", () => {
     const stubConfig = {
         initConfig: {
             wallet: { publicKey: "deadbeef" },
-            arkServer: { url: "https://ark.test" },
+            operatorUrl: "https://ark.test",
         },
         initWalletPayload: {
             key: { publicKey: "deadbeef" },
-            arkServerUrl: "https://ark.test",
         },
     };
 
@@ -1894,7 +1939,7 @@ describe("preflight ping", () => {
         const wallet = createWallet(serviceWorker, tag);
         bindTestWallet(
             wallet,
-            testWalletBinding(STUB_XONLY_PUBLIC_KEY, stubConfig.initConfig.arkServer.url),
+            testWalletBinding(STUB_XONLY_PUBLIC_KEY, stubConfig.initConfig.operatorUrl),
         );
         (wallet as any).initConfig = stubConfig.initConfig;
         (wallet as any).initWalletPayload = stubConfig.initWalletPayload;
@@ -2146,7 +2191,7 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
 
         await ServiceWorkerWallet.create({
             serviceWorker: serviceWorker as any,
-            arkServer: { url: "https://ark.test" },
+            operatorUrl: "https://ark.test",
             identity,
             storage: storage(),
         });
@@ -2164,7 +2209,7 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
         const factory = readonly ? ServiceWorkerReadonlyWallet : ServiceWorkerWallet;
         const wallet = await factory.create({
             serviceWorker: serviceWorker as any,
-            arkServer: { url: "https://ark.test" },
+            operatorUrl: "https://ark.test",
             identity,
             storage: storage(),
             lazyInitialization: true,
@@ -2178,7 +2223,7 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
         expect(getInitWalletMessage(serviceWorker).payload.lazyBoarding).toBe(true);
     });
 
-    it("ServiceWorkerWallet.create uses the default Arkade server URL when omitted", async () => {
+    it("ServiceWorkerWallet.create uses the default operator URL when omitted", async () => {
         const identity = SingleKey.fromHex(TEST_PRIVATE_KEY_HEX);
         const { serviceWorker } = await setup(identity);
 
@@ -2188,12 +2233,36 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
             storage: storage(),
         });
 
-        expect(getInitializeMessage(serviceWorker).config.arkServer.url).toBe(
-            DEFAULT_ARKADE_SERVER_URL,
-        );
-        expect(getInitWalletMessage(serviceWorker).payload.arkServerUrl).toBe(
-            DEFAULT_ARKADE_SERVER_URL,
-        );
+        expect(getInitializeMessage(serviceWorker).config.operatorUrl).toBe(DEFAULT_OPERATOR_URL);
+    });
+
+    it("ServiceWorkerWallet.create still reads the deprecated arkServer option", async () => {
+        const identity = SingleKey.fromHex(TEST_PRIVATE_KEY_HEX);
+        const { serviceWorker } = await setup(identity);
+
+        await ServiceWorkerWallet.create({
+            serviceWorker: serviceWorker as any,
+            arkServer: { url: "https://ark.test" },
+            identity,
+            storage: storage(),
+        });
+
+        expect(getInitializeMessage(serviceWorker).config.operatorUrl).toBe("https://ark.test");
+    });
+
+    it("ServiceWorkerWallet.create refuses operatorUrl and arkServer together", async () => {
+        const identity = SingleKey.fromHex(TEST_PRIVATE_KEY_HEX);
+        const { serviceWorker } = await setup(identity);
+
+        await expect(
+            ServiceWorkerWallet.create({
+                serviceWorker: serviceWorker as any,
+                operatorUrl: "https://ark.test",
+                arkServer: { url: "https://ark.test" },
+                identity,
+                storage: storage(),
+            }),
+        ).rejects.toThrow("Pass either `operatorUrl` or `arkServer`, not both");
     });
 
     it("ServiceWorkerWallet.create forwards walletMode to the worker init config", async () => {
@@ -2204,7 +2273,7 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
 
         await ServiceWorkerWallet.create({
             serviceWorker: serviceWorker as any,
-            arkServer: { url: "https://ark.test" },
+            operatorUrl: "https://ark.test",
             identity,
             walletMode: "hd",
             storage: storage(),
@@ -2223,7 +2292,7 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
 
         await ServiceWorkerWallet.create({
             serviceWorker: serviceWorker as any,
-            arkServer: { url: "https://ark.test" },
+            operatorUrl: "https://ark.test",
             identity,
             minBatchExpirySeconds: 3_600n,
             storage: storage(),
@@ -2241,7 +2310,7 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
 
         await ServiceWorkerWallet.create({
             serviceWorker: serviceWorker as any,
-            arkServer: { url: "https://ark.test" },
+            operatorUrl: "https://ark.test",
             identity,
             storage: storage(),
         });
@@ -2250,7 +2319,7 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
         expect(config.minBatchExpirySeconds).toBeUndefined();
     });
 
-    it("ServiceWorkerReadonlyWallet.create uses the default Arkade server URL when omitted", async () => {
+    it("ServiceWorkerReadonlyWallet.create uses the default operator URL when omitted", async () => {
         const signing = SingleKey.fromHex(TEST_PRIVATE_KEY_HEX);
         const identity = await signing.toReadonly();
         const { serviceWorker } = await setup(identity);
@@ -2261,12 +2330,7 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
             storage: storage(),
         });
 
-        expect(getInitializeMessage(serviceWorker).config.arkServer.url).toBe(
-            DEFAULT_ARKADE_SERVER_URL,
-        );
-        expect(getInitWalletMessage(serviceWorker).payload.arkServerUrl).toBe(
-            DEFAULT_ARKADE_SERVER_URL,
-        );
+        expect(getInitializeMessage(serviceWorker).config.operatorUrl).toBe(DEFAULT_OPERATOR_URL);
     });
 
     it("ReadonlySingleKey emits a tagged readonly-single-key envelope", async () => {
@@ -2277,7 +2341,7 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
 
         await ServiceWorkerReadonlyWallet.create({
             serviceWorker: serviceWorker as any,
-            arkServer: { url: "https://ark.test" },
+            operatorUrl: "https://ark.test",
             identity,
             storage: storage(),
         });
@@ -2297,7 +2361,7 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
 
         await ServiceWorkerWallet.create({
             serviceWorker: serviceWorker as any,
-            arkServer: { url: "https://ark.test" },
+            operatorUrl: "https://ark.test",
             identity,
             storage: storage(),
         });
@@ -2319,7 +2383,7 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
 
         await ServiceWorkerWallet.create({
             serviceWorker: serviceWorker as any,
-            arkServer: { url: "https://ark.test" },
+            operatorUrl: "https://ark.test",
             identity,
             storage: storage(),
         });
@@ -2339,7 +2403,7 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
 
         await ServiceWorkerWallet.create({
             serviceWorker: serviceWorker as any,
-            arkServer: { url: "https://ark.test" },
+            operatorUrl: "https://ark.test",
             identity,
             storage: storage(),
         });
@@ -2361,7 +2425,7 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
 
         await ServiceWorkerReadonlyWallet.create({
             serviceWorker: serviceWorker as any,
-            arkServer: { url: "https://ark.test" },
+            operatorUrl: "https://ark.test",
             identity,
             storage: storage(),
         });
@@ -2382,7 +2446,7 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
 
         await ServiceWorkerReadonlyWallet.create({
             serviceWorker: serviceWorker as any,
-            arkServer: { url: "https://ark.test" },
+            operatorUrl: "https://ark.test",
             identity,
             storage: storage(),
         });
@@ -2404,7 +2468,7 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
 
         await ServiceWorkerReadonlyWallet.create({
             serviceWorker: serviceWorker as any,
-            arkServer: { url: "https://ark.test" },
+            operatorUrl: "https://ark.test",
             identity,
             storage: storage(),
         });
@@ -2426,7 +2490,7 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
         await expect(
             ServiceWorkerWallet.create({
                 serviceWorker: serviceWorker as any,
-                arkServer: { url: "https://ark.test" },
+                operatorUrl: "https://ark.test",
                 identity: readonly as any,
                 storage: storage(),
             }),
@@ -2486,7 +2550,7 @@ describe("ServiceWorker identity boundary assertion", () => {
         await expect(
             ServiceWorkerWallet.create({
                 serviceWorker: serviceWorker as any,
-                arkServer: { url: "https://ark.test" },
+                operatorUrl: "https://ark.test",
                 identity,
                 storage: storage(),
             }),
@@ -2534,7 +2598,7 @@ describe("ServiceWorker identity boundary assertion", () => {
 
         const wallet = await ServiceWorkerWallet.create({
             serviceWorker: serviceWorker as any,
-            arkServer: { url: "https://ark.test" },
+            operatorUrl: "https://ark.test",
             identity,
             storage: storage(),
         });

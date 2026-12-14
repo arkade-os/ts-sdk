@@ -1,5 +1,6 @@
 import { base64, hex } from "@scure/base";
 import { Script, SigHash, TaprootControlBlock } from "@scure/btc-signer";
+import { tapLeafHash } from "@scure/btc-signer/payment.js";
 import { equalBytes } from "@scure/btc-signer/utils.js";
 import { scriptFromTapLeafScript } from "../script/base";
 import { Extension, ExtensionNotFoundError } from "../extension";
@@ -17,18 +18,24 @@ import type { OnchainProvider } from "../providers/onchain";
 import { Transaction } from "../utils/transaction";
 import { TxWeightEstimator } from "../utils/txSizeEstimator";
 import {
+    OperatorKeyTweak,
     ConditionWitness,
+    PrevoutTxField,
     VtxoTaprootTree,
     getArkPsbtFields,
+    isArkPsbtField,
     setArkPsbtField,
 } from "../utils/unknownFields";
+import { computeArkadeScriptPublicKey } from "../arkade/tweak";
 import type { VirtualCoin } from "../wallet";
+import { assertSendDeadline } from "../wallet/sendDeadline";
 import type { Contract, PathSelection } from "./types";
 import { exitSequence } from "./handlers/helpers";
+import { ExecutorContractHandler } from "./handlers/executor";
 import { isOnchainScoped, scopeOf } from "./scope";
 import { isExplorerCoin } from "./onchainCoins";
 import { sequenceToTimelock, timelockToSequence } from "../utils/timelock";
-import type { RelativeTimelock } from "../script/tapscript";
+import { decodeTapscript, type RelativeTimelock } from "../script/tapscript";
 
 export const DEFAULT_COSIGN_MARGIN_BLOCKS = 6;
 
@@ -76,7 +83,10 @@ export function prepareOwnedInput(
         tx.updateInput(index, { tapLeafScript: undefined, tapScriptSig: undefined }, true);
     }
     const kept = unknown?.filter(
-        (u) => VtxoTaprootTree.decode(u) === null && ConditionWitness.decode(u) === null,
+        (field) =>
+            ![VtxoTaprootTree, ConditionWitness, OperatorKeyTweak].some((coder) =>
+                isArkPsbtField(field, coder),
+            ),
     );
     if (kept && kept.length !== unknown!.length) {
         tx.updateInput(index, { unknown: undefined }, true);
@@ -91,6 +101,9 @@ export function prepareOwnedInput(
     if (path.extraWitness?.length) {
         setArkPsbtField(tx, index, ConditionWitness, path.extraWitness);
     }
+    if (path.operatorKeyTweaks?.length) {
+        setArkPsbtField(tx, index, OperatorKeyTweak, path.operatorKeyTweaks);
+    }
 }
 
 export function emulatorInputIndexes(tx: Transaction): Set<number> {
@@ -103,6 +116,78 @@ export function emulatorInputIndexes(tx: Transaction): Set<number> {
     } catch (e) {
         if (e instanceof ExtensionNotFoundError) return new Set();
         throw e;
+    }
+}
+
+/** Emulator packet inputs the operator cosigns itself, mapped to the keys that sign before it. */
+export function operatorCosignedInputs(
+    tx: Transaction,
+    operatorKeys: Uint8Array[],
+): Map<number, Uint8Array[]> {
+    let entries;
+    try {
+        entries = Extension.fromTx(tx).getEmulatorPacket()?.entries ?? [];
+    } catch (e) {
+        if (e instanceof ExtensionNotFoundError) return new Map();
+        throw e;
+    }
+    const operated = new Map<number, Uint8Array[]>();
+    for (const { vin, script } of entries) {
+        const leaf = tx.getInput(vin)?.tapLeafScript?.[0];
+        if (!leaf) continue;
+        let leafKeys: Uint8Array[];
+        try {
+            leafKeys = decodeTapscript(scriptFromTapLeafScript(leaf)).params.pubkeys;
+        } catch {
+            continue;
+        }
+        const tweakedKeys = operatorKeys.map((key) => computeArkadeScriptPublicKey(key, script));
+        if (!leafKeys.some((leafKey) => tweakedKeys.some((key) => equalBytes(key, leafKey))))
+            continue;
+        const held = [...operatorKeys, ...tweakedKeys];
+        operated.set(
+            vin,
+            leafKeys.filter((leafKey) => !held.some((key) => equalBytes(key, leafKey))),
+        );
+    }
+    return operated;
+}
+
+/** Check PSBT signature entries before submission. The operator verifies the signatures. */
+export function assertOperatorPacketSignatures(
+    tx: Transaction,
+    operated: ReadonlyMap<number, Uint8Array[]>,
+): void {
+    for (const [vin, requiredKeys] of operated) {
+        if (requiredKeys.length === 0) continue;
+        const { tapLeafScript, tapScriptSig } = tx.getInput(vin);
+        const leaf = tapLeafScript?.[0];
+        const leafHash = leaf && tapLeafHash(scriptFromTapLeafScript(leaf), leaf[1].at(-1));
+        const missing = requiredKeys.find(
+            (key) =>
+                !tapScriptSig?.some(
+                    ([sig]) =>
+                        leafHash &&
+                        equalBytes(sig.leafHash, leafHash) &&
+                        equalBytes(sig.pubKey, key),
+                ),
+        );
+        if (missing) {
+            throw new OnchainCosignPreflightError(
+                `input ${vin} requires a signature from cosigner ${hex.encode(missing)} before the operator can cosign`,
+            );
+        }
+    }
+}
+
+function dropPrevoutTxs(tx: Transaction): void {
+    for (let i = 0; i < tx.inputsLength; i++) {
+        const { unknown } = tx.getInput(i);
+        const kept = unknown?.filter((u) => PrevoutTxField.decode(u) === null);
+        if (kept && kept.length !== unknown!.length) {
+            tx.updateInput(i, { unknown: undefined }, true);
+            if (kept.length > 0) tx.updateInput(i, { unknown: kept });
+        }
     }
 }
 
@@ -157,14 +242,18 @@ export function assertCosignable(
 }
 
 /**
- * A boarding script: a `boarding` contract, or the `default` row an equal-delay boarding script
- * coalesced onto (widened to `both`). Scope alone does not qualify: any contract type may be
- * onchain-scoped, and its coins are not the wallet's to re-board. A `default` row's CSV must match
- * the boarding CSV, which makes its script byte-identical to that key's boarding script.
+ * A boarding script: a `boarding` contract, an executor boarding watch, or the `default` row an
+ * equal-delay boarding script coalesced onto (widened to `both`). Scope alone does not qualify: any
+ * contract type may be onchain-scoped, and its coins are not the wallet's to re-board. A `default`
+ * row's CSV must match the boarding CSV, which makes its script byte-identical to that key's
+ * boarding script.
  */
 function isBoardingContract(contract: Contract, boardingCsv: RelativeTimelock): boolean {
     if (!isOnchainScoped(contract)) return false;
     if (contract.type === "boarding") return true;
+    if (contract.type === ExecutorContractHandler.type) {
+        return contract.params.template === "boarding";
+    }
     if (contract.type !== "default" || scopeOf(contract) !== "both") return false;
     return exitSequence(contract) === timelockToSequence(boardingCsv);
 }
@@ -228,7 +317,11 @@ export function isCosignRejectedAfterSigning(e: unknown): boolean {
     return e instanceof OnchainCosignRejectedError && !isCosignFallback(e);
 }
 
-/** True only when the coins were definitely not spent, so paying another way is safe. */
+/**
+ * True only when the coins were definitely not spent, so paying another way is safe, as
+ * `sendOnchain` and `cosignOnchainTx` callers may. `Ramps.offboardExact` still rethrows every
+ * `OnchainCosignRejectedError` after signing (see README "Onchain cosigning").
+ */
 export function isCosignFallback(e: unknown): boolean {
     if (e instanceof OnchainCosignRejectedError) {
         return !!e.arkErrorName && DEFINITE_COSIGN_REJECTIONS.has(e.arkErrorName);
@@ -281,6 +374,10 @@ export function estimateOnchainCosignFee(nIn: number, nOut: number, feeRate: num
 export type OnchainSpendDeps = {
     arkProvider?: Pick<OperatorProvider, "cosignOnchainTx">;
     emulator?: Pick<EmulatorProvider, "submitOnchainTx">;
+    /** The operator runs the contract inputs' Arkade Script, so they go to its cosign endpoint. */
+    viaOperator?: boolean;
+    validUntil?: number;
+    beforeSubmit?: () => void;
     onchainProvider: Pick<OnchainProvider, "broadcastTransaction" | "getRawTransaction">;
 };
 
@@ -290,23 +387,38 @@ export async function submitOnchainSpend(
     deps: OnchainSpendDeps,
 ): Promise<string> {
     const emulated = emulatorInputIndexes(tx);
-    if (emulated.size > 0) {
+    const viaEmulator = emulated.size > 0 && !deps.viaOperator;
+    const beforeFirstSubmit = () => {
+        assertSendDeadline(deps.validUntil);
+        deps.beforeSubmit?.();
+    };
+    if (viaEmulator) {
         if (!deps.emulator) {
             throw new Error("emulator inputs present but no emulator provider configured");
         }
-        const { signedTx } = await deps.emulator.submitOnchainTx(base64.encode(tx.toPSBT()));
+        const psbt = base64.encode(tx.toPSBT());
+        beforeFirstSubmit();
+        const { signedTx } = await deps.emulator.submitOnchainTx(psbt);
         tx = Transaction.fromPSBT(base64.decode(signedTx));
     }
     // arkd refuses a finalized input as unsigned, and finalizes every input itself.
-    if (arkInputs.size > 0) {
+    if (arkInputs.size > 0 || (emulated.size > 0 && deps.viaOperator)) {
         if (!deps.arkProvider) {
             throw new Error("arkd-cosigned inputs present but no arkProvider configured");
         }
         if (!deps.arkProvider.cosignOnchainTx) throw new OnchainCosignUnsupportedError();
-        return deps.arkProvider.cosignOnchainTx(base64.encode(tx.toPSBT()));
+        // The operator attaches its own prevout txs to a packet's tx without deduping, and its
+        // signer then refuses the duplicate keys as "invalid tx".
+        if (emulated.size > 0) dropPrevoutTxs(tx);
+        const psbt = base64.encode(tx.toPSBT());
+        // A packet already sent to the emulator may have disclosed its witness.
+        if (!viaEmulator) beforeFirstSubmit();
+        return deps.arkProvider.cosignOnchainTx(psbt);
     }
     for (let i = 0; i < tx.inputsLength; i++) {
         if (!tx.getInput(i).finalScriptWitness) finalizeOwnedInput(tx, i);
     }
-    return deps.onchainProvider.broadcastTransaction(hex.encode(tx.extract()));
+    const raw = hex.encode(tx.extract());
+    if (!viaEmulator) beforeFirstSubmit();
+    return deps.onchainProvider.broadcastTransaction(raw);
 }

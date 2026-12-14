@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { base64, hex } from "@scure/base";
 import { sha256 } from "@scure/btc-signer/utils.js";
-import { Address, OutScript, Script } from "@scure/btc-signer";
+import { Address, OutScript, Script, SigHash } from "@scure/btc-signer";
 
 // The handler must delegate graph/recipient validation to the shared
 // validators; mock both so the test drives only the wiring.
@@ -357,7 +357,7 @@ describe("createArkadeBatchHandler finalization without tree signing", () => {
 });
 
 describe("createArkadeBatchHandler without a signer", () => {
-    const keyless = (input: ArkadeBatchInput) => () =>
+    const keyless = (input: ArkadeBatchInput, emulator?: EmulatorProvider) => () =>
         createArkadeBatchHandler(
             INTENT_ID,
             [input],
@@ -366,15 +366,64 @@ describe("createArkadeBatchHandler without a signer", () => {
             { onchain_output_indexes: [] } as unknown as Proof.RegisterMessage,
             makeSession(),
             makeArkProvider(),
-            makeEmulator(),
+            emulator,
             networks.regtest,
         );
 
-    it("refuses boarding inputs, which only a key can sign", () => {
+    it("refuses boarding inputs when an emulator co-signs", () => {
         const boarding = { txid: "aa".repeat(32), vout: 0, value: 1000 };
 
+        expect(keyless(boarding as unknown as ArkadeBatchInput, makeEmulator())).toThrow(
+            /boarding inputs need a signer unless the operator runs their Arkade Script/,
+        );
+    });
+
+    it("refuses a boarding input with no Arkade script when the operator signs", () => {
+        const boarding = {
+            txid: "aa".repeat(32),
+            vout: 0,
+            value: 1000,
+            arkadeScriptBytes: new Uint8Array(0),
+        };
+
         expect(keyless(boarding as unknown as ArkadeBatchInput)).toThrow(
-            /boarding inputs need a signer/,
+            /inputs without an Arkade script need a signer/,
+        );
+    });
+
+    it("refuses a boarding input whose forfeit leaf is not the leaf its proof spends", () => {
+        const [board, other] = new VtxoScript([new Uint8Array([0x51]), new Uint8Array([0x52])])
+            .leaves;
+        const boarding = {
+            txid: "aa".repeat(32),
+            vout: 0,
+            value: 1000,
+            forfeitTapLeafScript: other,
+            proofTapLeafScript: board,
+            arkadeScriptBytes: new Uint8Array([1]),
+        };
+
+        expect(keyless(boarding as unknown as ArkadeBatchInput)).toThrow(
+            /must spend the leaf its proof spends/,
+        );
+    });
+
+    it("refuses a boarding input whose forfeit leaf has the proof leaf's script but another control block", () => {
+        const [board] = new VtxoScript([new Uint8Array([0x51]), new Uint8Array([0x52])]).leaves;
+        const boarding = {
+            txid: "aa".repeat(32),
+            vout: 0,
+            value: 1000,
+            forfeitTapLeafScript: [
+                { ...board[0], internalKey: new Uint8Array(32).fill(1) },
+                board[1],
+            ],
+            proofTapLeafScript: board,
+            arkadeScriptBytes: new Uint8Array([1]),
+        };
+
+        expect(keyless(boarding as unknown as ArkadeBatchInput)).toThrow(
+            /must spend the leaf its proof spends/,
         );
     });
 
@@ -387,7 +436,7 @@ describe("createArkadeBatchHandler without a signer", () => {
             arkadeScriptBytes: new Uint8Array(0),
         };
 
-        expect(keyless(plain as unknown as ArkadeBatchInput)).toThrow(
+        expect(keyless(plain as unknown as ArkadeBatchInput, makeEmulator())).toThrow(
             /inputs without an Arkade script need a signer/,
         );
     });
@@ -461,5 +510,138 @@ describe("createArkadeBatchHandler forfeits", () => {
             getArkPsbtFields(Transaction.fromPSBT(base64.decode(f)), 0, ConditionWitness),
         );
         expect(fields).toEqual([[[preimage]], []]);
+    });
+});
+
+describe("createArkadeBatchHandler boarding inputs", () => {
+    const script = new VtxoScript([new Uint8Array([0x51])]);
+    const boarding = {
+        txid: "aa".repeat(32),
+        vout: 0,
+        value: 1000,
+        status: { confirmed: true },
+        tapTree: script.encode(),
+        forfeitTapLeafScript: script.leaves[0],
+        proofTapLeafScript: script.leaves[0],
+        arkadeScriptBytes: new Uint8Array([1]),
+    } as unknown as ArkadeBatchInput;
+
+    function served(): string {
+        const tx = new Transaction({ allowUnknownOutputs: true });
+        tx.addInput({
+            txid: hex.decode(boarding.txid),
+            index: boarding.vout,
+            sighashType: SigHash.ALL_ANYONECANPAY,
+        });
+        tx.addOutput({ script: new Uint8Array([0x51]), amount: 1000n });
+        return base64.encode(tx.toPSBT());
+    }
+
+    it("signs a boarding input under SIGHASH_DEFAULT whatever sighash the server declared", async () => {
+        const signer = { sign: vi.fn(async (tx: Transaction) => tx) };
+        const handler = createArkadeBatchHandler(
+            INTENT_ID,
+            [boarding],
+            signer as unknown as Identity,
+            proofDeclaring(),
+            { onchain_output_indexes: [] } as unknown as Proof.RegisterMessage,
+            makeSession(),
+            makeArkProvider(),
+            makeEmulator(),
+            networks.regtest,
+        );
+
+        await handler.onBatchStarted(makeEvents().batchStarted);
+        await handler.onBatchFinalization({ commitmentTx: served() } as never);
+
+        const [signed] = signer.sign.mock.calls[0];
+        expect(signed.getInput(0).sighashType).toBe(SigHash.DEFAULT);
+    });
+
+    it("leaves a boarding input to the operator when no emulator co-signs", async () => {
+        const arkProvider = makeArkProvider();
+        const handler = createArkadeBatchHandler(
+            INTENT_ID,
+            [boarding],
+            undefined,
+            proofDeclaring(),
+            { onchain_output_indexes: [] } as unknown as Proof.RegisterMessage,
+            makeSession(),
+            arkProvider,
+            undefined,
+            networks.regtest,
+        );
+
+        await handler.onBatchStarted(makeEvents().batchStarted);
+        await handler.onBatchFinalization({ commitmentTx: served() } as never);
+
+        const [, commitment] = vi.mocked(arkProvider.submitSignedForfeitTxs).mock.calls[0];
+        const input = Transaction.fromPSBT(base64.decode(commitment!)).getInput(0);
+        expect(input.tapLeafScript).toEqual([script.leaves[0]]);
+        expect(input.tapScriptSig).toBeUndefined();
+    });
+
+    it("signs only the boarding inputs whose leaf names the signer's key", async () => {
+        const key = new Uint8Array(32).fill(7);
+        const owned = new VtxoScript([Script.encode([key, "CHECKSIG"])]);
+        const mine = { ...boarding, txid: "bb".repeat(32), forfeitTapLeafScript: owned.leaves[0] };
+        const signer = {
+            xOnlyPublicKey: async () => key,
+            sign: vi.fn(async (tx: Transaction, _indices?: number[]) => tx),
+        };
+        const arkProvider = makeArkProvider();
+        const handler = createArkadeBatchHandler(
+            INTENT_ID,
+            [boarding, { ...mine, proofTapLeafScript: owned.leaves[0] } as ArkadeBatchInput],
+            signer as unknown as Identity,
+            proofDeclaring(),
+            { onchain_output_indexes: [] } as unknown as Proof.RegisterMessage,
+            makeSession(),
+            arkProvider,
+            undefined,
+            networks.regtest,
+        );
+        const tx = new Transaction({ allowUnknownOutputs: true });
+        for (const txid of [(boarding as { txid: string }).txid, mine.txid]) {
+            tx.addInput({ txid: hex.decode(txid), index: 0 });
+        }
+        tx.addOutput({ script: new Uint8Array([0x51]), amount: 2000n });
+
+        await handler.onBatchStarted(makeEvents().batchStarted);
+        await handler.onBatchFinalization({ commitmentTx: base64.encode(tx.toPSBT()) } as never);
+
+        expect(signer.sign.mock.calls[0][1]).toEqual([1]);
+    });
+
+    it("refuses, before confirming, a boarding input left to the operator that spends another leaf than its proof", async () => {
+        const [board, other] = new VtxoScript([new Uint8Array([0x51]), new Uint8Array([0x52])])
+            .leaves;
+        const signer = {
+            xOnlyPublicKey: async () => new Uint8Array(32).fill(7),
+            sign: vi.fn(async (tx: Transaction) => tx),
+        };
+        const arkProvider = makeArkProvider();
+        const handler = createArkadeBatchHandler(
+            INTENT_ID,
+            [
+                {
+                    ...boarding,
+                    forfeitTapLeafScript: other,
+                    proofTapLeafScript: board,
+                } as ArkadeBatchInput,
+            ],
+            signer as unknown as Identity,
+            proofDeclaring(),
+            { onchain_output_indexes: [] } as unknown as Proof.RegisterMessage,
+            makeSession(),
+            arkProvider,
+            undefined,
+            networks.regtest,
+        );
+
+        await expect(handler.onBatchStarted(makeEvents().batchStarted)).rejects.toThrow(
+            /left to the operator must spend the leaf its proof spends/,
+        );
+        expect(arkProvider.confirmRegistration).not.toHaveBeenCalled();
     });
 });

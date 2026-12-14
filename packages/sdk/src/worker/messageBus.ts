@@ -5,6 +5,7 @@ import { OperatorProvider, RestOperatorProvider } from "../providers/ark";
 import { assertTimerMs } from "../utils/time";
 import { RestDelegateProvider } from "../providers/delegate";
 import { RestIndexerProvider } from "../providers/indexer";
+import { RestExecutorProvider } from "../providers/executor";
 import type { OnchainProvider } from "../providers/onchain";
 import type { NetworkName } from "../networks";
 import {
@@ -86,6 +87,11 @@ export interface MessageHandler<
         },
         channel?: {
             broadcast(response: RES): void;
+            /**
+             * Stop every handler and leave the bus uninitialized, as in a
+             * fresh worker; a no-op once this generation has ended.
+             */
+            release?(): Promise<void>;
         },
     ): Promise<void>;
 
@@ -176,11 +182,14 @@ type Initialize = {
     id: string;
     config: {
         wallet: SerializedIdentity;
-        arkServer: {
+        operatorUrl?: string;
+        /** @deprecated Sent by pages from older SDKs, read when `operatorUrl` is absent. */
+        arkServer?: {
             url: string;
             publicKey?: string;
         };
         delegateUrl?: string;
+        executorUrl?: string;
         settlementConfig?: SettlementConfig | false;
         /** @see WalletConfig.concurrentSpending */
         concurrentSpending?: boolean;
@@ -230,8 +239,8 @@ export class MessageBus {
      */
     private initChain: Promise<void> = Promise.resolve();
     /**
-     * Number of inits accepted but not yet settled (queued or running). The
-     * bus refuses ordinary wallet messages while this is > 0.
+     * Number of inits and releases accepted but not yet settled (queued or
+     * running). The bus refuses ordinary wallet messages while this is > 0.
      */
     private pendingInitCount = 0;
     private readonly buildServicesFn: (config: Initialize["config"]) => Promise<MessageBusServices>;
@@ -482,6 +491,33 @@ export class MessageBus {
     }
 
     /**
+     * Back to a fresh worker's state. On the init chain, so a later init
+     * builds only after these handlers stop.
+     */
+    private release(epoch: number): Promise<void> {
+        this.pendingInitCount += 1;
+        const run = this.initChain
+            .then(async () => {
+                // A later init or stop() already ended this generation and stopped its handlers.
+                if (epoch !== this.broadcastEpoch || !this.initialized) return;
+                this.initialized = false;
+                this.invalidateBroadcasts();
+                if (this.tickTimeout !== null) {
+                    self.clearTimeout(this.tickTimeout);
+                    this.tickTimeout = null;
+                }
+                await Promise.all(
+                    Array.from(this.handlers.values()).map((h) => h.stop().catch(() => {})),
+                );
+            })
+            .finally(() => {
+                this.pendingInitCount -= 1;
+            });
+        this.initChain = run.catch(() => undefined);
+        return run;
+    }
+
+    /**
      * The bus serves ordinary wallet messages only when it is initialized AND
      * no init is in flight.
      */
@@ -508,6 +544,7 @@ export class MessageBus {
                 if (epoch !== this.broadcastEpoch) return;
                 this.broadcastToClients([response]);
             },
+            release: () => this.release(epoch),
         };
         if (this.initialized) {
             // Clear the flag first so onMessage() rejects incoming messages
@@ -543,7 +580,10 @@ export class MessageBus {
     }
 
     private async buildServices(config: Initialize["config"]): Promise<MessageBusServices> {
-        const arkProvider = new RestOperatorProvider(config.arkServer.url);
+        const operatorUrl = config.operatorUrl ?? config.arkServer?.url;
+        // Both providers would fall back to the mainnet operator in silence.
+        if (!operatorUrl) throw new Error("Message bus config needs an operatorUrl");
+        const arkProvider = new RestOperatorProvider(operatorUrl);
         const storage = {
             walletRepository: this.walletRepository,
             contractRepository: this.contractRepository,
@@ -552,14 +592,17 @@ export class MessageBus {
         const delegateProvider = config.delegateUrl
             ? new RestDelegateProvider(config.delegateUrl)
             : undefined;
-        const indexerProvider = new RestIndexerProvider(config.arkServer.url);
+        const indexerProvider = new RestIndexerProvider(operatorUrl);
+        const executorProvider = config.executorUrl
+            ? new RestExecutorProvider(config.executorUrl)
+            : undefined;
 
         const serialized = normalizeSerializedIdentity(config.wallet);
 
         if (isSigningSerialized(serialized)) {
             const identity = hydrateIdentity(serialized) as Identity;
             const reservationScope = vtxoReservationScope(
-                config.arkServer.url,
+                operatorUrl,
                 await identity.xOnlyPublicKey(),
             );
             if (this.reservationStore?.scope !== reservationScope) {
@@ -574,7 +617,6 @@ export class MessageBus {
             const wallet = await Wallet.create({
                 identity,
                 arkProvider,
-                arkServerPublicKey: config.arkServer.publicKey,
                 indexerProvider,
                 onchainProvider: this.onchainProvider,
                 storage: {
@@ -582,6 +624,7 @@ export class MessageBus {
                     vtxoReservationRepository: this.reservationStore.repository,
                 },
                 delegateProvider,
+                executorProvider,
                 settlementConfig: config.settlementConfig,
                 concurrentSpending: config.concurrentSpending,
                 walletMode: config.walletMode,
@@ -607,11 +650,11 @@ export class MessageBus {
             lazyInitialization: config.lazyInitialization,
             identity,
             arkProvider,
-            arkServerPublicKey: config.arkServer.publicKey,
             indexerProvider,
             onchainProvider: this.onchainProvider,
             storage,
             delegateProvider,
+            executorProvider,
             watcherConfig: config.watcherConfig,
         });
         return {
@@ -619,10 +662,7 @@ export class MessageBus {
             arkProvider,
             walletRequestBinding: readonlyWallet.network.name
                 ? {
-                      scope: vtxoReservationScope(
-                          config.arkServer.url,
-                          await identity.xOnlyPublicKey(),
-                      ),
+                      scope: vtxoReservationScope(operatorUrl, await identity.xOnlyPublicKey()),
                       network: readonlyWallet.network.name,
                   }
                 : undefined,

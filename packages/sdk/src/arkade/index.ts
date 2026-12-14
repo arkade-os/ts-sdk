@@ -15,8 +15,71 @@
  */
 
 // Re-export standard Bitcoin Script and opcodes from @scure/btc-signer
-import { OP, Script, type ScriptType } from "@scure/btc-signer";
-export { OP, Script, type ScriptType };
+import { OP, Script, type ScriptType as BitcoinScriptType } from "@scure/btc-signer";
+import type {
+    ArkadeArgType as ProgramArgType,
+    ArkadeArgValue as ProgramArgValue,
+    ArkadeContractParams as ProgramContractParams,
+    ArkadeFunction as ProgramFunction,
+    ArkadeParamValue as ProgramParamValue,
+    ArkadeSegment as ProgramSegment,
+    AsmToken as ProgramAsmToken,
+    CompiledProgramFunction as ProgramCompiledFunction,
+    InputDef as ProgramInputDef,
+    InputRef as ProgramInputRef,
+    LegacyProgramKeys as ProgramLegacyKeys,
+    Program as ProgramDefinition,
+    ProgramKeys as ProgramKeySet,
+    SignerRef as ProgramSignerRef,
+    SourceRange as ProgramSourceRange,
+    TapscriptSegment as ProgramTapscriptSegment,
+    TweakedSigner as ProgramTweakedSigner,
+    WitnessRef as ProgramWitnessRef,
+} from "./program";
+import type {
+    OperatorConfig as OperatorConfigDefinition,
+    ResolvedOperator as ResolvedOperatorDefinition,
+} from "./service";
+import type {
+    CompilerArtifact as ArtifactDefinition,
+    ContractDebugInfo as ArtifactDebugInfo,
+    ProgramFromArtifactOptions as ArtifactProgramOptions,
+} from "./artifact";
+export { OP, Script };
+
+// Local aliases keep namespace declaration bundling from treating shared-chunk
+// types as runtime values.
+export type ScriptType = BitcoinScriptType;
+export type ArkadeArgType = ProgramArgType;
+export type ArkadeArgValue = ProgramArgValue;
+export type ArkadeContractParams = ProgramContractParams;
+export type ArkadeFunction = ProgramFunction;
+export type ArkadeParamValue = ProgramParamValue;
+export type ArkadeSegment = ProgramSegment;
+export type AsmToken = ProgramAsmToken;
+export type CompiledProgramFunction = ProgramCompiledFunction;
+export type InputDef = ProgramInputDef;
+export type InputRef = ProgramInputRef;
+/** @deprecated Use {@link ProgramKeys}, which names the operator key `operatorKey`. */
+export type LegacyProgramKeys = ProgramLegacyKeys;
+export type Program = ProgramDefinition;
+export type ProgramKeys = ProgramKeySet;
+export type SignerRef = ProgramSignerRef;
+export type SourceRange = ProgramSourceRange;
+export type TapscriptSegment = ProgramTapscriptSegment;
+export type TweakedSigner = ProgramTweakedSigner;
+export type WitnessRef = ProgramWitnessRef;
+export type OperatorConfig = OperatorConfigDefinition;
+export type ResolvedOperator = ResolvedOperatorDefinition;
+/** @deprecated Use {@link OperatorConfig}. */
+export type ArkadeService = OperatorConfigDefinition;
+/** @deprecated Use {@link ResolvedOperator}. */
+export type ResolvedArkadeService = ResolvedOperatorDefinition;
+export type CompilerArtifact = ArtifactDefinition;
+/** @deprecated Use {@link CompilerArtifact}. */
+export type ContractArtifact = ArtifactDefinition;
+export type ContractDebugInfo = ArtifactDebugInfo;
+export type ProgramFromArtifactOptions = ArtifactProgramOptions;
 
 export {
     ARKADE_OP,
@@ -42,47 +105,28 @@ export {
     type ArkadeExtendedVirtualCoin,
 } from "./batch";
 export { renewProgramContractOutputs, type ProgramContractRenewTarget } from "./renew";
-export {
-    programFromArtifact,
-    isContractArtifact,
-    type ContractArtifact,
-    type ContractDebugInfo,
-} from "./artifact";
+export { programFromArtifact, isCompilerArtifact, isContractArtifact } from "./artifact";
 export {
     ArkadeProgramScript,
+    stringifyProgram,
     stringifyArtifact,
     serializeArkadeContractParams,
     deserializeArkadeContractParams,
     witnessRefToBytes,
     UnsupportedProgramVersionError,
-    type ArkadeContractParams,
-    type CompiledProgramFunction,
-    type ProgramKeys,
-    type SourceRange,
 } from "./program";
 export {
     Arkade,
     ArkadeContract,
     ArkadeTransactionBuilder,
     resolveAsm,
+    parseProgram,
     parseArtifact,
     validateProgram,
+    validateEmulatorPubkey,
     SUPPORTED_PROGRAM_VERSION,
-    type Program,
-    type ArkadeFunction,
     type AssetSpec,
-    type TapscriptSegment,
-    type ArkadeSegment,
-    type AsmToken,
-    type ArkadeParamValue,
-    type ArkadeArgValue,
     type ArkadeNestedValue,
-    type ArkadeArgType,
-    type InputDef,
-    type InputRef,
-    type SignerRef,
-    type TweakedSigner,
-    type WitnessRef,
     type Utxo,
     type ArkadeUnlocker,
     type ArkadeSpendResult,
@@ -95,10 +139,7 @@ export {
     type ArkadeContractEventType,
     type ArkadeContractEvent,
     type ArkadeContractSubscription,
+    type PartialOperatorProvider,
     type ArkadeServerProvider,
 } from "./contract";
-export {
-    resolveArkadeService,
-    type ArkadeService,
-    type ResolvedArkadeService,
-} from "./service";
+export { resolveArkadeService, resolveOperator } from "./service";

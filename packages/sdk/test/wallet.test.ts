@@ -37,7 +37,7 @@ import { IndexedDBWalletRepository, IndexedDBContractRepository } from "../src/r
 import type { Coin, VirtualCoin } from "../src/wallet";
 import { MockEventSource } from "./mocks/eventSource";
 import { timelockToSequence } from "../src/utils/timelock";
-import { DEFAULT_ARKADE_SERVER_URL } from "../src/networks";
+import { DEFAULT_OPERATOR_URL } from "../src/networks";
 import { jsonResponse, textResponse } from "./helpers/response";
 import { OVERLAP_MS } from "../src/utils/syncCursors";
 
@@ -533,7 +533,7 @@ describe("Wallet", () => {
             const submit = vi.fn().mockResolvedValue("txid");
             const thisArg: any = {
                 offchainTapscript: tapscript,
-                arkServerPublicKey: TEST_SERVER_PUB_KEY,
+                operatorPubkey: TEST_SERVER_PUB_KEY,
                 serverUnrollScript: {},
                 network: { hrp: "ark" },
                 dustAmount: 330n,
@@ -543,6 +543,7 @@ describe("Wallet", () => {
                 }),
                 arkProvider: { getInfo: vi.fn().mockResolvedValue({ vtxoMinAmount: minimum }) },
                 getSpendableVtxos: vi.fn().mockResolvedValue(coins),
+                changeTapscriptFor: vi.fn().mockResolvedValue(tapscript),
                 _submitOffchainSpend: submit,
             };
             return { thisArg, submit, coins };
@@ -1834,7 +1835,7 @@ describe("ReadonlyWallet", () => {
         mockFetch.mockReset();
     });
 
-    it("should create ReadonlyWallet with the default Arkade server URL", async () => {
+    it("should create ReadonlyWallet with the default operator URL", async () => {
         const key = SingleKey.fromRandomBytes();
         const compressedPubKey = await key.compressedPublicKey();
         const readonlyIdentity = ReadonlySingleKey.fromPublicKey(compressedPubKey);
@@ -1853,7 +1854,7 @@ describe("ReadonlyWallet", () => {
         // the URL is the claim; the second argument carries the fetch's own
         // timeout budget (an AbortSignal where the runtime has one)
         expect(mockFetch).toHaveBeenCalledWith(
-            `${DEFAULT_ARKADE_SERVER_URL}/v1/info`,
+            `${DEFAULT_OPERATOR_URL}/v1/info`,
             expect.objectContaining({ signal: expect.any(AbortSignal) }),
         );
     });
@@ -2853,7 +2854,7 @@ describe("Wallet.updateDbAfterOffchainTx", () => {
         return {
             thisArg: {
                 network: { hrp: "ark" },
-                arkServerPublicKey: new Uint8Array(32),
+                operatorPubkey: new Uint8Array(32),
                 walletRepository: { saveVtxos, saveTransactions },
                 getContractManager,
             } as any,
@@ -3058,17 +3059,17 @@ describe("Wallet.updateDbAfterOffchainTx", () => {
         expect(saveVtxos).not.toHaveBeenCalled();
     });
 
-    it("binds the change VTXO metadata to the snapshot, not to this.offchainTapscript / this.arkServerPublicKey", async () => {
+    it("binds the change VTXO metadata to the snapshot, not to this.offchainTapscript / this.operatorPubkey", async () => {
         // PR #489 review #1 contract test: the change output's pkScript
         // is captured under `_txLock` BEFORE the offchain round-trip,
         // but the change-VTXO metadata (`forfeitTapLeafScript`,
         // `tapTree`, `script`, `primaryAddress`) is written AFTER the
         // round-trip — `rotateServerSigner` could swap
-        // `this.offchainTapscript` AND `this.arkServerPublicKey` in
+        // `this.offchainTapscript` AND `this.operatorPubkey` in
         // between. The fix threads the pre-round-trip snapshot (tapscript
         // + server key) down as parameters and derives all fields from
         // them. A regression that re-reads `this.offchainTapscript` or
-        // `this.arkServerPublicKey` inside the function would bind the
+        // `this.operatorPubkey` inside the function would bind the
         // change/primaryAddress to the post-rotation epoch while the
         // server's VTXO is locked to the pre-rotation one — the exact P1
         // race we're guarding against.
@@ -3135,15 +3136,14 @@ describe("Wallet.updateDbAfterOffchainTx", () => {
         const thisArg = {
             network: { hrp: "ark" },
             // Deliberately the WRONG server key on `this`. A regression that
-            // re-reads `this.arkServerPublicKey` would derive `primaryAddress`
+            // re-reads `this.operatorPubkey` would derive `primaryAddress`
             // from this instead of the snapshot below.
-            arkServerPublicKey: TEST_PUB_KEY,
+            operatorPubkey: TEST_PUB_KEY,
             // Deliberately the WRONG tapscript on `this`. A regression
             // that re-reads `this.offchainTapscript` inside the
             // function would bind the change to this instead of the
             // snapshot.
             offchainTapscript: tapscriptOld,
-            arkAddress: tapscriptOld.address("ark", TEST_SERVER_PUB_KEY),
             walletRepository: { saveVtxos, saveTransactions },
             getContractManager,
         } as any;
@@ -3182,7 +3182,7 @@ describe("Wallet.updateDbAfterOffchainTx", () => {
 
         // `primaryAddress` (the address `saveTransactions` is keyed by)
         // also derives from the snapshot tapscript + server key, not from
-        // `this.offchainTapscript` / `this.arkServerPublicKey`. With the wrong
+        // `this.offchainTapscript` / `this.operatorPubkey`. With the wrong
         // server key on `this`, a regression would key it by neither CHANGE_ADDR
         // nor SPEND_ADDR.
         expect(saveTransactions).toHaveBeenCalledTimes(1);

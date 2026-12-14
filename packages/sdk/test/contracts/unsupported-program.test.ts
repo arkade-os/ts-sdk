@@ -46,7 +46,7 @@ function v1Params(exitBlocks?: bigint): Record<string, string> {
     return ArkadeContractHandler.serializeParams({
         program: multisigProgram(exitBlocks),
         args: { server: TEST_SERVER_PUB_KEY, user: TEST_PUB_KEY },
-        serverKey: TEST_SERVER_PUB_KEY,
+        operatorKey: TEST_SERVER_PUB_KEY,
         userKey: TEST_PUB_KEY,
     });
 }
@@ -126,9 +126,9 @@ describe("Program v0 rows", () => {
 
     it("throws the typed error for a v0 artifact", () => {
         const artifact = { ...JSON.parse(v1Params().program), version: 0 };
-        expect(() => arkade.parseArtifact(artifact)).toThrow(UnsupportedProgramVersionError);
+        expect(() => arkade.parseProgram(artifact)).toThrow(UnsupportedProgramVersionError);
         try {
-            arkade.parseArtifact(artifact);
+            arkade.parseProgram(artifact);
         } catch (err) {
             expect((err as UnsupportedProgramVersionError).version).toBe(0);
         }
@@ -147,6 +147,22 @@ describe("Program v0 rows", () => {
         expect(await collectVtxos(walletRepository, "ark1v0")).toEqual([]);
         expect((await m.getUnsupportedContracts()).map((c) => c.script)).toEqual([SCRIPT]);
         expect(unsupportedWarnings()).toHaveLength(1);
+    });
+
+    it("reports a v0 row's event as not synced, so the watcher's poll skips it", async () => {
+        const m = await seededManager();
+        const row = v0Row();
+
+        await expect(
+            (m as any).handleContractEvent({
+                type: "vtxo_received",
+                contractScript: row.script,
+                contract: row,
+                vtxos: [vtxos[0]],
+                timestamp: Date.now(),
+            }),
+        ).resolves.toBe(false);
+        expect(m.getSyncState().mode).toBe("online");
     });
 
     it("reports a v0 row before any sync", async () => {

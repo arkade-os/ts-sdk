@@ -15,6 +15,10 @@ Keep the dependency and ownership direction clear: plugins may depend on and con
 `sdk` must remain independent of plugin packages and must not import from or special-case any of
 them. Core capabilities flow from `sdk` outward to plugins.
 
+The standalone `@arkade-os/solver-discovery` client lives in `packages/solver-discovery`.
+The [solver registry](https://github.com/arkade-os/solver-registry) owns card submissions,
+schemas, and published indexes. Swap consumes a published discovery version.
+
 ## Commands
 
 ```bash
@@ -28,7 +32,7 @@ Release and regtest/integration workflows are documented in `CONTRIBUTING.md`.
 
 ## Changelog
 
-A commit that changes `packages/**/src` or any `package.json` (root included) must add a `CHANGELOG.md` entry; other changes may skip it. Add it under `## [Unreleased]` in the same commit as the change, grouped and styled to match the existing entries (bolded headline, root-cause prose, section ordering); the `[Unreleased]` header is retitled to `## [X.Y.Z] - YYYY-MM-DD` by hand at release time — no script or CI step does this.
+A commit that changes `packages/**/src` or any `package.json` (root included) must add a `CHANGELOG.md` entry; other changes may skip it. Add it under `## [Unreleased]` in the same commit as the change, grouped and styled to match the existing entries (bolded headline, root-cause prose, section ordering); the `[Unreleased]` header is retitled to `## [X.Y.Z] - YYYY-MM-DD` by hand at release time — no script or CI step does this. A release of a package other than the SDK on its own names the package: `## [@arkade-os/solver-discovery X.Y.Z] - YYYY-MM-DD`.
 
 ## Contracts Subsystem Ownership
 
@@ -77,8 +81,9 @@ exported as `Transaction` from `@arkade-os/sdk`), never through `@scure/btc-sign
 `Transaction.fromPSBT`. This applies to both `sdk` and its plugins. Since scure 2.4, the raw
 decoder strips unknown PSBT fields by default, which drops every Ark field (taptree, condition
 witness, cosigner keys, ...). It also rejects the legacy output tap trees that older SDK releases
-wrote, which the wrapper repairs. No lint enforces this, so the plan, code and review steps must
-each check for it: any `fromPSBT` call that resolves to scure's class is a defect.
+wrote and the witness script some wallets wrote on a taproot input, which the wrapper repairs. No
+lint enforces this, so the plan, code and review steps must each check for it: any `fromPSBT` call
+that resolves to scure's class is a defect.
 
 ## Review
 

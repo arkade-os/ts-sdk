@@ -24,7 +24,7 @@ export type ObservationSeam =
 
 /** A covenant a pass reads. */
 export type CorridorCovenant =
-    /** The Arkade-side VHTLC every corridor route has exactly one of. */
+    /** The Arkade-side unified HTLC every corridor route has exactly one of. */
     | "arkade_lockup"
     /** The L1 HTLC, which the onchain corridor adds in either direction. */
     | "onchain_htlc";

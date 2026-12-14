@@ -8,10 +8,12 @@ import { Bytes, equalBytes, sha256 } from "@scure/btc-signer/utils.js";
 import { ArkAddress } from "../script/address";
 import { DefaultVtxo } from "../script/default";
 import {
-    DEFAULT_ARKADE_SERVER_URL,
+    DEFAULT_OPERATOR_URL,
     Network,
     NetworkName,
     networkFromOperatorInfo,
+    pinnedEmulatorPubkeys,
+    retiredDelegatePubKeys,
 } from "../networks";
 import { ESPLORA_URL, EsploraProvider, OnchainProvider } from "../providers/onchain";
 import {
@@ -37,12 +39,14 @@ import {
     validateBatchRecipientsWithoutTree,
 } from "./validation";
 import { Identity, ReadonlyIdentity, isBatchSignable } from "../identity";
+import { AezeedIdentity, ReadonlyDescriptorIdentity } from "../identity/seedIdentity";
 import {
     canRecoverOnchain,
     canSpendOffchain,
     fetchVtxoCreatedAtByTxid,
     getAllNormalizedVtxos,
     getNormalizedVtxos,
+    indexerPages,
     isVtxoSpent,
     isPastExpiry,
     isVirtualCoin,
@@ -56,8 +60,8 @@ import {
 } from "./vtxo";
 import {
     ArkTransaction,
-    ArkadeBroadcaster,
-    ArkadeReader,
+    OutputIndexer,
+    SubmitProvider,
     GetOperatorInfoOptions,
     Asset,
     Coin,
@@ -76,6 +80,7 @@ import {
     Outpoint,
     ReadonlyWalletConfig,
     Recipient,
+    CosignOnchainOptions,
     SendOnchainParams,
     SendParams,
     InputExpiryFloor,
@@ -86,19 +91,32 @@ import {
     WalletConfig,
 } from ".";
 import { createAssetPacket, selectCoinsWithAsset, selectedCoinsToAssetInputs } from "./asset";
-import { assertSendDeadline, captureSendDeadline } from "./sendDeadline";
+import { providerFeeRate } from "./onchain";
+import {
+    assertSendDeadline,
+    captureSendDeadline,
+    OnchainCosignNotSubmittedError,
+    SendDeadlineExceededError,
+} from "./sendDeadline";
 import { captureInputExpiryFloor, meetsInputExpiryFloor } from "./sendInputExpiry";
 import { toBIP371TapTree, VtxoScript } from "../script/base";
 import { CSVMultisigTapscript, RelativeTimelock } from "../script/tapscript";
-import { classifyAgainstSignerSet, signerSetFromInfo, toXOnlySignerHex } from "./signerRotation";
+import {
+    classifyAgainstSignerSet,
+    signerRetiredBefore,
+    signerSetFromInfo,
+    toXOnlySignerHex,
+} from "./signerRotation";
 import { assertValidBatchExpiry, resolveBatchExpiryPolicy } from "./batchExpiry";
 import type { BatchExpiryPolicy } from "./batchExpiry";
 import { toTimelock } from "./timelockPolicy";
 import { runWalletRestoreHooks } from "./restoreHooks";
+import { RestoreQueue } from "./restoreQueue";
 import { assertValidServerUnrollScript } from "./checkpointExitDelay";
 import { READ_TIMEOUT_MS } from "../utils/fetch";
 import {
     assertAllowedSighashTypes,
+    assertArkTxSignedOverCheckpoints,
     assertCheckpointsMatchInputs,
     buildOffchainTx,
     classifyBoardingExpiry,
@@ -136,7 +154,10 @@ import type {
     BatchRegistrationState,
 } from "../repositories/intentRepository";
 import { isTerminalBatchRegistrationState } from "../repositories/intentRepository";
-import type { VtxoReservationRepository } from "../repositories/vtxoReservationRepository";
+import {
+    reservationOutpointSetKey,
+    type VtxoReservationRepository,
+} from "../repositories/vtxoReservationRepository";
 import { isNoMatchingIntentsError, releaseIntents } from "./intentReconciliation";
 import type { VirtualTxRepository } from "../repositories/virtualTxRepository";
 import { wrapHandlerWithIntentPersistence } from "./intentPersistenceHandler";
@@ -156,8 +177,13 @@ import {
     pruneExitBranches,
 } from "./exit/capture";
 import { createExitChainResolver, ExitDataSource } from "./exit/resolver";
-import { ArkError, ProviderUnavailableError, type ProviderKind } from "../providers/errors";
-import { isRetryableProviderError } from "../providers/availability";
+import {
+    ArkError,
+    ProviderUnavailableError,
+    ServerResponseMismatchError,
+    type ProviderKind,
+} from "../providers/errors";
+import { isRetryableProviderError, isTransientOperatorError } from "../providers/availability";
 import {
     resolveArkInfo,
     saveValidatedArkInfoSnapshot,
@@ -166,6 +192,8 @@ import {
 import { Batch } from "./batch";
 import { Estimator } from "../arkfee";
 import { DelegateProvider } from "../providers/delegate";
+import type { ExecutorProvider } from "../providers/executor";
+import type { ExecutorDefault, ExecutorWatchTemplate } from "../script/executor/executorTemplate";
 import { buildTransactionHistory } from "../utils/transactionHistory";
 import { createDefaultActivityRegistry, buildActivities, type Activity } from "./activity";
 import { AssetManager, ReadonlyAssetManager } from "./asset-manager";
@@ -175,7 +203,8 @@ import { DelegateManagerImpl, findDestinationOutputIndex, IDelegateManager } fro
 import { IndexedDBContractRepository, IndexedDBWalletRepository } from "../repositories";
 import { ContractManager } from "../contracts/contractManager";
 import { DefaultContractHandler } from "../contracts/handlers/default";
-import { arkadeServiceUrl, resolveArkadeService } from "../arkade/service";
+import { delegateDiscoveryKeys } from "../contracts/handlers/delegate";
+import { resolveOperator, resolveOperatorUrl } from "../arkade/service";
 import type {
     ContractManagerConfig,
     ContractSyncState,
@@ -184,12 +213,27 @@ import type {
 import { contractHandlers } from "../contracts/handlers";
 import { migrateLegacyUtxos, offchainSnapshot, onchainRows } from "../contracts/onchainCoins";
 import { BoardingContractHandler } from "../contracts/handlers/boarding";
+import { ExecutorContractHandler, executorKeysOf } from "../contracts/handlers/executor";
+import { scopeOf } from "../contracts/scope";
+import {
+    delegatedContracts,
+    type DelegatedContractWatch,
+    type DelegationOptions,
+    ExecutorManagerImpl,
+    type ExecutorWatchRegistration,
+    type IExecutorManager,
+    receiveTwin,
+    type RegistrationOptions,
+    extensionOf,
+    sameDelegation,
+} from "./executor";
 import { timelockToSequence } from "../utils/timelock";
 import { clearSyncCursor, updateWalletState } from "../utils/syncCursors";
 import {
     validateVtxosForScript,
     saveVtxosForContract,
     getVtxosForContract,
+    hasVtxosForContract,
     vtxoOutpoint,
 } from "../contracts/vtxoOwnership";
 import {
@@ -231,8 +275,11 @@ import {
     exitCsvOf,
     emulatorInputIndexes,
     estimateOnchainCosignFee,
+    operatorCosignedInputs,
+    assertOperatorPacketSignatures,
     prepareOwnedInput,
     submitOnchainSpend,
+    type OnchainSpendDeps,
 } from "../contracts/onchainSpend";
 import { attachPrevoutTxs } from "../utils/prevoutTx";
 import { Transaction as SdkTransaction } from "../utils/transaction";
@@ -254,6 +301,9 @@ import {
     DescriptorSigningProviderMissingError,
     MissingSigningDescriptorError,
 } from "./signingErrors";
+
+/** Contract types whose virtual outputs are the wallet's own. */
+const WALLET_CONTRACT_TYPES: readonly string[] = ["default", "delegate", "executor"];
 
 // Build per-input jobs for a proof. Index 0 of the proof is a
 // synthetic BIP-322 toSpend reference whose witnessUtxo.script mirrors
@@ -341,6 +391,13 @@ export const MAX_USED_SIGNING_DESCRIPTORS_LOOK_AHEAD = 1_000;
 // Kept so existing wallets can still discover and spend VTXOs sent to the
 // legacy address after arkd starts advertising a different delay.
 const MAINNET_UNILATERAL_EXIT_DELAY = 605184n;
+
+/** An executor expires a watch that never held a coin after 168h; daily keeps that margin. */
+const EXECUTOR_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
+/** Wallet-state setting: when the executor last answered a refresh, in unix ms. */
+const EXECUTOR_REFRESHED_KEY = "executorRefreshedAt";
+/** How long a failed registration of the receive key's twin waits before the poll tries again. */
+const EXECUTOR_RECEIVE_RETRY_MS = 10 * 60 * 1000;
 
 function dedupeTimelocks(timelocks: RelativeTimelock[]): RelativeTimelock[] {
     const seen = new Set<string>();
@@ -479,6 +536,18 @@ export function filterFlatVtxos(
     });
 }
 
+/** `inputs` with their virtual coins' never-persisted `operatorKeyTweaks` re-derived. */
+async function withOperatorKeyTweaks<T extends ExtendedCoin>(
+    wallet: Pick<ReadonlyWallet, "getContractManager">,
+    inputs: T[],
+): Promise<T[]> {
+    const cm = await wallet.getContractManager();
+    if (!cm.withOperatorKeyTweaks) return inputs;
+    const tweaked = await cm.withOperatorKeyTweaks(inputs.filter(isVirtualCoin));
+    let k = 0;
+    return inputs.map((input) => (isVirtualCoin(input) ? (tweaked[k++] as T) : input));
+}
+
 /**
  * Refresh the swept state of settle inputs already past their batch expiry. The delta sync windows
  * on `created_at`, so it never revisits a coin the operator swept after the cursor passed it, and a
@@ -548,6 +617,12 @@ const PENDING_RECOVERY_REASON =
 const UNROLLED_REASON =
     "was unilaterally exited and lives onchain — `Unroll.completeUnroll` is the only spend that reaches it";
 
+/** The script a send's change is locked to, and the contract bucket (address) it is stored under. */
+type ChangeDestination = {
+    tapscript: DefaultVtxo.Script | DelegateVtxo.Script;
+    address: string;
+};
+
 /**
  * Structural rather than {@link ContractWithVtxos} so the worker's repository-built snapshot
  * (VTXOs without `contractScript`) classifies without a parallel array.
@@ -571,14 +646,6 @@ function coinKeys(inputs: readonly ExtendedCoin[]): string[] {
     return inputs
         .filter((input) => typeof input === "object" && input !== null)
         .map((input) => `${input.txid}:${input.vout}`);
-}
-
-/** Order-independent key of an outpoint set, to compare what two holds name. */
-function outpointSetKey(outpoints: readonly Outpoint[]): string {
-    return outpoints
-        .map(({ txid, vout }) => `${txid}:${vout}`)
-        .sort()
-        .join("|");
 }
 
 function assertNoPersistentReservation(
@@ -656,27 +723,26 @@ export interface BoardingUtxoGroup {
     /** CSV exit timelock decoded from THIS tapscript's exit leaf. */
     csvTimelock: RelativeTimelock;
     coins: ExtendedCoin[];
+    /** A live executor boarding watch: the executor boards these, settle leaves them alone. */
+    delegated?: true;
 }
 
 /**
  * Why a VTXO at an arkadeCash address could neither be swept nor imported for
  * recovery by {@link Wallet.claimCash}.
  *
- * - `subdust` — below dust, so it sits at an OP_RETURN script with no spendable
- *   leaf. Unspendable as cash; `createCash` prevents minting these.
  * - `already-spent` — someone else claimed it first.
  * - `exited` — unilaterally exited onchain, so the offchain sweep cannot reach it;
  *   `Unroll.completeUnroll` is the remedy.
  * - `has-assets` — asset-bearing; the BTC-only sweep would burn the assets.
  * - `sweep-failed` — spendable, but its own sweep was rejected.
- * - `recovery-failed` — operator-swept and recoverable in principle, but the
- *   import that hands it to the wallet's recovery machinery failed.
+ * - `recovery-failed` — swept or subdust, but the import that hands it to the
+ *   wallet's recovery machinery failed.
  *
- * An output the operator swept whose import *succeeds* is not reported here — it lands
- * in {@link ArkadeCashClaimResult.recovering} instead.
+ * An output whose import *succeeds* is not reported here — it lands in
+ * {@link ArkadeCashClaimResult.recovering} instead.
  */
 export type ArkadeCashUnclaimedReason =
-    | "subdust"
     | "already-spent"
     | "exited"
     | "has-assets"
@@ -701,6 +767,14 @@ export interface ArkadeCashVtxoRef {
     value: number;
 }
 
+/**
+ * A VTXO {@link Wallet.claimCash} imported for recovery. `subdust` settles only alongside some of
+ * the claiming wallet's own coins, so it waits until that wallet holds enough.
+ */
+export interface ArkadeCashRecoveringVtxo extends ArkadeCashVtxoRef {
+    kind: "swept" | "subdust";
+}
+
 /** A VTXO {@link Wallet.claimCash} left behind, with the reason why. */
 export interface ArkadeCashUnclaimedVtxo extends ArkadeCashVtxoRef {
     reason: ArkadeCashUnclaimedReason;
@@ -722,17 +796,17 @@ export interface ArkadeCashClaimResult {
     /** Satoshis swept to this wallet instantly (the thin single-key sweep). */
     swept: number;
     /**
-     * Operator-swept outputs imported for recovery. These funds are not in the
-     * wallet yet: a swept VTXO can only move through a settlement, so
-     * `claimCash` imports it as a signable contract and hands it to the
-     * wallet's own recovery machinery, which settles it back (rotation-aware)
-     * on the normal retry cadence. The amount arrives as a fresh VTXO once
-     * that settlement finalizes.
+     * Swept or subdust outputs imported for recovery. These funds are not in
+     * the wallet yet: neither can move through the thin sweep, so `claimCash`
+     * imports them as a signable contract and hands them to the wallet's own
+     * recovery machinery, which settles them back (rotation-aware) on the
+     * normal retry cadence. The amount arrives as a fresh VTXO once that
+     * settlement finalizes.
      */
     recovering: {
         /** Satoshis imported for recovery. */
         amount: number;
-        vtxos: ArkadeCashVtxoRef[];
+        vtxos: ArkadeCashRecoveringVtxo[];
     };
     unclaimed: {
         /** Satoshis left behind. */
@@ -852,9 +926,9 @@ export class ReadonlyWallet implements IReadonlyWallet {
 
     /**
      * Active operator signer (x-only); written only by
-     * {@link Wallet.setArkServerPublicKeyForRotation} when arkd rotates its signer mid-session.
+     * {@link Wallet.setOperatorPubkeyForRotation} when the operator rotates its signer mid-session.
      */
-    protected _arkServerPublicKey: Bytes;
+    protected _operatorPubkey: Bytes;
 
     /**
      * Whether the LATEST operator info resolution was live or fell back to the cached snapshot.
@@ -925,7 +999,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
         /** Narrowed so a readonly wallet can't grow a `submitTx` use; `Wallet` re-widens it. */
         protected readonly arkProvider: Pick<OperatorProvider, "getInfo">,
         readonly indexerProvider: IndexerProvider,
-        arkServerPublicKey: Bytes,
+        operatorPubkey: Bytes,
         offchainTapscript: DefaultVtxo.Script | DelegateVtxo.Script,
         boardingTapscript: DefaultVtxo.Script,
         readonly dustAmount: bigint,
@@ -934,6 +1008,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
         readonly delegateProvider?: DelegateProvider,
         watcherConfig?: ReadonlyWalletConfig["watcherConfig"],
         walletContractTimelocks?: RelativeTimelock[],
+        readonly executorProvider?: ExecutorProvider,
     ) {
         // Duplicates setupWalletConfig()'s network-mismatch check for callers bypassing create().
         if ("descriptor" in identity) {
@@ -950,7 +1025,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
         }
         this._offchainTapscript = offchainTapscript;
         this._boardingTapscript = boardingTapscript;
-        this._arkServerPublicKey = arkServerPublicKey;
+        this._operatorPubkey = operatorPubkey;
         this.watcherConfig = watcherConfig;
         this._assetManager = new ReadonlyAssetManager(this.indexerProvider);
         // Defensive for direct-construction callers; setupWalletConfig already
@@ -991,6 +1066,34 @@ export class ReadonlyWallet implements IReadonlyWallet {
         this._deprecatedSigners = next;
     }
 
+    /** The aezeed birthday the identity carries, if any; discovery prunes signers against it. */
+    protected get identityBirthday(): Date | undefined {
+        const identity = this.identity;
+        return identity instanceof AezeedIdentity || identity instanceof ReadonlyDescriptorIdentity
+            ? identity.birthday
+            : undefined;
+    }
+
+    /** Deprecated signers (x-only) a receive script of this wallet could have been minted under. */
+    protected discoverableDeprecatedSigners(): Uint8Array[] {
+        const birthday = this.identityBirthday;
+        return [...this._deprecatedSigners]
+            .filter(([, cutoff]) => !signerRetiredBefore(cutoff, birthday))
+            .map(([signer]) => hex.decode(signer));
+    }
+
+    /**
+     * Arkade's retired delegator keys when this wallet's operator is Arkade's and it has an
+     * executor: apps that drop `delegateUrl` do so to move to it. Discovery only.
+     */
+    protected retiredDelegateKeys(): Uint8Array[] {
+        if (!this.executorProvider) return [];
+        return retiredDelegatePubKeys(this.network, [
+            hex.encode(this.offchainTapscript.options.serverPubKey),
+            ...this._deprecatedSigners.keys(),
+        ]);
+    }
+
     /** Boarding WATCH/HISTORY signer set: current ∪ deprecated (spend stays current-only). */
     protected watchedBoardingSigners(): Set<string> {
         return new Set([
@@ -1005,7 +1108,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
      * one rotation epoch.
      */
     protected recipientAddressContext(
-        serverPubKey: Bytes = this._arkServerPublicKey,
+        serverPubKey: Bytes = this._operatorPubkey,
     ): RecipientArkadeAddressContext {
         return {
             hrp: this.network.hrp,
@@ -1021,9 +1124,14 @@ export class ReadonlyWallet implements IReadonlyWallet {
         return this._offchainTapscript;
     }
 
-    /** Current active server signer (x-only, 32 bytes); changes only on server-signer rotation. */
+    /** The operator's active signer key (x-only, 32 bytes); changes only on signer rotation. */
+    get operatorPubkey(): Bytes {
+        return this._operatorPubkey;
+    }
+
+    /** @deprecated Use {@link operatorPubkey}. */
     get arkServerPublicKey(): Bytes {
-        return this._arkServerPublicKey;
+        return this.operatorPubkey;
     }
 
     /**
@@ -1032,7 +1140,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
      * `checkpointTapscript` and `fees` move on rotation, and a covenant built against a
      * superseded signer is unspendable.
      *
-     * @remarks Reading does NOT re-pin the wallet ({@link arkServerPublicKey}, {@link dustAmount},
+     * @remarks Reading does NOT re-pin the wallet ({@link operatorPubkey}, {@link dustAmount},
      * tapscripts), so inside a rotation window this can report epoch N+1 while the wallet spends
      * on N; the provider's `onServerInfoChanged` closes the window. Pass `{ requireLive: true }`
      * before binding the answer into a covenant to fail closed instead of getting the snapshot.
@@ -1067,12 +1175,17 @@ export class ReadonlyWallet implements IReadonlyWallet {
      * {@link getNormalizedVtxos}. A bound object, not the provider, so an `IReadonlyWallet`
      * holder gets these two reads and nothing else.
      */
-    async getArkadeReader(): Promise<ArkadeReader> {
+    async getOutputIndexer(): Promise<OutputIndexer> {
         const indexer = this.indexerProvider;
         return {
             getVtxos: (opts) => getNormalizedVtxos(indexer, opts),
             getVirtualTxs: (txids, opts) => indexer.getVirtualTxs(txids, opts),
         };
+    }
+
+    /** @deprecated Use {@link getOutputIndexer}. */
+    getArkadeReader(): Promise<OutputIndexer> {
+        return this.getOutputIndexer();
     }
 
     /**
@@ -1084,8 +1197,9 @@ export class ReadonlyWallet implements IReadonlyWallet {
     }
 
     /**
-     * Fired after boarding rotation so a live {@link notifyIncomingFunds} watcher re-subscribes
-     * to the fresh address in-session instead of missing deposits until its next re-init.
+     * Fired after boarding rotation, or a new onchain contract such as an executor boarding watch,
+     * so a live {@link notifyIncomingFunds} watcher re-subscribes to the fresh address in-session
+     * instead of missing deposits until its next re-init.
      */
     private readonly _boardingRotationListeners = new Set<() => void>();
 
@@ -1135,7 +1249,9 @@ export class ReadonlyWallet implements IReadonlyWallet {
         }
         const arkProvider =
             callerProvider ||
-            new RestOperatorProvider(config.service ? arkadeServiceUrl(config.service) : undefined);
+            new RestOperatorProvider(
+                config.service ? resolveOperatorUrl(config.service) : undefined,
+            );
         let indexerProvider = config.indexerProvider;
         if (!indexerProvider && !config.service) {
             const derived = extractOperatorProviderUrl(arkProvider);
@@ -1147,7 +1263,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
                     "indexerProvider is required when operatorProvider is provided without a discoverable serverUrl",
                 );
             }
-            indexerProvider = new RestIndexerProvider(derived ?? DEFAULT_ARKADE_SERVER_URL);
+            indexerProvider = new RestIndexerProvider(derived ?? DEFAULT_OPERATOR_URL);
         }
 
         // Repositories BEFORE the first operator info fetch, so boot can fall back to the cached
@@ -1175,7 +1291,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
         // `info` reused, so `getInfo` is fetched once and the network gate also applies to a cached
         // snapshot (the operator's last answer). The emulator it resolves is unused here.
         const resolvedService = config.service
-            ? await resolveArkadeService(config.service, { arkProvider, info })
+            ? await resolveOperator(config.service, { arkProvider, info })
             : undefined;
         if (!indexerProvider) {
             if (!resolvedService) throw new Error("indexerProvider is unresolved");
@@ -1192,14 +1308,14 @@ export class ReadonlyWallet implements IReadonlyWallet {
             if (identityIsMainnet && !serverIsMainnet) {
                 throw new Error(
                     `Network mismatch: identity uses mainnet derivation (coin type 0) ` +
-                        `but the Arkade server is on ${info.network}. ` +
+                        `but the operator is on ${info.network}. ` +
                         `Create identity with { isMainnet: false } to use testnet derivation.`,
                 );
             }
             if (!identityIsMainnet && serverIsMainnet) {
                 throw new Error(
                     `Network mismatch: identity uses testnet derivation (coin type 1) ` +
-                        `but the Arkade server is on mainnet. ` +
+                        `but the operator is on mainnet. ` +
                         `Create identity with { isMainnet: true } or omit isMainnet (defaults to mainnet).`,
                 );
             }
@@ -1242,7 +1358,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
         const boardingTimelock: RelativeTimelock =
             config.boardingTimelock ?? toTimelock(info.boardingExitDelay);
 
-        const serverPubKey = toXOnly(hex.decode(info.signerPubkey), "ark signer key");
+        const serverPubKey = toXOnly(hex.decode(info.signerPubkey), "operator signer key");
 
         const delegatePubKey = await delegatePubKeyPromise;
 
@@ -1278,6 +1394,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
             serverInfoSource,
             serverInfoLastOnlineAt,
             delegateProvider: config.delegateProvider,
+            executorProvider: config.executorProvider,
             walletContractTimelocks,
         };
     }
@@ -1317,6 +1434,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
             setup.delegateProvider,
             config.watcherConfig,
             setup.walletContractTimelocks,
+            setup.executorProvider,
         );
         wallet.vtxoSyncOverlapMs = config.vtxoSyncOverlapMs;
         wallet.intentRepository = config.storage?.intentRepository;
@@ -1337,10 +1455,6 @@ export class ReadonlyWallet implements IReadonlyWallet {
         return wallet;
     }
 
-    get arkAddress(): ArkAddress {
-        return this.offchainTapscript.address(this.network.hrp, this.arkServerPublicKey);
-    }
-
     /**
      * Get the pkScript hex for the wallet's primary offchain address.
      * For the full wallet-owned script set registered in ContractManager, use getWalletScripts().
@@ -1349,13 +1463,108 @@ export class ReadonlyWallet implements IReadonlyWallet {
         return hex.encode(this.offchainTapscript.pkScript);
     }
 
-    /** Returns the wallet's Arkade address. */
+    /**
+     * Returns the Arkade address to receive at: the delegated twin of the current receive key
+     * while its executor renewal watch is live, so the executor renews what lands here while the
+     * wallet is offline; the wallet's own address otherwise. See
+     * {@link IExecutorManager.registerRenewal}.
+     *
+     * The answer changes without a receipt when a watch registers or ends, and when the operator
+     * signer rotates: see {@link IReadonlyWallet.getAddress} for keeping what holds it bound.
+     */
     async getAddress(): Promise<string> {
-        return this.arkAddress.encode();
+        // Both read before the first await: a rotation in between must not mix two epochs.
+        const serverPubKey = this.operatorPubkey;
+        const tapscript = await this.destinationTapscript(serverPubKey);
+        return tapscript.address(this.network.hrp, serverPubKey).encode();
     }
 
-    /** Returns the onchain boarding address used to move funds into Arkade. */
+    /**
+     * Where receives go under `serverPubKey`: the live executor renewal watch of the receive key
+     * (the delegated twin), else `own`. With `amount`, a twin the executor cannot renew it at
+     * (`maxFee + dust` or less) gives way to `own`. Fail-open: a lookup must not fail a receive.
+     *
+     * Callers read `own` and `serverPubKey` before their first await, then pass them here.
+     */
+    protected async destinationTapscript(
+        serverPubKey: Bytes,
+        own: DefaultVtxo.Script | DelegateVtxo.Script = this.offchainTapscript,
+        amount?: bigint,
+    ): Promise<DefaultVtxo.Script | DelegateVtxo.Script> {
+        try {
+            const twin = await receiveTwin(
+                (filter) => collectContracts(this.contractRepository, filter),
+                hex.encode(own.options.pubKey),
+                toXOnlySignerHex(hex.encode(serverPubKey)),
+            );
+            if (twin && (amount === undefined || this.renews(twin, amount))) return twin.script;
+        } catch (e) {
+            console.warn("Unable to inspect executor renewal watches", e);
+        }
+        return own;
+    }
+
+    /** Whether the executor can renew `amount` at `watch`: not for `maxFee + dust` or less. */
+    protected renews(watch: DelegatedContractWatch, amount: bigint): boolean {
+        return amount > BigInt(watch.contract.params.maxFee) + this.dustAmount;
+    }
+
+    /**
+     * Returns the onchain boarding address used to move funds into Arkade: with an executor
+     * configured and a boarding watch registered, the delegated boarding address, whose deposits
+     * the executor boards into the wallet's renewal contract while the wallet is offline.
+     */
     async getBoardingAddress(): Promise<string> {
+        return (
+            (await this.delegatedBoardingAddress()) ??
+            this.boardingTapscript.onchainAddress(this.network)
+        );
+    }
+
+    /**
+     * The live boarding watch of the displayed boarding key and current operator, see
+     * {@link delegatedExecutorContracts}. A rotated key without one shows its own address.
+     */
+    private async delegatedBoardingAddress(): Promise<string | undefined> {
+        if (!this.executorProvider) return undefined;
+        const server = toXOnlySignerHex(hex.encode(this._operatorPubkey));
+        const displayed = hex.encode(this._boardingTapscript.options.pubKey);
+        const live = (await this.delegatedExecutorContracts("boarding")).find(
+            (c) => c.live && c.signer === server && c.owner === displayed,
+        );
+        return live?.script.onchainAddress(this.network);
+    }
+
+    /**
+     * The executor contracts of this wallet's keys, most recently registered first: the
+     * identity's, or one its `signingDescriptor` derives. Read from the contract repository, not
+     * the contract manager: a boarding or renewal read must not start its indexer sync. Reads
+     * follow registrations made through any wallet front-end.
+     */
+    protected delegatedExecutorContracts(
+        template: ExecutorDefault,
+    ): Promise<DelegatedContractWatch[]> {
+        return delegatedContracts(
+            this.identity,
+            (filter) => collectContracts(this.contractRepository, filter),
+            template,
+        );
+    }
+
+    /** Encoded tap trees of the live boarding watches, whose deposits the executor boards. */
+    protected async liveDelegatedBoardingTrees(): Promise<Set<string>> {
+        return new Set(
+            (await this.delegatedExecutorContracts("boarding"))
+                .filter((c) => c.live)
+                .map((c) => hex.encode(c.script.encode())),
+        );
+    }
+
+    /**
+     * @internal The wallet's own boarding address, never the delegated one: where the boarding
+     * sweeps send coins, so a deposit swept off a delegated address does not land on it again.
+     */
+    ownBoardingAddress(): string {
         return this.boardingTapscript.onchainAddress(this.network);
     }
 
@@ -1963,6 +2172,11 @@ export class ReadonlyWallet implements IReadonlyWallet {
                 console.warn("Skipping malformed boarding contract", c.script, e);
             }
         }
+        // Deposits at the executor's boarding addresses are the wallet's until boarded: shown, and
+        // exited through the owner's leaf if the executor never boards them.
+        for (const c of await this.delegatedExecutorContracts("boarding")) {
+            if (allowed.has(c.signer)) add(c.script);
+        }
         return [...byScript.values()];
     }
 
@@ -2086,39 +2300,51 @@ export class ReadonlyWallet implements IReadonlyWallet {
     }
 
     /**
-     * @internal {@link getBoardingUtxos} minus those an in-flight settle is spending or an
-     * unresolved intent locks, for SDK picks. The getter itself lists them: callers that mirror it
+     * @internal {@link getBoardingUtxos} minus those an in-flight settle is spending, an
+     * unresolved intent locks or a live executor watch leaves to the executor, for SDK picks. The getter itself lists them: callers that mirror it
      * (the worker's cache and broadcasts, balances) must not see a settle's inputs vanish, and then
      * stay gone if it fails.
      */
     async getSelectableBoardingUtxos(): Promise<ExtendedCoin[]> {
-        const [utxos, locked] = await Promise.all([
+        const [utxos, locked, delegated] = await Promise.all([
             this.getBoardingUtxos(),
             this.lockedOutpoints(),
+            this.liveDelegatedBoardingTrees(),
         ]);
-        return excludeUnselectable(utxos, this._pendingSpendOutpoints, locked);
+        return excludeUnselectable(
+            delegated.size === 0
+                ? utxos
+                : utxos.filter((u) => !delegated.has(hex.encode(u.tapTree))),
+            this._pendingSpendOutpoints,
+            locked,
+        );
     }
 
     /**
      * @internal {@link getSelectableBoardingUtxos} for every boarding address history shows,
-     * current and deprecated signers, grouped by signer. Only the boarding sweep reads it: a
-     * unilateral exit needs no operator, so it recovers coins that `settle` must not take.
+     * current and deprecated signers, grouped by signer. The periodic settle takes the current
+     * signer's groups except `delegated` ones; the boarding sweep takes them all: a unilateral
+     * exit needs no operator, so it recovers coins that `settle` must not take.
      */
     async getSelectableBoardingUtxoGroups(): Promise<BoardingUtxoGroup[]> {
         // A deprecated signer's address is recovery-only, so a failed lookup waits for the next
         // poll rather than aborting the settle and renewal that share it.
-        const [groups, locked] = await Promise.all([
+        const [groups, locked, delegated] = await Promise.all([
             this.getBoardingUtxosForSigners(
                 this.watchedBoardingSigners(),
                 new Set(this._deprecatedSigners.keys()),
             ),
             this.lockedOutpoints(),
+            this.liveDelegatedBoardingTrees(),
         ]);
         // A superset of what `getBoardingUtxos` fetches, so the balance flag stays accurate.
         this.boardingLoaded = true;
         return groups.map((group) => ({
             ...group,
             coins: excludeUnselectable(group.coins, this._pendingSpendOutpoints, locked),
+            ...(delegated.size > 0 && delegated.has(hex.encode(group.tapscript.encode()))
+                ? { delegated: true as const }
+                : {}),
         }));
     }
 
@@ -2168,6 +2394,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
         let indexerStopFunc: (() => void) | undefined;
         let boardingRotationStopFunc: (() => void) | undefined;
         let stopped = false;
+        let watchedSet: string | undefined;
 
         // (Re)subscribe to the CURRENT boarding-address set, serialized on one chain so a burst of
         // rotations can't interleave teardown/setup and leak a watcher.
@@ -2180,6 +2407,9 @@ export class ReadonlyWallet implements IReadonlyWallet {
                     const boardingAddresses = await this.getBoardingAddresses();
                     if (boardingAddresses.length === 0) return;
                     const boardingAddressSet = new Set(boardingAddresses);
+                    // a rotation is announced twice: by the contract it saves, then the wallet
+                    const setKey = [...boardingAddressSet].sort().join(",");
+                    if (setKey === watchedSet) return;
 
                     // Subscribe-then-swap: a throw leaves the old watcher live (stale set, not
                     // none), and there's no blind window where a deposit could be seeded as
@@ -2223,6 +2453,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
 
                     // Brief overlap is fine: at worst a duplicate notification, never a miss.
                     onchainStopFunc = stop;
+                    watchedSet = setKey;
                     previousStop?.();
                 })
                 .catch((e) => {
@@ -2250,7 +2481,11 @@ export class ReadonlyWallet implements IReadonlyWallet {
                 if (!isContractVtxoEvent(event)) {
                     return;
                 }
-                if (event.contract.type !== "default" && event.contract.type !== "delegate") {
+                if (!WALLET_CONTRACT_TYPES.includes(event.contract.type)) {
+                    return;
+                }
+                // its coins are UTXOs, reported by the boarding watcher above
+                if (scopeOf(event.contract) === "onchain") {
                     return;
                 }
 
@@ -2307,12 +2542,12 @@ export class ReadonlyWallet implements IReadonlyWallet {
 
     /**
      * Get all pkScript hex strings for the wallet's own addresses
-     * (both delegate and non-delegate, current and historical).
+     * (default, delegate and executor, current and historical).
      */
     async getWalletScripts(): Promise<string[]> {
         const manager = await this.getContractManager();
         const contracts = await manager.getContracts({
-            type: ["default", "delegate"],
+            type: [...WALLET_CONTRACT_TYPES],
         });
         return contracts.map((c) => c.script);
     }
@@ -2326,15 +2561,27 @@ export class ReadonlyWallet implements IReadonlyWallet {
 
         const manager = await this.getContractManager();
         const contracts = await manager.getContracts({
-            type: ["default", "delegate"],
+            type: [...WALLET_CONTRACT_TYPES],
         });
         for (const contract of contracts) {
             if (map.has(contract.script)) continue;
+            // boarding deposits are onchain, not virtual outputs
+            if (contract.type === "executor" && contract.params.template !== "renewal") continue;
             const handler = contractHandlers.get(contract.type);
             if (handler) {
                 const script = handler.createScript(contract.params) as
                     | DefaultVtxo.Script
                     | DelegateVtxo.Script;
+                if (
+                    contract.type === "executor" &&
+                    hex.encode(script.pkScript) !== contract.script
+                ) {
+                    console.warn(
+                        "Skipping delegated contract that no longer derives from its params",
+                        contract.script,
+                    );
+                    continue;
+                }
                 map.set(contract.script, script);
             }
         }
@@ -2357,7 +2604,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
      * // Create a contract for a Boltz swap
      * const contract = await manager.createContract({
      *   label: "Boltz Swap",
-     *   type: "vhtlc",
+     *   type: "arkade",
      *   params: { ... },
      *   script: swapScript,
      *   address: swapAddress,
@@ -2466,6 +2713,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
             },
             onchainProvider: this.onchainProvider,
             network: this.network,
+            onOnchainContractCreated: () => this.notifyBoardingRotation(),
         });
         try {
             // Baseline always-active contracts: `walletContractTimelocks` × {default, delegate}, bound
@@ -2476,13 +2724,17 @@ export class ReadonlyWallet implements IReadonlyWallet {
             // The matrix also fans the OPERATOR-signer axis (current + every deprecated signer), so funds
             // on a rotated-signer contract are watched from boot, not only after restore(). Deduped
             // by scriptHex.
-            const delegatePubKey =
-                this.offchainTapscript instanceof DelegateVtxo.Script
-                    ? this.offchainTapscript.options.delegatePubKey
-                    : undefined;
+            // Delegate rows fan over the configured key and Arkade's retired ones.
+            const delegatePubKeys = delegateDiscoveryKeys({
+                delegatePubKey:
+                    this.offchainTapscript instanceof DelegateVtxo.Script
+                        ? this.offchainTapscript.options.delegatePubKey
+                        : undefined,
+                retiredDelegatePubKeys: this.retiredDelegateKeys(),
+            });
             const baselineSigners = [
                 this.offchainTapscript.options.serverPubKey,
-                ...[...this._deprecatedSigners.keys()].map((h) => hex.decode(h)),
+                ...this.discoverableDeprecatedSigners(),
             ];
             const seenBaselineScripts = new Set<string>();
             const baseline: CreateContractParams[] = [];
@@ -2513,7 +2765,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
                         });
                     }
 
-                    if (delegatePubKey) {
+                    for (const delegatePubKey of delegatePubKeys) {
                         const delegateScript = new DelegateVtxo.Script({
                             pubKey: baselinePubkey,
                             serverPubKey,
@@ -2549,7 +2801,11 @@ export class ReadonlyWallet implements IReadonlyWallet {
             // default one (degenerate equal delays) keeps that type and the manager widens its scope.
             const boardingCsvTimelock =
                 this.boardingTapscript.options.csvTimelock ?? DefaultVtxo.Script.DEFAULT_TIMELOCK;
-            for (const serverPubKey of baselineSigners) {
+            const boardingSigners = [
+                this.offchainTapscript.options.serverPubKey,
+                ...[...this._deprecatedSigners.keys()].map((h) => hex.decode(h)),
+            ];
+            for (const serverPubKey of boardingSigners) {
                 const baselineBoarding = new DefaultVtxo.Script({
                     pubKey: baselinePubkey,
                     serverPubKey,
@@ -2654,6 +2910,8 @@ export class Wallet
 
     override readonly identity: Identity;
     private readonly _delegateManager?: IDelegateManager;
+    // the class, not the interface: `registerBoardingAt` is @internal
+    private readonly _executorManager?: ExecutorManagerImpl;
     private _vtxoManager?: VtxoManager;
     private _vtxoManagerInitializing?: Promise<VtxoManager>;
 
@@ -2688,7 +2946,7 @@ export class Wallet
         this.refreshDeprecatedSigners(info);
         try {
             const newActive = toXOnlySignerHex(info.signerPubkey);
-            const current = toXOnlySignerHex(hex.encode(this.arkServerPublicKey));
+            const current = toXOnlySignerHex(hex.encode(this.operatorPubkey));
             if (newActive !== current) {
                 // Thread the new epoch's checkpoint script through; a bad value throws and is
                 // caught below, leaving the wallet on its previous consistent epoch.
@@ -2716,6 +2974,19 @@ export class Wallet
     }
 
     private _receiveRotatorInstalled = false;
+
+    /** Rotates the boarding address once the executor boards a deposit at it. */
+    private _executorBoardUnsub?: () => void;
+    private _executorBootInstalled = false;
+    private _executorBoardChain: Promise<void> = Promise.resolve();
+    private _executorRefreshedAt = 0;
+    private _executorBoot?: Promise<void>;
+    private _executorRefreshing?: Promise<void>;
+    /**
+     * Set by dispose: a refresh stops between watches, and its queued writes do nothing. Rotations
+     * still drain.
+     */
+    private _executorStopping = false;
 
     /**
      * Descriptor-aware signer for inputs locked by rotated pubkeys (the rotator's instance).
@@ -2791,12 +3062,13 @@ export class Wallet
         return {
             network: { hrp: this.network.hrp },
             serverPubKey: this.offchainTapscript.options.serverPubKey,
-            deprecatedSignerPubKeys: [...this._deprecatedSigners.keys()].map((h) => hex.decode(h)),
+            deprecatedSignerPubKeys: this.discoverableDeprecatedSigners(),
             csvTimelocks: this.walletContractTimelocks,
             delegatePubKey:
                 this.offchainTapscript instanceof DelegateVtxo.Script
                     ? this.offchainTapscript.options.delegatePubKey
                     : undefined,
+            retiredDelegatePubKeys: this.retiredDelegateKeys(),
         };
     }
 
@@ -2823,11 +3095,11 @@ export class Wallet
     }
 
     /**
-     * @internal Sole write path for `arkServerPublicKey`; called by
+     * @internal Sole write path for `operatorPubkey`; called by
      * {@link Wallet.rotateServerSigner} after the rotated rows are persisted.
      */
-    setArkServerPublicKeyForRotation(serverPubKey: Bytes): void {
-        this._arkServerPublicKey = serverPubKey;
+    setOperatorPubkeyForRotation(serverPubKey: Bytes): void {
+        this._operatorPubkey = serverPubKey;
     }
 
     /**
@@ -2865,19 +3137,329 @@ export class Wallet
      * {@link maybeRotateBoardingAfterBoard} on every settle consuming a boarding UTXO; retired
      * addresses stay reachable through {@link getBoardingUtxos}.
      *
+     * While an executor boarding watch is live, the new key gets a watch of its own, and this
+     * returns its delegated address; if that registration fails or times out, the new key's own
+     * address. It waits for the boarding watch, unlike the rotation after a settle, but not for
+     * the renewal watch paired with it, which follows on the board chain.
+     *
      * @deprecated Use {@link getNewAddresses} — it mints any combination of
      * address types at one shared index, and reports the contract row behind
      * each. Note the difference in display behaviour: this method *swaps* the
      * advertised boarding address, where `getNewAddresses` mints side
-     * addresses and leaves {@link getBoardingAddress} alone. To keep this
-     * method's behaviour, keep calling this method.
+     * addresses and leaves {@link getBoardingAddress} alone. It also registers
+     * no executor watch: a deposit at its boarding address waits for this
+     * wallet's own settle. To keep this method's behaviour, keep calling this
+     * method.
      */
     async getNewBoardingAddress(): Promise<string> {
-        // Persisted before the swap, so a throw leaves the previous (watched) address displayed.
+        await this.onBoardChain(() => this.rotateBoarding());
+        return this.getBoardingAddress();
+    }
+
+    /**
+     * Allocate the next boarding key, register its executor boarding watch, then swap the display.
+     * Persisted before the swap, so a throw leaves the previous (watched) address displayed. The
+     * row is tagged at allocation: a restart before the swap boots on the new key's own address,
+     * as after a failed registration. The renewal watch paired with it is queued after the swap:
+     * the new address needs only the boarding one, and the old address, just paid, stays shown
+     * until then.
+     */
+    private async rotateBoarding(): Promise<void> {
         const [minted] = await this.allocateAddresses(["boarding"], false, true);
-        if (!minted?.allocated) return this.getBoardingAddress();
-        if (minted.type === "boarding") this.setBoardingTapscriptForRotation(minted.tapscript);
-        return minted.address;
+        if (minted?.type !== "boarding" || !minted.allocated) return;
+        const extended = await this.extendBoardingWatch(minted.signingDescriptor);
+        // A signer rotation during the registration rebuilt the display under the new key: keep it.
+        // The minted index stays burned, and the next rotation mints under the new signer.
+        if (
+            toXOnlySignerHex(hex.encode(minted.tapscript.options.serverPubKey)) ===
+            toXOnlySignerHex(hex.encode(this.operatorPubkey))
+        ) {
+            this.setBoardingTapscriptForRotation(minted.tapscript);
+        }
+        const executor = this._executorManager;
+        if (!extended || !executor) return;
+        // Queued, not awaited: from inside a board-chain task it appends to the chain, and the
+        // dispose drain waits for it.
+        void this.onBoardChain(() =>
+            executor.pairRenewalAt(
+                minted.signingDescriptor,
+                extended.boarding,
+                extended.options,
+                extended.registration,
+            ),
+        );
+    }
+
+    /**
+     * Runs `task` after the rotations queued before it; its failure reaches only its caller. Never
+     * call {@link getNewBoardingAddress} from a task: it would wait on itself.
+     */
+    private onBoardChain<T>(task: () => Promise<T>): Promise<T> {
+        const run = this._executorBoardChain.then(task);
+        this._executorBoardChain = run.then(
+            () => undefined,
+            () => undefined,
+        );
+        return run;
+    }
+
+    /**
+     * Register the most recently registered live executor boarding watch again for a rotated
+     * key, so its deposits are boarded while the wallet is offline too. Not the displayed key's
+     * own watch: it may have none, and the parameters are wallet policy. It registers the
+     * boarding watch alone and returns it; the renewal watch paired with it, while renewal is on,
+     * is the caller's to queue. Best-effort: on failure, undefined, and the key shows its own
+     * address, which the wallet boards once online.
+     */
+    private async extendBoardingWatch(descriptor: string): Promise<
+        | {
+              boarding: ExecutorWatchRegistration;
+              options: DelegationOptions;
+              registration: RegistrationOptions;
+          }
+        | undefined
+    > {
+        if (!this._executorManager) return undefined;
+        const server = toXOnlySignerHex(hex.encode(this.operatorPubkey));
+        const watch = (await this.delegatedExecutorContracts("boarding")).find(
+            (c) => c.live && c.signer === server,
+        );
+        if (!watch) return undefined;
+        const { options, registration } = extensionOf(watch, this.network);
+        try {
+            const boarding = await this._executorManager.registerBoardingAt(
+                descriptor,
+                options,
+                registration,
+                { pair: false },
+            );
+            return { boarding, options, registration };
+        } catch (e) {
+            console.warn("Failed to register an executor watch for the new boarding address", e);
+            return undefined;
+        }
+    }
+
+    /**
+     * @internal Register the executor twin of the receive key at `descriptor`, under the params
+     * of {@link delegationSource}: none means the app never opted in, and nothing is done.
+     * Only the displayed key gets one: look-ahead addresses may have been issued to others and
+     * are not delegated. Never throws: on failure the own address is shown until
+     * {@link syncReceiveDelegation} registers the twin.
+     */
+    async registerReceiveTwin(descriptor: string): Promise<void> {
+        const executor = this._executorManager;
+        if (!executor) return;
+        try {
+            const watch = this.delegationSource(
+                await this.liveRenewalWatches(toXOnlySignerHex(hex.encode(this.operatorPubkey))),
+            );
+            if (!watch) return;
+            const { options, registration } = extensionOf(watch, this.network);
+            await executor.registerRenewalAt(descriptor, options, registration);
+        } catch (e) {
+            console.warn("Failed to register an executor watch for the new receive address", e);
+        }
+    }
+
+    /**
+     * The live renewal watch whose params a twin copies: the displayed boarding key's, which
+     * `registerRenewal` registers with the app's params, else the newest.
+     */
+    private delegationSource(
+        watches: DelegatedContractWatch[],
+    ): DelegatedContractWatch | undefined {
+        const boarding = hex.encode(this._boardingTapscript.options.pubKey);
+        return watches.find((w) => w.owner === boarding) ?? watches[0];
+    }
+
+    private _receiveSyncFailedAt = 0;
+
+    /**
+     * @internal The upkeep of receive delegation for an HD wallet that opted in, run from the poll
+     * and at boot, and never throwing:
+     * - the receive key never is the displayed boarding key, as a payment at the twin would
+     *   rotate boarding: it rotates boarding first, once, when they coincide;
+     * - the displayed receive key gets its twin when a rotation could not register one, or a new
+     *   one when the app registered renewal with other params since.
+     *
+     * A failure is not tried again for a few minutes, as the executor may be down.
+     */
+    private syncReceiveDelegation(): Promise<void> {
+        const executor = this._executorManager;
+        if (!executor || !this._descriptorProvider) return Promise.resolve();
+        return this.onBoardChain(async () => {
+            if (
+                this._executorStopping ||
+                Date.now() - this._receiveSyncFailedAt < EXECUTOR_RECEIVE_RETRY_MS
+            ) {
+                return;
+            }
+            const signer = toXOnlySignerHex(hex.encode(this.operatorPubkey));
+            const watches = await this.liveRenewalWatches(signer);
+            // Never opted in
+            if (watches.length === 0) return;
+            const key = hex.encode(this.offchainTapscript.options.pubKey);
+            if (key === hex.encode(this._boardingTapscript.options.pubKey)) {
+                await this.rotateBoarding();
+            }
+            const source = this.delegationSource(watches)!;
+            const twin = watches.find((w) => w.owner === key);
+            if (twin && sameDelegation(twin, source)) return;
+            const [row] = await (await this.getContractManager()).getContracts({
+                script: this.defaultContractScript,
+            });
+            const descriptor = row?.metadata?.signingDescriptor;
+            const { options, registration } = extensionOf(source, this.network);
+            await executor.registerRenewalAt(
+                typeof descriptor === "string"
+                    ? descriptor
+                    : await identityDescriptor(this.identity),
+                options,
+                registration,
+            );
+        }).catch((e) => {
+            this._receiveSyncFailedAt = Date.now();
+            console.warn("Failed to keep the receive address under executor delegation", e);
+        });
+    }
+
+    /**
+     * @internal Called when `registerRenewal` succeeds: the receive key and the boarding key it
+     * just registered are the same until the sync separates them, so it runs now, not at the
+     * next poll.
+     */
+    onRenewalRegistered(): void {
+        void this.syncReceiveDelegation();
+    }
+
+    /**
+     * Startup work for an executor: refresh its watches (every wallet), then, with a descriptor
+     * provider, rotate-on-board. The executor boards a deposit into the renewal contract of its
+     * key, so a coin there while that key is displayed means the address was used. Renewals and a
+     * delegated coin's change land there too, and the trigger is still correct.
+     */
+    private async installExecutorBoot(): Promise<void> {
+        if (!this._executorManager || this._executorBootInstalled) return;
+        const rotates = !!this._descriptorProvider;
+        // A static wallet keeps its contract manager lazy: the task below boots it.
+        const eager = rotates ? await this.getContractManager() : undefined;
+        this._executorBootInstalled = true;
+        this._executorStopping = false;
+        if (eager) {
+            this._executorBoardUnsub = eager.onContractEvent((event) => {
+                if (event.type !== "vtxo_received" || !isContractVtxoEvent(event)) return;
+                const { type, params } = event.contract;
+                if (type !== ExecutorContractHandler.type || params.template !== "renewal") return;
+                this.queueExecutorBoardRotation(params.owner);
+            });
+        }
+        // Unawaited, so lazy init stays lazy; dispose waits for it. Off the board chain: the
+        // refresh queues its own writes there.
+        this._executorBoot = (async () => {
+            try {
+                const manager = eager ?? (await this.getContractManager());
+                await manager.whenBooted?.().catch(() => undefined);
+            } catch (e) {
+                console.warn("Failed to boot the contracts for the executor refresh", e);
+                return;
+            }
+            // First: a rotation then extends from watches that are still held.
+            await this.refreshExecutorWatches();
+            if (rotates) await this.onBoardChain(() => this.rotateForExecutorCoinAtBoot());
+        })();
+    }
+
+    /**
+     * @internal Register again the executor watches the service let lapse, see
+     * {@link ExecutorManagerImpl.refreshWatches}; runs at startup for every wallet with an executor
+     * and from the poll of the {@link VtxoManager} every cycle. At most once a day, reloads
+     * included. Its writes go on the board chain, so they never interleave a rotation's
+     * registration, and a rotation waits for one write at most. Concurrent calls share one run.
+     * Best-effort: never throws. Never call it from a board chain task: it would wait on itself.
+     */
+    refreshExecutorWatches(): Promise<void> {
+        this._executorRefreshing ??= this.refreshExecutorWatchesNow()
+            .then(() => this.syncReceiveDelegation())
+            .finally(() => {
+                this._executorRefreshing = undefined;
+            });
+        return this._executorRefreshing;
+    }
+
+    private async refreshExecutorWatchesNow(): Promise<void> {
+        const executor = this._executorManager;
+        if (!executor || this._executorStopping) return;
+        if (Date.now() - this._executorRefreshedAt < EXECUTOR_REFRESH_INTERVAL_MS) return;
+        const stored = await this.walletRepository.getWalletState().then(
+            (state) => state?.settings?.[EXECUTOR_REFRESHED_KEY],
+            () => undefined,
+        );
+        if (typeof stored === "number" && stored <= Date.now()) {
+            this._executorRefreshedAt = Math.max(this._executorRefreshedAt, stored);
+            if (Date.now() - this._executorRefreshedAt < EXECUTOR_REFRESH_INTERVAL_MS) return;
+        }
+        // Stamped before the call: an unreachable executor is tried again next interval, not
+        // every poll. Stored only once it answered, so a reload retries a failed refresh.
+        const at = Date.now();
+        this._executorRefreshedAt = at;
+        try {
+            await executor.refreshWatches({
+                write: (task) => this.onBoardChain(task),
+                stopped: () => this._executorStopping,
+            });
+        } catch (e) {
+            console.warn("Failed to refresh the executor watches", e);
+            return;
+        }
+        // Cut short: the next start refreshes again.
+        if (this._executorStopping) {
+            this._executorRefreshedAt = 0;
+            return;
+        }
+        await updateWalletState(this.walletRepository, (state) => ({
+            ...state,
+            settings: { ...state.settings, [EXECUTOR_REFRESHED_KEY]: at },
+        })).catch((e) => console.warn("Failed to store the executor refresh time", e));
+    }
+
+    /**
+     * Re-checked when it runs: an earlier rotation may have moved the displayed key, and the
+     * deposit's own rotation must then not burn another index.
+     */
+    private queueExecutorBoardRotation(owner: string | undefined): void {
+        void this.onBoardChain(async () => {
+            const displayed = hex.encode(this._boardingTapscript.options.pubKey);
+            if (owner?.slice(2).toLowerCase() !== displayed) return;
+            try {
+                await this.rotateBoarding();
+            } catch (e) {
+                console.warn("Failed to rotate boarding address after executor board", e);
+            }
+        });
+    }
+
+    /**
+     * A coin that predates the subscription raises no event: a stored one, or one the contract
+     * manager's boot sync writes, which is why this runs once that boot has finished. Any coin
+     * counts: it proves the key was used. Best-effort: a failed read must not fail the boot.
+     */
+    private async rotateForExecutorCoinAtBoot(): Promise<void> {
+        try {
+            const displayed = hex.encode(this._boardingTapscript.options.pubKey);
+            const rows = await collectContracts(this.contractRepository, {
+                type: [ExecutorContractHandler.type],
+            });
+            for (const row of rows) {
+                if (row.params.template !== "renewal") continue;
+                if (row.params.owner?.slice(2).toLowerCase() !== displayed) continue;
+                if (!(await hasVtxosForContract(this.walletRepository, row))) continue;
+                this.queueExecutorBoardRotation(row.params.owner);
+                return;
+            }
+        } catch (e) {
+            console.warn("Failed to look for an executor board at boot", e);
+        }
     }
 
     /**
@@ -3077,7 +3659,7 @@ export class Wallet
                     csvTimelock: timelockToSequence(csvTimelock).toString(),
                 },
                 script: hex.encode(tapscript.pkScript),
-                address: tapscript.address(this.network.hrp, this.arkServerPublicKey).encode(),
+                address: tapscript.address(this.network.hrp, this.operatorPubkey).encode(),
                 state: "active",
                 metadata: {
                     ...(tagSource && { source: WALLET_RECEIVE_SOURCE }),
@@ -3190,7 +3772,7 @@ export class Wallet
      * the stable public API.
      */
     async rotateServerSigner(newServerPubKey: Bytes, checkpointTapscript: string): Promise<void> {
-        const xonly = toXOnly(newServerPubKey, "ark signer key");
+        const xonly = toXOnly(newServerPubKey, "operator signer key");
 
         // Validate the operator-controlled checkpoint script FIRST (the provider defaults it to ""
         // when omitted), as `Wallet.create` does, so a bad rotation is side-effect-free and the
@@ -3203,7 +3785,7 @@ export class Wallet
         );
 
         // Fast path only; the authoritative re-check is inside `_doRotateServerSigner`.
-        if (equalBytes(xonly, this.arkServerPublicKey)) return;
+        if (equalBytes(xonly, this.operatorPubkey)) return;
 
         if (this._receiveRotator) {
             // Ride the rotator's chain so a concurrent receive rotation can't
@@ -3230,7 +3812,8 @@ export class Wallet
     ): Promise<void> {
         // Re-check under the serialization barrier: a prior queued rotation may
         // have already applied this signer.
-        if (equalBytes(xonly, this.arkServerPublicKey)) return;
+        if (equalBytes(xonly, this.operatorPubkey)) return;
+        const previousSigner = toXOnlySignerHex(hex.encode(this.operatorPubkey));
 
         const manager = await this.getContractManager();
 
@@ -3310,7 +3893,7 @@ export class Wallet
 
         this.setOffchainTapscriptForRotation(newOffchain);
         this.setBoardingTapscriptForRotation(newBoarding);
-        this.setArkServerPublicKeyForRotation(xonly);
+        this.setOperatorPubkeyForRotation(xonly);
         // Decoded up front in `rotateServerSigner`, so this commit cannot fail mid-rotation.
         this.setServerUnrollScriptForRotation(newServerUnrollScript);
 
@@ -3320,6 +3903,15 @@ export class Wallet
             await manager.refillLookAhead();
         } catch (e) {
             console.warn("look-ahead refill after server-signer rotation failed", e);
+        }
+
+        if (this._executorManager) {
+            const held = await this.liveRenewalWatches(previousSigner).catch(() => []);
+            if (held.length > 0) {
+                console.warn(
+                    "executor delegations stay under the previous operator key, and getAddress() shows the own address: call registerRenewal() again to delegate under the new one",
+                );
+            }
         }
     }
 
@@ -3332,7 +3924,7 @@ export class Wallet
     private readonly _settlingOutpoints = new Set<string>();
 
     /** Coalesces concurrent {@link restore} calls into one scan; cleared on settle. */
-    private _restoreInFlight?: Promise<void>;
+    private readonly _restores = new RestoreQueue();
 
     private _addPendingSpends(inputs: readonly ExtendedCoin[]): void {
         for (const input of inputs) {
@@ -3412,6 +4004,20 @@ export class Wallet
     // held sets already order a hold against a spend.
     private reservationQueue: Promise<void> = Promise.resolve();
 
+    private requireReservationRepository(): VtxoReservationRepository {
+        const repository = this.reservationRepository;
+        if (!repository) throw new Error("VTXO reservation repository is required");
+        if (
+            repository.version !== 2 ||
+            typeof repository.deleteReservationIfMatches !== "function"
+        ) {
+            throw new Error(
+                "VTXO reservation repository version 2 with atomic release is required",
+            );
+        }
+        return repository;
+    }
+
     private withReservationWrite(fn: () => Promise<void>): Promise<void> {
         const run = this.reservationQueue.then(fn);
         this.reservationQueue = run.catch(() => undefined);
@@ -3426,13 +4032,13 @@ export class Wallet
 
     /** Restored before automatic spending. Reusing an owner id must name the same inputs. */
     async reserveVtxosPersistently(outpoints: readonly Outpoint[], id: string): Promise<void> {
-        if (!this.reservationRepository) throw new Error("VTXO reservation repository is required");
+        const repository = this.requireReservationRepository();
         if (typeof id !== "string" || !id) throw new Error("Reservation id is required");
         const snapshot = outpoints.map(({ txid, vout }) => ({ txid, vout }));
         await this.withReservationWrite(async () => {
             const existing = this.persistentReservations.get(id);
             if (existing) {
-                if (outpointSetKey(existing) !== outpointSetKey(snapshot)) {
+                if (reservationOutpointSetKey(existing) !== reservationOutpointSetKey(snapshot)) {
                     throw new Error("Reservation id already holds different inputs");
                 }
                 return;
@@ -3443,7 +4049,7 @@ export class Wallet
                 this.persistentReservedOutpoints.add(`${txid}:${vout}`);
             try {
                 await assertNoIntentLockedInputs(snapshot, this.intentRepository);
-                await this.reservationRepository!.saveReservation({ id, outpoints: snapshot });
+                await repository.saveReservation({ id, outpoints: snapshot });
                 this.persistentReservations.set(id, snapshot);
             } catch (error) {
                 hold.release();
@@ -3460,11 +4066,15 @@ export class Wallet
      * newer hold under its id alone.
      */
     async releaseVtxoReservation(id: string, expected?: readonly Outpoint[]): Promise<void> {
-        if (!this.reservationRepository) throw new Error("VTXO reservation repository is required");
+        const repository = this.requireReservationRepository();
         await this.withReservationWrite(async () => {
             const outpoints = this.persistentReservations.get(id) ?? [];
-            if (expected && outpointSetKey(outpoints) !== outpointSetKey(expected)) return;
-            await this.reservationRepository!.deleteReservation(id);
+            if (
+                expected &&
+                reservationOutpointSetKey(outpoints) !== reservationOutpointSetKey(expected)
+            )
+                return;
+            if (!(await repository.deleteReservationIfMatches(id, expected ?? outpoints))) return;
             this.persistentReservations.delete(id);
             const stillNamed = new Set(
                 [...this.persistentReservations.values()]
@@ -3540,28 +4150,86 @@ export class Wallet
      *
      * @param opts.gapLimit - Consecutive-unused-index window. Default 20. A non-positive /
      * non-integer value throws synchronously.
+     * @param opts.ignoreBirthday - Probe every deprecated signer in this scan, including those
+     * an aezeed identity's birthday rules out. For funds that look missing. The boot baseline and
+     * the look-ahead band, including the one this restore refills, stay pruned: a later payment
+     * under a ruled-out signer needs another such restore.
      *
-     * @note Concurrent calls coalesce onto the running scan; their `gapLimit` is ignored.
+     * @note Concurrent calls coalesce onto the running scan and their `gapLimit` is ignored,
+     * except that `ignoreBirthday` never joins a pruned scan: it runs once that one settles.
      */
-    async restore(opts?: { gapLimit?: number }): Promise<void> {
-        // Coalesce FIRST so an ignored `gapLimit` never surfaces a misleading validation error.
-        if (this._restoreInFlight) return this._restoreInFlight;
+    async restore(opts?: { gapLimit?: number; ignoreBirthday?: boolean }): Promise<void> {
+        const ignoreBirthday = opts?.ignoreBirthday === true;
         const gapLimit = opts?.gapLimit ?? 20;
-        if (!Number.isInteger(gapLimit) || gapLimit <= 0) {
-            throw new Error(
-                `restore: gapLimit must be a positive integer (got ${String(opts?.gapLimit)})`,
-            );
-        }
-        this._restoreInFlight = (async () => {
-            await this._runRestore(gapLimit);
-            await runWalletRestoreHooks(this);
-        })().finally(() => {
-            this._restoreInFlight = undefined;
-        });
-        return this._restoreInFlight;
+        return this._restores.run(
+            ignoreBirthday,
+            async () => {
+                await this._runRestore(gapLimit, ignoreBirthday);
+                await runWalletRestoreHooks(this);
+            },
+            () => {
+                if (!Number.isInteger(gapLimit) || gapLimit <= 0) {
+                    throw new Error(
+                        `restore: gapLimit must be a positive integer (got ${String(opts?.gapLimit)})`,
+                    );
+                }
+            },
+        );
     }
 
-    private async _runRestore(gapLimit: number): Promise<void> {
+    /**
+     * The delegations of the persisted executor contracts, owner aside, so restore finds them at
+     * every key: {@link watchExecutorContracts} before `restore()` covers the rotated ones too.
+     */
+    private async executorWatchTemplates(): Promise<ExecutorWatchTemplate[]> {
+        const rows = await collectContracts(this.contractRepository, {
+            type: [ExecutorContractHandler.type],
+        });
+        const boarding = new Map<string, ExecutorWatchTemplate>();
+        const renewalOnly = new Map<string, ExecutorWatchTemplate>();
+        const boardingBases = new Set<string>();
+        for (const row of rows) {
+            try {
+                const p = ExecutorContractHandler.deserializeParams(row.params);
+                const keys = executorKeysOf(p);
+                const base = JSON.stringify([keys, p.exitDelay, p.renewalWindow, p.maxFee]);
+                const params = {
+                    exitDelay: p.exitDelay,
+                    renewalWindow: p.renewalWindow,
+                    maxFee: p.maxFee,
+                };
+                if (p.boardingExitDelay === undefined) {
+                    renewalOnly.set(base, { keys, params });
+                } else {
+                    boardingBases.add(base);
+                    // boarding rows differing only in their delay are distinct addresses
+                    boarding.set(JSON.stringify([base, p.boardingExitDelay]), {
+                        keys,
+                        params: { ...params, boardingExitDelay: p.boardingExitDelay },
+                    });
+                }
+            } catch (e) {
+                console.warn("Skipping malformed delegated contract", row.script, e);
+            }
+        }
+        // a renewal row's delegation is its boarding rows', minus the boarding delay
+        const templates = [
+            ...boarding.values(),
+            ...[...renewalOnly].filter(([base]) => !boardingBases.has(base)).map(([, t]) => t),
+        ];
+        // A wallet restored from its seed registers the contracts the operator signs alone. What it
+        // delegated under the network's emulator sits at the other contract of the same params.
+        const emulated = pinnedEmulatorPubkeys(this.network).flatMap((emulatorPubkey) =>
+            templates
+                .filter(({ keys }) => keys.emulatorPubkey === undefined)
+                .map((t) => ({ ...t, keys: { ...t.keys, emulatorPubkey } })),
+        );
+        const key = (t: ExecutorWatchTemplate) => JSON.stringify([t.keys, t.params]);
+        const stored = new Set(templates.map(key));
+        return [...templates, ...emulated.filter((t) => !stored.has(key(t)))];
+    }
+
+    private async _runRestore(gapLimit: number, ignoreBirthday: boolean): Promise<void> {
         // Keyring foreign keys sit outside the derivation tree the gap scan walks, so only the
         // unwrapped HD provider counts. `instanceof` (inside the getter), not duck-typing: a
         // non-HD provider exposing a same-named method would TypeError mid-scan.
@@ -3569,10 +4237,11 @@ export class Wallet
         const hd = provider !== undefined;
 
         // Manager init, the static identity descriptor, and operator info do not use each other.
-        const [manager, staticDescriptor, arkInfo] = await Promise.all([
+        const [manager, staticDescriptor, arkInfo, executorWatches] = await Promise.all([
             this.getContractManager(),
             hd ? undefined : identityDescriptor(this.identity),
             this.arkProvider.getInfo(),
+            this.executorWatchTemplates(),
         ]);
         const materialize = (index: number): string =>
             hd ? provider.materializeDescriptorAt(index) : staticDescriptor!;
@@ -3584,10 +4253,14 @@ export class Wallet
 
         // Current and deprecated signers from one fresh snapshot so they're mutually consistent
         // (NArk parity), rather than mixing a stale instance signer with fresh history.
-        const currentSignerPubKey = toXOnly(hex.decode(arkInfo.signerPubkey), "ark signer key");
-        const deprecatedSignerPubKeys = arkInfo.deprecatedSigners.map((s) =>
-            toXOnly(hex.decode(s.pubkey), "deprecated signer key"),
+        const currentSignerPubKey = toXOnly(
+            hex.decode(arkInfo.signerPubkey),
+            "operator signer key",
         );
+        const birthday = ignoreBirthday ? undefined : this.identityBirthday;
+        const deprecatedSignerPubKeys = arkInfo.deprecatedSigners
+            .filter((s) => !signerRetiredBefore(s.cutoffDate, birthday))
+            .map((s) => toXOnly(hex.decode(s.pubkey), "deprecated signer key"));
 
         const deps: DiscoveryDeps = {
             indexerProvider: this.indexerProvider,
@@ -3602,6 +4275,14 @@ export class Wallet
             boardingTimelock:
                 this.boardingTapscript.options.csvTimelock ?? DefaultVtxo.Script.DEFAULT_TIMELOCK,
             delegatePubKey,
+            // Raw hex: the lookup skips malformed signers rather than failing the restore.
+            retiredDelegatePubKeys: this.executorProvider
+                ? retiredDelegatePubKeys(this.network, [
+                      arkInfo.signerPubkey,
+                      ...arkInfo.deprecatedSigners.map((s) => s.pubkey),
+                  ])
+                : [],
+            executorWatches,
         };
 
         const result = await manager.scanContracts({
@@ -3655,6 +4336,12 @@ export class Wallet
 
     private _concurrentSpending = false;
     private _submitsAwaitingFinalize = 0;
+    private pendingTxRecoveryDeferred = false;
+
+    /** @internal */
+    get hasDeferredPendingTxRecovery(): boolean {
+        return this.pendingTxRecoveryDeferred;
+    }
 
     /** @see WalletConfig.concurrentSpending */
     get concurrentSpending(): boolean {
@@ -3665,16 +4352,30 @@ export class Wallet
     declare readonly arkProvider: OperatorProvider;
 
     /**
-     * Broadcast access bound to this wallet's operator, so a plugin needs only the wallet. Not on
+     * Submits to this wallet's operator, so a plugin needs only the wallet. Not on
      * {@link ReadonlyWallet}: a readonly wallet or `toReadonly()` view must not be able to submit.
      */
-    async getArkadeBroadcaster(): Promise<ArkadeBroadcaster> {
+    async getSubmitProvider(): Promise<SubmitProvider> {
         const ark = this.arkProvider;
         return {
-            submitTx: (signedArkTx, checkpointTxs) => ark.submitTx(signedArkTx, checkpointTxs),
+            submitTx: async (signedArkTx, checkpointTxs) => {
+                this.assertNoDeferredPendingTxRecovery();
+                return ark.submitTx(signedArkTx, checkpointTxs);
+            },
             finalizeTx: (arkTxid, finalCheckpointTxs) =>
                 ark.finalizeTx(arkTxid, finalCheckpointTxs),
         };
+    }
+
+    /** @deprecated Use {@link getSubmitProvider}. */
+    getArkadeBroadcaster(): Promise<SubmitProvider> {
+        return this.getSubmitProvider();
+    }
+
+    private assertNoDeferredPendingTxRecovery(): void {
+        if (this.pendingTxRecoveryDeferred) {
+            throw new Error("Pending Arkade transaction recovery is required before sending");
+        }
     }
 
     protected constructor(
@@ -3683,7 +4384,7 @@ export class Wallet
         onchainProvider: OnchainProvider,
         arkProvider: OperatorProvider,
         indexerProvider: IndexerProvider,
-        arkServerPublicKey: Bytes,
+        operatorPubkey: Bytes,
         offchainTapscript: DefaultVtxo.Script | DelegateVtxo.Script,
         boardingTapscript: DefaultVtxo.Script,
         serverUnrollScript: CSVMultisigTapscript.Type,
@@ -3704,6 +4405,7 @@ export class Wallet
         protected readonly batchExpiryPolicy?: Partial<BatchExpiryPolicy>,
         /** @see WalletConfig.oneShotSubmit */
         readonly oneShotSubmit: boolean = true,
+        executorProvider?: ExecutorProvider,
     ) {
         super(
             identity,
@@ -3711,7 +4413,7 @@ export class Wallet
             onchainProvider,
             arkProvider,
             indexerProvider,
-            arkServerPublicKey,
+            operatorPubkey,
             offchainTapscript,
             boardingTapscript,
             dustAmount,
@@ -3720,6 +4422,7 @@ export class Wallet
             delegateProvider,
             watcherConfig,
             walletContractTimelocks,
+            executorProvider,
         );
         this.identity = identity;
 
@@ -3727,6 +4430,9 @@ export class Wallet
             settlementConfig !== undefined ? settlementConfig : { ...DEFAULT_SETTLEMENT_CONFIG };
         this._delegateManager = delegateProvider
             ? new DelegateManagerImpl(delegateProvider, arkProvider, identity)
+            : undefined;
+        this._executorManager = executorProvider
+            ? new ExecutorManagerImpl(executorProvider, this)
             : undefined;
         this._serverUnrollScript = serverUnrollScript;
         this._receiveRotator = receiveRotator;
@@ -3776,6 +4482,12 @@ export class Wallet
                 }
                 this._receiveRotatorInstalled = true;
             }
+            try {
+                await this.installExecutorBoot();
+            } catch (installErr) {
+                await manager.dispose();
+                throw installErr;
+            }
             this._vtxoManager = manager;
             return manager;
         } finally {
@@ -3796,10 +4508,12 @@ export class Wallet
     }
 
     override async dispose(): Promise<void> {
+        // First: the VtxoManager's dispose below waits for a poll, which may be refreshing.
+        this._executorStopping = true;
         await Promise.allSettled([...this.reservationWrites]);
         // Drain an in-flight restore so it can't hit torn-down managers (deadlock-free:
         // _runRestore never calls dispose()).
-        await this._restoreInFlight?.catch(() => undefined);
+        await this._restores.pending?.catch(() => undefined);
 
         this._serverInfoUnsub?.();
         this._serverInfoUnsub = undefined;
@@ -3814,7 +4528,12 @@ export class Wallet
         } catch (error) {
             rotatorError = error;
         }
+        this._executorBoardUnsub?.();
+        this._executorBoardUnsub = undefined;
+        this._executorBootInstalled = false;
 
+        // Before the drain: it waits for an in-flight poll or settle, the producers of
+        // post-board rotations.
         const manager =
             this._vtxoManager ??
             (this._vtxoManagerInitializing
@@ -3829,6 +4548,17 @@ export class Wallet
         } finally {
             this._vtxoManager = undefined;
             this._vtxoManagerInitializing = undefined;
+            // They queue on the chain until they end; never reject.
+            await this._executorBoot;
+            await this._executorRefreshing;
+            this._executorBoot = undefined;
+            // A task can queue another while it runs: drain until the chain stops moving. Never
+            // rejects, and before the contract manager goes, which a drained rotation writes to.
+            let chain: Promise<void>;
+            do {
+                chain = this._executorBoardChain;
+                await chain;
+            } while (chain !== this._executorBoardChain);
             await super.dispose();
         }
 
@@ -3954,6 +4684,7 @@ export class Wallet
                     : {}),
             },
             config.oneShotSubmit,
+            setup.executorProvider,
         );
         wallet.lazyInitialization = config.lazyInitialization ?? false;
         wallet._serverInfoSource = setup.serverInfoSource;
@@ -4067,7 +4798,7 @@ export class Wallet
             this.onchainProvider,
             this.arkProvider,
             this.indexerProvider,
-            this.arkServerPublicKey,
+            this.operatorPubkey,
             this.offchainTapscript,
             this.boardingTapscript,
             this.dustAmount,
@@ -4076,6 +4807,7 @@ export class Wallet
             this.delegateProvider,
             this.watcherConfig,
             this.walletContractTimelocks,
+            this.executorProvider,
         );
         this.copySyncOverlapTo(readonly);
         // Carry the cached deprecated-signer set (with cutoffs) so the clone's
@@ -4088,6 +4820,11 @@ export class Wallet
     /** Returns the delegate manager when delegation support is configured. */
     async getDelegateManager(): Promise<IDelegateManager | undefined> {
         return this._delegateManager;
+    }
+
+    /** Returns the executor manager when an executor is configured. */
+    async getExecutorManager(): Promise<IExecutorManager | undefined> {
+        return this._executorManager;
     }
 
     /**
@@ -4353,6 +5090,11 @@ export class Wallet
             signingPublicKeys.push(hex.encode(await session.getPublicKey()));
         }
 
+        // SDK picks were read through the contract manager, so they already carry the tweaks.
+        if (!picked) {
+            params = { ...params, inputs: await withOperatorKeyTweaks(this, params.inputs) };
+        }
+
         const [intent, deleteIntent] = await Promise.all([
             this.makeRegisterIntentSignature(
                 params.inputs,
@@ -4531,6 +5273,10 @@ export class Wallet
      * Boarding has no on-chain receive event (the watcher sees only the L2 indexer), so a settle
      * consuming a boarding UTXO (a non-VTXO, non-arknote input) is the trigger. No-op without a
      * descriptor provider. Best-effort: the settle has committed, so failures are only logged.
+     *
+     * With an executor the rotation runs in the background, as its watch is a network round the
+     * settle (and the tx lock it holds) must not wait on. The old key's delegated address stays
+     * displayed, still watched, until the new watch exists: the brief reuse is intended.
      */
     private async maybeRotateBoardingAfterBoard(inputs: SettleParams["inputs"]): Promise<void> {
         if (!this._descriptorProvider) return;
@@ -4538,11 +5284,14 @@ export class Wallet
             (input) => typeof input !== "string" && !isVirtualCoin(input),
         );
         if (!consumedBoarding) return;
-        try {
-            await this.getNewBoardingAddress();
-        } catch (e) {
-            console.warn("Failed to rotate boarding address after board", e);
-        }
+        const rotation = this.onBoardChain(async () => {
+            try {
+                await this.rotateBoarding();
+            } catch (e) {
+                console.warn("Failed to rotate boarding address after board", e);
+            }
+        });
+        if (!this._executorManager) await rotation;
     }
 
     private async handleSettlementFinalizationEvent(
@@ -4592,6 +5341,7 @@ export class Wallet
                     // input found in the settlement tx, sign it
                     settlementPsbt.updateInput(i, {
                         tapLeafScript: [input.forfeitTapLeafScript],
+                        sighashType: SigHash.DEFAULT,
                     });
                     const script = settlementPsbt.getInput(i).witnessUtxo?.script;
                     if (!script) {
@@ -4960,12 +5710,40 @@ export class Wallet
     }
 
     /** @see IWallet.cosignOnchainTx */
-    async cosignOnchainTx(psbt: string | Transaction): Promise<string> {
-        const tx = typeof psbt === "string" ? SdkTransaction.fromPSBT(base64.decode(psbt)) : psbt;
-        return this._withTxLock(async () => {
-            await (await this.getContractManager()).syncOnchain();
-            return this._cosignOnchainTxImpl(tx);
-        });
+    async cosignOnchainTx(
+        psbt: string | Transaction,
+        options?: CosignOnchainOptions,
+    ): Promise<string> {
+        const validUntil = captureSendDeadline(options?.validUntil);
+        let handedToProvider = false;
+        const submission = {
+            validUntil,
+            beforeSubmit: () => {
+                handedToProvider = true;
+            },
+        };
+        try {
+            assertSendDeadline(validUntil);
+            const tx =
+                typeof psbt === "string" ? SdkTransaction.fromPSBT(base64.decode(psbt)) : psbt;
+            return await this._withTxLock(async () => {
+                await (await this.getContractManager()).syncOnchain();
+                return this._cosignOnchainTxImpl(tx, submission);
+            });
+        } catch (error) {
+            if (validUntil === undefined) throw error;
+            if (!handedToProvider) {
+                if (error instanceof SendDeadlineExceededError) throw error;
+                throw new OnchainCosignNotSubmittedError(error);
+            }
+            if (
+                error instanceof SendDeadlineExceededError ||
+                error instanceof OnchainCosignNotSubmittedError
+            ) {
+                throw new OnchainCosignAmbiguousError(error.message, { cause: error });
+            }
+            throw error;
+        }
     }
 
     /** @see IWallet.sendOnchain */
@@ -5007,15 +5785,20 @@ export class Wallet
         } else if (sync) {
             await manager.syncOnchain();
         }
-        const [tip, locked] = await Promise.all([
+        const [tip, locked, delegated] = await Promise.all([
             this.onchainProvider.getChainTip(),
             this.lockedOutpoints(),
+            this.liveDelegatedBoardingTrees(),
         ]);
         const dropped = new Map<string, string>();
         const candidates = (await this.onchainCoins(manager))
-            .filter(({ coin, contract }) => {
+            .filter(({ coin, contract, script }) => {
                 if (named) return named.has(vtxoOutpoint(coin));
-                return isContractGenericallySpendable(contract);
+                // a live watch's deposits are the executor's to board
+                return (
+                    isContractGenericallySpendable(contract) &&
+                    !delegated.has(hex.encode(script.encode()))
+                );
             })
             .filter(({ coin, contract }) => {
                 const key = vtxoOutpoint(coin);
@@ -5042,7 +5825,7 @@ export class Wallet
                 .map((o) => dropped.get(o) ?? `${o} is not a known unspent onchain coin`);
             if (reasons.length > 0) throw new OnchainCosignPreflightError(reasons.join("; "));
         }
-        const feeRate = (await this.onchainProvider.getFeeRate()) ?? 1;
+        const feeRate = await providerFeeRate(this.onchainProvider);
         const tx = new SdkTransaction({ version: 2 });
 
         if (sweepTo) {
@@ -5084,7 +5867,10 @@ export class Wallet
         return tx;
     }
 
-    private async _cosignOnchainTxImpl(tx: Transaction): Promise<string> {
+    private async _cosignOnchainTxImpl(
+        tx: Transaction,
+        submission?: Pick<OnchainSpendDeps, "validUntil" | "beforeSubmit">,
+    ): Promise<string> {
         const manager = await this.getContractManager();
         const tip = await this.onchainProvider.getChainTip();
         const owned = new Map(
@@ -5131,18 +5917,31 @@ export class Wallet
         let outSum = 0n;
         for (let i = 0; i < tx.outputsLength; i++) outSum += tx.getOutput(i).amount ?? 0n;
         if (outSum > inSum) throw new Error(`outputs ${outSum} exceed inputs ${inSum}`);
-        if (arkInputs.size > 0 && tx.inputsLength > MAX_COSIGN_INPUTS) {
+
+        // Includes deprecated keys past their cutoff, which the operator no longer signs with; the
+        // emulator can't sign them either, so routing one to the operator only changes the refusal.
+        const operated = operatorCosignedInputs(tx, [
+            this._operatorPubkey,
+            ...[...this._deprecatedSigners.keys()].map((k) => hex.decode(k)),
+        ]);
+        const viaOperator = emulated.size > 0 && operated.size === emulated.size;
+        if ((arkInputs.size > 0 || viaOperator) && tx.inputsLength > MAX_COSIGN_INPUTS) {
             throw new OnchainCosignPreflightError(
                 `${tx.inputsLength} inputs exceed arkd's limit of ${MAX_COSIGN_INPUTS}`,
             );
         }
-
-        if (emulated.size > 0) await attachPrevoutTxs(tx, this.onchainProvider);
+        if (operated.size > 0 && !viaOperator) {
+            throw new OnchainCosignPreflightError(
+                "inputs that need the emulator and inputs the operator cosigns itself cannot share a transaction; spend them separately",
+            );
+        }
+        if (emulated.size > 0 && !viaOperator) await attachPrevoutTxs(tx, this.onchainProvider);
         const signed = (await this._signerRouter.sign(
             tx,
             this.inputSigningJobsFromWitnessUtxos(tx, ownedIndexes),
             { onUnknownScript: "sign" },
         )) as Transaction;
+        if (viaOperator) assertOperatorPacketSignatures(signed, operated);
         const markPending = async (txid: string) => {
             try {
                 // The preflight tip: a fresh fetch failing here would leave the spend unmarked.
@@ -5161,6 +5960,8 @@ export class Wallet
                     arkProvider: this.arkProvider,
                     emulator: this._emulator,
                     onchainProvider: this.onchainProvider,
+                    viaOperator,
+                    ...submission,
                 });
             } catch (e) {
                 // Segwit txids ignore witnesses, so the unsigned id is the one arkd may have broadcast.
@@ -5307,13 +6108,56 @@ export class Wallet
     async finalizePendingTxs(
         vtxos?: ExtendedVirtualCoin[],
     ): Promise<{ finalized: string[]; pending: string[] }> {
+        return this.finalizePendingTxsImpl(vtxos);
+    }
+
+    /** @internal */
+    async deferPendingTxRecovery(): Promise<boolean> {
+        this.pendingTxRecoveryDeferred = await this.hasPendingTxFlag();
+        return this.pendingTxRecoveryDeferred;
+    }
+
+    /** @internal */
+    async resumeDeferredPendingTxs(isCurrent: () => boolean): Promise<void> {
+        // Outside the lock: a failure here never reached the operator, so it must not
+        // reach the unfencing below either.
+        const info = await this.getOperatorInfo({ requireLive: true });
+        if (info.network !== this.network.name) {
+            throw new Error("Operator network changed while recovering pending transactions");
+        }
+        await this._withTxLock(async () => {
+            if (!isCurrent()) return;
+            try {
+                // A stale local candidate list can miss the inputs of the interrupted send.
+                await this.finalizePendingTxsImpl(undefined, { info, isCurrent });
+            } catch (error) {
+                // One pass against a reachable operator is enough; `hasPendingTx` keeps
+                // what it left for the next startup, as a live boot would. Only a
+                // transient failure is worth another tick, so only it keeps the fence.
+                if (!isTransientOperatorError(error) && isCurrent()) {
+                    this.pendingTxRecoveryDeferred = false;
+                }
+                throw error;
+            }
+            if (isCurrent()) this.pendingTxRecoveryDeferred = false;
+        });
+    }
+
+    private async finalizePendingTxsImpl(
+        vtxos?: ExtendedVirtualCoin[],
+        recovery?: { info: OperatorInfo; isCurrent: () => boolean },
+    ): Promise<{ finalized: string[]; pending: string[] }> {
+        const isCurrent = recovery?.isCurrent ?? (() => true);
         const hasPending = await this.hasPendingTxFlag();
-        if (!hasPending) {
+        if (!hasPending || !isCurrent()) {
+            // Nothing left to recover, so nothing to block sends for.
+            if (!hasPending && isCurrent()) this.pendingTxRecoveryDeferred = false;
             return { finalized: [], pending: [] };
         }
 
         if (!vtxos || vtxos.length === 0) {
             const scriptMap = await this.getScriptMap();
+            if (!isCurrent()) return { finalized: [], pending: [] };
             const allExtended: ExtendedVirtualCoin[] = [];
 
             const fetchedVtxos = await getAllNormalizedVtxos(this.indexerProvider, [
@@ -5324,7 +6168,11 @@ export class Wallet
                 const vtxoScript = scriptMap.get(vtxo.script);
                 if (!vtxoScript) continue;
 
-                if (!vtxo.isSpent && !(vtxo.isPreconfirmed && !vtxo.isSwept)) {
+                // Recovery proves ownership of historical outputs, swept included, but
+                // subdust and exited outputs sink the whole proof — as in claimCash.
+                if (recovery) {
+                    if (isSubdust(vtxo, this.dustAmount) || vtxo.isUnrolled) continue;
+                } else if (!vtxo.isSpent && !(vtxo.isPreconfirmed && !vtxo.isSwept)) {
                     continue;
                 }
 
@@ -5337,6 +6185,7 @@ export class Wallet
             }
 
             if (allExtended.length === 0) {
+                // Without a proof input, there is no operator response to clear the flag.
                 return { finalized: [], pending: [] };
             }
 
@@ -5347,7 +6196,10 @@ export class Wallet
             batches.push(vtxos.slice(i, i + MAX_INPUTS_PER_PROOF));
         }
 
-        const unrollCandidates = this.checkpointUnrollCandidates(await this.arkProvider.getInfo());
+        const unrollCandidates = this.checkpointUnrollCandidates(
+            recovery?.info ?? (await this.arkProvider.getInfo()),
+        );
+        if (!isCurrent()) return { finalized: [], pending: [] };
         // Checked against every VTXO of this run, not the chunk that produced
         // the proof: a pending tx spends whatever the interrupted send did, and
         // its inputs can straddle two chunks.
@@ -5359,20 +6211,23 @@ export class Wallet
         // Track seen arkTxids so parallel batches don't finalize the same tx twice
         const seen = new Set<string>();
 
-        const results = await Promise.all(
+        const results = await Promise.allSettled(
             batches.map(async (batch) => {
                 const batchFinalized: string[] = [];
                 const batchPending: string[] = [];
 
                 const intent = await this.makeGetPendingTxIntentSignature(batch);
+                if (!isCurrent()) return { finalized: batchFinalized, pending: batchPending };
                 const pendingTxs = await this.arkProvider.getPendingTxs(intent);
 
                 for (const pendingTx of pendingTxs) {
+                    if (!isCurrent()) break;
                     if (seen.has(pendingTx.arkTxid)) continue;
                     seen.add(pendingTx.arkTxid);
 
                     batchPending.push(pendingTx.arkTxid);
                     try {
+                        const context = `pending tx ${pendingTx.arkTxid}`;
                         const checkpointTxs = pendingTx.signedCheckpointTxs.map((c) => {
                             const tx = Transaction.fromPSBT(base64.decode(c));
                             assertAllowedSighashTypes(tx);
@@ -5380,12 +6235,29 @@ export class Wallet
                         });
                         // Registered by an earlier process, so checkpoints are rebuilt, not
                         // recalled; a mismatch stays pending for the next init.
-                        assertCheckpointsMatchInputs(
+                        const localCheckpoints = assertCheckpointsMatchInputs(
                             checkpointTxs,
                             checkpointInputs,
                             unrollCandidates,
-                            `pending tx ${pendingTx.arkTxid}`,
+                            context,
                         );
+                        // Rebuilding proves the checkpoint is ours to co-sign, not that anybody
+                        // asked for it. An unbacked entry is stuck on the operator regardless,
+                        // so failing closed here costs nothing the other entries need.
+                        if (!pendingTx.finalArkTx) {
+                            throw new ServerResponseMismatchError(
+                                `${context}: no final ark tx to bind the checkpoints to`,
+                            );
+                        }
+                        const finalArkTx = Transaction.fromPSBT(
+                            base64.decode(pendingTx.finalArkTx),
+                        );
+                        if (finalArkTx.id !== pendingTx.arkTxid) {
+                            throw new ServerResponseMismatchError(
+                                `${context}: final ark tx is ${finalArkTx.id}`,
+                            );
+                        }
+                        assertArkTxSignedOverCheckpoints(finalArkTx, localCheckpoints, context);
                         const checkpointJobs = checkpointTxs.map((tx) =>
                             this.inputSigningJobsFromWitnessUtxos(tx),
                         );
@@ -5393,6 +6265,7 @@ export class Wallet
                         const batchEligible =
                             isBatchSignable(identity) &&
                             (await this._signerRouter.canBatch(...checkpointJobs));
+                        if (!isCurrent()) break;
 
                         let finalCheckpoints: string[];
                         if (batchEligible) {
@@ -5422,9 +6295,14 @@ export class Wallet
                             );
                         }
 
+                        if (!isCurrent()) break;
                         await this.arkProvider.finalizeTx(pendingTx.arkTxid, finalCheckpoints);
                         batchFinalized.push(pendingTx.arkTxid);
                     } catch (error) {
+                        // In recovery a transient failure means the operator went away
+                        // mid-pass; swallowing it would unfence sends on a pass that never
+                        // reached a conclusion. A live boot still reports it as pending.
+                        if (recovery && isTransientOperatorError(error)) throw error;
                         console.error(
                             `Failed to finalize transaction ${pendingTx.arkTxid}:`,
                             error,
@@ -5441,15 +6319,19 @@ export class Wallet
 
         const finalized: string[] = [];
         const pending: string[] = [];
+        // Settled, not raced: failing out while a sibling batch is still signing would
+        // release the tx lock, and the next pass could finalize that tx a second time.
         for (const result of results) {
-            finalized.push(...result.finalized);
-            pending.push(...result.pending);
+            if (result.status === "rejected") throw result.reason;
+            finalized.push(...result.value.finalized);
+            pending.push(...result.value.pending);
         }
 
         // Only clear the flag if every discovered pending tx was finalized;
         // if any failed, keep it so recovery retries on next startup.
-        if (finalized.length === pending.length) {
-            await this.setPendingTxFlag(false);
+        if (finalized.length === pending.length && isCurrent()) {
+            await this.setPendingTxFlag(false, isCurrent);
+            if (isCurrent()) this.pendingTxRecoveryDeferred = false;
         }
 
         return { finalized, pending };
@@ -5460,7 +6342,11 @@ export class Wallet
      * and one per deprecated signer — else a pre-rotation tx would stay pending forever.
      */
     private checkpointUnrollCandidates(info: OperatorInfo): CSVMultisigTapscript.Type[] {
-        const current = CSVMultisigTapscript.decode(hex.decode(info.checkpointTapscript));
+        const current = assertValidServerUnrollScript(
+            info.checkpointTapscript,
+            this.network,
+            this.forfeitPubkey,
+        );
         const candidates = [this._serverUnrollScript, current];
         for (const deprecated of signerSetFromInfo(info).deprecated.keys()) {
             candidates.push(
@@ -5485,11 +6371,12 @@ export class Wallet
         return state?.settings?.hasPendingTx === true;
     }
 
-    private async setPendingTxFlag(value: boolean): Promise<void> {
-        await updateWalletState(this.walletRepository, (state) => ({
-            ...state,
-            settings: { ...state.settings, hasPendingTx: value },
-        }));
+    private async setPendingTxFlag(value: boolean, isCurrent = () => true): Promise<void> {
+        await updateWalletState(this.walletRepository, (state) =>
+            isCurrent()
+                ? { ...state, settings: { ...state.settings, hasPendingTx: value } }
+                : state,
+        );
     }
 
     /**
@@ -5497,18 +6384,18 @@ export class Wallet
      * key and returns the encoded token, claimable via `claimCash()` without sharing an address.
      *
      * Short-lived: it carries a private key, so hand it over and claim it promptly. Unclaimed past
-     * its batch expiry it is swept, and `claimCash` can only report it.
+     * its batch expiry it is swept, and `claimCash` recovers it through a settlement.
      *
-     * @param amount - Whole sats at or above dust (below dust mints an unspendable OP_RETURN).
+     * @param amount - Positive whole sats. Below dust mints an OP_RETURN output, which
+     * `claimCash` recovers only together with some of the claiming wallet's own coins.
      * @returns The encoded arkadeCash string (e.g., "arkadecash1...")
      */
     async createCash(amount: number): Promise<string> {
-        // A bare `amount < dust` guard would let NaN, Infinity and fractional
-        // amounts through (all compare false), and `send` itself defaults every
-        // falsy amount to a dust send rather than rejecting it.
-        if (!Number.isSafeInteger(amount) || amount < Number(this.dustAmount)) {
+        // A bare `amount <= 0` guard would let NaN and fractional amounts through,
+        // and `send` itself defaults every falsy amount to a dust send.
+        if (!Number.isSafeInteger(amount) || amount <= 0) {
             throw new Error(
-                `Invalid ArkadeCash amount ${amount}: must be a whole number of sats >= dust (${this.dustAmount})`,
+                `Invalid ArkadeCash amount ${amount}: must be a positive whole number of sats`,
             );
         }
 
@@ -5516,7 +6403,7 @@ export class Wallet
         const cashHrp = this.network.hrp.replace(/ark$/, "arkadecash");
 
         const cash = ArkadeCash.generate(
-            this.arkServerPublicKey,
+            this.operatorPubkey,
             this.offchainTapscript.options.csvTimelock,
             cashHrp,
         );
@@ -5545,9 +6432,11 @@ export class Wallet
      * in the keyring) and handed to the wallet's own recovery machinery, which
      * settles it back on the normal retry cadence. That import is the only
      * thing `claimCash` persists, and the key is purged once recovery
-     * completes. Anything neither sweepable nor recoverable — subdust, already
-     * claimed, or asset-bearing — is returned in `unclaimed` with a per-VTXO
-     * reason and otherwise ignored.
+     * completes. A subdust output is imported the same way, and settles once
+     * this wallet can add enough of its own coins to clear dust. Anything
+     * neither sweepable nor recoverable — already claimed, exited or
+     * asset-bearing — is returned in `unclaimed` with a per-VTXO reason and
+     * otherwise ignored.
      *
      * The arkadeCash string is the recovery token: a claim interrupted between
      * submit and finalize is completed by simply re-running `claimCash`, which
@@ -5653,6 +6542,7 @@ export class Wallet
                         ],
                         outputs: [{ script: myPkScript, amount: BigInt(vtxo.value) }],
                         serverUnrollScript,
+                        verifyServerSignatures: { serverPubkey: cash.serverPubKey },
                         oneShot: this.oneShotSubmit,
                     });
                     claims.push({ txid: registeredTxid, amount: vtxo.value });
@@ -5667,11 +6557,11 @@ export class Wallet
             }
         }
 
-        // Operator-swept outputs can only move through a settlement, so import the
+        // Swept and subdust outputs can only move through a settlement, so import the
         // arkadeCash key as a signable contract and let the wallet's recovery
         // machinery settle it back. All recoverable VTXOs share the one arkadeCash
         // script, so a single import covers them.
-        const recovering: ArkadeCashVtxoRef[] = [];
+        const recovering: ArkadeCashRecoveringVtxo[] = [];
         if (recoverable.length > 0) {
             try {
                 await this.importArkadeCashForRecovery(
@@ -5680,7 +6570,12 @@ export class Wallet
                     cash.address(this.network.hrp),
                 );
                 for (const vtxo of recoverable) {
-                    recovering.push({ txid: vtxo.txid, vout: vtxo.vout, value: vtxo.value });
+                    recovering.push({
+                        txid: vtxo.txid,
+                        vout: vtxo.vout,
+                        value: vtxo.value,
+                        kind: isSubdust(vtxo, this.dustAmount) ? "subdust" : "swept",
+                    });
                 }
                 // Kick recovery promptly rather than waiting for the poll loop.
                 // Non-blocking: recovery is a full settlement (a batch round)
@@ -5887,7 +6782,7 @@ export class Wallet
 
     /**
      * Split the VTXOs at an arkadeCash address into three buckets: the ones the
-     * thin sweep can move (`spendable`), the operator-swept ones that must go
+     * thin sweep can move (`spendable`), the swept or subdust ones that must go
      * through a recovery settlement (`recoverable`), and the ones that can
      * only be reported (`unclaimed`).
      */
@@ -5906,22 +6801,16 @@ export class Wallet
             } else if (vtxo.isUnrolled) {
                 // Before the dust/swept checks: no offchain spend reaches it whatever its state.
                 unclaimed.push(cashReport(vtxo, "exited"));
-            } else if (isSubdust(vtxo, this.dustAmount)) {
-                // The indexer flags subdust swept, so it must be checked before the swept case,
-                // which would otherwise claim it is recoverable.
-                unclaimed.push(cashReport(vtxo, "subdust"));
             } else if (vtxo.assets && vtxo.assets.length > 0) {
-                // The thin sweep builds a BTC-only output; sweeping an
-                // asset-bearing VTXO with it would burn the assets. Detected up
-                // front rather than left to the operator to reject. Checked before
-                // the swept case: a swept asset VTXO must stay report-only, not
-                // ride the BTC-only recovery import.
+                // The thin sweep builds a BTC-only output, which would burn the
+                // assets. Checked before the subdust and swept cases, and the
+                // recovery pass skips asset VTXOs too, so one never rides the
+                // recovery import.
                 unclaimed.push(cashReport(vtxo, "has-assets"));
-            } else if (vtxo.isSwept) {
-                // The operator swept the batch at expiry. The funds are still
-                // owed, but only a settlement can move them — no sweep can. The
-                // caller imports these as a signable contract and hands them to
-                // the wallet's recovery machinery.
+            } else if (vtxo.isSwept || isSubdust(vtxo, this.dustAmount)) {
+                // Swept at batch expiry, or subdust (no spendable leaf): only a
+                // settlement can move them, so the caller imports these as a
+                // signable contract for the wallet's recovery machinery.
                 //
                 // Bare `isSwept`, not a recovery capability: this branch is
                 // about sweptness alone, not about past-expiry coins.
@@ -5936,24 +6825,24 @@ export class Wallet
 
     /** Read every page of an unfiltered VTXO query for the given scripts. */
     private async fetchAllVtxos(scripts: string[]): Promise<NormalizedVirtualCoin[]> {
-        const pageSize = 100;
         const all: NormalizedVirtualCoin[] = [];
         const seen = new Set<string>();
 
-        for (let pageIndex = 0; ; pageIndex++) {
-            const { vtxos, page } = await getNormalizedVtxos(this.indexerProvider, {
+        for await (const { vtxos } of indexerPages((pageIndex) =>
+            getNormalizedVtxos(this.indexerProvider, {
                 scripts,
                 pageIndex,
-                pageSize,
-            });
+                pageSize: 100,
+            }),
+        )) {
             for (const vtxo of vtxos) {
                 const outpoint = `${vtxo.txid}:${vtxo.vout}`;
                 if (seen.has(outpoint)) continue;
                 seen.add(outpoint);
                 all.push(vtxo);
             }
-            if (!page || vtxos.length < pageSize) return all;
         }
+        return all;
     }
 
     /**
@@ -6158,10 +7047,8 @@ export class Wallet
         // swap the tapscript, operator key and unroll script without `_txLock`, so the change
         // output, its VTXO metadata and the checkpoints must all derive from one epoch.
         const offchainTapscript = this.offchainTapscript;
-        const serverPubKey = this.arkServerPublicKey;
+        const serverPubKey = this.operatorPubkey;
         const serverUnrollScript = this.serverUnrollScript;
-        const outputAddress = offchainTapscript.address(this.network.hrp, serverPubKey);
-        const address = outputAddress.encode();
 
         // validate recipients and populate undefined amount with dust amount
         const recipients = validateRecipients(
@@ -6438,7 +7325,16 @@ export class Wallet
         // build change receiver with BTC change and all asset changes
         let changeReceiver: Recipient | undefined;
         let changeIndex = 0;
+        let change: ChangeDestination | undefined;
         if (changeAmount > 0) {
+            const changeTapscript = await this.changeTapscriptFor(
+                selectedCoins,
+                changeAmount,
+                serverPubKey,
+                offchainTapscript,
+            );
+            const changeAddress = changeTapscript.address(this.network.hrp, serverPubKey);
+            change = { tapscript: changeTapscript, address: changeAddress.encode() };
             const changeAssets: Asset[] = [];
             for (const [assetId, amount] of assetChanges) {
                 if (amount > 0n) {
@@ -6450,13 +7346,13 @@ export class Wallet
             outputs.push({
                 script:
                     BigInt(changeAmount) < this.dustAmount
-                        ? outputAddress.subdustPkScript
-                        : outputAddress.pkScript,
+                        ? changeAddress.subdustPkScript
+                        : changeAddress.pkScript,
                 amount: BigInt(changeAmount),
             });
 
             changeReceiver = {
-                address: address,
+                address: change.address,
                 amount: changeAmount,
                 assets: changeAssets.length > 0 ? changeAssets : undefined,
             };
@@ -6503,11 +7399,76 @@ export class Wallet
                 serverPubKey,
                 serverUnrollScript,
                 changeAssets: changeReceiver?.assets,
+                change,
             },
             onReserved,
             !selectedVtxos,
             { validUntil },
         );
+    }
+
+    /**
+     * Change follows its inputs: a send spending a coin at a live renewal watch returns the change
+     * to that contract, so the executor keeps renewing it. Otherwise it goes where receives go.
+     * Fail-open: a send must not fail over a delegation lookup.
+     */
+    private async changeTapscriptFor(
+        inputs: ExtendedVirtualCoin[],
+        changeAmount: number,
+        serverPubKey: Bytes,
+        own: DefaultVtxo.Script | DelegateVtxo.Script,
+    ): Promise<DefaultVtxo.Script | DelegateVtxo.Script> {
+        try {
+            const live = await this.liveRenewalWatches(toXOnlySignerHex(hex.encode(serverPubKey)));
+            for (const coin of inputs) {
+                const watch = live.find((w) => w.contract.script === coin.script);
+                if (!watch) continue;
+                return this.renews(watch, BigInt(changeAmount)) ? watch.script : own;
+            }
+        } catch (e) {
+            console.warn("Unable to inspect executor renewal watches", e);
+            return own;
+        }
+        return this.destinationTapscript(serverPubKey, own, BigInt(changeAmount));
+    }
+
+    /** The live executor renewal watches under `signer`, the operator's x-only key. */
+    private async liveRenewalWatches(signer: string): Promise<DelegatedContractWatch[]> {
+        return (await this.delegatedExecutorContracts("renewal")).filter(
+            (w) => w.live && w.signer === signer,
+        );
+    }
+
+    /**
+     * @internal Where the wallet's own renewals pay `amount`: {@link getAddress}, except for
+     * `maxFee + dust` or less, which the executor cannot renew, and when any of `inputScripts`
+     * sits at a live renewal contract, whatever the reason: the executor had its chance at that
+     * coin, and paying it back there only repeats the miss. Both pay the wallet's own address.
+     * Fail-open: a renewal must not fail over a delegation lookup.
+     *
+     * {@link VtxoManager} does not ask for a renewal of a coin that carries assets: `settle()`
+     * places assets only at {@link getAddress}, which that renewal pays whatever the rules above say.
+     */
+    async renewalAddress(amount: bigint, inputScripts: readonly string[] = []): Promise<string> {
+        // Both read before the first await: a rotation in between must not mix two epochs.
+        const own = this.offchainTapscript;
+        const serverPubKey = this.operatorPubkey;
+        const addressOf = (tapscript: DefaultVtxo.Script | DelegateVtxo.Script) =>
+            tapscript.address(this.network.hrp, serverPubKey).encode();
+        if (inputScripts.length > 0) {
+            try {
+                const live = await this.liveRenewalWatches(
+                    toXOnlySignerHex(hex.encode(serverPubKey)),
+                );
+                if (live.some((w) => inputScripts.includes(w.contract.script))) {
+                    return addressOf(own);
+                }
+            } catch (e) {
+                console.warn("Unable to inspect executor renewal watches", e);
+                return addressOf(own);
+            }
+        }
+        return addressOf(await this.destinationTapscript(serverPubKey, own, amount));
     }
 
     /**
@@ -6526,6 +7487,8 @@ export class Wallet
             serverUnrollScript: CSVMultisigTapscript.Type;
             changeAssets?: Asset[];
             recordSentHistory?: boolean;
+            /** Where the change went; `offchainTapscript` when absent. */
+            change?: ChangeDestination;
         },
         onReserved?: () => void,
         picked = false,
@@ -6556,6 +7519,7 @@ export class Wallet
                 persist.serverPubKey,
                 persist.changeAssets,
                 persist.recordSentHistory ?? true,
+                persist.change,
             );
 
             return arkTxid;
@@ -6581,7 +7545,7 @@ export class Wallet
         return this._withTxLock(async (release) => {
             // Snapshot the signer epoch synchronously before any `await` (see `_sendImpl`).
             const offchainTapscript = this.offchainTapscript;
-            const serverPubKey = this.arkServerPublicKey;
+            const serverPubKey = this.operatorPubkey;
             const serverUnrollScript = this.serverUnrollScript;
             const arkAddress = offchainTapscript.address(this.network.hrp, serverPubKey);
 
@@ -6693,6 +7657,7 @@ export class Wallet
         serverUnrollScript: CSVMultisigTapscript.Type,
         options?: { validUntil?: number },
     ): Promise<{ arkTxid: string; signedCheckpointTxs: string[] }> {
+        this.assertNoDeferredPendingTxRecovery();
         await assertNoIntentLockedInputs(inputs, this.intentRepository);
         assertNoPersistentReservation(inputs, this.persistentReservedOutpoints);
         const validUntil = captureSendDeadline(options?.validUntil);
@@ -6702,6 +7667,7 @@ export class Wallet
         // the tapscripts stored on each coin, and only `updateDbAfterOffchainTx`
         // would fail — after the broadcast. @see IContractManager.assertAnnotatable
         await (await this.getContractManager()).assertAnnotatable(inputs);
+        inputs = await withOperatorKeyTweaks(this, inputs);
         const offchainTx = buildOffchainTx(
             inputs.map((input) => {
                 return {
@@ -6813,7 +7779,7 @@ export class Wallet
                     // Deprecated keys too: a vtxo built before a rotation is still
                     // spent under the signer its leaf names.
                     verifyServerSignatures: {
-                        serverPubkey: this._arkServerPublicKey,
+                        serverPubkey: this._operatorPubkey,
                         deprecatedServerPubkeys: [...this._deprecatedSigners.keys()].map((h) =>
                             hex.decode(h),
                         ),
@@ -6840,8 +7806,10 @@ export class Wallet
         changeAssets?: Asset[],
         // False for self-transfer migrations: a `TxSent` row would show a phantom outflow.
         recordSentHistory: boolean = true,
+        change?: ChangeDestination,
     ): Promise<void> {
         const primaryAddress = offchainTapscript.address(this.network.hrp, serverPubKey).encode();
+        const changeTapscript = change?.tapscript ?? offchainTapscript;
 
         try {
             const spentVtxos: ExtendedVirtualCoin[] = [];
@@ -6906,10 +7874,10 @@ export class Wallet
                     txid: arkTxid,
                     vout: changeVout,
                     createdAt: new Date(createdAt),
-                    forfeitTapLeafScript: offchainTapscript.forfeit(),
-                    proofTapLeafScript: offchainTapscript.forfeit(),
+                    forfeitTapLeafScript: changeTapscript.forfeit(),
+                    proofTapLeafScript: changeTapscript.forfeit(),
                     isUnrolled: false,
-                    tapTree: offchainTapscript.encode(),
+                    tapTree: changeTapscript.encode(),
                     value: Number(changeAmount),
                     ...changeFacts,
                     spentBy: "",
@@ -6917,7 +7885,7 @@ export class Wallet
                         confirmed: false,
                     },
                     assets: changeAssets,
-                    script: hex.encode(offchainTapscript.pkScript),
+                    script: hex.encode(changeTapscript.pkScript),
                 };
             }
 
@@ -6953,11 +7921,11 @@ export class Wallet
                 );
             }
 
-            // Change is always primary-script by construction.
+            // Change goes to the primary script, or to the renewal contract its inputs sat at.
             if (changeVtxo) {
                 await saveVtxosForContract(
                     this.walletRepository,
-                    { script: changeVtxo.script!, address: primaryAddress },
+                    { script: changeVtxo.script!, address: change?.address ?? primaryAddress },
                     [changeVtxo],
                 );
             }

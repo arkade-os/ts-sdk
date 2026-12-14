@@ -16,6 +16,7 @@ import {
     type Rail,
     btcOn,
     isAssetId,
+    isBtcAsset,
 } from "./assetId";
 import { corridorOfRail, railOfCorridor, type Corridor } from "./corridor";
 
@@ -64,8 +65,14 @@ export const aliasTableFrom = (
     const add = (card: DiscoveredMarket, side: Side): void => {
         const info = side === "base" ? card.base_asset : card.quote_asset;
         const id = cardLegAssetId(card, side, network);
-        if (id === undefined || typeof info.ticker !== "string" || info.ticker === "") return;
-        rows.set(`${id} ${info.ticker.toLowerCase()}`, { id, ticker: info.ticker });
+        if (id === undefined) return;
+        let ticker = info.ticker;
+        if (card.sourceType === "transport") {
+            if (!isBtcAsset(id)) return;
+            ticker = "BTC";
+        }
+        if (typeof ticker !== "string" || ticker === "") return;
+        rows.set(`${id} ${ticker.toLowerCase()}`, { id, ticker });
     };
     for (const card of markets) {
         add(card, "base");

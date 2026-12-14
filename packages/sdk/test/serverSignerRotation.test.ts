@@ -30,7 +30,8 @@ describe("Wallet.rotateServerSigner (mid-session server-signer rotation)", () =>
             );
 
             // Server key + both tapscripts now commit to the new signer.
-            expect(hex.encode(wallet.arkServerPublicKey)).toBe(NEW_SERVER);
+            expect(hex.encode(wallet.operatorPubkey)).toBe(NEW_SERVER);
+            expect(wallet.arkServerPublicKey).toBe(wallet.operatorPubkey);
             expect(hex.encode(wallet.offchainTapscript.options.serverPubKey)).toBe(NEW_SERVER);
             expect(hex.encode(wallet.boardingTapscript.options.serverPubKey)).toBe(NEW_SERVER);
 
@@ -57,7 +58,7 @@ describe("Wallet.rotateServerSigner (mid-session server-signer rotation)", () =>
     it("leaves the old-signer contract rows active and watched for migration", async () => {
         const { wallet, contractRepository } = await makeStaticWalletForTest();
         try {
-            const oldServerHex = hex.encode(wallet.arkServerPublicKey);
+            const oldServerHex = hex.encode(wallet.operatorPubkey);
 
             await wallet.rotateServerSigner(
                 hex.decode(NEW_SERVER),
@@ -77,13 +78,10 @@ describe("Wallet.rotateServerSigner (mid-session server-signer rotation)", () =>
         const { wallet } = await makeStaticWalletForTest();
         try {
             const before = await wallet.getAddress();
-            await wallet.rotateServerSigner(
-                wallet.arkServerPublicKey,
-                mockArkInfo.checkpointTapscript,
-            );
+            await wallet.rotateServerSigner(wallet.operatorPubkey, mockArkInfo.checkpointTapscript);
             expect(await wallet.getAddress()).toBe(before);
             // A 33-byte compressed form of the same key is also a no-op.
-            const compressed = hex.decode("02" + hex.encode(wallet.arkServerPublicKey));
+            const compressed = hex.decode("02" + hex.encode(wallet.operatorPubkey));
             await wallet.rotateServerSigner(compressed, mockArkInfo.checkpointTapscript);
             expect(await wallet.getAddress()).toBe(before);
         } finally {
@@ -125,7 +123,7 @@ describe("Wallet.rotateServerSigner (mid-session server-signer rotation)", () =>
         const { wallet, contractRepository } = await makeStaticWalletForTest();
         try {
             await awaitWalletBooted(wallet);
-            const beforeKey = hex.encode(wallet.arkServerPublicKey);
+            const beforeKey = hex.encode(wallet.operatorPubkey);
             const beforeOffchain = hex.encode(wallet.offchainTapscript.options.serverPubKey);
             const beforeBoarding = hex.encode(wallet.boardingTapscript.options.serverPubKey);
             const beforeUnroll = hex.encode(wallet.serverUnrollScript.script);
@@ -137,7 +135,7 @@ describe("Wallet.rotateServerSigner (mid-session server-signer rotation)", () =>
 
             // The wallet stays on its previous consistent epoch: key, both
             // tapscripts, the unroll script, and the contract rows are unchanged.
-            expect(hex.encode(wallet.arkServerPublicKey)).toBe(beforeKey);
+            expect(hex.encode(wallet.operatorPubkey)).toBe(beforeKey);
             expect(hex.encode(wallet.offchainTapscript.options.serverPubKey)).toBe(beforeOffchain);
             expect(hex.encode(wallet.boardingTapscript.options.serverPubKey)).toBe(beforeBoarding);
             expect(hex.encode(wallet.serverUnrollScript.script)).toBe(beforeUnroll);
@@ -151,7 +149,7 @@ describe("Wallet.rotateServerSigner (mid-session server-signer rotation)", () =>
         const { wallet, contractRepository } = await makeStaticWalletForTest();
         try {
             await awaitWalletBooted(wallet);
-            const beforeKey = hex.encode(wallet.arkServerPublicKey);
+            const beforeKey = hex.encode(wallet.operatorPubkey);
             const beforeUnroll = hex.encode(wallet.serverUnrollScript.script);
             const beforeRows = (await collectContracts(contractRepository, {})).length;
 
@@ -171,7 +169,7 @@ describe("Wallet.rotateServerSigner (mid-session server-signer rotation)", () =>
                 wallet.rotateServerSigner(hex.decode(NEW_SERVER), foreignCheckpoint),
             ).rejects.toThrow(/does not match the advertised forfeitPubkey/);
 
-            expect(hex.encode(wallet.arkServerPublicKey)).toBe(beforeKey);
+            expect(hex.encode(wallet.operatorPubkey)).toBe(beforeKey);
             expect(hex.encode(wallet.serverUnrollScript.script)).toBe(beforeUnroll);
             expect((await collectContracts(contractRepository, {})).length).toBe(beforeRows);
         } finally {
@@ -183,7 +181,7 @@ describe("Wallet.rotateServerSigner (mid-session server-signer rotation)", () =>
         const { wallet, contractRepository } = await makeStaticWalletForTest();
         try {
             await awaitWalletBooted(wallet);
-            const beforeKey = hex.encode(wallet.arkServerPublicKey);
+            const beforeKey = hex.encode(wallet.operatorPubkey);
             const beforeUnroll = hex.encode(wallet.serverUnrollScript.script);
             const beforeRows = (await collectContracts(contractRepository, {})).length;
 
@@ -199,7 +197,7 @@ describe("Wallet.rotateServerSigner (mid-session server-signer rotation)", () =>
                 wallet.rotateServerSigner(hex.decode(NEW_SERVER), sweepableCheckpoint),
             ).rejects.toThrow(/checkpoint exit delay rejected/);
 
-            expect(hex.encode(wallet.arkServerPublicKey)).toBe(beforeKey);
+            expect(hex.encode(wallet.operatorPubkey)).toBe(beforeKey);
             expect(hex.encode(wallet.serverUnrollScript.script)).toBe(beforeUnroll);
             expect((await collectContracts(contractRepository, {})).length).toBe(beforeRows);
         } finally {
@@ -295,7 +293,7 @@ describe("Boarding watch path across server-signer rotation", () => {
     it("handleServerInfoChanged rotates onto the new signer and keeps watching the old one", async () => {
         const { wallet, contractRepository } = await makeStaticWalletForTest();
         try {
-            const oldSigner = hex.encode(wallet.arkServerPublicKey);
+            const oldSigner = hex.encode(wallet.operatorPubkey);
             const NEW = "ab".repeat(32);
 
             // A boarding row minted under the (soon-to-be deprecated) signer.
@@ -336,7 +334,7 @@ describe("Boarding watch path across server-signer rotation", () => {
             });
 
             // Rotated onto NEW…
-            expect(hex.encode(wallet.arkServerPublicKey)).toBe(NEW);
+            expect(hex.encode(wallet.operatorPubkey)).toBe(NEW);
             // …and the old-signer boarding address is STILL watched (now via the
             // cached deprecated set), not dropped by the rotation.
             expect(new Set(await wallet.getBoardingAddresses()).has(oldBoardingAddr)).toBe(true);

@@ -1,3 +1,4 @@
+import { lockupSpendPath, lockupTerms, type SwapLockupScript } from "./lockupContract";
 /**
  * Tracking a funded RFQ swap to its end, and taking the lockup back when the
  * solver never resolves it.
@@ -32,7 +33,6 @@ import {
     type Network,
     RestIndexerProvider,
     Transaction,
-    VHTLC,
     assertValidServerUnrollScript,
     createAssetPacket,
     decodeTapscript,
@@ -97,17 +97,17 @@ export async function awaitRfqResolution(
 export type SwapOperator = Pick<OperatorProvider, "getInfo" | "submitTx" | "finalizeTx">;
 
 /**
- * A wallet's own connection, as a {@link SwapOperator}. The broadcaster is resolved lazily and
+ * A wallet's own connection, as a {@link SwapOperator}. The submit provider is resolved lazily and
  * held; `getInfo` is deliberately NOT held (always live): a stale `checkpointTapscript` derives a
  * checkpoint the operator will not co-sign.
  */
 export const walletOperator = (wallet: IWallet): SwapOperator => {
-    let broadcaster: Promise<Awaited<ReturnType<IWallet["getArkadeBroadcaster"]>>> | undefined;
-    const broadcasting = () => (broadcaster ??= wallet.getArkadeBroadcaster());
+    let submitter: Promise<Awaited<ReturnType<IWallet["getSubmitProvider"]>>> | undefined;
+    const submitting = () => (submitter ??= wallet.getSubmitProvider());
     return {
-        getInfo: () => wallet.getArkadeInfo({ requireLive: true }),
-        submitTx: async (...args) => (await broadcasting()).submitTx(...args),
-        finalizeTx: async (...args) => (await broadcasting()).finalizeTx(...args),
+        getInfo: () => wallet.getOperatorInfo({ requireLive: true }),
+        submitTx: async (...args) => (await submitting()).submitTx(...args),
+        finalizeTx: async (...args) => (await submitting()).finalizeTx(...args),
     };
 };
 
@@ -250,7 +250,7 @@ export type LockupFate =
      * the distinct leaf scripts spent, hex. */
     | { fate: "returned"; spends: readonly LockupSpend[]; leafScripts: readonly string[] }
     /**
-     * At least one output was unilaterally exited: onchain under the VHTLC script, beyond any
+     * At least one output was unilaterally exited: onchain under the lockup script, beyond any
      * offchain claim or refund. Not terminal and not a loss (`completeUnroll` plus an onchain
      * spend can still end it). Outranks `open` and any sibling's verdict: unspent-but-unreachable
      * is not a merely running swap.
@@ -365,12 +365,9 @@ export async function readLockupFate(
     if (live && (!input.receiver || spentBy.size === 0)) return { fate: "open" };
 
     const spends = [...spentBy.values()];
-    // The ark tx carries `P` from submit; arkd before v0.9.24 stores a two-step claim's
-    // checkpoint without it until a finalize the claimer may never send.
-    const arkTxids = new Set(spends.flatMap((spend) => (spend.txid ? [spend.txid] : [])));
     let txs: string[];
     try {
-        ({ txs } = await indexer.getVirtualTxs([...new Set([...spentBy.keys(), ...arkTxids])]));
+        ({ txs } = await indexer.getVirtualTxs([...spentBy.keys()]));
     } catch (error) {
         // A live output keeps the lockup `open` whatever the spends say: an outage, or a
         // `private` operator, must not turn that into `unknown`.
@@ -387,26 +384,12 @@ export async function readLockupFate(
             continue; // undecodable blob: nothing learned from it
         }
         // Bound by the PSBT's own id (witness cannot change a taproot txid), not by position.
-        const checkpoint = spentBy.has(tx.id);
-        if (!checkpoint && !arkTxids.has(tx.id)) continue;
+        if (!spentBy.has(tx.id)) continue;
         for (let i = 0; i < tx.inputsLength; i++) {
             const spent = tx.getInput(i);
             if (!spent.txid) continue;
             // Same txid convention as the indexer (cf. `assertCheckpointsMatchInputs`).
             const txid = hex.encode(spent.txid);
-            if (!checkpoint) {
-                // An ark tx spends each checkpoint at vout 0; it proves a claim, never a refund.
-                if (spent.index !== 0 || !spentBy.has(txid)) continue;
-                const preimage = candidateWitnessItems(tx, i).find((candidate) =>
-                    hashesTo(candidate, input.paymentHash),
-                );
-                if (preimage) {
-                    return live
-                        ? { fate: "open", preimage }
-                        : { fate: "claimed", preimage, spends };
-                }
-                continue;
-            }
             const vtxo = all.find(
                 (vtxo) => vtxo.txid === txid && vtxo.vout === spent.index && vtxo.spentBy === tx.id,
             );
@@ -433,15 +416,12 @@ export async function readLockupFate(
 }
 
 /** Refuse a spend over any swept output — see {@link pushRefundWithoutReceiver}. */
-export const assertNoneSwept = (
-    vtxos: readonly LockupVtxo[],
-    contract: InstanceType<typeof VHTLC.ScriptV2>,
-): void => {
+export const assertNoneSwept = (vtxos: readonly LockupVtxo[], contract: SwapLockupScript): void => {
     const swept = vtxos.filter((vtxo) => vtxo.recoverable);
     if (swept.length > 0) {
         throw new LockupNeedsRecoveryError(
             swept.map((vtxo) => `${vtxo.txid}:${vtxo.vout}`),
-            contract.options.refundLocktime,
+            lockupTerms(contract).refundLocktime,
         );
     }
 };
@@ -500,15 +480,15 @@ export const lockupAssetOutputs = (vtxos: readonly LockupVtxo[]) => {
 /** Every lockup output as an offchain input spending `leaf`. */
 export const lockupInputs = (
     vtxos: readonly LockupVtxo[],
-    contract: InstanceType<typeof VHTLC.ScriptV2>,
-    leaf: ArkTxInput["tapLeafScript"],
+    contract: SwapLockupScript,
+    path: Pick<ArkTxInput, "tapLeafScript" | "operatorKeyTweaks">,
 ): ArkTxInput[] => {
     const tapTree = contract.encode();
     return vtxos.map((vtxo) => ({
         txid: vtxo.txid,
         vout: vtxo.vout,
         value: vtxo.value,
-        tapLeafScript: leaf,
+        ...path,
         tapTree,
     }));
 };
@@ -533,7 +513,7 @@ export const lockupInputs = (
 export async function pushRefundWithoutReceiver(
     operator: SwapOperator,
     input: {
-        contract: InstanceType<typeof VHTLC.ScriptV2>;
+        contract: SwapLockupScript;
         /** The `sender` signer. Build it with {@link senderIdentityForSwapRecord}, so every
          * inability to produce it is a typed, permanent {@link RefundNotLocallyPossibleError}. */
         sender: Identity;
@@ -549,8 +529,7 @@ export async function pushRefundWithoutReceiver(
 
     assertNoneSwept(input.vtxos, input.contract);
 
-    const refundPkScript =
-        input.refundPkScript ?? input.contract.options.nonInteractiveParameters?.senderPkScript;
+    const refundPkScript = input.refundPkScript ?? lockupTerms(input.contract).senderPkScript;
     if (!refundPkScript) {
         throw new Error(
             "no refund destination: the contract carries no emulator covenant suite, so pass refundPkScript explicitly",
@@ -559,7 +538,7 @@ export async function pushRefundWithoutReceiver(
 
     const serverUnrollScript = await operatorUnrollScript(operator, input.network);
 
-    const leaf = input.contract.refundWithoutReceiver();
+    const path = lockupSpendPath(input.contract, "refundWithoutReceiver");
     const vtxos = boundedLockupSpend(input.vtxos);
     const amount = vtxos.reduce((sum, vtxo) => sum + vtxo.value, 0);
 
@@ -567,7 +546,7 @@ export async function pushRefundWithoutReceiver(
     const txid = await signAndSubmitOffchainTx({
         identity: input.sender,
         provider: operator,
-        inputs: lockupInputs(vtxos, input.contract, leaf),
+        inputs: lockupInputs(vtxos, input.contract, path),
         outputs: [{ script: refundPkScript, amount: BigInt(amount) }, ...lockupAssetOutputs(vtxos)],
         serverUnrollScript,
         oneShot: input.oneShot,

@@ -16,9 +16,11 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import {
     ArkError,
     ArkErrorName,
+    ArkadeContractHandler,
     CSVMultisigTapscript,
     ConditionWitness,
-    VHTLCV2ContractHandler,
+    OnchainCosignNotSubmittedError,
+    SendDeadlineExceededError,
     buildOffchainTx,
     setArkPsbtField,
     pageResult,
@@ -27,14 +29,14 @@ import {
     type CreateContractParams,
 } from "@arkade-os/sdk";
 
-import { lightningSendContract, lightningReceiveContract } from "../src/rfq";
+import { unifiedLightningReceive, unifiedLightningSend } from "./e2e/unifiedLightningLockup";
+import { l1Spend } from "./helpers/l1Spend";
+import { UNIFIED_HTLC_V1 } from "../src/rfq-contract";
+import { covenantOnchainHtlc } from "../src/unifiedOnchainHtlc";
 import {
     ONCHAIN_CLAIM_BUMP_SECONDS,
     ONCHAIN_CLAIM_MARGIN_SECONDS,
     ONCHAIN_ORDER_MARGIN_SECONDS,
-    buildHtlcClaim,
-    buildHtlcRefund,
-    onchainHtlcScript,
     paymentHashOf,
     type ChainSource,
     type ChainUtxo,
@@ -42,7 +44,6 @@ import {
 } from "../src/onchainHtlc";
 import { REFUND_MTP_LAG_SECONDS } from "@arkade-os/swap/protocol";
 import { LockupNeedsRecoveryError, type LockupSpendIndexer, type LockupVtxo } from "../src/refund";
-import { SWAP_LOCKUP_CONTRACT_TYPE } from "../src/lockupContract";
 import { RefundNotLocallyPossibleError } from "../src/refundBlocked";
 import {
     RFQ_SWAP_RETENTION_SECONDS,
@@ -56,11 +57,9 @@ import {
     isRfqSwapTerminal,
     RFQ_SWAP_ACTIVE_STATES,
     nextOnchainAction,
-    nextOnchainReceiveAction,
     type ArkadeRefundResult,
     type LightningReceiveSwap,
     type LightningSendSwap,
-    type OnchainReceiveSwap,
     type OnchainSendSwap,
     type RfqSwap,
     type RfqSwapActionName,
@@ -86,50 +85,75 @@ const REFUND_LOCKTIME = HTLC_LOCKTIME + ONCHAIN_ORDER_MARGIN_SECONDS + 3600;
 /** Comfortably inside the claim window, and well before the Arkade refund. */
 const SAFE_NOW = HTLC_LOCKTIME - ONCHAIN_CLAIM_MARGIN_SECONDS - 3600;
 
+const HTLC_PARAMS = {
+    paymentHash: PAYMENT_HASH,
+    claimKey: key(1),
+    refundKey: key(3),
+    refundLocktime: HTLC_LOCKTIME,
+};
+
 const htlcOf = () =>
-    onchainHtlcScript(
+    covenantOnchainHtlc(
+        HTLC_PARAMS,
         {
-            paymentHash: PAYMENT_HASH,
-            claimKey: key(1),
-            refundKey: key(3),
-            refundLocktime: HTLC_LOCKTIME,
+            serverKey: hex.encode(key(3)),
+            payoutPkScript: hex.encode(PAYOUT),
+            refundPkScript: hex.encode(p2tr(key(3))),
+            refundDelay: 8192,
+            claimDelay: 8704,
+            maxNetworkFee: "1000",
+            boardingExitDelay: 4096,
         },
+        BigInt(LOCKUP_VALUE),
         "regtest",
     );
 
 /** The Arkade lockup, derived exactly the way both legs derive it — ONE `P`
  * unlocks the covenant's claim leaf and (for an onchain send) the L1 leaf. */
-const LOCKUP = lightningSendContract({
-    solverPubkey: key(1),
-    operatorPubkey: key(3),
-    paymentHash: PAYMENT_HASH,
-    refundLocktime: REFUND_LOCKTIME,
-    claimDelay: 4096,
-    emulatorPubkey: key(9),
-    refundPkScript: PAYOUT,
-    senderPubkey: key(13),
-    receiverPkScript: p2tr(key(1)),
-});
+const LOCKUP = unifiedLightningSend(
+    {
+        solverPubkey: key(1),
+        operatorPubkey: key(3),
+        paymentHash: PAYMENT_HASH,
+        refundLocktime: REFUND_LOCKTIME,
+        claimDelay: 4096,
+        refundPkScript: PAYOUT,
+        senderPubkey: key(13),
+        receiverPkScript: p2tr(key(1)),
+    },
+    100_000,
+);
 
 /**
  * The receive corridor's lockup: the SAME covenant with the roles inverted —
  * the solver is `sender` and funds it, the trader is `receiver` and claims it.
- * Built through the production builder, so what the receive tests below drive
+ * Built with the receive roles, so what the receive tests below drive
  * is the real tree and not the send tree wearing a different label. In
  * particular `refundWithoutReceiver` on THIS script is the solver's leaf, which
  * is what makes a spend through it a loss rather than a return.
  */
-const RECEIVE_LOCKUP = lightningReceiveContract({
-    solverPubkey: key(1),
-    refundLocktime: REFUND_LOCKTIME,
-    operatorPubkey: key(3),
-    paymentHash: PAYMENT_HASH,
-    claimDelay: 4096,
-    emulatorPubkey: key(9),
-    solverRefundPkScript: p2tr(key(1)),
-    payoutPubkey: key(13),
-    payoutPkScript: PAYOUT,
-});
+const RECEIVE_LOCKUP = unifiedLightningReceive(
+    {
+        solverPubkey: key(1),
+        refundLocktime: REFUND_LOCKTIME,
+        operatorPubkey: key(3),
+        paymentHash: PAYMENT_HASH,
+        claimDelay: 4096,
+        solverRefundPkScript: p2tr(key(1)),
+        payoutPubkey: key(13),
+        payoutPkScript: PAYOUT,
+        refundWithoutReceiverDelay: 8192,
+    },
+    100_000,
+);
+
+/** The lockup's contract-row params, as registration writes them. */
+const lockupParams = (script: typeof LOCKUP) =>
+    ArkadeContractHandler.serializeParams({
+        program: script.program,
+        args: script.args,
+        ...script.keys,
+    });
 
 /** The lockup's funding outpoint — what a spend of it has to reference. */
 const LOCKUP_OUTPOINT = { txid: "99".repeat(32), vout: 0 };
@@ -170,19 +194,15 @@ const spendOfLockup = (
     } = {},
 ): { txid: string; psbt: string } => {
     const script = over.script ?? LOCKUP;
-    const leaf =
-        over.leaf === "refundWithoutReceiver"
-            ? script.refundWithoutReceiver()
-            : over.leaf === "nonInteractiveRefund"
-              ? script.nonInteractiveRefund()[0]
-              : script.claim();
+    const fn = script.functionByName(over.leaf ?? "claim")!;
     const { checkpoints } = buildOffchainTx(
         [
             {
                 txid: LOCKUP_OUTPOINT.txid,
                 vout: LOCKUP_OUTPOINT.vout,
                 value: LOCKUP_VALUE,
-                tapLeafScript: leaf,
+                tapLeafScript: fn.tapLeafScript,
+                operatorKeyTweaks: script.operatorKeyTweaks(fn),
                 tapTree: script.encode(),
             },
         ],
@@ -309,6 +329,8 @@ const fakeChain = (state: {
     status?: Record<string, boolean>;
     failStatus?: boolean;
     feeRate?: number;
+    /** The address history, as the OPTIONAL `getScriptFundings` reads it. No field, no method. */
+    fundings?: ChainUtxo[];
 }): FakeChain => {
     const spendLookups: { txid: string; vout: number }[] = [];
     return {
@@ -321,6 +343,13 @@ const fakeChain = (state: {
                       const confirmed = state.status?.[txid];
                       if (confirmed === undefined) return "missing";
                       return confirmed ? "confirmed" : "unconfirmed";
+                  },
+              }),
+        ...(state.fundings === undefined
+            ? {}
+            : {
+                  async getScriptFundings() {
+                      return state.fundings ?? [];
                   },
               }),
         ...(state.feeRate === undefined
@@ -389,43 +418,11 @@ const receiveSwap = (over: Partial<LightningReceiveSwap> = {}): LightningReceive
     ...over,
 });
 
-/** The MIRROR of the send leg's order: the Arkade claim window shuts first. */
-const RECEIVE_HTLC_LOCKTIME = REFUND_LOCKTIME + ONCHAIN_ORDER_MARGIN_SECONDS;
-
-/** The same HTLC with the roles swapped: the solver claims, we refund. */
-const receiveHtlcOf = () =>
-    onchainHtlcScript(
-        {
-            paymentHash: PAYMENT_HASH,
-            claimKey: key(1),
-            refundKey: key(3),
-            refundLocktime: RECEIVE_HTLC_LOCKTIME,
-        },
-        "regtest",
-    );
-
-const onchainReceiveSwap = (over: Partial<OnchainReceiveSwap> = {}): OnchainReceiveSwap => ({
-    kind: "onchain_receive",
-    rfqId: RFQ_ID,
-    state: "pending",
-    lockupPkScript: RECEIVE_LOCKUP.pkScript,
-    paymentHash: PAYMENT_HASH,
-    refundLocktime: REFUND_LOCKTIME,
-    expectedAmount: LOCKUP_VALUE,
-    htlc: receiveHtlcOf(),
-    minConfirmations: 2,
-    refundPkScript: PAYOUT,
-    createdAt: 1,
-    updatedAt: 1,
-    ...over,
-});
-
 interface Spies {
     callbacks: RfqSwapManagerCallbacks;
     claims: { rfqId: string; utxo: ChainUtxo; options?: { bump?: boolean } }[];
     lockupClaims: { vtxos: readonly LockupVtxo[]; partiallyClaimed: boolean }[];
     refunds: string[];
-    onchainRefunds: { rfqId: string; utxo: ChainUtxo }[];
     saved: RfqSwapState[];
     actions: RfqSwapActionName[];
 }
@@ -435,12 +432,10 @@ const spies = (
         claim?: () => Promise<{ txid: string }>;
         claimLockup?: () => Promise<{ txid: string; amount: number; spent?: LockupVtxo[] }>;
         refund?: () => Promise<ArkadeRefundResult>;
-        refundOnchain?: () => Promise<{ txid: string }>;
         probe?: () => Promise<{ ok: true } | { ok: false; reason: string }>;
     } = {},
 ): Spies => {
     const claims: { rfqId: string; utxo: ChainUtxo; options?: { bump?: boolean } }[] = [];
-    const onchainRefunds: { rfqId: string; utxo: ChainUtxo }[] = [];
     const lockupClaims: { vtxos: readonly LockupVtxo[]; partiallyClaimed: boolean }[] = [];
     const refunds: string[] = [];
     const saved: RfqSwapState[] = [];
@@ -448,17 +443,12 @@ const spies = (
         claims,
         lockupClaims,
         refunds,
-        onchainRefunds,
         saved,
         actions: [],
         callbacks: {
             async claimOnchain(swap, utxo, options) {
                 claims.push({ rfqId: swap.rfqId, utxo, options });
                 return over.claim ? over.claim() : { txid: "dd".repeat(32) };
-            },
-            async refundOnchain(swap, utxo) {
-                onchainRefunds.push({ rfqId: swap.rfqId, utxo });
-                return over.refundOnchain ? over.refundOnchain() : { txid: "fa".repeat(32) };
             },
             async claimLockup(_swap, vtxos, options) {
                 lockupClaims.push({ vtxos, partiallyClaimed: options.partiallyClaimed });
@@ -516,6 +506,9 @@ const fakeContracts = (
          * reads (getContracts) stay answerable, so a test can pin one failure
          * event on the lockup read itself. */
         failVtxosRead?: () => boolean;
+        /** Fails `setContractWatchState`, as a real manager does when the indexer is down
+         * for the lockup's last sync. */
+        failRetire?: () => boolean;
         /** Rows written by something other than this manager — what the request
          * entrypoints leave behind before the caller funds. */
         preexisting?: CreateContractParams[];
@@ -577,6 +570,8 @@ const fakeContracts = (
             if (!rows.has(script)) {
                 throw new Error(`Contract ${script} not found`);
             }
+            if (over.failRetire?.())
+                throw new Error(`Cannot retire ${script}: its last sync failed`);
             rows.set(script, watch);
             retired.push({ script, watch });
         },
@@ -626,7 +621,7 @@ const watchedScriptEvent = (
  * is what `ensureRegistered` loudly reports.
  */
 const lockupRowParams = (scriptHex: string, address = "ark1lockup"): CreateContractParams => ({
-    type: SWAP_LOCKUP_CONTRACT_TYPE,
+    type: ArkadeContractHandler.type,
     params: {},
     script: scriptHex,
     address,
@@ -673,7 +668,7 @@ const manager = (input: {
 /** The spy set minus one claim. */
 const without = (
     s: Spies,
-    key: "claimOnchain" | "claimLockup" | "refundOnchain",
+    key: "claimOnchain" | "claimLockup",
 ): AvailableRfqSwapManagerCallbacks => {
     const relaxed: AvailableRfqSwapManagerCallbacks = { ...s.callbacks };
     delete relaxed[key];
@@ -695,10 +690,10 @@ describe("nextOnchainAction", () => {
 
     it("refuses to claim inside the margin, though the phase still says claimable", () => {
         // THE trap. classifyOnchainHtlc reports `claimable` right up until
-        // median-time-past reaches refundLocktime, but claimOnchainFill refuses
-        // from ONCHAIN_CLAIM_MARGIN_SECONDS before it — so driving straight off
-        // the phase would spend that whole margin throwing claim_window_closed
-        // at every poll and never fall back to the Arkade refund.
+        // median-time-past reaches refundLocktime, but claimCovenantOnchainFill
+        // refuses from ONCHAIN_CLAIM_MARGIN_SECONDS before it — so driving straight
+        // off the phase would spend that whole margin throwing at every poll and
+        // never fall back to the Arkade refund.
         const inside = HTLC_LOCKTIME - ONCHAIN_CLAIM_MARGIN_SECONDS + 1;
         expect(at({ phase: "claimable", utxo: FILL }, inside)).toBe("claim_window_closed");
         // and the boundary itself is still claimable
@@ -716,418 +711,6 @@ describe("nextOnchainAction", () => {
             "claimed",
         );
         expect(at({ phase: "swept", txid: "ab".repeat(32) }, SAFE_NOW)).toBe("swept");
-    });
-});
-
-describe("nextOnchainReceiveAction", () => {
-    const at = (phase: Parameters<typeof nextOnchainReceiveAction>[0]["phase"], settled = false) =>
-        nextOnchainReceiveAction({ phase, settled });
-    const utxo = FILL;
-
-    it("waits while the fill is missing or shallow", () => {
-        expect(at({ phase: "unfunded" })).toBe("wait");
-        expect(at({ phase: "awaiting_confirmations", utxo })).toBe("wait");
-    });
-
-    it("waits while the HTLC is only claimable — that leaf is the SOLVER's here", () => {
-        expect(at({ phase: "claimable", utxo })).toBe("wait");
-    });
-
-    it("refunds once the refund leaf has matured — the same phase the send leg reads as a miss", () => {
-        expect(at({ phase: "refundable", utxo })).toBe("refund");
-    });
-
-    it("reads a preimage-revealing spend as the solver taking the fill, not as our claim", () => {
-        expect(at({ phase: "claimed", txid: ARK_TXID, preimage: PREIMAGE })).toBe("taken");
-    });
-
-    it("reads a preimage-less spend as OUR refund landing, not as a sweep against us", () => {
-        expect(at({ phase: "swept", txid: ARK_TXID })).toBe("refunded");
-    });
-
-    it("never refunds once the Arkade half settled — that money is the solver's payment", () => {
-        expect(at({ phase: "refundable", utxo }, true)).toBe("taken");
-    });
-});
-
-describe("RfqSwapManager — the onchain-receive L1 half", () => {
-    const lockupSpentBySolver = () => {
-        const spend = spendOfLockup({ leaf: "refundWithoutReceiver", script: RECEIVE_LOCKUP });
-        return fakeIndexer({ vtxos: spentBy(spend.txid), txs: [spend] });
-    };
-    const lockupClaimed = () => {
-        const spend = spendOfLockup({ conditionWitness: [PREIMAGE], script: RECEIVE_LOCKUP });
-        return fakeIndexer({ vtxos: spentBy(spend.txid), txs: [spend] });
-    };
-
-    /** The lockup as the contract manager serves it, which is `findLockupVtxos`'s only read. */
-    const receiveFunded = (value: number) =>
-        fakeContracts({
-            preexisting: [lockupRowParams(hex.encode(RECEIVE_LOCKUP.pkScript))],
-            vtxos: () => [{ ...LOCKUP_OUTPOINT, value }],
-        });
-
-    const drive = async (input: {
-        swap?: OnchainReceiveSwap;
-        chain: ChainSource;
-        indexer?: LockupSpendIndexer;
-        contracts?: SwapContractRegistry;
-        now?: number;
-        spies?: Spies;
-        install?: AvailableRfqSwapManagerCallbacks;
-        enableAutoActions?: boolean;
-    }) => {
-        const s = input.spies ?? spies();
-        const swap = input.swap ?? onchainReceiveSwap();
-        const m = manager({
-            indexer: input.indexer ?? fakeIndexer({ vtxos: unspent() }),
-            ...(input.contracts ? { contracts: input.contracts } : {}),
-            chain: input.chain,
-            now: input.now ?? SAFE_NOW,
-            spies: s,
-            install: input.install,
-            enableAutoActions: input.enableAutoActions,
-        });
-        await m.addSwap(swap);
-        await m.poll();
-        return { swap, s, m };
-    };
-
-    it("keeps driving the L1 refund after the solver reclaimed the Arkade lockup", async () => {
-        // THE crux: `returned` ends every other leg terminally, and here it is
-        // the moment the trader's L1 money must come back.
-        const { swap, s } = await drive({
-            indexer: lockupSpentBySolver(),
-            chain: fakeChain({ utxos: [FILL], mtp: RECEIVE_HTLC_LOCKTIME }),
-        });
-
-        expect(isRfqSwapTerminal(swap.state)).toBe(false);
-        expect(s.onchainRefunds).toHaveLength(1);
-        expect(s.actions).toContain("refundOnchain");
-    });
-
-    it("waits while the L1 refund leaf has not matured, even with the lockup gone", async () => {
-        const { swap, s } = await drive({
-            indexer: lockupSpentBySolver(),
-            chain: fakeChain({ utxos: [FILL], mtp: RECEIVE_HTLC_LOCKTIME - 1 }),
-        });
-
-        expect(s.onchainRefunds).toHaveLength(0);
-        expect(isRfqSwapTerminal(swap.state)).toBe(false);
-    });
-
-    it("ends refunded once our own L1 refund is seen on chain", async () => {
-        const refundSpend = await buildHtlcRefund({
-            htlc: receiveHtlcOf(),
-            utxo: FILL,
-            payoutPkScript: PAYOUT,
-            feeRateSatVb: 2,
-            sign: async (sighash) => schnorr.sign(sighash, priv(3)),
-        });
-        const { swap } = await drive({
-            swap: onchainReceiveSwap({ funding: { txid: FILL.txid, vout: FILL.vout } }),
-            indexer: lockupSpentBySolver(),
-            chain: fakeChain({ utxos: [], spend: { txHex: refundSpend.txHex }, mtp: 0 }),
-        });
-
-        expect(swap.state).toBe("refunded");
-        expect(isRfqSwapTerminal(swap.state)).toBe(true);
-    });
-
-    it("reads the solver's L1 claim as the fill being taken, not as our refund", async () => {
-        const claimSpend = await buildHtlcClaim({
-            htlc: receiveHtlcOf(),
-            utxo: FILL,
-            preimage: PREIMAGE,
-            payoutPkScript: PAYOUT,
-            feeRateSatVb: 2,
-            sign: async (sighash) => schnorr.sign(sighash, priv(1)),
-        });
-        const { swap, s } = await drive({
-            swap: onchainReceiveSwap({ funding: { txid: FILL.txid, vout: FILL.vout } }),
-            contracts: receiveFunded(LOCKUP_VALUE),
-            chain: fakeChain({ utxos: [], spend: { txHex: claimSpend.txHex }, mtp: 0 }),
-        });
-
-        expect(s.onchainRefunds).toHaveLength(0);
-        expect(s.lockupClaims).toHaveLength(1);
-        expect(swap.state).toBe("claimed");
-    });
-
-    it("never refunds the L1 half once the Arkade claim settled", async () => {
-        const { swap, s } = await drive({
-            indexer: lockupClaimed(),
-            chain: fakeChain({ utxos: [FILL], mtp: RECEIVE_HTLC_LOCKTIME }),
-        });
-
-        expect(swap.state).toBe("settled");
-        expect(s.onchainRefunds).toHaveLength(0);
-    });
-
-    it("settles without waiting on an L1 half the trader never funded", async () => {
-        const { swap } = await drive({
-            indexer: lockupSpentBySolver(),
-            chain: fakeChain({ utxos: [], mtp: RECEIVE_HTLC_LOCKTIME }),
-        });
-
-        expect(swap.state).toBe("refunded");
-    });
-
-    it("refuses at the door without a ChainSource, before the trader funds anything", async () => {
-        const m = manager({ now: SAFE_NOW, spies: spies() });
-        await expect(m.addSwap(onchainReceiveSwap())).rejects.toThrow(/ChainSource/);
-        expect(await m.hasSwap(RFQ_ID)).toBe(false);
-    });
-
-    it("blocks rather than fails when only the refund callback is missing", async () => {
-        const s = spies();
-        const { swap } = await drive({
-            install: without(s, "refundOnchain"),
-            spies: s,
-            indexer: lockupSpentBySolver(),
-            chain: fakeChain({ utxos: [FILL], mtp: RECEIVE_HTLC_LOCKTIME }),
-        });
-
-        expect(swap.state).toBe("needs_counterparty");
-        expect(swap.blockedReason).toMatch(/refundOnchain/);
-        expect(isRfqSwapTerminal(swap.state)).toBe(false);
-    });
-
-    it("reports a refundable HTLC nobody is wired to take back", async () => {
-        // No `claimable` manual mode here, so silence strands a live refund.
-        const s = spies();
-        const m = new RfqSwapManager(
-            {
-                indexer: fakeIndexer({ vtxos: [] }),
-                contracts: fakeContracts({ preexisting: REGISTERED_LOCKUP_ROWS() }),
-                chain: fakeChain({ utxos: [FILL], mtp: RECEIVE_HTLC_LOCKTIME }),
-            },
-            { now: () => SAFE_NOW },
-        );
-        const swap = onchainReceiveSwap();
-        await m.addSwap(swap);
-        await m.poll();
-
-        expect(swap.state).toBe("needs_counterparty");
-        expect(swap.blockedReason).toMatch(/no callbacks are wired/);
-        expect(s.onchainRefunds).toHaveLength(0);
-    });
-
-    it("reports a refundable HTLC when automatic actions are disabled", async () => {
-        const s = spies();
-        const { swap } = await drive({
-            spies: s,
-            enableAutoActions: false,
-            indexer: fakeIndexer({ vtxos: [] }),
-            chain: fakeChain({ utxos: [FILL], mtp: RECEIVE_HTLC_LOCKTIME }),
-        });
-
-        expect(swap.state).toBe("needs_counterparty");
-        expect(swap.blockedReason).toMatch(/automatic actions are disabled/);
-        expect(s.onchainRefunds).toHaveLength(0);
-    });
-
-    it("records the fill outpoint so a restart does not read a spent HTLC as unfunded", async () => {
-        const { swap } = await drive({
-            chain: fakeChain({ utxos: [FILL], mtp: 0 }),
-        });
-
-        expect(swap.funding).toEqual({ txid: FILL.txid, vout: FILL.vout });
-    });
-
-    it("does not re-broadcast a refund it already made", async () => {
-        const s = spies();
-        const { swap } = await drive({
-            swap: onchainReceiveSwap({ refundTxid: "fa".repeat(32) }),
-            spies: s,
-            indexer: lockupSpentBySolver(),
-            chain: fakeChain({ utxos: [FILL], mtp: RECEIVE_HTLC_LOCKTIME }),
-        });
-
-        expect(s.onchainRefunds).toHaveLength(0);
-        expect(isRfqSwapTerminal(swap.state)).toBe(false);
-    });
-
-    it("never finalizes a pending Arkade claim, whose trader also holds the L1 refund", async () => {
-        const s = spies();
-        let finalized = false;
-        await drive({
-            spies: s,
-            indexer: lockupClaimed(),
-            chain: fakeChain({ utxos: [FILL], mtp: RECEIVE_HTLC_LOCKTIME }),
-            install: {
-                ...s.callbacks,
-                pendingClaims: async () => [CLAIM_TXID],
-                finalizeClaim: async () => {
-                    finalized = true;
-                },
-            },
-        });
-
-        expect(finalized).toBe(false);
-    });
-
-    it("never finalizes on the Arkade deadline while the L1 half is still funded", async () => {
-        // Mainline failure: trader funded L1, solver never funded the lockup
-        // (`unknown`), and this leg's refund leaf opens after that deadline.
-        const s = spies();
-        const { swap, m } = await drive({
-            spies: s,
-            indexer: fakeIndexer({ vtxos: [] }),
-            chain: fakeChain({ utxos: [FILL], mtp: RECEIVE_HTLC_LOCKTIME - 1 }),
-            now: REFUND_LOCKTIME + REFUND_MTP_LAG_SECONDS + 1,
-        });
-
-        expect(isRfqSwapTerminal(swap.state)).toBe(false);
-        expect(await m.hasSwap(RFQ_ID)).toBe(true);
-        expect(s.onchainRefunds).toHaveLength(0);
-    });
-
-    it("refunds that same swap once its own refund leaf opens", async () => {
-        const s = spies();
-        const { swap } = await drive({
-            spies: s,
-            indexer: fakeIndexer({ vtxos: [] }),
-            chain: fakeChain({ utxos: [FILL], mtp: RECEIVE_HTLC_LOCKTIME }),
-            now: REFUND_LOCKTIME + REFUND_MTP_LAG_SECONDS + 1,
-        });
-
-        expect(s.onchainRefunds).toHaveLength(1);
-        expect(isRfqSwapTerminal(swap.state)).toBe(false);
-    });
-
-    it("blocks rather than drives when the lockup was unilaterally exited", async () => {
-        const s = spies();
-        const { swap } = await drive({
-            spies: s,
-            indexer: fakeIndexer({ vtxos: exited() }),
-            chain: fakeChain({ utxos: [FILL], mtp: 0 }),
-        });
-
-        expect(swap.state).toBe("needs_counterparty");
-        expect(swap.blockedReason).toMatch(/unilaterally exited/);
-        expect(isRfqSwapTerminal(swap.state)).toBe(false);
-    });
-
-    const invertedHtlc = () =>
-        onchainHtlcScript(
-            {
-                paymentHash: PAYMENT_HASH,
-                claimKey: key(1),
-                refundKey: key(3),
-                refundLocktime: REFUND_LOCKTIME - 3600,
-            },
-            "regtest",
-        );
-
-    it("does not claim the lockup once it has refunded the L1 half", async () => {
-        const s = spies();
-        const { swap } = await drive({
-            swap: onchainReceiveSwap({ htlc: invertedHtlc() }),
-            spies: s,
-            contracts: receiveFunded(LOCKUP_VALUE),
-            chain: fakeChain({ utxos: [FILL], mtp: REFUND_LOCKTIME - 3600 }),
-            now: SAFE_NOW,
-        });
-
-        expect(s.onchainRefunds).toHaveLength(1);
-        expect(s.lockupClaims).toHaveLength(0);
-        expect(swap.claimTxid).toBeUndefined();
-    });
-
-    it("does not claim after a refund ATTEMPT, which may have broadcast before throwing", async () => {
-        const s = spies({
-            refundOnchain: () => Promise.reject(new Error("broadcast ok, parse failed")),
-        });
-        const { swap } = await drive({
-            swap: onchainReceiveSwap({ htlc: invertedHtlc() }),
-            spies: s,
-            contracts: receiveFunded(LOCKUP_VALUE),
-            chain: fakeChain({ utxos: [FILL], mtp: REFUND_LOCKTIME - 3600 }),
-            now: SAFE_NOW,
-        });
-
-        expect(s.onchainRefunds).toHaveLength(1);
-        expect(s.lockupClaims).toHaveLength(0);
-        expect(swap.refundTxid).toBeUndefined();
-    });
-
-    it("does not refund the L1 half once a claim of ours is out", async () => {
-        const s = spies();
-        await drive({
-            swap: onchainReceiveSwap({
-                htlc: invertedHtlc(),
-                claimTxid: CLAIM_TXID,
-            }),
-            spies: s,
-            indexer: fakeIndexer({ vtxos: unspent() }),
-            chain: fakeChain({ utxos: [FILL], mtp: REFUND_LOCKTIME - 3600 }),
-            now: SAFE_NOW,
-        });
-
-        expect(s.onchainRefunds).toHaveLength(0);
-    });
-
-    it("keeps the value gate on a restored record that never claimed", async () => {
-        // `claimTxid` is written only from a live `claimLockup` return, so a
-        // restore cannot manufacture `partiallyClaimed` and skip the gate on a
-        // FIRST claim of an underfunded lockup.
-        const s = spies();
-        const { swap } = await drive({
-            spies: s,
-            contracts: receiveFunded(LOCKUP_VALUE - 1),
-            chain: fakeChain({ utxos: [FILL], mtp: 0 }),
-        });
-
-        expect(s.lockupClaims).toHaveLength(0);
-        expect(swap.state).toBe("needs_counterparty");
-        expect(swap.blockedReason).toMatch(/below the agreed/);
-    });
-
-    it("keeps the value gate when a spend of the lockup reveals P, scoped to Lightning receives", async () => {
-        // A Lightning receive reads `P` off the lockup; here the L1 refund path could take both
-        // legs, so the gate stays on until a claim of ours is recorded.
-        const claim = spendOfLockup({ script: RECEIVE_LOCKUP, conditionWitness: [PREIMAGE] });
-        const s = spies();
-        const { swap } = await drive({
-            spies: s,
-            indexer: fakeIndexer({
-                vtxos: [...spentBy(claim.txid), { ...LOCKUP_OUTPOINT, vout: 1, spentBy: "" }],
-                txs: [claim],
-            }),
-            contracts: fakeContracts({
-                preexisting: [lockupRowParams(hex.encode(RECEIVE_LOCKUP.pkScript))],
-                vtxos: () => [{ ...LOCKUP_OUTPOINT, vout: 1, value: LOCKUP_VALUE - 1 }],
-            }),
-            chain: fakeChain({ utxos: [FILL], mtp: 0 }),
-        });
-
-        expect(s.lockupClaims).toHaveLength(0);
-        expect(swap.blockedReason).toMatch(/below the agreed/);
-    });
-
-    it("skips that gate only once a claim of ours has published P", async () => {
-        const s = spies();
-        await drive({
-            swap: onchainReceiveSwap({ claimTxid: CLAIM_TXID }),
-            spies: s,
-            contracts: receiveFunded(LOCKUP_VALUE - 1),
-            chain: fakeChain({ utxos: [FILL], mtp: 0 }),
-        });
-
-        expect(s.lockupClaims).toHaveLength(1);
-        expect(s.lockupClaims[0]!.partiallyClaimed).toBe(true);
-    });
-
-    it("still claims the Arkade lockup while the L1 half is being driven", async () => {
-        const s = spies();
-        await drive({
-            spies: s,
-            contracts: receiveFunded(LOCKUP_VALUE),
-            chain: fakeChain({ utxos: [FILL], mtp: 0 }),
-        });
-
-        expect(s.lockupClaims).toHaveLength(1);
     });
 });
 
@@ -1498,13 +1081,7 @@ describe("RfqSwapManager — the onchain-send L1 half", () => {
         // The fill is gone; only the remembered outpoint can tell "spent" from
         // "never funded" — classifyOnchainHtlc looks up the spend only when it
         // is given one.
-        const refundSpend = await buildHtlcRefund({
-            htlc: htlcOf(),
-            utxo: FILL,
-            payoutPkScript: PAYOUT,
-            feeRateSatVb: 2,
-            sign: async (sighash) => schnorr.sign(sighash, priv(3)),
-        });
+        const refundSpend = l1Spend(FILL, [new Uint8Array(64)], PAYOUT);
         const swept = fakeChain({ utxos: [], spend: { txHex: refundSpend.txHex } });
         const m2 = manager({
             chain: swept,
@@ -1518,14 +1095,7 @@ describe("RfqSwapManager — the onchain-send L1 half", () => {
 
     it("recovers a claim made before a restart, reading the txid off chain", async () => {
         const s = spies();
-        const claimSpend = await buildHtlcClaim({
-            htlc: htlcOf(),
-            utxo: FILL,
-            preimage: PREIMAGE,
-            payoutPkScript: PAYOUT,
-            feeRateSatVb: 2,
-            sign: async (sighash) => schnorr.sign(sighash, priv(1)),
-        });
+        const claimSpend = l1Spend(FILL, [new Uint8Array(64), PREIMAGE], PAYOUT);
         const swap = onchainSwap({ funding: { txid: FILL.txid, vout: FILL.vout } });
         const m = manager({
             chain: fakeChain({ utxos: [], spend: { txHex: claimSpend.txHex } }),
@@ -1689,24 +1259,10 @@ describe("RfqSwapManager — the onchain-send L1 half", () => {
 describe("RfqSwapManager — an onchain-send payout that has not confirmed", () => {
     const lockupTaken = () => fakeIndexer({ vtxos: spentBy(CLAIM_SPEND.txid), txs: [CLAIM_SPEND] });
 
-    const ourClaim = () =>
-        buildHtlcClaim({
-            htlc: htlcOf(),
-            utxo: FILL,
-            preimage: PREIMAGE,
-            payoutPkScript: PAYOUT,
-            feeRateSatVb: 1,
-            sign: async (sighash) => schnorr.sign(sighash, priv(1)),
-        });
+    const ourClaim = () => l1Spend(FILL, [new Uint8Array(64), PREIMAGE], PAYOUT);
 
-    const solversRefund = () =>
-        buildHtlcRefund({
-            htlc: htlcOf(),
-            utxo: FILL,
-            payoutPkScript: PAYOUT,
-            feeRateSatVb: 20,
-            sign: async (sighash) => schnorr.sign(sighash, priv(3)),
-        });
+    // A txid omits the witness, so the same fee would give the refund our claim's txid.
+    const solversRefund = () => l1Spend(FILL, [new Uint8Array(64)], PAYOUT, 2_000n);
 
     const claimedSwap = (over: Partial<OnchainSendSwap> = {}): OnchainSendSwap =>
         onchainSwap({
@@ -1718,7 +1274,7 @@ describe("RfqSwapManager — an onchain-send payout that has not confirmed", () 
         });
 
     it("does not settle while the trader's own claim is still in the mempool", async () => {
-        const claim = await ourClaim();
+        const claim = ourClaim();
         const s = spies();
         const swap = claimedSwap({ claimTxid: claim.txid });
         const m = manager({
@@ -1740,7 +1296,7 @@ describe("RfqSwapManager — an onchain-send payout that has not confirmed", () 
     });
 
     it("settles once that claim confirms", async () => {
-        const claim = await ourClaim();
+        const claim = ourClaim();
         const s = spies();
         const swap = claimedSwap({ claimTxid: claim.txid });
         const m = manager({
@@ -1777,8 +1333,148 @@ describe("RfqSwapManager — an onchain-send payout that has not confirmed", () 
         expect(await m.hasSwap(RFQ_ID)).toBe(true);
     });
 
+    it("settles on a confirmed claim of a fill it never saw, found in the history", async () => {
+        const claim = ourClaim();
+        const swap = onchainSwap();
+        const m = manager({
+            indexer: lockupTaken(),
+            chain: fakeChain({
+                utxos: [],
+                fundings: [FILL],
+                spend: { txHex: claim.txHex },
+                status: { [claim.txid]: true },
+            }),
+            now: SAFE_NOW,
+            spies: spies(),
+        });
+        await m.addSwap(swap);
+        await m.poll();
+
+        expect(swap.state).toBe("settled");
+        expect(swap.claimTxid).toBe(claim.txid);
+    });
+
+    it("holds a claim found in the history as claimed until it confirms", async () => {
+        const claim = ourClaim();
+        const state: Parameters<typeof fakeChain>[0] = {
+            utxos: [],
+            fundings: [FILL],
+            spend: { txHex: claim.txHex },
+            status: { [claim.txid]: false },
+        };
+        const swap = onchainSwap();
+        const m = manager({
+            indexer: lockupTaken(),
+            chain: fakeChain(state),
+            now: SAFE_NOW,
+            spies: spies(),
+        });
+        await m.addSwap(swap);
+        await m.poll();
+
+        expect(swap.state).toBe("claimed");
+        expect(await m.hasSwap(RFQ_ID)).toBe(true);
+
+        state.status = { [claim.txid]: true };
+        await m.poll();
+
+        expect(swap.state).toBe("settled");
+    });
+
+    const REPLACED = { ...FILL, txid: "44".repeat(32) };
+    const DECOY = { ...FILL, txid: "22".repeat(32), amount: BigInt(400) };
+
+    it.each<[string, ChainUtxo, ChainUtxo[]]>([
+        ["a fill the solver has since replaced", REPLACED, []],
+        ["a decoy still at the script", DECOY, [DECOY]],
+    ])("finds the claimed fill past %s on record", async (_name, stored, utxos) => {
+        const claim = ourClaim();
+        const chain = fakeChain({
+            utxos,
+            fundings: [...utxos, FILL],
+            mtp: SAFE_NOW,
+            status: { [claim.txid]: true },
+        });
+        chain.getSpendingTx = async (txid) => (txid === FILL.txid ? { txHex: claim.txHex } : null);
+        const swap = onchainSwap({
+            funding: { txid: stored.txid, vout: stored.vout, amount: Number(stored.amount) },
+        });
+        const m = manager({ indexer: lockupTaken(), chain, now: SAFE_NOW, spies: spies() });
+        await m.addSwap(swap);
+        await m.poll();
+
+        expect(swap.state).toBe("settled");
+        expect(swap.claimTxid).toBe(claim.txid);
+    });
+
+    const onReplaced = {
+        funding: { txid: REPLACED.txid, vout: REPLACED.vout, amount: Number(REPLACED.amount) },
+        claimAttempts: [
+            {
+                txid: REPLACED.txid,
+                vout: REPLACED.vout,
+                amount: Number(REPLACED.amount),
+                broadcastAt: SAFE_NOW,
+            },
+        ],
+    };
+
+    it.each<[string, Partial<OnchainSendSwap>]>([
+        ["an attempt that never went out", onReplaced],
+        [
+            "a claim that went with it",
+            {
+                ...onReplaced,
+                state: "claimed",
+                claimTxid: "55".repeat(32),
+                claimSubmittedAt: SAFE_NOW,
+            },
+        ],
+    ])("finds the claimed fill past a replaced one with %s", async (_name, over) => {
+        const claim = ourClaim();
+        const chain = fakeChain({
+            utxos: [],
+            fundings: [FILL],
+            mtp: SAFE_NOW,
+            status: { [claim.txid]: true },
+        });
+        chain.getSpendingTx = async (txid) => (txid === FILL.txid ? { txHex: claim.txHex } : null);
+        const swap = onchainSwap(over);
+        const m = manager({ indexer: lockupTaken(), chain, now: SAFE_NOW, spies: spies() });
+        await m.addSwap(swap);
+        await m.poll();
+
+        expect(swap.state).toBe("settled");
+        expect(swap.claimTxid).toBe(claim.txid);
+    });
+
+    it("never replaces a covenant claim it found in the history", async () => {
+        const claim = ourClaim();
+        let now = SAFE_NOW;
+        const s = spies();
+        const swap = onchainSwap();
+        const m = manager({
+            indexer: lockupTaken(),
+            chain: fakeChain({
+                utxos: [],
+                fundings: [FILL],
+                spend: { txHex: claim.txHex },
+                status: { [claim.txid]: false },
+            }),
+            now: () => now,
+            spies: s,
+        });
+        await m.addSwap(swap);
+        await m.poll();
+        now += ONCHAIN_CLAIM_BUMP_SECONDS;
+        await m.poll();
+
+        expect(swap.claimTxid).toBe(claim.txid);
+        expect(s.claims).toHaveLength(0);
+    });
+
     it("settles on the solver's claim alone when the chain source cannot answer", async () => {
-        const claim = await ourClaim();
+        const claim = ourClaim();
         const swap = claimedSwap({ claimTxid: claim.txid });
         const m = manager({
             indexer: lockupTaken(),
@@ -1793,7 +1489,7 @@ describe("RfqSwapManager — an onchain-send payout that has not confirmed", () 
     });
 
     it("does not report the payout decided while the claim is unconfirmed", async () => {
-        const claim = await ourClaim();
+        const claim = ourClaim();
         const swap = claimedSwap({ claimTxid: claim.txid });
         const m = manager({
             indexer: lockupTaken(),
@@ -1828,7 +1524,7 @@ describe("RfqSwapManager — an onchain-send payout that has not confirmed", () 
 
         expect(s.claims).toHaveLength(1);
         expect(s.claims[0].utxo.txid).toBe(FILL.txid);
-        expect(s.claims[0].options).toBeUndefined();
+        expect(s.claims[0].options).toEqual({ beforeSubmit: expect.any(Function) });
         expect(swap.claimTxid).toBe("dd".repeat(32));
         expect(swap.state).toBe("claimed");
     });
@@ -1849,7 +1545,7 @@ describe("RfqSwapManager — an onchain-send payout that has not confirmed", () 
     });
 
     it("does not settle on a claim whose status the chain cannot read", async () => {
-        const claim = await ourClaim();
+        const claim = ourClaim();
         const swap = claimedSwap({ claimTxid: claim.txid });
         const m = manager({
             indexer: lockupTaken(),
@@ -1883,7 +1579,7 @@ describe("RfqSwapManager — an onchain-send payout that has not confirmed", () 
         await m.poll();
 
         expect(s.claims).toHaveLength(1);
-        expect(s.claims[0].options).toEqual({ bump: true });
+        expect(s.claims[0].options).toEqual({ bump: true, beforeSubmit: expect.any(Function) });
     });
 
     it("re-publishes a forgotten claim past the refund leaf, racing the solver", async () => {
@@ -1923,12 +1619,12 @@ describe("RfqSwapManager — an onchain-send payout that has not confirmed", () 
         await m.poll();
 
         expect(s.claims).toHaveLength(1);
-        expect(s.claims[0].options).toEqual({ bump: true });
+        expect(s.claims[0].options).toEqual({ bump: true, beforeSubmit: expect.any(Function) });
         expect(swap.claimBroadcastAt).toBe(now);
     });
 
     it("settles on whichever version of the claim confirmed, not the last broadcast", async () => {
-        const claim = await ourClaim();
+        const claim = ourClaim();
         const s = spies();
         const swap = claimedSwap({
             claimTxid: "dd".repeat(32),
@@ -1970,64 +1666,99 @@ describe("RfqSwapManager — an onchain-send payout that has not confirmed", () 
         expect(s.claims).toHaveLength(0);
     });
 
-    it("replaces an unconfirmed claim at a higher fee once the bump interval passes", async () => {
-        const claim = await ourClaim();
+    it.each([
+        ["an unconfirmed decoy", { amount: BigInt(200_000), confirmations: 0 }],
+        ["a confirmed dust decoy", { amount: BigInt(400), confirmations: 3 }],
+    ])("keeps its claim on the fill it spent, past %s paid to the HTLC", async (_case, decoy) => {
+        const claim = ourClaim();
         const s = spies();
         const swap = claimedSwap({
             claimTxid: claim.txid,
             claimBroadcastAt: SAFE_NOW - ONCHAIN_CLAIM_BUMP_SECONDS,
         });
-        const m = manager({
-            chain: fakeChain({
-                utxos: [],
-                spend: { txHex: claim.txHex },
-                status: { [claim.txid]: false },
-            }),
-            now: SAFE_NOW,
-            spies: s,
+        const chain = fakeChain({
+            utxos: [{ txid: "22".repeat(32), vout: 0, ...decoy }],
+            status: { [claim.txid]: false },
         });
-        await m.addSwap(swap);
-        await m.poll();
-
-        expect(s.claims).toHaveLength(1);
-        expect(s.claims[0].options).toEqual({ bump: true });
-        expect(s.claims[0].utxo).toMatchObject({
-            txid: FILL.txid,
-            vout: FILL.vout,
-            amount: FILL.amount,
-        });
-        expect(swap.claimTxid).toBe("dd".repeat(32));
-        expect(swap.claimBroadcastAt).toBe(SAFE_NOW);
-    });
-
-    it("leaves an unconfirmed claim alone inside the bump interval", async () => {
-        const claim = await ourClaim();
-        const s = spies();
-        const swap = claimedSwap({
-            claimTxid: claim.txid,
-            claimBroadcastAt: SAFE_NOW - ONCHAIN_CLAIM_BUMP_SECONDS + 60,
-        });
-        const m = manager({
-            chain: fakeChain({
-                utxos: [],
-                spend: { txHex: claim.txHex },
-                status: { [claim.txid]: false },
-            }),
-            now: SAFE_NOW,
-            spies: s,
-        });
+        chain.getSpendingTx = async (txid: string) =>
+            txid === FILL.txid ? { txHex: claim.txHex } : null;
+        const m = manager({ chain, now: SAFE_NOW, spies: s });
         await m.addSwap(swap);
         await m.poll();
 
         expect(s.claims).toHaveLength(0);
+        expect(swap.state).toBe("claimed");
+        expect(swap.claimTxid).toBe(claim.txid);
     });
 
-    it("never bumps a confirmed claim", async () => {
-        const claim = await ourClaim();
+    it.each([
+        ["re-claims a full replacement", BigInt(100_000), 1],
+        ["never moves its claim onto a smaller output", BigInt(400), 0],
+    ])("with its pinned fill gone and unspent, %s", async (_case, amount, claims) => {
         const s = spies();
+        const replacement = { txid: "55".repeat(32), vout: 0, amount, confirmations: 3 };
+        const m = manager({
+            chain: fakeChain({ utxos: [replacement], status: {} }),
+            now: SAFE_NOW,
+            spies: s,
+        });
+        await m.addSwap(claimedSwap({ claimTxid: "ee".repeat(32) }));
+        await m.poll();
+
+        expect(s.claims).toHaveLength(claims);
+        if (claims) expect(s.claims[0].utxo).toMatchObject({ txid: replacement.txid });
+    });
+
+    it.each([
+        { case: "a pin without an amount", funding: { txid: FILL.txid, vout: FILL.vout } },
+        { case: "no pin", funding: undefined },
+        {
+            case: "an underfunded pin",
+            funding: { txid: "55".repeat(32), vout: FILL.vout, amount: 50_000 },
+        },
+    ])("does not republish an underfunded claim when restored with $case", async ({ funding }) => {
+        const s = spies();
+        const short = { ...FILL, txid: "55".repeat(32), amount: 50_000n };
+        const state = { utxos: [short], status: {} };
+        const m = manager({ chain: fakeChain(state), now: SAFE_NOW, spies: s });
+        await m.addSwap(claimedSwap({ claimTxid: "ee".repeat(32), funding }));
+        await m.poll();
+
+        expect(s.claims).toHaveLength(0);
+
+        state.utxos.push(FILL);
+        await m.poll();
+
+        expect(s.claims.map(({ utxo }) => utxo)).toEqual([FILL]);
+    });
+
+    it("claims the solver's fill, not dust paid to the HTLC before it", async () => {
+        const s = spies();
+        const dust = { txid: "44".repeat(32), vout: 0, amount: BigInt(400), confirmations: 3 };
+        const chain = fakeChain({ utxos: [dust], mtp: SAFE_NOW });
+        const m = manager({ chain, now: SAFE_NOW, spies: s });
+        await m.addSwap(onchainSwap());
+        await m.poll();
+
+        chain.getScriptUtxos = async () => [dust, FILL];
+        await m.poll();
+
+        expect(s.claims).toHaveLength(1);
+        expect(s.claims[0].utxo).toMatchObject({ txid: FILL.txid, vout: FILL.vout });
+    });
+
+    it("marks a covenant claim confirmed before the solver takes the lockup", async () => {
+        const claim = ourClaim();
         const swap = claimedSwap({
             claimTxid: claim.txid,
-            claimBroadcastAt: SAFE_NOW - ONCHAIN_CLAIM_BUMP_SECONDS,
+            claimAttempts: [
+                {
+                    txid: FILL.txid,
+                    vout: FILL.vout,
+                    amount: Number(FILL.amount),
+                    broadcastAt: SAFE_NOW,
+                },
+            ],
         });
         const m = manager({
             chain: fakeChain({
@@ -2036,16 +1767,21 @@ describe("RfqSwapManager — an onchain-send payout that has not confirmed", () 
                 status: { [claim.txid]: true },
             }),
             now: SAFE_NOW,
-            spies: s,
+            spies: spies(),
         });
         await m.addSwap(swap);
         await m.poll();
 
-        expect(s.claims).toHaveLength(0);
+        expect(swap.claimConfirmed).toBe(true);
+        expect(swap.claimAttempts).toBeUndefined();
+        await expect(m.waitForSwapCompletion(RFQ_ID)).resolves.toEqual({
+            state: "claimed",
+            txid: claim.txid,
+        });
     });
 
     it("ends failed when the solver's refund replaced the claim and took the lockup too", async () => {
-        const refund = await solversRefund();
+        const refund = solversRefund();
         const s = spies();
         const swap = claimedSwap({ claimTxid: "dd".repeat(32) });
         const m = manager({
@@ -2059,6 +1795,51 @@ describe("RfqSwapManager — an onchain-send payout that has not confirmed", () 
 
         expect(swap.state).toBe("failed");
         expect(swap.failure).toMatch(/refund/);
+    });
+
+    it("ends failed on a replaced claim while another output sits at the script", async () => {
+        const refund = solversRefund();
+        const s = spies();
+        const other = { ...FILL, txid: "22".repeat(32), amount: BigInt(1_000) };
+        const swap = onchainSwap({ funding: { txid: other.txid, vout: 0, amount: 1_000 } });
+        const chain: Parameters<typeof fakeChain>[0] = { utxos: [other, FILL], status: {} };
+        const m = manager({
+            indexer: lockupTaken(),
+            chain: fakeChain(chain),
+            now: SAFE_NOW,
+            spies: s,
+        });
+        await m.addSwap(swap);
+        await m.poll();
+        expect(s.claims[0]?.utxo.txid).toBe(FILL.txid);
+
+        chain.utxos = [other];
+        chain.spend = { txHex: refund.txHex };
+        await m.poll();
+
+        expect(swap.state).toBe("failed");
+    });
+
+    it("follows a re-claim of an RBF-replaced fill to its spend", async () => {
+        const claim = ourClaim();
+        const s = spies();
+        const replacement = { ...FILL, txid: "33".repeat(32) };
+        const swap = claimedSwap({ claimTxid: "ef".repeat(32) });
+        const state: Parameters<typeof fakeChain>[0] = { utxos: [replacement], status: {} };
+        const chain = fakeChain(state);
+        const m = manager({ indexer: lockupTaken(), chain, now: SAFE_NOW, spies: s });
+        await m.addSwap(swap);
+        await m.poll();
+        expect(s.claims[0]?.utxo.txid).toBe(replacement.txid);
+        expect(swap.funding).toEqual({ txid: replacement.txid, vout: 0, amount: 100_000 });
+
+        state.utxos = [];
+        state.spend = { txHex: claim.txHex };
+        state.status = { [claim.txid]: true };
+        await m.poll();
+
+        expect(chain.spendLookups.at(-1)?.txid).toBe(replacement.txid);
+        expect(swap.state).toBe("settled");
     });
 });
 
@@ -2386,7 +2167,7 @@ describe("RfqSwapManager — the lightning-receive leg", () => {
         // undefined` and `locked < NaN` are both false, so an unusable
         // comparand does not FAIL the value gate, it deletes it — and the claim
         // proceeds for whatever was funded.
-        for (const expectedAmount of [Number.NaN, undefined as unknown as number]) {
+        for (const expectedAmount of [Number.NaN, undefined as unknown as number, 0, -1]) {
             const s = spies();
             const swap = receiveSwap({ expectedAmount });
             const m = manager({
@@ -2399,7 +2180,7 @@ describe("RfqSwapManager — the lightning-receive leg", () => {
 
             expect(s.lockupClaims).toHaveLength(0);
             expect(swap.state).toBe("needs_counterparty");
-            expect(swap.blockedReason).toMatch(/not a finite number/);
+            expect(swap.blockedReason).toMatch(/not a positive number of sats/);
         }
     });
 
@@ -2497,9 +2278,7 @@ describe("RfqSwapManager — the lightning-receive leg", () => {
 
     it("settles on a hash-verified spend made by a txid that is not ours", async () => {
         // `nonInteractiveClaim` is pinned to the trader's own payout script, so
-        // a claim that lands without us still pays us. Matching on the txid we
-        // submitted would turn that success into an anomaly the day covclaimd
-        // starts working.
+        // a claim that lands without us still pays us, so the txid we submitted is not the test.
         const spend = spendOfLockup({ script: RECEIVE_LOCKUP, conditionWitness: [PREIMAGE] });
         expect(spend.txid).not.toBe(CLAIM_TXID);
 
@@ -3173,6 +2952,37 @@ describe("RfqSwapManager — the lightning-receive leg", () => {
         expect(swap.state).toBe("failed");
         expect(contracts.watched()).toEqual([receiveScript]);
         expect(contracts.retired).toEqual([]);
+    });
+
+    // The Executor claims with the same `P` while this client's own claim fails.
+    it.each([
+        ["inside the window", BEFORE_DEADLINE],
+        ["after the window shut", REFUND_LOCKTIME + REFUND_MTP_LAG_SECONDS],
+    ])("settles on a claim it did not submit, read %s", async (_, later) => {
+        let now = BEFORE_DEADLINE;
+        const state = { vtxos: unspent(), txs: [CLAIM_SPEND] };
+        const s = spies({
+            claimLockup: async () => {
+                throw new Error("input already claimed");
+            },
+        });
+        const swap = receiveSwap();
+        const m = manager({
+            indexer: fakeIndexer(state),
+            contracts: fundedContracts(),
+            now: () => now,
+            spies: s,
+        });
+        await pass(m, swap);
+        expect(swap.claimFailure).toBe("input already claimed");
+
+        state.vtxos = spentBy(CLAIM_SPEND.txid);
+        now = later;
+        await m.poll();
+
+        expect(s.lockupClaims).toHaveLength(1);
+        expect(swap.state).toBe("settled");
+        expect(swap.failure).toBeUndefined();
     });
 
     it("does not report a claim that lost the race to another claimer as a failure", async () => {
@@ -4126,7 +3936,7 @@ describe("RfqSwapManager — the lockup as a contract", () => {
         lightningSwap({ lockup: LOCKUP_HANDLE, ...over });
 
     describe("registration", () => {
-        it("registers the lockup under vhtlc-v2, at the script that was funded", async () => {
+        it("registers the lockup as an Arkade contract, at the script that was funded", async () => {
             const s = spies();
             const contracts = fakeContracts();
             const m = manager({ contracts, now: SAFE_NOW, spies: s });
@@ -4135,15 +3945,18 @@ describe("RfqSwapManager — the lockup as a contract", () => {
 
             expect(contracts.created).toHaveLength(1);
             const row = contracts.created[0];
-            expect(row.type).toBe(SWAP_LOCKUP_CONTRACT_TYPE);
+            expect(row.type).toBe(ArkadeContractHandler.type);
             expect(row.script).toBe(LOCKUP_SCRIPT_HEX);
             expect(row.address).toBe("ark1lockup");
-            expect(row.metadata).toMatchObject({ genericallySpendable: false });
+            expect(row.metadata).toMatchObject({
+                genericallySpendable: false,
+                contractVersion: UNIFIED_HTLC_V1,
+            });
             // The params must be the ones the SDK's own handler derives the
             // funded script back out of — a row that round-trips to anything
             // else is refused by `upsertContractRow`, so pin it here rather
             // than discover it against a live wallet.
-            expect(hex.encode(VHTLCV2ContractHandler.createScript(row.params).pkScript)).toBe(
+            expect(hex.encode(ArkadeContractHandler.createScript(row.params).pkScript)).toBe(
                 LOCKUP_SCRIPT_HEX,
             );
         });
@@ -4220,7 +4033,7 @@ describe("RfqSwapManager — the lockup as a contract", () => {
         });
 
         it("counts a row the request path already wrote, instead of reporting it missing", async () => {
-            // `requestLightningSend` registers before the caller can fund, and
+            // `accept()` registers before the caller can fund, and
             // returns no covenant object a polling caller has to carry — so a
             // record without `lockup` is the normal case, not a broken one.
             // Complaining here would report a problem that was already solved,
@@ -4423,6 +4236,40 @@ describe("RfqSwapManager — the lockup as a contract", () => {
         expect(contracts.watched()).toEqual([]);
     });
 
+    it("reports a settled swap as completed only, when retiring its lockup fails", async () => {
+        // Retiring syncs the lockup first, so it fails whenever the indexer is down. By then
+        // `finalize` has told listeners the swap completed; a failure event on top would
+        // report one swap as both.
+        const s = spies();
+        const contracts = fakeContracts({ failRetire: () => true });
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const completed: string[] = [];
+        const failures: string[] = [];
+        const m = manager({
+            indexer: fakeIndexer({ vtxos: spentBy(CLAIM_SPEND.txid), txs: [CLAIM_SPEND] }),
+            contracts,
+            now: SAFE_NOW,
+            spies: s,
+        });
+        m.onSwapCompleted((swap) => completed.push(swap.rfqId));
+        m.onSwapFailed((_swap, error) => failures.push(error.message));
+
+        const swap = swapWithLockup();
+        await m.addSwap(swap);
+        await m.poll();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        expect(swap.state).toBe("settled");
+        expect(completed).toEqual([RFQ_ID]);
+        expect(failures).toEqual([]);
+        expect(contracts.watched()).toEqual([LOCKUP_SCRIPT_HEX]);
+        expect(warn).toHaveBeenCalledWith(
+            expect.stringContaining(RFQ_ID),
+            expect.objectContaining({ message: expect.stringContaining("Cannot retire") }),
+        );
+        warn.mockRestore();
+    });
+
     it("does not try to retire a row it never managed to write", async () => {
         // A swap whose registration was REFUSED — here because its covenant
         // disagreed with its funded script — still reaches a terminal state.
@@ -4535,6 +4382,7 @@ describe("RfqSwapManager — manager-owned persistence", () => {
     const sendOrigin = (over: Partial<RfqSwapOrigin> = {}): RfqSwapOrigin => ({
         kind: "lightning_send",
         lockupAddress: LOCKUP_ADDRESS,
+        contractVersion: UNIFIED_HTLC_V1,
         profile: {
             signer: { signingDescriptor: `tr(${hex.encode(key(13))})` },
             hashlock: { paymentHash: PAYMENT_HASH },
@@ -4544,27 +4392,10 @@ describe("RfqSwapManager — manager-owned persistence", () => {
         ...over,
     });
 
-    const onchainReceiveOrigin = (): RfqSwapOrigin => ({
-        kind: "onchain_receive",
-        lockupAddress: RECEIVE_ADDRESS,
-        profile: {
-            signer: { signingDescriptor: `tr(${hex.encode(key(13))})` },
-            hashlock: { paymentHash: PAYMENT_HASH },
-            expectedAmount: LOCKUP_VALUE,
-            payoutAddress: "tark1payout",
-            claimKey: hex.encode(key(1)),
-            refundKey: hex.encode(key(3)),
-            htlcLocktime: RECEIVE_HTLC_LOCKTIME,
-            network: "regtest",
-            htlcAddress: receiveHtlcOf().address,
-            minConfirmations: 2,
-            refundPkScript: hex.encode(PAYOUT),
-        },
-    });
-
     const receiveOrigin = (): RfqSwapOrigin => ({
         kind: "lightning_receive",
         lockupAddress: RECEIVE_ADDRESS,
+        contractVersion: UNIFIED_HTLC_V1,
         profile: {
             signer: { signingDescriptor: `tr(${hex.encode(key(13))})` },
             hashlock: { paymentHash: PAYMENT_HASH },
@@ -4630,10 +4461,11 @@ describe("RfqSwapManager — manager-owned persistence", () => {
     /** The contract row registration writes before an address can be funded —
      * which is where `restoreFromRepository` gets each covenant back from. */
     const rowFor = (script: typeof LOCKUP, address: string): CreateContractParams => ({
-        type: SWAP_LOCKUP_CONTRACT_TYPE,
-        params: VHTLCV2ContractHandler.serializeParams(script.options),
+        type: ArkadeContractHandler.type,
+        params: lockupParams(script),
         script: hex.encode(script.pkScript),
         address,
+        metadata: { contractVersion: UNIFIED_HTLC_V1 },
     });
 
     const storedSend = (over: Partial<RfqSwapRecord> = {}): RfqSwapRecord => ({
@@ -4863,30 +4695,6 @@ describe("RfqSwapManager — manager-owned persistence", () => {
         const contractsFor = (...rows: CreateContractParams[]) =>
             fakeContracts({ preexisting: rows });
 
-        it("refuses a restored onchain_receive swap that has no ChainSource", async () => {
-            // Rebuilds and tracks directly, bypassing `addSwap`'s refusal.
-            const store = fakeStore([
-                createRfqSwapRecord(onchainReceiveOrigin(), onchainReceiveSwap()),
-            ]);
-            const m = manager({
-                indexer: settlingIndexer(),
-                repository: store,
-                now: SAFE_NOW,
-                spies: spies(),
-            });
-
-            const result = await m.restoreFromRepository({
-                params: async () => VHTLCV2ContractHandler.serializeParams(RECEIVE_LOCKUP.options),
-            });
-
-            expect(result.restored).toHaveLength(0);
-            expect(result.failed).toHaveLength(1);
-            expect(result.failed[0]!.error.name).toBe("OnchainReceiveNeedsChainSource");
-            expect(await m.hasSwap(RFQ_ID)).toBe(false);
-            // the record is KEPT: it is restorable once a chain is wired
-            expect(store.records.has(RFQ_ID)).toBe(true);
-        });
-
         it("rebuilds every stored record and drives it", async () => {
             const store = fakeStore([storedSend()]);
             const s = spies();
@@ -5112,7 +4920,7 @@ describe("RfqSwapManager — manager-owned persistence", () => {
         it("never replaces a live swap when paging returns it again", async () => {
             const store = fakeStore([storedSend()]);
             const m = manager({ repository: store, now: SAFE_NOW, spies: spies() });
-            const params = async () => VHTLCV2ContractHandler.serializeParams(LOCKUP.options);
+            const params = async () => lockupParams(LOCKUP);
 
             const result = await m.restoreFromRepository({
                 params: async (record) => {
@@ -5140,7 +4948,7 @@ describe("RfqSwapManager — manager-owned persistence", () => {
         });
 
         it("keeps a swap removed while its restore is pending removed", async () => {
-            const params = async () => VHTLCV2ContractHandler.serializeParams(LOCKUP.options);
+            const params = async () => lockupParams(LOCKUP);
             for (const removedEarlier of [false, true]) {
                 const m = manager({
                     repository: fakeStore([storedSend()]),
@@ -5303,7 +5111,7 @@ describe("RfqSwapManager — manager-owned persistence", () => {
             const m = manager({ repository: store, now: SAFE_NOW, spies: s });
 
             const result = await m.restoreFromRepository({
-                params: async () => VHTLCV2ContractHandler.serializeParams(LOCKUP.options),
+                params: async () => lockupParams(LOCKUP),
             });
 
             expect(result.restored).toHaveLength(1);
@@ -5595,4 +5403,130 @@ describe("RfqSwapManager — manager-owned persistence", () => {
             expect(store.records.get(RFQ_ID)?.settlementPreimageHex).toBeUndefined();
         });
     });
+
+    it("records a covenant claim before it leaves, and re-publishes it after a lost response", async () => {
+        const store = fakeStore();
+        const s = spies();
+        const calls: { beforeSubmit?: unknown }[] = [];
+        let responseLost = true;
+        s.callbacks.claimOnchain = async (_swap, _utxo, options) => {
+            calls.push({ ...options });
+            await options?.beforeSubmit?.();
+            if (responseLost) {
+                responseLost = false;
+                throw new Error("co-sign response lost after the broadcast");
+            }
+            return { txid: "dd".repeat(32) };
+        };
+        const swap = onchainSwap();
+        const chain = { utxos: [FILL], mtp: SAFE_NOW };
+        const m = manager({ chain: fakeChain(chain), repository: store, now: SAFE_NOW, spies: s });
+        await m.addSwap(swap, sendOrigin({ kind: "onchain_send" }));
+        await m.poll();
+
+        expect(calls[0].beforeSubmit).toEqual(expect.any(Function));
+        expect(swap.claimTxid).toBeUndefined();
+        expect(swap.claimSubmittedAt).toBe(SAFE_NOW);
+        expect(store.records.get(RFQ_ID)?.profile).toMatchObject({
+            claimSubmittedAt: SAFE_NOW,
+            funding: { txid: FILL.txid, vout: FILL.vout },
+            claimAttempts: [
+                {
+                    txid: FILL.txid,
+                    vout: FILL.vout,
+                    amount: Number(FILL.amount),
+                    broadcastAt: SAFE_NOW,
+                },
+            ],
+        });
+
+        // Past the refund leaf a first claim stops; this one may have published P.
+        chain.mtp = HTLC_LOCKTIME + 1;
+        await m.poll();
+
+        expect(calls).toHaveLength(2);
+        expect(swap.claimTxid).toBe("dd".repeat(32));
+    });
+
+    it("rolls back a claim marker whose save failed, over the copy the store already took", async () => {
+        const store = fakeStore();
+        const s = spies();
+        let failMarkedSave = true;
+        s.callbacks.saveSwap = async (saved) => {
+            // The repository has already written this record when the callback fails.
+            if ((saved as OnchainSendSwap).claimSubmittedAt !== undefined && failMarkedSave) {
+                failMarkedSave = false;
+                throw new Error("saveSwap unavailable");
+            }
+        };
+        const atEntry: { live?: number; stored?: unknown }[] = [];
+        s.callbacks.claimOnchain = async (swap, _utxo, options) => {
+            atEntry.push({
+                live: swap.claimSubmittedAt,
+                stored: store.records.get(RFQ_ID)?.profile.claimSubmittedAt,
+            });
+            await options?.beforeSubmit?.();
+            return { txid: "dd".repeat(32) };
+        };
+        const swap = onchainSwap();
+        const m = manager({
+            chain: fakeChain({ utxos: [FILL], mtp: SAFE_NOW }),
+            repository: store,
+            now: SAFE_NOW,
+            spies: s,
+        });
+        await m.addSwap(swap, sendOrigin({ kind: "onchain_send" }));
+        await m.poll();
+
+        expect(swap.claimTxid).toBeUndefined();
+        expect(swap.claimSubmittedAt).toBeUndefined();
+
+        await m.poll();
+
+        // The retry is a fresh claim: no marker in memory or in the store.
+        expect(atEntry).toEqual([
+            { live: undefined, stored: undefined },
+            { live: undefined, stored: undefined },
+        ]);
+        expect(swap.claimTxid).toBe("dd".repeat(32));
+    });
+
+    it.each(["expired", "preflight"] as const)(
+        "removes a first-claim rebroadcast marker after a local %s refusal",
+        async (reason) => {
+            const store = fakeStore();
+            const s = spies();
+            const deadline = HTLC_LOCKTIME - ONCHAIN_CLAIM_MARGIN_SECONDS + 1;
+            let now = deadline - 1;
+            const claim = vi.fn<RfqSwapManagerCallbacks["claimOnchain"]>(
+                async (_swap, _utxo, options) => {
+                    await options?.beforeSubmit?.();
+                    expect(store.records.get(RFQ_ID)?.profile.claimSubmittedAt).toBe(deadline - 1);
+                    now = deadline;
+                    if (reason === "preflight") {
+                        throw new OnchainCosignNotSubmittedError("wallet preflight failed");
+                    }
+                    throw new SendDeadlineExceededError(deadline);
+                },
+            );
+            s.callbacks.claimOnchain = claim;
+            const swap = onchainSwap();
+            const m = manager({
+                chain: fakeChain({ utxos: [FILL], mtp: now }),
+                repository: store,
+                now: () => now,
+                spies: s,
+            });
+            await m.addSwap(swap, sendOrigin({ kind: "onchain_send" }));
+
+            await m.poll();
+
+            expect(claim).toHaveBeenCalledOnce();
+            expect(swap.claimSubmittedAt).toBeUndefined();
+            expect((await store.getRfqSwap(RFQ_ID))?.profile.claimSubmittedAt).toBeUndefined();
+
+            await m.poll();
+            expect(claim).toHaveBeenCalledOnce();
+        },
+    );
 });

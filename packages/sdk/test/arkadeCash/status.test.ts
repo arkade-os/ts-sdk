@@ -31,6 +31,14 @@ describe("classifyArkadeCash", () => {
         ).toBe("recovering");
     });
 
+    it("reports a subdust voucher as available, though the indexer flags it swept", () => {
+        const result = classifyArkadeCash([{ ...live(), value: 500, isSwept: true }], 1_000n, {
+            timestamp: new Date(),
+        });
+        expect(result.status).toBe("available");
+        expect(result.amount).toBe(500);
+    });
+
     it("reports a live voucher past its batch expiry height as expired", () => {
         const coin = { ...live(), expiresAtHeight: 510 };
         expect(

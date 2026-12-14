@@ -1,7 +1,7 @@
 import { execSync } from "child_process";
 import {
     printSetupBanner,
-    waitForArkServer,
+    waitForOperator,
     waitForEmulator,
 } from "../../../../scripts/regtest-wait.mjs";
 
@@ -24,7 +24,7 @@ function initArkCli() {
 
 async function setup() {
     try {
-        await waitForArkServer();
+        await waitForOperator();
         initArkCli();
         await waitForEmulator();
         printSetupBanner();

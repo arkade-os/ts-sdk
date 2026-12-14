@@ -55,7 +55,7 @@ export interface DescriptorIdentityOptions {
  * signature it produces belongs to that index rather than to the wallet's
  * baseline key.
  *
- * Lets components that take a plain `Identity` (VHTLC claim/refund, batch
+ * Lets components that take a plain `Identity` (HTLC claim/refund, batch
  * joins) operate on a rotated index without knowing about descriptors.
  *
  * Deliberately does NOT satisfy `isBatchSignable`, `isHDCapableIdentity`, or

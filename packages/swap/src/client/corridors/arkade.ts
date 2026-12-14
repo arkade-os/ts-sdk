@@ -12,7 +12,7 @@ import type { CorridorDrive, CorridorFactory, CorridorModule } from "./contract"
 import type { ArkadeCorridorDeps } from "./deps";
 
 /**
- * Deliberately empty. `arkade -> arkade` is an offer covenant (no VHTLC lockup, no
+ * Deliberately empty. `arkade -> arkade` is an offer covenant (no HTLC lockup, no
  * `refundLocktime`, watched by `watchOfferSwaps`), and on corridor routes the arkade leg's lockup
  * is declared once by the counter-corridor's entry; declaring it here too would let the two drift.
  */

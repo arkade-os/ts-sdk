@@ -1,75 +1,19 @@
 import { hex } from "@scure/base";
-import { sequenceToTimelock } from "../../utils/timelock";
-import {
-    Contract,
-    DerivedContractTapscripts,
-    DiscoveredContract,
-    PathContext,
-    PathSelection,
-} from "../types";
+import { sequenceToTimelock, sequenceToCanonicalTimelock } from "../../utils/timelock";
+import { Contract, DiscoveredContract, PathContext, PathSelection } from "../types";
 import type { CandidateDeps, Discoverable, DiscoveryDeps } from "../types";
 import {
-    isDescriptor,
     extractPubKey,
     normalizeToDescriptor,
     deriveDescriptorLeafPubKey,
 } from "../../identity/descriptor";
 import type { IndexerProvider } from "../../providers/indexer";
-import { getNormalizedVtxos } from "../../wallet/vtxo";
+import { getNormalizedVtxos, indexerPages } from "../../wallet/vtxo";
 import { DefaultVtxo } from "../../script/default";
 import type { TapLeafScript } from "../../script/base";
 import type { RelativeTimelock } from "../../script/tapscript";
-import type { VHTLC } from "../../script/vhtlc";
 import { WALLET_RECEIVE_SOURCE } from "../metadata";
 import { DEFAULT_PAGE_SIZE, SCRIPT_QUERY_CHUNK_SIZE } from "../constants";
-
-/**
- * Extract raw hex pubkey from a value that may be a descriptor or raw hex.
- * Returns undefined for HD descriptors or unparseable values so role
- * resolution stays best-effort and never throws.
- */
-function extractRawPubKey(value: string): string | undefined {
-    if (!isDescriptor(value)) {
-        return value.toLowerCase();
-    }
-    try {
-        return extractPubKey(value).toLowerCase();
-    } catch {
-        return undefined;
-    }
-}
-
-/**
- * Resolve wallet's role from explicit role or by matching descriptor/pubkey.
- */
-export function resolveRole(
-    contract: Contract,
-    context: PathContext,
-): "sender" | "receiver" | undefined {
-    // Explicit role takes precedence
-    if (context.role === "sender" || context.role === "receiver") {
-        return context.role;
-    }
-
-    const senderKey = contract.params.sender ? extractRawPubKey(contract.params.sender) : undefined;
-    const receiverKey = contract.params.receiver
-        ? extractRawPubKey(contract.params.receiver)
-        : undefined;
-
-    const matchRole = (rawWalletKey: string | undefined): "sender" | "receiver" | undefined => {
-        if (!rawWalletKey) return undefined;
-        if (senderKey && rawWalletKey === senderKey) {
-            return "sender";
-        }
-        if (receiverKey && rawWalletKey === receiverKey) {
-            return "receiver";
-        }
-        return undefined;
-    };
-
-    if (!context.walletDescriptor) return undefined;
-    return matchRole(extractRawPubKey(context.walletDescriptor));
-}
 
 /**
  * Extract pubkey bytes from a persisted param that may hold either a
@@ -158,240 +102,6 @@ function nowSeconds(context: PathContext): bigint {
     return BigInt(Math.floor(context.chainTime ?? context.currentTime / 1000));
 }
 
-/** Whether `locktime` is height-typed (BIP65), for phrasing a maturity. */
-export function isHeightLocktime(locktime: bigint): boolean {
-    return locktime < CLTV_HEIGHT_THRESHOLD;
-}
-
-/**
- * The VHTLC spendability refusal, shared by the v1 and v2 handlers.
- *
- * Both versions gate the sender's only collaborative leaf —
- * `refundWithoutReceiver` — on `refundLocktime`. Before it matures the sender
- * has nothing collaborative to spend: `claim` belongs to the receiver and needs
- * a preimage, and `refund` / `nonInteractiveRefund` need the receiver's
- * signature, which is precisely what a refunding sender cannot get. So an
- * explicit `settle({ inputs })` naming that lockup is refusable with certainty
- * rather than guessed at.
- *
- * Lives here rather than in either handler because v1 and v2 differ only in
- * which preimage fragment their claim leaves are built from; a rule applied to
- * one and not the other is the realistic drift, and the same reasoning already
- * keeps their path selection in step.
- *
- * Silent in every case that is not a certainty:
- * - not collaborative — a unilateral spend answers to its CSV, not this
- * - not the sender — the receiver's claim turns on a preimage this cannot see
- * - maturity `unknown` — height-typed with no chain tip; unreadable, not immature
- */
-export function assertVhtlcSpendableNow(contract: Contract, context: PathContext): void {
-    if (!context.collaborative) return;
-    if (resolveRole(contract, context) !== "sender") return;
-
-    const raw = contract.params?.refundLocktime;
-    if (raw === undefined) return;
-    let refundLocktime: bigint;
-    try {
-        refundLocktime = BigInt(raw);
-    } catch {
-        // Unparseable params are someone else's error to report, not ours to
-        // guess at — createScript already refuses them with a better message.
-        return;
-    }
-
-    if (cltvMaturity(context, refundLocktime) !== "pending") return;
-
-    const [matures, now] = isHeightLocktime(refundLocktime)
-        ? [`block ${refundLocktime}`, `${context.blockHeight}`]
-        : [
-              `${new Date(Number(refundLocktime) * 1000).toISOString()}`,
-              new Date(context.currentTime).toISOString(),
-          ];
-    // Addressed to the sender — the only role that reaches here. Do not offer
-    // them the preimage claim: that is the receiver's leaf and the receiver's
-    // secret, and suggesting it sends the reader looking for a key they will
-    // never hold.
-    throw new Error(
-        `vhtlc ${contract.script} cannot be spent yet: its refund path opens at ${matures}, ` +
-            `now ${now}. Until then the lockup is the receiver's to claim, and the server ` +
-            `rejects a spend of it. Retry after ${matures}, or wait for the receiver to ` +
-            `claim it with the preimage.`,
-    );
-}
-
-/** The leaves both VHTLC script versions inherit from `VHTLC.BaseScript`, which is not exported. */
-type VhtlcLeaves = Pick<
-    VHTLC.Script,
-    | "claim"
-    | "refundWithoutReceiver"
-    | "unilateralClaim"
-    | "unilateralRefundWithoutReceiver"
-    | "encode"
->;
-
-export function selectVhtlcPath(
-    script: VhtlcLeaves,
-    contract: Contract,
-    context: PathContext,
-): PathSelection | null {
-    const role = resolveRole(contract, context);
-    const preimage = contract.params?.preimage;
-    const refundLocktime = BigInt(contract.params.refundLocktime);
-
-    if (!role) {
-        return null;
-    }
-
-    if (context.collaborative) {
-        if (role === "receiver" && preimage) {
-            return {
-                leaf: script.claim(),
-                extraWitness: [hex.decode(preimage)],
-            };
-        }
-
-        if (role === "sender" && isCltvSatisfied(context, refundLocktime)) {
-            return {
-                leaf: script.refundWithoutReceiver(),
-            };
-        }
-
-        return null;
-    }
-
-    if (role === "receiver" && preimage) {
-        const sequence = Number(contract.params.claimDelay);
-        if (!isCsvSpendable(context, sequence)) return null;
-        return {
-            leaf: script.unilateralClaim(),
-            extraWitness: [hex.decode(preimage)],
-            sequence,
-        };
-    }
-
-    if (role === "sender") {
-        const sequence = Number(contract.params.refundNoReceiverDelay);
-        if (!isCsvSpendable(context, sequence)) return null;
-        return {
-            leaf: script.unilateralRefundWithoutReceiver(),
-            sequence,
-        };
-    }
-
-    return null;
-}
-
-export function vhtlcAllSpendingPaths(
-    script: VhtlcLeaves,
-    contract: Contract,
-    context: PathContext,
-): PathSelection[] {
-    const role = resolveRole(contract, context);
-    const paths: PathSelection[] = [];
-
-    if (!role) {
-        return paths;
-    }
-
-    const preimage = contract.params?.preimage;
-
-    // Collaborative paths (no timelock checks)
-    if (context.collaborative) {
-        if (role === "receiver" && preimage) {
-            paths.push({
-                leaf: script.claim(),
-                extraWitness: [hex.decode(preimage)],
-            });
-        }
-        if (role === "sender") {
-            paths.push({
-                leaf: script.refundWithoutReceiver(),
-            });
-        }
-    } else {
-        // Unilateral paths (no timelock checks)
-        if (role === "receiver" && preimage) {
-            const sequence = Number(contract.params.claimDelay);
-            paths.push({
-                leaf: script.unilateralClaim(),
-                extraWitness: [hex.decode(preimage)],
-                sequence,
-            });
-        }
-        if (role === "sender") {
-            const sequence = Number(contract.params.refundNoReceiverDelay);
-            paths.push({
-                leaf: script.unilateralRefundWithoutReceiver(),
-                sequence,
-            });
-        }
-    }
-
-    return paths;
-}
-
-export function vhtlcSpendablePaths(
-    script: VhtlcLeaves,
-    contract: Contract,
-    context: PathContext,
-): PathSelection[] {
-    const role = resolveRole(contract, context);
-    const paths: PathSelection[] = [];
-
-    if (!role) {
-        return paths;
-    }
-
-    const preimage = contract.params?.preimage;
-    const refundLocktime = BigInt(contract.params.refundLocktime);
-
-    if (context.collaborative) {
-        if (role === "receiver" && preimage) {
-            paths.push({
-                leaf: script.claim(),
-                extraWitness: [hex.decode(preimage)],
-            });
-        }
-        if (role === "sender" && isCltvSatisfied(context, refundLocktime)) {
-            paths.push({
-                leaf: script.refundWithoutReceiver(),
-            });
-        }
-        return paths;
-    }
-
-    if (role === "receiver" && preimage) {
-        const sequence = Number(contract.params.claimDelay);
-        if (isCsvSpendable(context, sequence)) {
-            paths.push({
-                leaf: script.unilateralClaim(),
-                extraWitness: [hex.decode(preimage)],
-                sequence,
-            });
-        }
-    }
-    if (role === "sender") {
-        const sequence = Number(contract.params.refundNoReceiverDelay);
-        if (isCsvSpendable(context, sequence)) {
-            paths.push({
-                leaf: script.unilateralRefundWithoutReceiver(),
-                sequence,
-            });
-        }
-    }
-
-    return paths;
-}
-
-export function deriveVhtlcTapscripts(script: VhtlcLeaves): DerivedContractTapscripts {
-    const leaf = script.refundWithoutReceiver();
-    return {
-        forfeitTapLeafScript: leaf,
-        proofTapLeafScript: leaf,
-        tapTree: script.encode(),
-    };
-}
-
 /**
  * Check if a CSV timelock is currently satisfied for the given context/virtual output.
  */
@@ -431,10 +141,27 @@ export interface ForfeitExitScript {
 }
 
 /**
- * BIP68 sequence for a contract's exit path, or `undefined` when the contract
- * carries no `csvTimelock` param (an exit with no relative timelock).
+ * BIP68 sequence for a contract's exit path, or `undefined` when it has no CSV param.
+ * Executor templates use `exitDelay` or `boardingExitDelay` instead of `csvTimelock`.
  */
 export function exitSequence(contract: Contract): number | undefined {
+    if (contract.type === "executor") {
+        const { template } = contract.params;
+        if (template !== "renewal" && template !== "boarding") {
+            throw new Error(`unknown executor template ${template}`);
+        }
+        const name = template === "boarding" ? "boardingExitDelay" : "exitDelay";
+        const raw = contract.params[name];
+        const sequence = Number(raw);
+        if (!/^[0-9]+$/.test(raw ?? "") || !Number.isSafeInteger(sequence)) {
+            throw new Error(`${name} must be a non-negative integer`);
+        }
+        // Reserved bits would change the owner's leaf when decoded and re-encoded.
+        if (!sequenceToCanonicalTimelock(BigInt(sequence))) {
+            throw new Error(`${name} must be a canonical BIP68 sequence`);
+        }
+        return sequence;
+    }
     return contract.params.csvTimelock ? Number(contract.params.csvTimelock) : undefined;
 }
 
@@ -547,22 +274,17 @@ export async function detectUsedScripts(
         // `scripts` stays the full chunk across pages so the indexer's
         // pagination is consistent; `remaining` only drives the early stop.
         const remaining = new Set(scripts);
-        let pageIndex = 0;
-        let hasMore = true;
-        while (hasMore && remaining.size > 0) {
-            const { vtxos, page } = await getNormalizedVtxos(indexerProvider, {
+        for await (const { vtxos } of indexerPages((pageIndex) =>
+            getNormalizedVtxos(indexerProvider, {
                 scripts,
                 pageIndex,
                 pageSize: DEFAULT_PAGE_SIZE,
-            });
+            }),
+        )) {
             for (const vtxo of vtxos) {
                 if (remaining.delete(vtxo.script)) used.add(vtxo.script);
             }
-            // Same end-of-history heuristic as fetchContractVtxosBulk: a short
-            // page (or absent page metadata) means there is nothing left to
-            // fetch.
-            hasMore = page ? vtxos.length === DEFAULT_PAGE_SIZE : false;
-            pageIndex++;
+            if (remaining.size === 0) break;
         }
     }
     return used;

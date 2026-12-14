@@ -1,0 +1,37 @@
+pragma arkade ^0.2.0;
+
+// DIA OracleUpdate intents, signed with EIP-712 as OracleIntentUtils in
+// diadata-org/Spectra-interoperability hashes them, under the domain of DIA's
+// intent registry 0x5612599CF48032d7428399d5Fcb99eDcc75c06A7 on chain 1050.
+library DIA {
+  // keccak256("OracleIntent(string intentType,string version,uint256 chainId,uint256 nonce,uint256 expiry,string symbol,uint256 price,uint256 timestamp,string source)")
+  const bytes32 TYPEHASH = 0x24e574fa7512cc24e9109b981256e33759d91bc2ee9b74a2bf633e013c0620b5;
+  // keccak256("OracleUpdate")
+  const bytes32 INTENT_TYPE = 0xef9b6324ed493183babb66ed98fcf36e9bcb0243ae4c5a29fcd99184b08f1899;
+  // keccak256("1.0")
+  const bytes32 VERSION = 0xe6bbd6277e1bf288eed5e8d1780f9a50b239e86b153736bceebccf4ea79d90b3;
+  // uint256 1050
+  const bytes32 CHAIN_ID = 0x000000000000000000000000000000000000000000000000000000000000041a;
+  // keccak256("DIA Oracle")
+  const bytes32 SOURCE = 0xf5a695b63ab16fd8278cb1cf7d29f274a9574b64e0b894750e08c990fc8891bc;
+  // keccak256(abi.encode(keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract,bytes32 salt)"),
+  //   keccak256("DIA Oracle"), keccak256("1.0"), 1050, 0x5612599CF48032d7428399d5Fcb99eDcc75c06A7, 0))
+  const bytes32 DOMAIN = 0xf57d55f057fd4aba6b1a7f8bccb6a3e826cf71fd34971f22a39d7ffd6e620fb3;
+
+  // Fails the spend unless `signer`, a 33-byte compressed secp256k1 key, signed the
+  // OracleUpdate intent for `symbol` (such as "BTC/USD") with these fields. `sig` is the
+  // first 64 bytes, r || s, of DIA's 65-byte signature.
+  function verify(bytes signer, bytes symbol, int price, int timestamp, int nonce, int expiry, signature sig) {
+    require(size(signer) == 33, "signer");
+    let body = TYPEHASH + INTENT_TYPE + VERSION + CHAIN_ID + word(nonce) + word(expiry)
+      + digest(symbol, 4) + word(price) + word(timestamp) + SOURCE;
+    let message = digest(0x1901 + DOMAIN + digest(body, 4), 4);
+    require(checkSigFromStack(sig, 0x10 + signer, message), "DIA signature");
+  }
+
+  // The uint256 ABI word of n: 32 bytes, big-endian. n from 2^255 up fails the spend.
+  private function word(int n) bytes {
+    require(n >= 0, "uint256");
+    return reverseBytes(int2bytes(n, 32));
+  }
+}

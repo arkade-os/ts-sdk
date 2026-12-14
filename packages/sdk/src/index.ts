@@ -11,12 +11,19 @@ export {
     PasskeyUnconfirmed,
 } from "./identity/passkey";
 export type { WebAuthnClient, PrfUnavailableReason } from "./identity/passkey";
-export type { PasskeySource, PasskeyMnemonic } from "./identity/seedIdentity";
+export type {
+    PasskeySource,
+    PasskeyMnemonic,
+    AezeedOptions,
+    AezeedOrigin,
+} from "./identity/seedIdentity";
+export { isAezeedMnemonic } from "./identity/aezeed";
 export { TreeSignerSession } from "./tree/signingSession";
 import { SingleKey, ReadonlySingleKey } from "./identity/singleKey";
 import {
     SeedIdentity,
     MnemonicIdentity,
+    AezeedIdentity,
     ReadonlyDescriptorIdentity,
 } from "./identity/seedIdentity";
 import type {
@@ -78,7 +85,7 @@ import type {
     HDWalletCapable,
 } from "./wallet/hdWalletCapable";
 import { ArkAddress } from "./script/address";
-import { VHTLC } from "./script/vhtlc";
+import { UnifiedHTLC } from "./script/contracts/unifiedHtlc";
 import { DefaultVtxo } from "./script/default";
 import { DelegateVtxo } from "./script/delegate";
 import { MessageHandler, RequestEnvelope, ResponseEnvelope, MessageBus } from "./worker/messageBus";
@@ -95,6 +102,8 @@ import {
     TxType,
     IWallet,
     IReadonlyWallet,
+    OutputIndexer,
+    SubmitProvider,
     ArkadeReader,
     ArkadeBroadcaster,
     GetOperatorInfoOptions,
@@ -138,6 +147,7 @@ import {
     Recipient,
     SendParams,
     InputExpiryFloor,
+    CosignOnchainOptions,
     SendOnchainParams,
     IssuanceParams,
     IssuanceResult,
@@ -152,7 +162,7 @@ import {
 export {
     ActivityRegistry,
     boardingResolver,
-    // The reader-compatible bulk read `ArkadeReader`'s doc points at, and the
+    // The reader-compatible bulk read `OutputIndexer`'s doc points at, and the
     // single-shot normalizer it wraps. Exported so a plugin holding only a
     // wallet can follow the doc without re-implementing the chunk/page loop.
     getAllNormalizedVtxos,
@@ -193,6 +203,7 @@ import {
     type ArkadeCashUnclaimedReason,
     type ArkadeCashUnclaimedVtxo,
     type ArkadeCashVtxoRef,
+    type ArkadeCashRecoveringVtxo,
     ArkadeCashCreateError,
     ArkadeCashOperatorMismatchError,
     DescriptorSigningProviderMissingError,
@@ -248,12 +259,15 @@ import {
     ExplorerTransaction,
 } from "./providers/onchain";
 import {
+    ELECTRUM_TCP_ENDPOINT,
     ELECTRUM_TCP_HOST,
     ELECTRUM_WS_URL,
     ElectrumOnchainProvider,
     WsElectrumChainSource,
 } from "./providers/electrum";
 import type {
+    ElectrumSocket,
+    ElectrumTcpEndpoint,
     TransactionHistory as ElectrumTransactionHistory,
     BlockHeader as ElectrumBlockHeader,
     Unspent as ElectrumUnspent,
@@ -296,6 +310,20 @@ import {
     RestDelegateProvider,
 } from "./providers/delegate";
 import {
+    DelegatedOutput,
+    ExecutorArtifact,
+    ExecutorDelegation,
+    ExecutorDelegationDetails,
+    ExecutorInfo,
+    ExecutorProvider,
+    ExecutorRequestError,
+    ExecutorTemplate,
+    ExecutorTemplateDetails,
+    ExecutorTemplateParam,
+    RestExecutorProvider,
+} from "./providers/executor";
+import { seal as sealTemplateSecret } from "./arkade/template/ecies";
+import {
     CLTVMultisigTapscript,
     ConditionCSVMultisigTapscript,
     ConditionMultisigTapscript,
@@ -329,6 +357,7 @@ import {
     ConditionWitness,
     PrevArkTxField,
     PrevoutTxField,
+    OperatorKeyTweak,
     getArkPsbtFields,
     setArkPsbtField,
     ArkPsbtFieldCoder,
@@ -384,7 +413,6 @@ import {
     GetVtxosOptions,
     GetUtxosOptions,
     IndexerUtxo,
-    IndexerUtxosUnsupportedError,
     PageResponse,
     BatchInfo,
     ChainTx,
@@ -433,6 +461,7 @@ import {
     createExitChainResolver,
     deserializeExitPackage,
     serializeExitPackage,
+    verifyVtxoChain,
 } from "./wallet/exit";
 import type {
     ExitDelay,
@@ -449,6 +478,7 @@ import type {
     ExitCaptureMode,
     ExitChainResolver,
     ExitDataSource,
+    VerifyVtxoChainParams,
 } from "./wallet/exit";
 import {
     ArkError,
@@ -462,6 +492,7 @@ import {
 import type { ProviderKind } from "./providers/errors";
 import { isRetryableProviderError } from "./providers/availability";
 import {
+    OnchainCosignNotSubmittedError,
     SendDeadlineExceededError,
     assertSendDeadline,
     captureSendDeadline,
@@ -533,6 +564,20 @@ import type {
 } from "./repositories/walletRepository";
 import type { ContractRepository, ContractFilter } from "./repositories/contractRepository";
 import { DelegateManagerImpl, IDelegateManager } from "./wallet/delegate";
+import {
+    DELEGATION_EXPIRES_KEY,
+    DELEGATION_LOCAL_STATUS,
+    DELEGATION_REGISTERED_KEY,
+    DELEGATION_STATUS_KEY,
+    DelegatedWallet,
+    DelegationOptions,
+    ExecutorManagerImpl,
+    ExecutorWatchMetadata,
+    ExecutorWatchRegistration,
+    IExecutorManager,
+    RegistrationOptions,
+    watchExecutorContracts,
+} from "./wallet/executor";
 
 export * from "./arkfee";
 export {
@@ -595,15 +640,13 @@ import { DefaultContractHandler } from "./contracts/handlers/default";
 import type { DefaultContractParams } from "./contracts/handlers/default";
 import { DelegateContractHandler } from "./contracts/handlers/delegate";
 import type { DelegateContractParams } from "./contracts/handlers/delegate";
-import { VHTLCContractHandler } from "./contracts/handlers/vhtlc";
-import type { VHTLCContractParams } from "./contracts/handlers/vhtlc";
-import { VHTLCV2ContractHandler } from "./contracts/handlers/vhtlcV2";
-import type { VHTLCV2ContractParams } from "./contracts/handlers/vhtlcV2";
 import { isCsvSpendable, isCltvSatisfied } from "./contracts/handlers/helpers";
 import { BoardingContractHandler } from "./contracts/handlers/boarding";
 import type { BoardingContractParams } from "./contracts/handlers/boarding";
 import { ArkadeContractHandler } from "./contracts/handlers/arkade";
-import type { ArkadeService } from "./arkade/service";
+import { ExecutorContractHandler } from "./contracts/handlers/executor";
+import type { ExecutorContractParams } from "./contracts/handlers/executor";
+import type { ArkadeService, OperatorConfig } from "./arkade/service";
 import { UnsupportedProgramVersionError, type ArkadeContractParams } from "./arkade/program";
 import {
     encodeArkContract,
@@ -692,6 +735,7 @@ export {
     ReadonlySingleKey,
     SeedIdentity,
     MnemonicIdentity,
+    AezeedIdentity,
     ReadonlyDescriptorIdentity,
     isBatchSignable,
     DescriptorIdentity,
@@ -737,10 +781,20 @@ export {
     KeyringDescriptorProvider,
     DelegateManagerImpl,
     RestDelegateProvider,
+    ExecutorManagerImpl,
+    watchExecutorContracts,
+    DELEGATION_EXPIRES_KEY,
+    DELEGATION_LOCAL_STATUS,
+    DELEGATION_REGISTERED_KEY,
+    DELEGATION_STATUS_KEY,
+    ExecutorRequestError,
+    RestExecutorProvider,
+    sealTemplateSecret,
     // Providers
     ESPLORA_URL,
     EsploraProvider,
     ELECTRUM_WS_URL,
+    ELECTRUM_TCP_ENDPOINT,
     ELECTRUM_TCP_HOST,
     ElectrumOnchainProvider,
     WsElectrumChainSource,
@@ -756,14 +810,13 @@ export {
     READ_TIMEOUT_MS,
     RestIndexerProvider,
     RestEmulatorProvider,
-    IndexerUtxosUnsupportedError,
     DEFAULT_VTXO_PAGE_SIZE,
     // Script-related
     ArkAddress,
     DefaultVtxo,
     DelegateVtxo,
     VtxoScript,
-    VHTLC,
+    UnifiedHTLC,
     assembleBtcdTaprootTree,
     scriptFromTapLeafScript,
     // Enums
@@ -807,6 +860,7 @@ export {
     ConditionWitness,
     PrevArkTxField,
     PrevoutTxField,
+    OperatorKeyTweak,
     // Prevout tx resolution (emulator v0.0.7+)
     resolvePrevTxs,
     attachPrevArkTxs,
@@ -904,6 +958,7 @@ export {
     notifyExitObserved,
     type OnExitObserved,
     createExitChainResolver,
+    verifyVtxoChain,
     serializeExitPackage,
     deserializeExitPackage,
     Transaction,
@@ -921,6 +976,7 @@ export {
     HttpResponseError,
     ProviderUnavailableError,
     ServerResponseMismatchError,
+    OnchainCosignNotSubmittedError,
     SendDeadlineExceededError,
     assertSendDeadline,
     captureSendDeadline,
@@ -956,10 +1012,9 @@ export {
     contractHandlers,
     DefaultContractHandler,
     DelegateContractHandler,
-    VHTLCContractHandler,
-    VHTLCV2ContractHandler,
     BoardingContractHandler,
     ArkadeContractHandler,
+    ExecutorContractHandler,
     isContractGenericallySpendable,
     gatedContracts,
     gateExclusion,
@@ -993,6 +1048,8 @@ export type {
     SignRequest,
     IWallet,
     IReadonlyWallet,
+    OutputIndexer,
+    SubmitProvider,
     ArkadeReader,
     ArkadeBroadcaster,
     GetOperatorInfoOptions,
@@ -1004,6 +1061,7 @@ export type {
     NewAddressType,
     WalletConfig,
     WalletMode,
+    OperatorConfig,
     ArkadeService,
     // Referenced by WalletMode: consumers need these to name or implement
     // a provider they pass to the wallet.
@@ -1082,6 +1140,8 @@ export type {
     TxNotificationEvent,
     SweepTxNotification,
     ExplorerTransaction,
+    ElectrumSocket,
+    ElectrumTcpEndpoint,
     ElectrumTransactionHistory,
     ElectrumBlockHeader,
     ElectrumUnspent,
@@ -1119,6 +1179,7 @@ export type {
     ArkadeCashUnclaimedReason,
     ArkadeCashUnclaimedVtxo,
     ArkadeCashVtxoRef,
+    ArkadeCashRecoveringVtxo,
     SettlementConfig,
     IVtxoManager,
     RenewVtxosOptions,
@@ -1146,6 +1207,7 @@ export type {
     Recipient,
     SendParams,
     InputExpiryFloor,
+    CosignOnchainOptions,
     SendOnchainParams,
     IssuanceParams,
     IssuanceResult,
@@ -1168,6 +1230,7 @@ export type {
     ExitCaptureMode,
     ExitChainResolver,
     ExitDataSource,
+    VerifyVtxoChainParams,
     ExitDelay,
     ExitMode,
     ExitPackage,
@@ -1206,9 +1269,8 @@ export type {
     VtxoExclusion,
     DefaultContractParams,
     DelegateContractParams,
-    VHTLCContractParams,
-    VHTLCV2ContractParams,
     BoardingContractParams,
+    ExecutorContractParams,
     ArkadeContractParams,
     Discoverable,
     DiscoveryDeps,
@@ -1233,6 +1295,21 @@ export type {
     DelegateProvider,
     DelegateInfo,
     DelegateOptions,
+    IExecutorManager,
+    ExecutorProvider,
+    ExecutorInfo,
+    ExecutorDelegation,
+    ExecutorDelegationDetails,
+    ExecutorTemplate,
+    ExecutorTemplateDetails,
+    ExecutorTemplateParam,
+    ExecutorArtifact,
+    DelegatedOutput,
+    DelegatedWallet,
+    DelegationOptions,
+    ExecutorWatchMetadata,
+    ExecutorWatchRegistration,
+    RegistrationOptions,
     // Repositories
     ManagedConnection,
     WalletRepository,
@@ -1259,28 +1336,19 @@ export type {
     VtxoBranch,
 };
 
-// ─── Client-Side VTXO & Sovereign Exit Verification Pipeline ─────────────────
+export type {
+    DelegationParams,
+    ExecutorContractKeys,
+    ExecutorDefault,
+} from "./script/executor/executorTemplate";
 export {
-    reconstructAndValidateVtxoDAG,
-    verifyVtxoComplete,
-    computeTxid,
-    VtxoVerificationError,
-    type DAGNode,
-    type DAGValidationResult,
-    type CheckpointValidation,
-    type VerificationIndexerProvider,
-    type VerificationOnchainProvider,
-    type ExitOnchainProvider,
-    type VerificationStorageProvider,
-} from "./tree/vtxoDAGVerification.js";
-export * from "./tree/taprootVerification.js";
-export * from "./tree/timelockVerification.js";
-export * from "./tree/hashPreimageVerification.js";
+    DELEGATED_BOARDING_ARTIFACT,
+    DELEGATED_BOARDING_PROGRAM,
+    UNIFIED_CLAIM_TEMPLATE_ID,
+    UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
+} from "./script/executor/executorTemplate";
 export {
-    verifyDAGSignatures,
-    verifyNodeSignature,
-} from "./tree/signatureVerification.js";
-export * from "./storage/sovereignStorage.js";
-export * from "./providers/bitcoinRpc.js";
-export * from "./utils/cryptoUtils.js";
-export * from "./utils/authenticator.js";
+    assertClaimDelegation,
+    UnifiedClaimDelegationError,
+    unifiedClaimDelegation,
+} from "./script/executor/unifiedClaim";

@@ -15,7 +15,7 @@ import {
     type EmulatorProvider,
 } from "../src";
 import { scriptFromTapLeafScript } from "../src/script/base";
-import { getArkPsbtFields, PrevoutTxField } from "../src/utils/unknownFields";
+import { OperatorKeyTweak, getArkPsbtFields, PrevoutTxField } from "../src/utils/unknownFields";
 
 const xOnly = () => schnorr.getPublicKey(schnorr.utils.randomSecretKey());
 const COIN = { txid: "ab".repeat(32), vout: 1, value: 10_000 };
@@ -62,7 +62,7 @@ describe("ArkadeTransactionBuilder onchain mode", () => {
     const receiver = xOnly();
     const out = new Uint8Array([0x51, 0x20, ...receiver]);
 
-    async function setup() {
+    async function setup(operatorHoldsEmulatorKey = false) {
         const checkpointTapscript = hex.encode(
             CSVMultisigTapscript.encode({
                 timelock: { type: "blocks", value: 10n },
@@ -100,7 +100,13 @@ describe("ArkadeTransactionBuilder onchain mode", () => {
         const ark = await arkade.Arkade.connect({
             arkade: {
                 getInfo: async () =>
-                    ({ signerPubkey: "02" + hex.encode(server), checkpointTapscript }) as any,
+                    ({
+                        signerPubkey: "02" + hex.encode(server),
+                        checkpointTapscript,
+                        deprecatedSigners: operatorHoldsEmulatorKey
+                            ? [{ pubkey: "02" + hex.encode(emulatorKey), cutoffDate: 0n }]
+                            : [],
+                    }) as any,
                 submitTx: async () => {
                     throw new Error("not used");
                 },
@@ -115,6 +121,7 @@ describe("ArkadeTransactionBuilder onchain mode", () => {
         });
         const contract = ark.contract(program, { receiver, amount: AMOUNT });
         return {
+            ark,
             contract,
             submitOnchainTx,
             cosignOnchainTx,
@@ -145,6 +152,73 @@ describe("ArkadeTransactionBuilder onchain mode", () => {
         expect(Extension.fromBytes(ext).getEmulatorPacket()!.entries[0].vin).toBe(0);
     });
 
+    it("reveals the hash of a function that names only the tweaked operator key", async () => {
+        const { ark } = await setup();
+        const sweep = ["INSPECTVERSION", 2, "NUMEQUAL"] as arkade.AsmToken[];
+        const contract = ark.contract(
+            {
+                ...program,
+                functions: {
+                    ...program.functions,
+                    sweep: {
+                        tapscript: { signers: [{ tweak: "$server", fn: "sweep" }], emulator: null },
+                        arkadeScript: { asm: sweep },
+                    },
+                },
+            },
+            { receiver, amount: AMOUNT },
+        );
+        const tx = await contract.functions
+            .collab()
+            .from(COIN)
+            .to(out, AMOUNT)
+            .onchainFee(FEE)
+            .buildOnchain();
+
+        // `covenantServer` names the plain operator key, `covenant` the emulator's: only `sweep`.
+        const hash = (asm: arkade.AsmToken[]) =>
+            arkade.arkadeScriptHash(arkade.resolveAsm(asm, { receiver, amount: AMOUNT }));
+        expect(getArkPsbtFields(tx, 0, OperatorKeyTweak)).toEqual([[hash(sweep)]]);
+    });
+
+    it("builds an exit path spend without revealing other Arkade Script hashes", async () => {
+        const { ark, userKey } = await setup();
+        const scripted = Array.from({ length: 17 }, (_, i) => {
+            const name = `f${i}`;
+            return [
+                name,
+                {
+                    tapscript: { signers: [{ tweak: "$server", fn: name }], emulator: null },
+                    arkadeScript: { asm: [i + 2] },
+                },
+            ] as const;
+        });
+        const withExit = {
+            version: 1,
+            params: [
+                { name: "server", type: "pubkey" },
+                { name: "user", type: "pubkey" },
+            ],
+            functions: {
+                ...Object.fromEntries(scripted),
+                exit: { tapscript: { signers: ["$user"], csv: { type: "blocks", value: 10n } } },
+            },
+        } satisfies arkade.Program;
+        const contract = new arkade.ArkadeContract(ark, withExit, {
+            server: ark.operatorKey,
+            user: userKey,
+        });
+        const tx = await contract.functions
+            .exit()
+            .from(COIN)
+            .to(out, AMOUNT)
+            .onchainFee(FEE)
+            .buildOnchain();
+
+        expect(tx.getInput(0).sequence).toBe(10);
+        expect(getArkPsbtFields(tx, 0, OperatorKeyTweak)).toEqual([]);
+    });
+
     it("covenant non-server leaf: emulator cosigns, then finalize and broadcast", async () => {
         const { contract, submitOnchainTx, cosignOnchainTx, broadcastTransaction } = await setup();
         const txid = await contract.functions
@@ -160,6 +234,79 @@ describe("ArkadeTransactionBuilder onchain mode", () => {
         expect(raw.inputsLength).toBe(1);
     });
 
+    it("sends Arkade Script to the operator's cosign once it holds the emulator key", async () => {
+        const { contract, submitOnchainTx, cosignOnchainTx } = await setup(true);
+        const txid = await contract.functions
+            .covenant()
+            .from(COIN)
+            .to(out, AMOUNT)
+            .onchainFee(FEE)
+            .sendOnchain();
+        expect(txid).toBe("arkd-txid");
+        expect(submitOnchainTx).not.toHaveBeenCalled();
+        expect(cosignOnchainTx).toHaveBeenCalledTimes(1);
+    });
+
+    it("routes a splice-free function to the operator only when it tweaks the operator key", async () => {
+        const { ark, submitOnchainTx, cosignOnchainTx } = await setup();
+        const contract = ark.contract(
+            {
+                ...program,
+                functions: {
+                    ...program.functions,
+                    sweep: {
+                        tapscript: { signers: [{ tweak: "$server", fn: "sweep" }], emulator: null },
+                        arkadeScript: { asm: payTo },
+                    },
+                    insured: {
+                        tapscript: { signers: [{ tweak: "$user", fn: "insured" }], emulator: null },
+                        arkadeScript: { asm: payTo },
+                    },
+                },
+            },
+            { receiver, amount: AMOUNT },
+        );
+        const spend = (fn: "sweep" | "insured") =>
+            contract.functions[fn]().from(COIN).to(out, AMOUNT).onchainFee(FEE).sendOnchain();
+
+        expect(await spend("sweep")).toBe("arkd-txid");
+        expect(cosignOnchainTx).toHaveBeenCalledTimes(1);
+        expect(submitOnchainTx).not.toHaveBeenCalled();
+
+        // A constructor-key tweak has no splice either, but the operator holds no tweak of `$user`.
+        expect(await spend("insured")).toBe("broadcast-txid");
+        expect(submitOnchainTx).toHaveBeenCalledTimes(1);
+        expect(cosignOnchainTx).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses a leaf that needs both co-signers, before any provider call", async () => {
+        const { ark, userKey, ...providers } = await setup();
+        const contract = new arkade.ArkadeContract(
+            ark,
+            {
+                ...program,
+                functions: {
+                    // The operator key tweaked by the function's script, beside the emulator splice.
+                    mixed: {
+                        tapscript: { signers: [{ tweak: "$server", fn: "mixed" }] },
+                        arkadeScript: { asm: payTo },
+                    },
+                },
+            } satisfies arkade.Program,
+            { receiver, amount: AMOUNT, server: ark.operatorKey, user: userKey },
+        );
+        const spend = contract.functions.mixed().from(COIN).to(out, AMOUNT).onchainFee(FEE);
+        const refusal =
+            "mixed: the leaf needs the operator's and the emulator's co-signatures, and no submit path collects both";
+
+        await expect(spend.buildOnchain()).rejects.toThrow(refusal);
+        await expect(spend.sendOnchain()).rejects.toThrow(refusal);
+        expect(providers.getRawTransaction).not.toHaveBeenCalled();
+        expect(providers.cosignOnchainTx).not.toHaveBeenCalled();
+        expect(providers.submitOnchainTx).not.toHaveBeenCalled();
+        expect(providers.broadcastTransaction).not.toHaveBeenCalled();
+    });
+
     it("rejects a covenant leaf containing the server key", async () => {
         const { contract } = await setup();
         await expect(
@@ -169,7 +316,43 @@ describe("ArkadeTransactionBuilder onchain mode", () => {
                 .to(out, AMOUNT)
                 .onchainFee(FEE)
                 .buildOnchain(),
-        ).rejects.toThrow(/without the Arkade server key/);
+        ).rejects.toThrow(/without the operator key/);
+    });
+
+    it("sends a covenant leaf with the plain server key to its operator co-signer", async () => {
+        const { contract, submitOnchainTx, cosignOnchainTx } = await setup(true);
+        const txid = await contract.functions
+            .covenantServer()
+            .from(COIN)
+            .to(out, AMOUNT)
+            .onchainFee(FEE)
+            .sendOnchain();
+        expect(txid).toBe("arkd-txid");
+        expect(submitOnchainTx).not.toHaveBeenCalled();
+        expect(cosignOnchainTx).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses a splice-free covenant with a plain server key and no tweaked operator key", async () => {
+        const { ark } = await setup();
+        const contract = ark.contract(
+            {
+                ...program,
+                functions: {
+                    ...program.functions,
+                    plain: {
+                        tapscript: { signers: ["$user", "$server"], emulator: null },
+                        arkadeScript: { asm: payTo },
+                    },
+                },
+            },
+            { receiver, amount: AMOUNT },
+        );
+        expect(ark.cosignRoute(contract, contract.vtxoScript.functionByName("plain")!)).toBe(
+            "emulator",
+        );
+        await expect(
+            contract.functions.plain().from(COIN).to(out, AMOUNT).onchainFee(FEE).sendOnchain(),
+        ).rejects.toThrow(/without the operator key/);
     });
 
     it("user-only leaf is finalized and broadcast without arkd", async () => {

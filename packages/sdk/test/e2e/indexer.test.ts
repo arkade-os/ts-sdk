@@ -5,6 +5,7 @@ import {
     createTestArkWallet,
     createVtxo,
     beforeEachFaucet,
+    mineBlocks,
     waitFor,
 } from "./utils";
 import {
@@ -14,6 +15,8 @@ import {
     TxTree,
     TxTreeNode,
     ChainTxType,
+    createExitChainResolver,
+    verifyVtxoChain,
 } from "../../src";
 import { vi } from "vitest";
 import { afterEach } from "vitest";
@@ -297,7 +300,7 @@ describe("Indexer provider", () => {
         abortController.abort();
     });
 
-    it("should get vtxo chain", { timeout: 60000 }, async () => {
+    it("should get and verify the vtxo chain", { timeout: 90_000 }, async () => {
         const alice = await createTestArkWallet();
 
         const indexerProvider = new RestIndexerProvider("http://localhost:7070");
@@ -338,6 +341,18 @@ describe("Indexer provider", () => {
             expect(tx.type).toBe(ChainTxType.TREE);
         }
 
+        const resolver = createExitChainResolver({ indexer: indexerProvider });
+        const onchain = alice.wallet.onchainProvider;
+        mineBlocks(1);
+        await waitFor(
+            async () => {
+                const status = await onchain.getTxStatus(commitmentTxid).catch(() => undefined);
+                return status?.confirmed === true;
+            },
+            { timeout: 30_000, interval: 500 },
+        );
+        await verifyVtxoChain({ vtxo: aliceVtxo, resolver, onchain });
+
         // then alice sends a vtxo to herself via an offchain tx
         const aliceOffchainAddress = await alice.wallet.getAddress();
         const arkTxId = await alice.wallet.send({
@@ -345,7 +360,7 @@ describe("Indexer provider", () => {
             amount: fundAmount,
         });
 
-        // wait for the ark tx to be processed by the ark server
+        // wait for the operator to process the transaction
         await waitFor(
             async () => {
                 const vtxos = await alice.wallet.getVtxos();
@@ -386,6 +401,8 @@ describe("Indexer provider", () => {
 
         expect(firstTx.spends).toHaveLength(1);
         expect(firstTx.spends[0]).toBe(checkpointTx.txid);
+
+        await verifyVtxoChain({ vtxo: aliceVtxosAfterArkTx[0], resolver, onchain });
     });
 
     it("should get vtxo tree txs", { timeout: 60000 }, async () => {

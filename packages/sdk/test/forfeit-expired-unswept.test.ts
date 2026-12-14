@@ -286,7 +286,7 @@ describe("settle refreshes the swept state of expired inputs", () => {
             vtxoInput(vtxoScript, { expiresAt: FUTURE }),
         ]);
 
-        expect(thisArg.getContractManager).not.toHaveBeenCalled();
+        expect(thisArg.getVtxos).not.toHaveBeenCalled();
         expect(refreshOutpoints).not.toHaveBeenCalled();
     });
 

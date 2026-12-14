@@ -8,12 +8,13 @@
  * `getMtp` reads `/blocks`, where `mediantime` is explicit: an MTP that runs high makes
  * `classifyOnchainHtlc` report `refundable` early and abandons a still-live L1 claim. A `{ provider }`
  * override goes through `chainSourceFrom`, trusting `getChainTip().time`, which the interface pins to
- * MTP; Electrum degrades to the tip's nTime only when its header window fails.
+ * MTP.
  */
 import { hex } from "@scure/base";
 import * as btc from "@scure/btc-signer";
 import { EsploraProvider, type OnchainProvider } from "@arkade-os/sdk";
 import type { ChainSource, ChainUtxo, TxStatus } from "../../onchainHtlc";
+import { fundingsIn, readOutspend } from "../../chainSource";
 
 /** The chain tip, as the two reads that need it want it. */
 export interface L1Tip {
@@ -89,20 +90,34 @@ export const chainSourceOver = (
             }));
         },
 
+        async getScriptFundings(pkScript: Uint8Array) {
+            let address: string;
+            try {
+                address = addressOfScript(pkScript, network);
+            } catch {
+                return [];
+            }
+            return fundingsIn(await backend.provider.getTransactions(address), address);
+        },
+
         async getSpendingTx(
             txid: string,
             vout: number,
             pkScript: Uint8Array,
         ): Promise<{ txHex: string } | null> {
-            const outspend = backend.provider.getTxOutspend
-                ? await backend.provider.getTxOutspend(txid, vout)
-                : (await backend.provider.getTxOutspends(txid))[vout];
+            const outspend = await readOutspend(backend.provider, txid, vout, () =>
+                addressOfScript(pkScript, network),
+            );
             if (!outspend?.spent) return null;
             // `||`, not `??`: the electrum provider uses `txid: ""` as its unspent sentinel.
             const spender = outspend.txid || (await spenderFromVins(txid, vout, pkScript));
             if (!spender) return null;
-            return { txHex: hex.encode(await backend.provider.getRawTransaction(spender)) };
+            return {
+                txHex: hex.encode(await backend.provider.getRawTransaction(spender)),
+            };
         },
+
+        getRawTransaction: (txid) => backend.provider.getRawTransaction(txid),
 
         broadcast(txHex: string): Promise<string> {
             return backend.provider.broadcastTransaction(txHex);

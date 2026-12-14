@@ -151,7 +151,7 @@ export class VtxoScript {
      * Build the Arkade address corresponding to this virtual output script.
      *
      * @param prefix - Bech32 human-readable prefix
-     * @param serverPubKey - 32-byte Arkade server public key
+     * @param serverPubKey - 32-byte operator public key
      * @returns Arkade address for this script
      * @see ArkAddress
      */

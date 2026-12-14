@@ -8,7 +8,7 @@
  * drives, so an externally registered corridor would persist and restore and then sit
  * unmonitored. `kind` is typed to the manager's union to keep storable and drivable in step.
  */
-import type { VHTLC } from "@arkade-os/sdk";
+import type { SwapLockupScript } from "./lockupContract";
 import type { RfqSwap } from "./swapManager";
 import type { RfqClaimSecretProjection } from "./rfqProfileParts";
 
@@ -63,7 +63,8 @@ export interface RfqCorridorHandler<P extends Record<string, unknown> = Record<s
  * The payment hash is not here — it belongs to a corridor's own `hashlock`, and
  * a corridor that has none would have had to be handed a fake. */
 interface RfqCorridorContext {
-    lockup: InstanceType<typeof VHTLC.ScriptV2>;
+    lockup: SwapLockupScript;
+    contractVersion?: string;
 }
 
 /**

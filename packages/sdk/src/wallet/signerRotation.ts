@@ -61,7 +61,7 @@ export function toXOnlySignerHex(pubkeyHex: string): string {
 export function signerSetFromInfo(info: OperatorInfo): SignerSet {
     const active = toXOnlySignerHex(info.signerPubkey);
     const deprecated = new Map<string, bigint>();
-    for (const signer of info.deprecatedSigners) {
+    for (const signer of info.deprecatedSigners ?? []) {
         if (!signer.pubkey) continue;
         deprecated.set(toXOnlySignerHex(signer.pubkey), signer.cutoffDate);
     }
@@ -117,4 +117,21 @@ export function classifyContractSigner(
 /** Whether a `settle()` migration intent should be built for VTXOs under this signer status. */
 export function isCooperativelyMigratable(status: SignerStatus): boolean {
     return status === "MIGRATABLE" || status === "DUE_NOW";
+}
+
+// Absorbs up to 30 days of clock skew at minting, or of a backdated cutoff.
+const BIRTHDAY_MARGIN_SECONDS = 30 * 86_400;
+
+/**
+ * True when a deprecated signer's cutoff (Unix seconds) passed over 30 days before the wallet's
+ * birthday: rotated out before the wallet existed, so discovery can skip it. Fails open (false)
+ * without an advertised cutoff, and for a birthday that is missing, invalid or in the future. A
+ * clock over 30 days fast at minting fails open only until that date: after it, a signer the
+ * wallet used can be skipped.
+ */
+export function signerRetiredBefore(cutoffDate: bigint, birthday: Date | undefined): boolean {
+    const cutoff = Number(cutoffDate);
+    const birth = (birthday?.getTime() ?? Number.NaN) / 1000;
+    if (!(cutoff > 0) || !(birth <= Date.now() / 1000)) return false;
+    return cutoff + BIRTHDAY_MARGIN_SECONDS < birth;
 }

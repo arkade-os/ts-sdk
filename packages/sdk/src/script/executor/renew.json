@@ -1,0 +1,37 @@
+{
+    "format": "template/v1",
+    "type": "proof",
+    "variables": {
+        "owner": "pubkey",
+        "exit_delay": "int",
+        "renewal_window": "int",
+        "max_fee": "int"
+    },
+    "inputs": [
+        {
+            "name": "funds",
+            "contract": {
+                "definition": {
+                    "artifact": "5b5dbca392888e75dd9de2b026afc0eaaac4af5bbc1c7261b700626f2a828f1a"
+                },
+                "arguments": {
+                    "owner": "<owner>",
+                    "exitDelay": "<exit_delay>",
+                    "renewalWindow": "<renewal_window>",
+                    "maxFee": "<max_fee>"
+                }
+            },
+            "spend": { "function": "renew", "leaf": "renew" }
+        }
+    ],
+    "outputs": [
+        {
+            "name": "renewed",
+            "value": { "from": "funds" },
+            "locking": { "from": "funds" },
+            "assets": [{ "from": "funds" }]
+        }
+    ],
+    "fees": { "from": "funds", "max": "<max_fee>" },
+    "delegation": { "schedule": { "funds": { "before_expiry_seconds": "<renewal_window>" } } }
+}

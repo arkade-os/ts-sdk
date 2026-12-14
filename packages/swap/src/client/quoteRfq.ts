@@ -1,8 +1,8 @@
 /**
  * The RFQ backend: one addressed request per route, verified before it is returned and persisted by
- * nobody. Four routes cross a corridor and lock a VHTLC; the fifth (arkade->arkade) derives an
- * offer covenant instead. No contract registration, record or funding here — `accept()` does that,
- * reusing the covenant derived here via {@link RfqPreparation}.
+ * nobody. Four routes cross a corridor and lock a unified HTLC; the fifth (arkade->arkade) derives
+ * an offer covenant instead. No contract registration, record or funding here — `accept()` does
+ * that, reusing the covenant derived here via {@link RfqPreparation}.
  *
  * The responder check runs BEFORE the request: what it prevents is disclosing an invoice and an
  * amount to a transport that cannot say who is listening.
@@ -15,42 +15,54 @@ import {
     provisionClaimSecret,
     provisionRefundKey,
     toXOnly,
+    type UnifiedHTLC,
     type OperatorInfo,
     type IWallet,
     type ProvisionedClaimSecret,
     type ProvisionedKey,
-    type VHTLC,
 } from "@arkade-os/sdk";
-import { quoteOffer, type DiscoveredMarket } from "@arkade-os/solver-discovery";
+import { type DiscoveredMarket } from "@arkade-os/solver-discovery";
 import { deepFreeze } from "../jointGraph";
-import { bindsClaimAmount } from "../claimAmountGate";
-import { sealClaimPacket } from "../claimPacket";
+import type { SwapLockupScript } from "../lockupContract";
 import { QUOTE_OPTIONS } from "../markets";
-import { deriveOffer, resolveReceivePkScript, type DerivedOffer } from "../offer";
-import { ASSET_SWAP_CONTRACT_VERSIONS } from "../program";
+import {
+    ASSET_CARRIER_SATS,
+    assertOperatorCosigner,
+    deriveOffer,
+    resolveReceivePkScript,
+    type DerivedOffer,
+} from "../offer";
+import { ASSET_SWAP_CONTRACT_VERSIONS, assetRfqNonce } from "../program";
 import { BTC_ASSET_ID } from "../store";
-import { l1ScriptForAddress } from "../onchainHtlc";
+import { l1ScriptForAddress, taprootProgram } from "../onchainHtlc";
 import {
     ONCHAIN_DUST_SATS,
-    type OnchainHtlc,
+    type ChainSource,
     type OnchainHtlcParams,
     type OnchainNetwork,
 } from "../onchainHtlc";
+import {
+    deriveCovenantOnchainSend,
+    UNIFIED_ONCHAIN_CLAIM_VSIZE,
+    verifyCovenantClaimFee,
+    verifyCovenantOnchainWindow,
+    type CovenantOnchainHtlc,
+    type OnchainHtlcTerms,
+} from "../unifiedOnchainHtlc";
 import { claimFeeSats } from "../payment/onchainSwap";
 import {
+    AddressMismatch,
     arkadeSwapRequest,
     deriveLightningReceive,
     deriveLightningSend,
-    deriveOnchainReceive,
-    deriveOnchainSend,
     l1NetworkFromArk,
     lightningReceiveRequest,
     lightningSendRequest,
     newRfqId,
     offerTermsFromQuote,
-    onchainReceiveRequest,
     onchainSendRequest,
     requestVersionedQuote,
+    requestUnifiedHtlcQuote,
     unilateralClaimDelay,
     verifyOfferAddress,
     type LightningReceiveContractParams,
@@ -65,15 +77,26 @@ import {
     type AssetPaymentTerms,
 } from "./assetPayment";
 import type { DiscoveryLeg } from "./aliases";
-import type { LightningCorridorDeps } from "./corridors/deps";
+import type { OnchainCorridorDeps } from "./corridors/deps";
 import type { CorridorSet } from "./corridors/registry";
-import { UnsupportedRoute } from "./errors";
-import { feedSpread, verifyPlanLegs, type FeedFetch } from "./quoteOffer";
+import { AmountEncodingUnsupported, QuoteVerificationFailed, UnsupportedRoute } from "./errors";
+import { SolverResponseInvalid } from "../transportErrors";
+import {
+    chargesCarrier,
+    feedSpread,
+    quoteAdvertisedPlan,
+    verifyPlanLegs,
+    type FeedFetch,
+} from "./quoteOffer";
 import type { CardMarketRef, PinnedAmount, Quote, QuoteId, ResolvedEndpoint } from "./quote";
 import type { MarketCandidate } from "./market";
-import type { Artifact } from "./route";
 import type { SwapPolicy } from "./policy";
-import { parseRfqQuote, rfqPairFor, withCanonicalAmount, type ParsedRfqQuote } from "./rfqWire";
+import {
+    parseRfqQuote as parseWireQuote,
+    rfqPairFor,
+    withCanonicalAmount,
+    type ParsedRfqQuote,
+} from "./rfqWire";
 import { toRfqAmountSide } from "./rfqAmount";
 import { assembleRoute } from "./resolve";
 import type { AttestingRfqTransport } from "./transport";
@@ -89,6 +112,7 @@ import {
     verifySendInvoice,
     verifyRefundWindow,
     verifySendWindow,
+    verifyTaker,
     verifyingDerivation,
 } from "./verify";
 
@@ -104,9 +128,10 @@ interface NegotiatedPreparation {
 /** The covenant and the keys behind one quoted corridor swap. */
 interface CommonPreparation extends NegotiatedPreparation {
     /** The trader's OWN derivation of the Arkade lockup. */
+    readonly contractVersion?: string;
     readonly lockup: {
         readonly address: string;
-        readonly script: InstanceType<typeof VHTLC.ScriptV2>;
+        readonly script: SwapLockupScript;
         readonly pkScript: Uint8Array;
     };
 }
@@ -122,7 +147,7 @@ export type RfqPreparation = CorridorRfqPreparation | AssetRfqPreparation;
  * What `accept()` inherits from a negotiated asset quote.
  *
  * No `lockup`: this route settles through an offer covenant rather than a
- * VHTLC, so what travels is the whole derivation — the encoded offer, the
+ * unified HTLC, so what travels is the whole derivation — the encoded offer, the
  * address the deposit goes to, and the covenant parameters the registration
  * needs. Derived at quote time because that is what the solver's
  * `offer_address` was compared against, and registered at accept from THIS
@@ -152,6 +177,8 @@ export type CorridorRfqPreparation =
     | (CommonPreparation & {
           readonly route: "lightning->arkade";
           readonly contractParams: LightningReceiveContractParams;
+          /** Present on a unified lockup. */
+          readonly unifiedLockup?: UnifiedHTLC.Options & { rail: "arkade" };
           readonly secrets: ProvisionedClaimSecret;
           readonly payoutAddress: string;
           /** What the solver's lockup must carry — the claim refuses less. */
@@ -171,25 +198,9 @@ export type CorridorRfqPreparation =
           /** Where the claim PAYS — the take endpoint's address, encoded. Distinct from
            * {@link payoutKey}, which only AUTHORISES the claim. */
           readonly payoutPkScript: Uint8Array;
-          readonly htlc: OnchainHtlc;
+          readonly htlc: CovenantOnchainHtlc;
           readonly htlcParams: OnchainHtlcParams;
-          readonly l1Network: OnchainNetwork;
-          readonly minConfirmations: number;
-      })
-    | (CommonPreparation & {
-          readonly route: "onchain->arkade";
-          /** The Arkade claim: the key the solver's lockup pays, and the P that unlocks it. */
-          readonly secrets: ProvisionedClaimSecret;
-          readonly payoutAddress: string;
-          /** What the solver's lockup must carry — the claim refuses less. */
-          readonly expectedAmount: bigint;
-          /** The HTLC's refund key, provisioned by the wallet like every other key. */
-          readonly refundKey: ProvisionedKey;
-          /** Where the L1 refund PAYS: a boarding address of this wallet. */
-          readonly refundPkScript: Uint8Array;
-          /** The L1 HTLC the trader funds, derived locally. */
-          readonly htlc: OnchainHtlc;
-          readonly htlcParams: OnchainHtlcParams;
+          readonly onchainHtlc: OnchainHtlcTerms;
           readonly l1Network: OnchainNetwork;
           readonly minConfirmations: number;
       });
@@ -201,8 +212,7 @@ export interface RfqQuoteInput {
         | "arkade->arkade"
         | "arkade->lightning"
         | "lightning->arkade"
-        | "arkade->onchain"
-        | "onchain->arkade";
+        | "arkade->onchain";
     readonly candidate: MarketCandidate;
     readonly market: CardMarketRef;
     readonly legs: { readonly give: DiscoveryLeg; readonly take: DiscoveryLeg };
@@ -228,12 +238,13 @@ export interface RfqQuoteInput {
     readonly policy?: SwapPolicy;
     /** Unix seconds. */
     readonly now: number;
+    /** An open auction's claim budget: bids were priced against it, so it is not re-priced. */
+    readonly onchainClaimFee?: bigint;
 }
 
 /** Everything the covenant derivations read off the trader's own connection. */
 interface CovenantInputs {
     readonly operatorPubkey: Uint8Array;
-    readonly emulatorPubkey: Uint8Array;
     readonly claimDelay: number;
     readonly hrp: string;
 }
@@ -250,34 +261,25 @@ const lockupOf = (derived: {
 
 const covenantInputs = (input: RfqQuoteInput): CovenantInputs => {
     const network = networkFromOperatorInfo(input.info);
-    const arkade = input.corridors.get("arkade").deps;
     return {
-        operatorPubkey: toXOnly(hex.decode(input.info.signerPubkey), "ark signer key"),
-        // The resolved per-network pin, never operator-reported: it lands in a covenant leaf
-        // that decides who can move the funds.
-        emulatorPubkey: toXOnly(hex.decode(arkade.emulatorPubkey), "emulator signer key"),
+        operatorPubkey: toXOnly(hex.decode(input.info.signerPubkey), "operator signer key"),
         claimDelay: unilateralClaimDelay(Number(input.info.unilateralExitDelay)),
         hrp: network.hrp,
     };
 };
 
-/**
- * Who the claim packet is sealed to, or `undefined` where no covclaimd is deployed (then no
- * packet is sent and claiming before `refund_locktime` is the trader's job).
- *
- * Never seal to a throwaway key: an undecryptable packet looks like a working one on the wire,
- * and covclaimd would silently claim nothing.
- */
-const sealingKey = (deps: LightningCorridorDeps): Uint8Array | undefined => {
-    const configured = deps.covclaimd?.pubkey;
-    if (configured === undefined) return undefined;
-    const key = hex.decode(configured);
-    if (key.length !== 33) {
-        throw new Error(
-            `the covclaimd deployment key must be 33-byte compressed hex, got ${key.length} bytes`,
-        );
+const parseRfqQuote = (
+    wire: Parameters<typeof parseWireQuote>[0],
+    policy?: SwapPolicy,
+): ParsedRfqQuote => {
+    try {
+        return parseWireQuote(wire);
+    } catch (cause) {
+        if (policy?.solverRouting !== undefined && cause instanceof AmountEncodingUnsupported) {
+            throw new SolverResponseInvalid(cause.message, { cause });
+        }
+        throw cause;
     }
-    return key;
 };
 
 /** The pinned amount, or a refusal for a route that needs one. */
@@ -300,7 +302,7 @@ export const quoteViaRfq = async (
     });
 
     if (input.assetPayment !== undefined && input.route !== "arkade->arkade")
-        throw new Error("assetPayment supports BTC-to-asset only");
+        throw new Error("assetPayment requires an Arkade-to-Arkade RFQ");
     switch (input.route) {
         case "arkade->arkade":
             return quoteArkadeAsset(input);
@@ -310,8 +312,11 @@ export const quoteViaRfq = async (
             return quoteLightningReceive(input);
         case "arkade->onchain":
             return quoteOnchainSend(input);
-        case "onchain->arkade":
-            return quoteOnchainReceive(input);
+        default:
+            // Reachable from untyped callers of `/advanced`, e.g. with the removed `onchain->arkade`.
+            throw new UnsupportedRoute(
+                `${String(input.route satisfies never)} is not an implemented route`,
+            );
     }
 };
 
@@ -332,11 +337,14 @@ const quoteArkadeAsset = async (
 ): Promise<{ quote: Quote; preparation: RfqPreparation }> => {
     const pinned = pinnedFor(input);
     const sides = assetSidesOf(input.legs);
-    if (pinned.on !== "give" && sides.wantAsset === undefined)
-        throw new Error("asset-to-BTC is exact-in only");
     const payment = input.assetPayment;
+    const choice = payment?.carrier;
+    if (choice !== undefined && sides.offerAsset !== undefined)
+        throw new Error("assetPayment.carrier requires a BTC-to-asset quote");
     if (payment !== undefined && sides.wantAsset === undefined)
-        throw new Error("assetPayment supports BTC-to-asset only");
+        throw new Error("assetPayment requires an Arkade asset payout");
+    const twoAssetSwap = sides.offerAsset !== undefined && sides.wantAsset !== undefined;
+    assertOperatorCosigner(input.info, input.corridors.get("arkade").deps.emulatorPubkey);
     // The fee is measured against the card's own feed, so a card without one is refused before the
     // request discloses anything, not after the solver has already answered.
     if (input.candidate.card.price_feed === undefined) {
@@ -355,9 +363,8 @@ const quoteArkadeAsset = async (
         receiveAddress,
         maker.pkScript,
         networkFromOperatorInfo(input.info).hrp,
-        toXOnly(hex.decode(input.info.signerPubkey), "ark signer key"),
+        toXOnly(hex.decode(input.info.signerPubkey), "operator signer key"),
     );
-    const choice = payment?.carrier;
     const carrierRequest =
         choice === undefined
             ? undefined
@@ -404,7 +411,11 @@ const quoteArkadeAsset = async (
         ASSET_SWAP_CONTRACT_VERSIONS,
     );
     verifyPair(wire.pair, pair);
-    const parsed = parseRfqQuote(wire);
+    const parsed = parseRfqQuote(wire, input.policy);
+    const taker = verifyTaker({
+        attested: input.transport.attestedResponder,
+        solverPubkey: parsed.solver,
+    });
     verifyCrossAssetAmount({ pair, pinned, give: parsed.give, take: parsed.take });
     verifyQuoteTtl({
         quoteId: input.quoteId,
@@ -429,17 +440,21 @@ const quoteArkadeAsset = async (
                 throw new Error("carrier echo differs from carrier_sats");
         }
         const validUntil =
-            Math.min(
-                parsed.validUntil,
-                carrier?.expiresAt ?? parsed.validUntil,
-                choice?.mode === "recycleReceiver" ? choice.quote.expiresAt : parsed.validUntil,
-            ) - 30;
+            carrier === undefined
+                ? parsed.validUntil
+                : Math.min(
+                      parsed.validUntil,
+                      carrier.expiresAt,
+                      choice?.mode === "recycleReceiver"
+                          ? choice.quote.expiresAt
+                          : parsed.validUntil,
+                  ) - 30;
         if (input.now >= validUntil) throw new Error("asset payment terms lapsed before funding");
         assetPayment = {
             receiveAddress:
                 receiveAddress ??
                 new ArkAddress(
-                    toXOnly(hex.decode(input.info.signerPubkey), "ark signer key"),
+                    toXOnly(hex.decode(input.info.signerPubkey), "operator signer key"),
                     maker.pkScript.slice(2),
                     networkFromOperatorInfo(input.info).hrp,
                 ).encode(),
@@ -451,17 +466,37 @@ const quoteArkadeAsset = async (
         };
     }
     if (assetPayment !== undefined) deepFreeze(assetPayment);
-    // The solver's own carrier, parsed before anything is derived; a card that charges for it
-    // prices the reference below with it.
-    const carrierSats = sides.offerAsset === undefined ? undefined : verifiedCarrierSats(wire);
-    // Before deriving: a failed feed or a mismatched pair refuses with no covenant built.
-    const reference = await quoteOffer(input.candidate.card, {
-        give: input.candidate.give,
-        giveAmount: parsed.give,
-        ...(carrierSats === undefined ? {} : { carrierSats }),
-        ...QUOTE_OPTIONS,
-        fetchImpl: input.feed.fetch,
-    });
+    // The solver's carrier for an asset deposit, parsed before anything is derived.
+    const carrierSats =
+        sides.offerAsset === undefined
+            ? undefined
+            : verifiedCarrierSats(
+                  wire,
+                  input.info.dust,
+                  twoAssetSwap ? (input.info.vtxoMinAmount ?? 0n) : undefined,
+              );
+    // A BTC deposit funds no carrier; the solver may charge it for the one delivered with the asset.
+    // Absent or zero means none, so the zero stays out of `verifiedCarrierSats`' dust fallback.
+    let publishedCharge = 0n;
+    if (sides.offerAsset === undefined && wire.carrier_sats !== undefined) {
+        verifiedCarrierSats(wire, input.info.dust);
+        publishedCharge = BigInt(wire.carrier_sats);
+    }
+    // The RFQ already disclosed amount, pair and maker script/key; feed failure may try another
+    // solver before any covenant is derived or accepted. This asset path sends no invoice.
+    const reference = await quoteAdvertisedPlan(
+        input.candidate.card,
+        {
+            give: input.candidate.give,
+            giveAmount: parsed.give,
+            // Unconditional: a card charging for the delivered carrier refuses to price without
+            // it whichever leg gives, and a BTC deposit funds none of its own to publish.
+            carrierSats: carrierSats ?? ASSET_CARRIER_SATS,
+            ...QUOTE_OPTIONS,
+            fetchImpl: input.feed.fetch,
+        },
+        input.policy,
+    );
     verifyPlanLegs(reference, input.legs, input.candidate.give);
 
     // The covenant binds what the fill must DELIVER, so the wanted amount is the
@@ -471,11 +506,12 @@ const quoteArkadeAsset = async (
         wantAmount: terms.wantAmount,
         ...(terms.wantAsset === undefined ? {} : { wantAsset: terms.wantAsset }),
         ...(terms.offerAsset === undefined ? {} : { offerAsset: terms.offerAsset }),
-        emulatorPubkey: input.corridors.get("arkade").deps.emulatorPubkey,
         maker,
         ...(receiveAddress === undefined ? {} : { receiveAddress }),
         info: input.info,
         contractVersion,
+        taker,
+        nonce: assetRfqNonce(rfqId),
     });
     // Compare-only, and never the other way round: the address the trader funds
     // is the one the trader derived, and a solver naming another one is refused
@@ -497,13 +533,18 @@ const quoteArkadeAsset = async (
                 },
             ),
             give: { asset: input.endpoints.give.asset, amount: parsed.give },
+            ...(carrierSats === undefined ? {} : { depositCarrierSats: carrierSats }),
             take: { asset: input.endpoints.take.asset, amount: parsed.take },
             market: input.market,
             solver: parsed.solver,
             expiresAt: parsed.validUntil,
-            // Exactly one leg is BTC, so an asset deposit's carrier is on the payout's unit.
             fee: {
-                amount: feedSpread(reference, parsed.take, carrierSats),
+                amount: feedSpread(
+                    reference,
+                    parsed.take,
+                    sides.wantAsset === undefined ? carrierSats : undefined,
+                    chargesCarrier(reference) ? publishedCharge : 0n,
+                ),
                 asset: input.endpoints.take.asset,
             },
         },
@@ -528,36 +569,25 @@ const quoteArkadeAsset = async (
     };
 };
 
-/**
- * Which leg names an asset — the one thing the covenant commits to — and the
- * refusal when neither or both do.
- *
- * Exactly one leg must be BTC. Neither is the same asset twice, and both is a
- * pair no market prices: an asset is quoted against BTC, and a cross the solver
- * would have to warehouse two sides of is not a route it serves.
- */
 const assetSidesOf = (legs: {
     readonly give: DiscoveryLeg;
     readonly take: DiscoveryLeg;
 }): { wantAsset?: asset.AssetId; offerAsset?: asset.AssetId } => {
-    const giveIsBtc = legs.give.assetId === BTC_ASSET_ID;
-    const takeIsBtc = legs.take.assetId === BTC_ASSET_ID;
-    if (giveIsBtc && takeIsBtc) {
-        throw new UnsupportedRoute("give and take are both BTC, so the route swaps nothing", {
+    const { give, take } = legs;
+    if (give.assetId === take.assetId) {
+        throw new UnsupportedRoute("give and take name the same asset", {
             give: "arkade",
             take: "arkade",
         });
     }
-    if (!giveIsBtc && !takeIsBtc) {
-        throw new UnsupportedRoute(
-            `arkade:${legs.give.assetId} -> arkade:${legs.take.assetId}: an asset swap prices ` +
-                "one asset against BTC, so exactly one leg must be BTC",
-            { give: "arkade", take: "arkade" },
-        );
-    }
-    return giveIsBtc
-        ? { wantAsset: asset.AssetId.fromString(legs.take.assetId) }
-        : { offerAsset: asset.AssetId.fromString(legs.give.assetId) };
+    return {
+        ...(give.assetId === BTC_ASSET_ID
+            ? {}
+            : { offerAsset: asset.AssetId.fromString(give.assetId) }),
+        ...(take.assetId === BTC_ASSET_ID
+            ? {}
+            : { wantAsset: asset.AssetId.fromString(take.assetId) }),
+    };
 };
 
 /** The trader's own covenant position: the script a fill pays, and the key that
@@ -581,13 +611,17 @@ const quoteLightningSend = async (
         throw new Error("a lightning send is quoted against the amountful invoice it pays");
     }
     const pair = rfqPairFor(input.legs.give, input.legs.take);
-    const rfqId = newRfqId();
 
     // A leg we fund needs only the refund key (P belongs to the payee). One address read, so
     // the refund address and refund script cannot come from two different rotations.
     const secrets = await provisionRefundKey(input.wallet);
+    const covenant = covenantInputs(input);
 
-    const wire = await input.transport.requestQuote(
+    const {
+        quote: wire,
+        rfqId,
+        contractVersion,
+    } = await requestUnifiedHtlcQuote(input.transport, (rfqId) =>
         lightningSendRequest({
             rfqId,
             invoice: invoice.bolt11,
@@ -596,20 +630,22 @@ const quoteLightningSend = async (
         }),
     );
     verifyPair(wire.pair, pair);
-    const parsed = parseRfqQuote(wire);
+    const parsed = parseRfqQuote(wire, input.policy);
     // Exact-out: `to_amount` is the invoice verbatim and `from_amount` adds the fee.
     verifySendInvoice({ invoiced: invoice.amount, give: parsed.give, take: parsed.take });
 
-    const covenant = covenantInputs(input);
     const derived = verifyingDerivation(() =>
-        deriveLightningSend({
-            quote: wire,
-            paymentHash: invoice.paymentHash,
-            senderPubkey: secrets.pubkey,
-            refundPkScript: secrets.pkScript,
-            now: input.now,
-            ...covenant,
-        }),
+        deriveLightningSend(
+            {
+                quote: wire,
+                paymentHash: invoice.paymentHash,
+                senderPubkey: secrets.pubkey,
+                refundPkScript: secrets.pkScript,
+                now: input.now,
+                ...covenant,
+            },
+            contractVersion,
+        ),
     );
     verifySendWindow({
         quote: wire,
@@ -653,6 +689,7 @@ const quoteLightningSend = async (
             rfqId,
             wire: parsed,
             lockup: lockupOf(derived),
+            contractVersion,
             contractParams: derived.contractParams,
             secrets,
             refundAddress: secrets.address,
@@ -666,7 +703,6 @@ const quoteLightningReceive = async (
 ): Promise<{ quote: Quote; preparation: RfqPreparation }> => {
     const pinned = pinnedFor(input);
     const pair = rfqPairFor(input.legs.give, input.legs.take);
-    const rfqId = newRfqId();
 
     // A leg we claim: the key that receives it, and the P that unlocks it.
     const [secrets, payoutAddress] = await Promise.all([
@@ -675,29 +711,19 @@ const quoteLightningReceive = async (
     ]);
     const paymentHash = hex.encode(secrets.paymentHash);
     const lightning = input.corridors.get("lightning").deps;
-    const sealTo = sealingKey(lightning);
-    // Only an exact-out BTC take names, in the sats covclaimd compares, what the lockup must carry.
-    // Anything else would go unbound, and covclaimd would claim dust and hand the solver `P`.
-    const sealsAmount = pinned.on === "take" && input.legs.take.assetId === BTC_ASSET_ID;
-    const binds = bindsClaimAmount();
-    const claimPacket =
-        sealTo !== undefined && (!binds || sealsAmount)
-            ? await sealClaimPacket({
-                  preimage: secrets.preimage,
-                  covclaimdPubkey: sealTo,
-                  minAmount: binds ? pinned.value : undefined,
-              })
-            : undefined;
+    const covenant = covenantInputs(input);
 
-    const wire = await input.transport.requestQuote(
+    const {
+        quote: wire,
+        rfqId,
+        contractVersion,
+    } = await requestUnifiedHtlcQuote(input.transport, (rfqId) =>
         withCanonicalAmount(
             lightningReceiveRequest({
                 rfqId,
                 paymentHash,
                 payoutAddress,
                 payoutPubkey: secrets.pubkey,
-                claimPacket: claimPacket?.packet,
-                // Placeholder: `withCanonicalAmount` writes the canonical decimal string.
                 amount: 0,
                 amountSide: toRfqAmountSide(pinned.on),
             }),
@@ -705,18 +731,21 @@ const quoteLightningReceive = async (
         ),
     );
     verifyPair(wire.pair, pair);
-    const parsed = parseRfqQuote(wire);
+    const parsed = parseRfqQuote(wire, input.policy);
     verifyQuotedAmount({ pair, pinned, give: parsed.give, take: parsed.take });
 
-    const covenant = covenantInputs(input);
     const derived = verifyingDerivation(() =>
-        deriveLightningReceive({
-            quote: wire,
-            paymentHash,
-            payoutPubkey: secrets.pubkey,
-            payoutAddress,
-            ...covenant,
-        }),
+        deriveLightningReceive(
+            {
+                quote: wire,
+                paymentHash,
+                payoutPubkey: secrets.pubkey,
+                payoutAddress,
+                ...covenant,
+                now: input.now,
+            },
+            contractVersion,
+        ),
     );
     // The invoice is handed to a third party: the only attack here with no on-chain trace.
     const { payDeadline } = verifyReceiveInvoiceFacts({
@@ -775,7 +804,9 @@ const quoteLightningReceive = async (
             rfqId,
             wire: parsed,
             lockup: lockupOf(derived),
+            contractVersion,
             contractParams: derived.contractParams,
+            unifiedLockup: derived.unifiedLockup,
             secrets,
             payoutAddress,
             expectedAmount: parsed.take,
@@ -783,6 +814,71 @@ const quoteLightningReceive = async (
         },
     };
 };
+
+/**
+ * The pin a solver is shown, and the claim fee folded into it. Open RFQ broadcasts the same
+ * figure, so a bid and its directed quote price one amount.
+ *
+ * **An onchain send's take pin is recipient-EXACT.** The claim's miner fee comes out of the HTLC
+ * output (`payout = utxo.amount - fee`). The solver is asked for `pinned.value + claimFee`.
+ * A give pin is unchanged and the recipient
+ * gets the quoted Bitcoin amount less the claim budget.
+ */
+export const solverFacingAmount = async (
+    route: RfqQuoteInput["route"],
+    pinned: PinnedAmount,
+    corridors: CorridorSet,
+    policy?: SwapPolicy,
+): Promise<{ quoted: PinnedAmount; claimFee?: bigint }> => {
+    if (route !== "arkade->onchain") return { quoted: pinned };
+    return onchainQuoteAmounts(pinned, corridors.get("onchain").deps, policy);
+};
+
+/** Priced over the live estimate: the covenant fixes the budget at quote time, and the claim, at
+ * least one confirmation later, refuses a budget under the rate it then reads. */
+const CLAIM_BUDGET_HEADROOM = 1.5;
+
+/** Sat/vB, or 0 where the chain gives no estimate, so the configured rate stands. */
+async function liveClaimRate(chain: ChainSource): Promise<number> {
+    try {
+        const live = await chain.getFeeRate?.();
+        return Number.isFinite(live) ? live! : 0;
+    } catch {
+        return 0;
+    }
+}
+
+async function onchainQuoteAmounts(
+    pinned: PinnedAmount,
+    deps: OnchainCorridorDeps,
+    policy?: SwapPolicy,
+    auctionClaimFee?: bigint,
+): Promise<{ quoted: PinnedAmount; claimFee: bigint }> {
+    let claimFee = auctionClaimFee ?? policy?.rfq?.onchainHtlcMaxNetworkFeeSat;
+    if (claimFee === undefined) {
+        if (deps.claimFeeRateSatVb === undefined) {
+            throw new RangeError(
+                "a Bitcoin claim fee rate or onchainHtlcMaxNetworkFeeSat is required",
+            );
+        }
+        const padded = (await liveClaimRate(deps.chain)) * CLAIM_BUDGET_HEADROOM;
+        claimFee = claimFeeSats({
+            claimFeeRateSatVb: Math.max(deps.claimFeeRateSatVb, padded),
+            claimVsize: Math.max(deps.claimVsize ?? 0, UNIFIED_ONCHAIN_CLAIM_VSIZE),
+        });
+    }
+    if (
+        typeof claimFee !== "bigint" ||
+        claimFee <= 0n ||
+        claimFee > BigInt(Number.MAX_SAFE_INTEGER)
+    ) {
+        throw new RangeError("the Bitcoin claim fee budget must be a positive safe satoshi amount");
+    }
+    return {
+        quoted: pinned.on === "take" ? { ...pinned, value: pinned.value + claimFee } : pinned,
+        claimFee,
+    };
+}
 
 const quoteOnchainSend = async (
     input: RfqQuoteInput,
@@ -796,27 +892,15 @@ const quoteOnchainSend = async (
     // Refuse an unpayable destination before negotiating, not at claim time with funds locked.
     const payoutPkScript = l1ScriptForAddress(destination.address, l1Network);
     const pair = rfqPairFor(input.legs.give, input.legs.take);
-    const rfqId = newRfqId();
 
-    // **The take pin is recipient-EXACT.** The claim's miner fee comes out of the HTLC output
-    // (`payout = utxo.amount - fee`), so with a take pin and a resolvable
-    // {@link OnchainCorridorDeps.claimFeeRateSatVb} the solver is asked for
-    // `pinned.value + claimFee` (same arithmetic as the `onchain-swap` rail). No rate: verbatim,
-    // no invented fee. A give pin is untouched: the take leg is the solver's to size.
+    taprootProgram(payoutPkScript, "payout_pk_script (payout_not_taproot)");
     const onchain = input.corridors.get("onchain").deps;
-    const claimFee =
-        pinned.on === "take" && onchain.claimFeeRateSatVb !== undefined
-            ? claimFeeSats({
-                  claimFeeRateSatVb: onchain.claimFeeRateSatVb,
-                  claimVsize: onchain.claimVsize,
-              })
-            : undefined;
-    // What the SOLVER is shown and the reply is verified against. The recipient's own number
-    // never reaches the wire: a solver who knew it would know what to short us by.
-    const quoted: PinnedAmount =
-        claimFee === undefined
-            ? pinned
-            : { on: pinned.on, value: pinned.value + claimFee, source: pinned.source };
+    const { quoted, claimFee } = await onchainQuoteAmounts(
+        pinned,
+        onchain,
+        input.policy,
+        input.onchainClaimFee,
+    );
 
     // Two wallet keys: the claim secret (P, covenant sender role) and the L1 HTLC claim key.
     // Asking twice keeps them distinct; minting one here is what key provisioning forbids.
@@ -827,8 +911,13 @@ const quoteOnchainSend = async (
         provisionRefundKey(input.wallet),
     ]);
     const paymentHash = hex.encode(secrets.paymentHash);
+    const covenant = covenantInputs(input);
 
-    const wire = await input.transport.requestQuote(
+    const {
+        quote: wire,
+        rfqId,
+        contractVersion,
+    } = await requestUnifiedHtlcQuote(input.transport, (rfqId) =>
         withCanonicalAmount(
             onchainSendRequest({
                 rfqId,
@@ -838,40 +927,65 @@ const quoteOnchainSend = async (
                 senderPubkey: secrets.pubkey,
                 amount: 0,
                 amountSide: toRfqAmountSide(pinned.on),
+                l1Covenant: { payoutPkScript, maxNetworkFee: claimFee },
             }),
             quoted.value,
         ),
     );
     verifyPair(wire.pair, pair);
-    const parsed = parseRfqQuote(wire);
+    const parsed = parseRfqQuote(wire, input.policy);
     // Against the pin the solver was SHOWN (grossed when a claim fee is active).
     verifyQuotedAmount({ pair, pinned: quoted, give: parsed.give, take: parsed.take });
 
-    if (claimFee !== undefined) {
-        // What the recipient NETS. `buildHtlcClaim` applies this floor only at claim time, when
-        // the only way out is a refund; here it refuses before anything moves.
-        const payout = parsed.take - claimFee;
-        if (payout < ONCHAIN_DUST_SATS) {
-            throw new Error(
-                `arkade -> onchain: the take leg of ${parsed.take} sat leaves ${payout} sat ` +
-                    `after the ${claimFee} sat claim fee, under the ${ONCHAIN_DUST_SATS} sat ` +
-                    "dust limit the claim is built against — refusing before anything is funded",
-            );
-        }
+    const payout = parsed.take - claimFee;
+    if (payout < ONCHAIN_DUST_SATS) {
+        throw new Error(
+            `arkade -> onchain: the take leg of ${parsed.take} sat leaves ${payout} sat ` +
+                `after the ${claimFee} sat claim fee, under the ${ONCHAIN_DUST_SATS} sat ` +
+                "dust limit the claim is built against — refusing before anything is funded",
+        );
     }
 
-    const covenant = covenantInputs(input);
-    const derived = verifyingDerivation(() =>
-        deriveOnchainSend({
-            quote: wire,
-            paymentHash,
-            payoutPubkey: payoutKey.pubkey,
-            ...covenant,
-            l1Network,
-            refundAddress: payoutKey.address,
-            senderPubkey: secrets.pubkey,
-        }),
-    );
+    const bind = {
+        quote: wire,
+        paymentHash,
+        payoutPubkey: payoutKey.pubkey,
+        ...covenant,
+        l1Network,
+        refundAddress: payoutKey.address,
+        senderPubkey: secrets.pubkey,
+        now: input.now,
+    };
+    const derived = verifyingDerivation(() => {
+        const lockup = deriveLightningSend(
+            {
+                ...bind,
+                refundPkScript: ArkAddress.decode(payoutKey.address).pkScript,
+            },
+            contractVersion,
+        );
+        const l1 = deriveCovenantOnchainSend({
+            ...bind,
+            profile: parsed.profile,
+            payoutPkScript,
+            maxNetworkFee: claimFee,
+            serverKey: covenant.operatorPubkey,
+            boardingExitDelay: input.info.boardingExitDelay,
+            takeAmount: parsed.take,
+        });
+        const quotedAddress = parsed.profile.htlc_address;
+        if (l1.htlc.address !== quotedAddress) {
+            throw new AddressMismatch(
+                l1.htlc.address,
+                typeof quotedAddress === "string" ? quotedAddress : undefined,
+            );
+        }
+        return {
+            ...lockup,
+            ...l1,
+            refundWithoutReceiverDelay: lockup.contractParams.refundWithoutReceiverDelay,
+        };
+    });
     verifySendWindow({
         quote: wire,
         quoteId: input.quoteId,
@@ -879,9 +993,30 @@ const quoteOnchainSend = async (
         onchain: {
             htlcLocktime: derived.htlcLocktime,
             minConfirmations: derived.minConfirmations,
-            direction: "send",
         },
     });
+    if (!onchain.claim && onchain.claimFeeRateSatVb !== undefined) {
+        // Read again: an auction's or the policy's budget was not priced at today's rate.
+        await verifyCovenantClaimFee(
+            input.info,
+            derived.htlc,
+            parsed.take,
+            Math.max(onchain.claimFeeRateSatVb, await liveClaimRate(onchain.chain)),
+        );
+    }
+    try {
+        verifyCovenantOnchainWindow({
+            now: input.now,
+            validUntil: parsed.validUntil,
+            arkadeRefundLocktime: derived.refundLocktime,
+            arkadeRefundDelay: derived.refundWithoutReceiverDelay,
+            minConfirmations: derived.minConfirmations,
+            htlc: derived.htlc,
+        });
+    } catch (cause) {
+        if (!(cause instanceof Error)) throw cause;
+        throw new QuoteVerificationFailed("refund_window", undefined, cause.message, { cause });
+    }
     verifyRefundWindow({
         refundLocktime: derived.refundLocktime,
         refundWithoutReceiverDelay: derived.refundWithoutReceiverDelay,
@@ -897,8 +1032,8 @@ const quoteOnchainSend = async (
 
     // Recipient-exact restatement (as the rail's `receiverExact`): take is what the recipient
     // nets and `fee` is spread + claim fee, so `give = take + fee` holds either way.
-    const reportedTake = parsed.take - (claimFee ?? 0n);
-    const reportedFee = parsed.give - parsed.take + (claimFee ?? 0n);
+    const reportedTake = payout;
+    const reportedFee = parsed.give - payout;
 
     return {
         quote: {
@@ -924,6 +1059,7 @@ const quoteOnchainSend = async (
             rfqId,
             wire: parsed,
             lockup: lockupOf(derived),
+            contractVersion,
             secrets,
             refundAddress: payoutKey.address,
             fundAmount: parsed.give,
@@ -933,148 +1069,8 @@ const quoteOnchainSend = async (
             payoutPkScript,
             htlc: derived.htlc,
             htlcParams: derived.htlcParams,
+            onchainHtlc: derived.onchainHtlc,
             l1Network: derived.l1Network,
-            minConfirmations: derived.minConfirmations,
-        },
-    };
-};
-
-/**
- * The trader funds an L1 HTLC from outside this wallet and claims the solver's Arkade lockup with
- * `P`; if the solver never funds, the trader takes the L1 funding back through the refund leaf.
- *
- * Both destinations are this wallet's own: the claim pays its Arkade address, and the refund a
- * boarding address, so refunded coins can board again (NArk's
- * `GetOrDeriveBtcRefundDestinationAsync` makes the same choice). No claim packet is sealed: an
- * unclaimed lockup only means the solver reclaims it and the trader refunds L1, so nothing is lost
- * without covclaimd.
- */
-const quoteOnchainReceive = async (
-    input: RfqQuoteInput,
-): Promise<{ quote: Quote; preparation: RfqPreparation }> => {
-    const pinned = pinnedFor(input);
-    const pair = rfqPairFor(input.legs.give, input.legs.take);
-    const rfqId = newRfqId();
-    const l1Network = l1NetworkFromArk(input.info.network);
-
-    // Two wallet keys: the claim secret (P, covenant receiver role) and the L1 refund key. Asking
-    // twice keeps them distinct; minting one here is what key provisioning forbids.
-    // Claim secret allocates an HD index; the refund key reuses the identity. The two
-    // addresses are this wallet's own and do not depend on either key.
-    const [secrets, refundKey, payoutAddress, boardingAddress] = await Promise.all([
-        provisionClaimSecret(input.wallet),
-        provisionRefundKey(input.wallet),
-        input.wallet.getAddress(),
-        input.wallet.getBoardingAddress(),
-    ]);
-    const paymentHash = hex.encode(secrets.paymentHash);
-    // Fixed at quote time: the manager refuses a record without it, and a refund must never be
-    // built against a destination chosen after the money moved.
-    const refundPkScript = l1ScriptForAddress(boardingAddress, l1Network);
-
-    const wire = await input.transport.requestQuote(
-        withCanonicalAmount(
-            onchainReceiveRequest({
-                rfqId,
-                paymentHash,
-                payoutAddress,
-                payoutPubkey: secrets.pubkey,
-                refundPubkey: refundKey.pubkey,
-                // Placeholder: `withCanonicalAmount` writes the canonical decimal string.
-                amount: 0,
-                amountSide: toRfqAmountSide(pinned.on),
-            }),
-            pinned.value,
-        ),
-    );
-    verifyPair(wire.pair, pair);
-    const parsed = parseRfqQuote(wire);
-    verifyQuotedAmount({ pair, pinned, give: parsed.give, take: parsed.take });
-
-    const covenant = covenantInputs(input);
-    const derived = verifyingDerivation(() =>
-        deriveOnchainReceive({
-            quote: wire,
-            paymentHash,
-            payoutPubkey: secrets.pubkey,
-            payoutAddress,
-            refundPubkey: refundKey.pubkey,
-            ...covenant,
-            l1Network,
-        }),
-    );
-    verifySendWindow({
-        quote: wire,
-        quoteId: input.quoteId,
-        now: input.now,
-        onchain: {
-            htlcLocktime: derived.htlcLocktime,
-            minConfirmations: derived.minConfirmations,
-            direction: "receive",
-        },
-    });
-    // The trader's L1 funding is what stays locked if the solver never pays, until the HTLC's own
-    // refund leaf opens.
-    verifyRefundWindow({
-        refundLocktime: derived.htlcLocktime,
-        now: input.now,
-        maxSeconds: input.policy?.maxRefundWindowSeconds,
-    });
-    verifyQuoteTtl({
-        quoteId: input.quoteId,
-        expiresAt: parsed.validUntil,
-        now: input.now,
-        floorSeconds: input.policy?.quoteTtlFloorSeconds,
-    });
-
-    // The give leg's instrument IS the artifact: the HTLC the trader funds, for exactly this much.
-    const artifact = {
-        kind: "deposit",
-        corridor: "onchain",
-        address: derived.htlc.address,
-        asset: input.endpoints.give.asset,
-        amount: parsed.give,
-        expiresAt: parsed.validUntil,
-    } as Artifact;
-    return {
-        quote: {
-            id: input.quoteId,
-            route: assembleRoute(
-                {
-                    ...input.endpoints.give,
-                    instrument: {
-                        kind: "address",
-                        address: derived.htlc.address,
-                        amount: parsed.give,
-                    },
-                },
-                { ...input.endpoints.take, instrument: { kind: "wallet" } },
-            ),
-            give: { asset: input.endpoints.give.asset, amount: parsed.give },
-            take: { asset: input.endpoints.take.asset, amount: parsed.take },
-            lock: { hash: paymentHash },
-            market: input.market,
-            solver: parsed.solver,
-            expiresAt: parsed.validUntil,
-            refundLocktime: derived.refundLocktime,
-            artifact,
-            fee: { amount: parsed.give - parsed.take, asset: input.endpoints.give.asset },
-        },
-        preparation: {
-            backend: "rfq",
-            route: "onchain->arkade",
-            card: input.candidate.card,
-            rfqId,
-            wire: parsed,
-            lockup: lockupOf(derived),
-            secrets,
-            payoutAddress,
-            expectedAmount: parsed.take,
-            refundKey,
-            refundPkScript,
-            htlc: derived.htlc,
-            htlcParams: derived.htlcParams,
-            l1Network,
             minConfirmations: derived.minConfirmations,
         },
     };

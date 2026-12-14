@@ -360,6 +360,19 @@ export async function buildTransactionHistory(
                             createdAt: changes[0].createdAt.getTime(),
                             ...(assets && { assets }),
                         });
+                    } else if (settledAmount > forfeitAmount) {
+                        // Inputs the wallet doesn't list joined the batch: an
+                        // ArkadeCash voucher recovered with a top-up of own coins.
+                        const assets = subtractAssets(forfeitVtxos, changes);
+                        received.push({
+                            key: { ...txKey, commitmentTxid: vtxo.settledBy },
+                            tag: "batch",
+                            type: TxType.TxReceived,
+                            amount: settledAmount - forfeitAmount,
+                            settled: true,
+                            createdAt: changes[0].createdAt.getTime(),
+                            ...(assets && { assets }),
+                        });
                     }
                 } else {
                     // forfeitAmount > 0 && settledAmount == 0 --> collaborative exit without any offchain change
