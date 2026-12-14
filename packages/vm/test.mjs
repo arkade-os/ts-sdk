@@ -107,6 +107,8 @@ test("malformed requests reject with VmError", async () => {
         { tx: "00" },
         { tx: "02000000" + "02" + input(1) + input(1) + "00" + "00000000" },
         { assetPacket: "00ff" },
+        { leaf: "zz" },
+        { leaf: "51" },
     ]) {
         await assert.rejects(run({ script: script(1), ...bad }), VmError, inspect(bad));
     }

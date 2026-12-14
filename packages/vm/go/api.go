@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"runtime/debug"
 	"strconv"
 
 	"github.com/arkade-os/arkd/pkg/ark-lib/asset"
+	"github.com/btcsuite/btcd/psbt/v2"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 
@@ -45,6 +47,7 @@ type executeRequest struct {
 	Prevouts    []prevoutJSON `json:"prevouts"`
 	Expiry      *int64        `json:"expiry"`
 	AssetPacket string        `json:"assetPacket"`
+	Leaf        string        `json:"leaf"`
 	Trace       bool          `json:"trace"`
 }
 
@@ -170,6 +173,12 @@ func execute(raw []byte) (any, error) {
 			}
 		}
 	}
+	if r.Leaf != "" {
+		if r.AssetPacket != "" {
+			return nil, errors.New("assetPacket: a spend through a leaf reads the tx's own")
+		}
+		return spend(r, script, witness, tx, f)
+	}
 	packet := asset.Packet{}
 	if r.AssetPacket != "" {
 		if packet, err = asset.NewPacketFromString(r.AssetPacket); err != nil {
@@ -178,9 +187,8 @@ func execute(raw []byte) (any, error) {
 	}
 
 	res := executeResult{Stack: []string{}}
-	// ponytail: NewEngine grants no tapscript context (only arkade.ArkadeScript sets one, from a
-	// PSBT leaf), so the signature opcodes fail and the per-input compute limits are off, and no
-	// sighash midstate is needed. Taking a tapleaf needs an exported engine option upstream.
+	// NewEngine grants no tapscript context, so the signature opcodes fail and the per-input
+	// compute limits are off, and no sighash midstate is needed: spend runs with one.
 	vm, err := arkade.NewEngine(
 		script, tx, r.InputIndex, nil, nil, f.outs[tx.TxIn[r.InputIndex].PreviousOutPoint].Value, f,
 	)
@@ -217,5 +225,57 @@ func execute(raw []byte) (any, error) {
 	} else {
 		res.Valid = vm.CheckErrorCondition(true) == nil
 	}
+	return res, nil
+}
+
+// spend runs script as the operator runs a spend through r.Leaf: in the leaf's tapscript context,
+// with the asset packet the tx carries and the final stack check part of the run.
+func spend(r executeRequest, script []byte, witness [][]byte, tx *wire.MsgTx, f *fetcher) (any, error) {
+	leaf, err := hex.DecodeString(r.Leaf)
+	if err != nil {
+		return nil, fmt.Errorf("leaf: %w", err)
+	}
+	ptx := &psbt.Packet{UnsignedTx: tx, Inputs: make([]psbt.PInput, len(tx.TxIn))}
+	ptx.Inputs[r.InputIndex].TaprootLeafScript = []*psbt.TaprootTapLeafScript{
+		{LeafVersion: txscript.BaseLeafVersion, Script: leaf},
+	}
+	s, err := arkade.NewArkadeScript(ptx, arkade.EmulatorEntry{
+		Vin: uint16(r.InputIndex), Script: script, Witness: witness,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("leaf: %w", err)
+	}
+
+	var res executeResult
+	// The callback runs before the first step and after each step that succeeds: stack is the stack
+	// it last saw, and next the opcode the coming step runs, empty once none is left.
+	var vm *arkade.Engine
+	var stack [][]byte
+	var next string
+	opts := []arkade.ExecuteOption{arkade.WithDebugCallback(func(info *arkade.StepInfo, e *arkade.Engine) error {
+		if r.Trace && vm != nil {
+			res.Steps = append(res.Steps, step{Opcode: next, Stack: hexStack(info.Stack)})
+		}
+		vm, stack = e, info.Stack
+		next, _ = e.DisasmPC()
+		return nil
+	})}
+	if r.Expiry != nil {
+		opts = append(opts, arkade.WithExpiry(*r.Expiry))
+	}
+	if err := s.Execute(tx, f, r.InputIndex, opts...); err != nil {
+		res.Error = err.Error()
+	} else {
+		res.Valid = true
+	}
+	// The final stack check pops the stack, so a run past its last step keeps the callback's; a
+	// step that failed left the engine's.
+	if next != "" {
+		stack = vm.GetStack()
+		if r.Trace {
+			res.Steps = append(res.Steps, step{Opcode: next, Stack: hexStack(stack)})
+		}
+	}
+	res.Stack = hexStack(stack)
 	return res, nil
 }

@@ -5,7 +5,7 @@ The Arkade script VM (the Go module `github.com/arkade-os/emulator/pkg/arkade`, 
 Two uses:
 
 - Evaluating a binding expression of a template, as the SDK's template builder does.
-- Running a leaf script with a witness against a transaction in a contract test, if it checks no signature (see below).
+- Running a contract's script with a witness against a spend in a contract test, as the operator runs it, signatures included.
 
 ## Examples
 
@@ -24,16 +24,16 @@ const { stack, error } = await execute({
 // stack: ["03"]
 ```
 
-A leaf script with its witness, as a spend: `valid` is true when no step failed and exactly one true item is left.
+A contract's script with its witness, as the operator runs a spend through `leaf`: `valid` is true when no step failed and exactly one true item is left.
 
 ```ts
 const { valid, error, stack } = await execute({
-    script: leafScriptHex,
-    stack: [witnessItemHex], // bottom first
+    script: arkadeScriptHex,
+    stack: [signatureHex], // bottom first
     tx: spendingTxHex,
     inputIndex: 0,
     prevouts: [{ amount: 100_000n, script: prevoutScriptHex, arkTx: previousArkTxHex }],
-    assetPacket: packetHex,
+    leaf: tapscriptHex, // the closure the input spends through
     trace: true,
 });
 ```
@@ -47,7 +47,7 @@ version(): Promise<string> // the VM module's version, as go/go.mod pins it
 
 The fields of `ExecuteRequest` and `ExecuteResult` are documented in [`src/index.ts`](src/index.ts).
 
-A script that fails is a result with `error` set. A malformed request (bad hex, `inputIndex` out of range, a number of prevouts that differs from the number of inputs, two inputs spending one outpoint) rejects with `VmError`. The script, stack and element size limits apply. The VM has no tapscript context, which the Go module grants only to a leaf read from a PSBT: the signature opcodes (`OP_CHECKSIG`, `OP_CHECKSIGVERIFY`, `OP_CHECKSIGADD`, `OP_CODESEPARATOR`, `OP_SIGHASH`) fail, and the emulator's per-input compute limits do not apply.
+A script that fails is a result with `error` set. A malformed request (bad hex, `inputIndex` out of range, a number of prevouts that differs from the number of inputs, two inputs spending one outpoint) rejects with `VmError`. The script, stack and element size limits apply. Without `leaf` the script runs with no tapscript context, so the signature opcodes (`OP_CHECKSIG`, `OP_CHECKSIGVERIFY`, `OP_CHECKSIGADD`, `OP_CODESEPARATOR`, `OP_SIGHASH`) fail; with it the run is the operator's spend through that leaf, as `leaf` in `src/index.ts` says.
 
 ## Loading
 

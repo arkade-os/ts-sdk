@@ -22,6 +22,14 @@ export interface ExecuteRequest {
     expiry?: number;
     /** Hex serialized asset packet of the assets the inputs hold; absent means an empty one. */
     assetPacket?: string;
+    /**
+     * Hex tapscript of the leaf the input spends through, which must be a closure the operator
+     * spends. With it the run is the operator's: the signature opcodes verify against that leaf's
+     * arkade sighash, the per-input compute limits apply, the asset packet is the tx's own (so
+     * `assetPacket` is refused), and a false final stack sets `error`. Without it the signature
+     * opcodes fail as reserved.
+     */
+    leaf?: string;
     /** Record each step. */
     trace?: boolean;
 }
