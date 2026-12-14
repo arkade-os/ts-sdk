@@ -9,7 +9,6 @@
  * differently depending on which form it arrived in.
  */
 import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
-import { ESPLORA_URL } from "@arkade-os/sdk";
 import { AmbiguousDestination, MissingCorridorDep } from "../../../src/client/errors";
 import { corridorSet } from "../../../src/client/corridors/registry";
 import { encodeInvoice } from "../../helpers/bolt11";
@@ -36,14 +35,8 @@ const BC1 = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
 /** Base58 P2PKH, mixed case on purpose: it is what a lowercasing parse ate. */
 const TESTNET_P2PKH = "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn";
 
-// Testnet has no default chain source.
 const claimOn = (network: Parameters<typeof corridorBaseFor>[0], raw: string) =>
-    corridorSet(
-        corridorBaseFor(network),
-        network === "testnet"
-            ? { onchain: { chain: { esploraUrl: ESPLORA_URL.testnet } } }
-            : undefined,
-    ).claim(raw);
+    corridorSet(corridorBaseFor(network)).claim(raw);
 
 describe("the parsing matrix", () => {
     beforeAll(() => {
@@ -230,6 +223,12 @@ describe("the parsing matrix", () => {
             const uri = `bitcoin:${BCRT1}?ark=${ARK_REGTEST}`;
             expect(() => claimOn("regtest", uri)).toThrow(AmbiguousDestination);
             expect(() => claimOn("regtest", uri)).toThrow(/arkade and onchain/);
+        });
+
+        it("answers a testnet URI naming two corridors the same way, with no chain source", () => {
+            // Classifying builds the onchain corridor, and so its default chain source.
+            const uri = `bitcoin:${TB1}?ark=${arkAddressFor("testnet")}`;
+            expect(() => claimOn("testnet", uri)).toThrow(/arkade and onchain/);
         });
 
         it("refuses a string nothing classifies", () => {
