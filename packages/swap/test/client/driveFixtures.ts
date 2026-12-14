@@ -10,28 +10,31 @@
  */
 import { base64, hex } from "@scure/base";
 import { schnorr } from "@noble/curves/secp256k1.js";
+import { ripemd160 } from "@noble/hashes/legacy.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import {
     ArkAddress,
+    ArkadeContractHandler,
     CSVMultisigTapscript,
     ConditionWitness,
     Extension,
     Transaction,
+    UnifiedHTLC,
     UnknownPacket,
-    VHTLCV2ContractHandler,
+    arkade,
     asset,
     buildOffchainTx,
     setArkPsbtField,
     type ContractEvent,
     type CreateContractParams,
     type IWallet,
-    type VHTLC,
 } from "@arkade-os/sdk";
-import { lightningReceiveContract, lightningSendContract } from "../../src/rfq";
+import { unilateralRefundWithoutReceiverDelay } from "../../src/rfq";
+import { UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
 import { encodeOffer, offerContract, OFFER_PACKET_TYPE, type Offer } from "../../src/offer";
 import type { LockupSpendIndexer } from "../../src/refund";
 import { InMemoryAssetSwapRepository } from "../../src/repository";
-import { SWAP_LOCKUP_CONTRACT_KIND, SWAP_LOCKUP_CONTRACT_TYPE } from "../../src/lockupContract";
+import { SWAP_LOCKUP_CONTRACT_KIND, lockupSpendPath } from "../../src/lockupContract";
 import type { SwapContractRegistry } from "../../src/swapManager";
 import type { CorridorSet } from "../../src/client/corridors/registry";
 import type { CorridorSwapRecord, OfferSwapRecord } from "../../src/client/record";
@@ -54,35 +57,49 @@ export const BEFORE = REFUND_LOCKTIME - 3600;
 /** Past the refund window, and past the MTP lag the manager gives up at. */
 export const AFTER = REFUND_LOCKTIME + 60;
 
+const seconds = (value: number) => ({ type: "seconds" as const, value: BigInt(value) });
+
+export type UnifiedLockup = InstanceType<typeof arkade.ArkadeProgramScript>;
+
+const unifiedLockup = (roles: {
+    sender: Uint8Array;
+    receiver: Uint8Array;
+    senderScript: Uint8Array;
+    receiverScript: Uint8Array;
+    minClaimSat: bigint;
+}): UnifiedLockup =>
+    UnifiedHTLC.script({
+        rail: "arkade",
+        ...roles,
+        operatorKey: OPERATOR,
+        preimageHash: ripemd160(sha256(PREIMAGE)),
+        refundLocktime: BigInt(REFUND_LOCKTIME),
+        claimDelay: seconds(4096),
+        jointRefundDelay: seconds(4096),
+        soloRefundDelay: seconds(unilateralRefundWithoutReceiverDelay(4096)),
+        claimFeeCapSat: 0n,
+    });
+
 /** `arkade -> lightning`: the trader funds it, so `refundLocktime` is theirs. */
-export const SEND_LOCKUP = lightningSendContract({
-    solverPubkey: SOLVER,
-    operatorPubkey: OPERATOR,
-    paymentHash: PAYMENT_HASH,
-    refundLocktime: REFUND_LOCKTIME,
-    claimDelay: 4096,
-    emulatorPubkey: key(9),
-    refundPkScript: PAYOUT,
-    senderPubkey: key(13),
-    receiverPkScript: p2tr(key(1)),
+export const SEND_LOCKUP: UnifiedLockup = unifiedLockup({
+    sender: key(13),
+    receiver: SOLVER,
+    senderScript: PAYOUT.slice(2),
+    receiverScript: key(1),
+    minClaimSat: 100_000n,
 });
 
 /** `lightning -> arkade`: the SAME covenant with the roles inverted — the
  * solver funds and the trader claims, so every non-claim leaf is the solver's. */
-export const RECEIVE_LOCKUP = lightningReceiveContract({
-    solverPubkey: SOLVER,
-    refundLocktime: REFUND_LOCKTIME,
-    operatorPubkey: OPERATOR,
-    paymentHash: PAYMENT_HASH,
-    claimDelay: 4096,
-    emulatorPubkey: key(9),
-    solverRefundPkScript: p2tr(key(1)),
-    payoutPubkey: key(13),
-    payoutPkScript: PAYOUT,
+export const RECEIVE_LOCKUP: UnifiedLockup = unifiedLockup({
+    sender: SOLVER,
+    receiver: key(13),
+    senderScript: key(1),
+    receiverScript: PAYOUT.slice(2),
+    minClaimSat: 99_000n,
 });
 
-export const addressOf = (script: InstanceType<typeof VHTLC.ScriptV2>): string =>
-    script.address(HRP, OPERATOR).encode();
+export const addressOf = (script: UnifiedLockup): string => script.address(HRP, OPERATOR).encode();
 
 export const WALLET_ADDRESS = new ArkAddress(OPERATOR, key(21), HRP).encode();
 
@@ -139,6 +156,7 @@ export const corridorRecord = (over: Partial<CorridorSwapRecord> = {}): Corridor
         state: "pending",
         kind: "lightning_send",
         rfqId: "rfq-1",
+        contractVersion: UNIFIED_HTLC_V1,
         lockupAddress: addressOf(script),
         lockupPkScript: hex.encode(script.pkScript),
         lock: { hash: PAYMENT_HASH },
@@ -203,7 +221,7 @@ export const claimSpend = (preimage = PREIMAGE): { txid: string; psbt: string } 
             {
                 ...LOCKUP_OUTPOINT,
                 value: 100_000,
-                tapLeafScript: SEND_LOCKUP.claim(),
+                ...lockupSpendPath(SEND_LOCKUP, "claim"),
                 tapTree: SEND_LOCKUP.encode(),
             },
         ],
@@ -289,16 +307,22 @@ export interface FakeContracts extends SwapContractRegistry {
     emit(event: ContractEvent): void;
 }
 
-export const fakeContracts = (
-    scripts: InstanceType<typeof VHTLC.ScriptV2>[] = [SEND_LOCKUP],
-): FakeContracts => {
+export const fakeContracts = (scripts: UnifiedLockup[] = [SEND_LOCKUP]): FakeContracts => {
     const rows: CreateContractParams[] = scripts.map((script) => ({
-        type: SWAP_LOCKUP_CONTRACT_TYPE,
-        params: VHTLCV2ContractHandler.serializeParams(script.options),
+        type: ArkadeContractHandler.type,
+        params: ArkadeContractHandler.serializeParams({
+            program: script.program,
+            args: script.args,
+            ...script.keys,
+        }),
         script: hex.encode(script.pkScript),
         address: addressOf(script),
         label: "Arkade RFQ swap lockup",
-        metadata: { genericallySpendable: false, kind: SWAP_LOCKUP_CONTRACT_KIND },
+        metadata: {
+            genericallySpendable: false,
+            kind: SWAP_LOCKUP_CONTRACT_KIND,
+            contractVersion: UNIFIED_HTLC_V1,
+        },
     }));
     const watchStates: [string, string][] = [];
     const funded: FakeFunded[] = [];

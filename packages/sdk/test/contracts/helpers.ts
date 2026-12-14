@@ -131,3 +131,19 @@ export const createMockContractVtxo = (
     script: contractScript,
     ...overrides,
 });
+
+/** Test-only: the default script, whose exit opens only to the wallet key `params.pubKey`
+ * while `params.preimage` is set, as a role-gated contract with a condition witness would. */
+export const KEY_GATED = "test-key-gated";
+export const keyGatedHandler: typeof DefaultContractHandler = {
+    ...DefaultContractHandler,
+    type: KEY_GATED,
+    getAllSpendingPaths(script, contract, context) {
+        const key = context.walletDescriptor?.replace(/^tr\((.*)\)$/, "$1").toLowerCase();
+        const { preimage } = contract.params;
+        if (key !== contract.params.pubKey || !preimage) return [];
+        return DefaultContractHandler.getAllSpendingPaths(script, contract, context).map((path) =>
+            path.sequence === undefined ? path : { ...path, extraWitness: [hex.decode(preimage)] },
+        );
+    },
+};

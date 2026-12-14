@@ -1,15 +1,7 @@
-/**
- * The RFQ maker module. The test that matters most is the golden one: the
- * lightning-send program compiled here must be byte-identical — every leaf and
- * the final scriptPubKey — to the reference solver's script, or a trader
- * would derive an address the solver never quoted and refuse every swap.
- * The pinned bytes were produced by the reference implementation.
- */
+/** The RFQ maker module: delay tiers, request builders, quote guards and transports. */
 import { describe, expect, it } from "vitest";
 import { hex } from "@scure/base";
 import { schnorr } from "@noble/curves/secp256k1.js";
-import { sha256 } from "@noble/hashes/sha2.js";
-import { ripemd160 } from "@noble/hashes/legacy.js";
 
 import {
     AddressMismatch,
@@ -21,11 +13,9 @@ import {
     arkadeSwapRequest,
     assertFundable,
     assertPairLength,
-    deriveLightningSend,
     expectQuote,
     httpTransport,
     lightningSendRequest,
-    lightningSendContract,
     newRfqId,
     offerTermsFromQuote,
     relayTransport,
@@ -38,12 +28,12 @@ import {
     type RfqQuote,
 } from "../src/rfq";
 import { CHF_ID, USD_ID } from "./fixtures";
+import { unifiedLightningSend } from "./e2e/unifiedLightningLockup";
 import {
     ASSET_SWAP_CONTRACTS,
     ASSET_SWAP_CONTRACT_VERSIONS,
     ASSET_SWAP_DERIVABLE_VERSIONS,
     ASSET_SWAP_V2,
-    ASSET_SWAP_DIRECTED,
     ASSET_SWAP_DIRECTED_NONCE_V2,
     assetSwapContractVersion,
 } from "../src/program";
@@ -73,269 +63,6 @@ const quoteFixture = (over: Partial<RfqQuote> = {}): RfqQuote => ({
     ...over,
 });
 
-describe("lightningSendContract", () => {
-    // Any change to these pinned bytes changes every lockup address and needs
-    // coordinated trader/solver deployment — see "Breaking changes" in the
-    // README. A version mismatch refuses quotes (verifyLockupAddress), it does
-    // not lose funds.
-    //
-    // PROVENANCE — read before regenerating. "Byte-identical to the reference
-    // solver" is only meaningful if the expected value came from the SOLVER.
-    // Recomputing it from this package would assert that this code equals
-    // itself: green, and blind to exactly the drift the pin exists to catch.
-    //
-    // The current bytes were produced by the solver's own `CovenantSwapScript`
-    // (`src/arkade/covenant.ts`) at lightning-swap-service `b9fc3fe`, merged to
-    // its main as `c904d44`, driven by that commit's `deriveUnilateralDelays`.
-    // The generator was first run against the PRE-change ladder
-    // (4096/4608/5120) as a negative control and reproduced the goldens then
-    // pinned here — send `51200370b2a6…`, receive `5120f683cdac…` — which is
-    // what establishes it speaks the reference's dialect rather than this one.
-    //
-    // Regenerate the same way: drive the solver, reproduce the CURRENT pin
-    // first, and only then trust the new number.
-    // The reference solver's fixture, and its exact output bytes: sender =
-    // key(13) (the trader's own VHTLC-sender key), receiver = key(1)
-    // (solver), server = key(3), emulator = key(9), refund destination =
-    // p2tr(key(5)) (also the refund covenants' target), receiver
-    // payout = p2tr(key(1)) (nonInteractiveClaim's covenant target, same key
-    // as solverPubkey — the solver's own claim identity), preimage hash =
-    // ripemd160(sha256(0x07 * 32)), locktime 1_800_000_000, CSV 4096s /
-    // 4096s / 8192s (claimDelay, unilateralRefundDelay LEVEL with it, and
-    // SOLO_REFUND_HEADROOM_SECONDS above it for
-    // unilateralRefundWithoutReceiverDelay).
-    //
-    // `legacy: "preTimelockedRefund"` because the solver that produced the
-    // pinned bytes predates the timelocked non-interactive refund leaf: its
-    // `CovenantSwapScript` builds the covenant suite WITHOUT that leaf, the
-    // shape this marker now reproduces byte for byte. The default full suite
-    // is one leaf longer and derives a different address — which is exactly
-    // why `matchQuotedLockup` tries both shapes against a quote.
-    const PREIMAGE = new Uint8Array(32).fill(7);
-    const PAYMENT_HASH = hex.encode(sha256(PREIMAGE));
-    const REFUND_PK_SCRIPT = p2tr(key(5));
-    const RECEIVER_PK_SCRIPT = p2tr(key(1));
-    const SENDER_PUBKEY = key(13);
-
-    const script = () =>
-        lightningSendContract({
-            solverPubkey: key(1),
-            operatorPubkey: key(3),
-            paymentHash: PAYMENT_HASH,
-            refundLocktime: 1_800_000_000,
-            claimDelay: 4096,
-            emulatorPubkey: key(9),
-            refundPkScript: REFUND_PK_SCRIPT,
-            senderPubkey: SENDER_PUBKEY,
-            receiverPkScript: RECEIVER_PK_SCRIPT,
-            legacy: "preTimelockedRefund",
-        });
-
-    it("is byte-identical to the reference solver's script — golden scriptPubKey", () => {
-        expect(hex.encode(script().pkScript)).toBe(
-            "51209e4ec65c3dc94c8046e7ef50258b69a88d61720df5b87bd0069576859e22ab89",
-        );
-    });
-
-    it("compiles VHTLC's six base leaves plus the two non-interactive ones, leaf for leaf", () => {
-        const compiled = script();
-        const hash160 = hex.encode(ripemd160(sha256(PREIMAGE)));
-
-        // claim: preimage (length-checked) + receiver + server
-        expect(compiled.claimScript).toBe(
-            `82012088a914${hash160}876920${hex.encode(key(1))}ad20${hex.encode(key(3))}ac`,
-        );
-        // refund: sender + receiver + server, immediate — no condition, no CSV/CLTV
-        expect(compiled.refundScript).toBe(
-            `20${hex.encode(SENDER_PUBKEY)}ad20${hex.encode(key(1))}ad20${hex.encode(key(3))}ac`,
-        );
-        // refundWithoutReceiver: sender + server, CLTV(refundLocktime)
-        expect(compiled.refundWithoutReceiverScript.includes("b175")).toBe(true);
-        expect(
-            compiled.refundWithoutReceiverScript.endsWith(
-                `20${hex.encode(SENDER_PUBKEY)}ad20${hex.encode(key(3))}ac`,
-            ),
-        ).toBe(true);
-        // unilateralClaim: preimage (length-checked) + receiver alone, CSV(4096s)
-        expect(compiled.unilateralClaimScript).toBe(
-            `82012088a914${hash160}876903080040b275${"20"}${hex.encode(key(1))}ac`,
-        );
-        // unilateralRefund: sender + receiver, CSV(4096s) — LEVEL with the
-        // claim, no server. The CSV bytes are pinned, not just described: the
-        // two refund tiers' sequences were the one part of this tree nothing
-        // asserted, which is how the ladder could drift silently.
-        expect(compiled.unilateralRefundScript.startsWith("03080040b275")).toBe(true);
-        expect(compiled.unilateralRefundScript.includes(hex.encode(key(3)))).toBe(false);
-        expect(
-            compiled.unilateralRefundScript.endsWith(
-                `20${hex.encode(SENDER_PUBKEY)}ad20${hex.encode(key(1))}ac`,
-            ),
-        ).toBe(true);
-        // unilateralRefundWithoutReceiver: sender alone, CSV(8192s) — the
-        // headroom above the claim, the gap that stops a funder preempting a
-        // claimant who holds the preimage.
-        expect(compiled.unilateralRefundWithoutReceiverScript.startsWith("03100040b275")).toBe(
-            true,
-        );
-        expect(compiled.unilateralRefundWithoutReceiverScript.includes(hex.encode(key(1)))).toBe(
-            false,
-        );
-        expect(compiled.unilateralRefundWithoutReceiverScript.includes(hex.encode(key(3)))).toBe(
-            false,
-        );
-        expect(
-            compiled.unilateralRefundWithoutReceiverScript.endsWith(
-                `20${hex.encode(SENDER_PUBKEY)}ac`,
-            ),
-        ).toBe(true);
-        // nonInteractiveClaim: preimage (length-checked) + server + covenant-tweaked emulator, pinned to receiverPkScript
-        expect(compiled.nonInteractiveClaimScript).toBeDefined();
-        expect(compiled.nonInteractiveClaimScript!.startsWith(`82012088a914${hash160}8769`)).toBe(
-            true,
-        );
-        expect(compiled.nonInteractiveClaimScript!.includes(hex.encode(key(1)))).toBe(false);
-        // nonInteractiveRefund: server + receiver + covenant-tweaked emulator, no
-        // timelock, pinned to refundPkScript (the trader's OWN pkScript) — the
-        // sender's OWN identity key is never needed, only server + receiver + emulator.
-        expect(compiled.nonInteractiveRefundScript).toBeDefined();
-        expect(compiled.nonInteractiveRefundScript!.includes("b175")).toBe(false);
-        expect(
-            compiled.nonInteractiveRefundScript!.startsWith(
-                `20${hex.encode(key(3))}ad20${hex.encode(key(1))}ad`,
-            ),
-        ).toBe(true);
-        expect(compiled.nonInteractiveRefundScript!.includes(hex.encode(SENDER_PUBKEY))).toBe(
-            false,
-        );
-    });
-
-    it("derives the HASH160 commitment from the payment hash — the trader never sees P", () => {
-        // Same script from the payment hash alone; a different hash, different tree.
-        const other = lightningSendContract({
-            solverPubkey: key(1),
-            operatorPubkey: key(3),
-            paymentHash: hex.encode(sha256(new Uint8Array(32).fill(8))),
-            refundLocktime: 1_800_000_000,
-            claimDelay: 4096,
-            emulatorPubkey: key(9),
-            refundPkScript: REFUND_PK_SCRIPT,
-            senderPubkey: SENDER_PUBKEY,
-            receiverPkScript: RECEIVER_PK_SCRIPT,
-        });
-        expect(hex.encode(other.pkScript)).not.toBe(hex.encode(script().pkScript));
-    });
-
-    it("produces a different address when the sender key changes", () => {
-        const other = lightningSendContract({
-            solverPubkey: key(1),
-            operatorPubkey: key(3),
-            paymentHash: PAYMENT_HASH,
-            refundLocktime: 1_800_000_000,
-            claimDelay: 4096,
-            emulatorPubkey: key(9),
-            refundPkScript: REFUND_PK_SCRIPT,
-            senderPubkey: key(14),
-            receiverPkScript: RECEIVER_PK_SCRIPT,
-        });
-        expect(hex.encode(other.pkScript)).not.toBe(hex.encode(script().pkScript));
-    });
-
-    it("produces a different address when the receiver payout script changes", () => {
-        const other = lightningSendContract({
-            solverPubkey: key(1),
-            operatorPubkey: key(3),
-            paymentHash: PAYMENT_HASH,
-            refundLocktime: 1_800_000_000,
-            claimDelay: 4096,
-            emulatorPubkey: key(9),
-            refundPkScript: REFUND_PK_SCRIPT,
-            senderPubkey: SENDER_PUBKEY,
-            receiverPkScript: p2tr(key(15)),
-        });
-        expect(hex.encode(other.pkScript)).not.toBe(hex.encode(script().pkScript));
-    });
-});
-
-// The send-leg twin of rfqReceive's shape pins. They arrived on the receive
-// leg only because the send derivation was reachable then just through
-// `requestLightningSend`, which needs a wallet; as a pure core it takes the
-// same three, and the shape it picks is what gets funded.
-describe("deriveLightningSend", () => {
-    const PAYMENT_HASH = hex.encode(sha256(new Uint8Array(32).fill(7)));
-    const contractParams = {
-        solverPubkey: key(1),
-        operatorPubkey: key(3),
-        paymentHash: PAYMENT_HASH,
-        refundLocktime: 1_800_000_000,
-        claimDelay: 4096,
-        emulatorPubkey: key(9),
-        refundPkScript: p2tr(key(5)),
-        senderPubkey: key(13),
-        receiverPkScript: p2tr(key(1)),
-    };
-    const fullSuite = lightningSendContract(contractParams);
-    const legacySuite = lightningSendContract({ ...contractParams, legacy: "preTimelockedRefund" });
-    const fullAddress = fullSuite.address("tark", key(3)).encode();
-    const legacyAddress = legacySuite.address("tark", key(3)).encode();
-
-    const derive = (lockupAddress: string) =>
-        deriveLightningSend({
-            quote: quoteFixture({
-                refund_locktime: 1_800_000_000,
-                profile: {
-                    lockup_address: lockupAddress,
-                    receiver_pk_script: hex.encode(p2tr(key(1))),
-                    refund_without_receiver_delay: 8192,
-                },
-            }),
-            paymentHash: PAYMENT_HASH,
-            senderPubkey: key(13),
-            refundPkScript: p2tr(key(5)),
-            operatorPubkey: key(3),
-            emulatorPubkey: key(9),
-            claimDelay: 4096,
-            hrp: "tark",
-            now: 1_800_000_000 - 8192,
-        });
-
-    it("a nine-leaf-quoting solver matches the FULL-suite candidate, not the legacy one", () => {
-        // The two shapes must actually differ, or the assertions below prove nothing.
-        expect(fullAddress).not.toBe(legacyAddress);
-
-        const derived = derive(fullAddress);
-
-        expect(derived.address).toBe(fullAddress);
-        expect(derived.contractParams.legacy).toBeUndefined();
-        expect(hex.encode(derived.script.pkScript)).toBe(hex.encode(fullSuite.pkScript));
-        expect(hex.encode(derived.swapPkScript)).toBe(hex.encode(fullSuite.pkScript));
-    });
-
-    it("an eight-leaf-quoting solver matches the LEGACY candidate", () => {
-        const derived = derive(legacyAddress);
-
-        expect(derived.address).toBe(legacyAddress);
-        // ...and the matched shape travels in contractParams, so a record
-        // persisted from it rebuilds the lockup the solver actually funded.
-        expect(derived.contractParams.legacy).toBe("preTimelockedRefund");
-        expect(hex.encode(derived.script.pkScript)).toBe(hex.encode(legacySuite.pkScript));
-        expect(hex.encode(derived.swapPkScript)).toBe(hex.encode(legacySuite.pkScript));
-    });
-
-    it("a quote matching NEITHER shape throws AddressMismatch carrying both candidates", () => {
-        const mismatch = ((): unknown => {
-            try {
-                derive("tark1qwrong");
-                return undefined;
-            } catch (error) {
-                return error;
-            }
-        })();
-        expect(mismatch).toBeInstanceOf(AddressMismatch);
-        // Newest first — the full suite, then the legacy rebuild.
-        expect((mismatch as AddressMismatch).derived).toEqual([fullAddress, legacyAddress]);
-    });
-});
-
 describe("unilateralClaimDelay", () => {
     it("rounds the operator's exit delay UP to BIP68 granularity, as the solver does", () => {
         expect(unilateralClaimDelay(4096)).toBe(4096);
@@ -359,17 +86,19 @@ describe("unilateralClaimDelay", () => {
         // leaf's sequence encoded — this threw from inside the tapscript
         // encoder before the cap accounted for the stacked tiers
         expect(() =>
-            lightningSendContract({
-                solverPubkey: key(1),
-                operatorPubkey: key(3),
-                paymentHash: "da".repeat(32),
-                refundLocktime: 1_800_000_000,
-                claimDelay: claim,
-                emulatorPubkey: key(9),
-                senderPubkey: key(13),
-                receiverPkScript: p2tr(key(1)),
-                refundPkScript: p2tr(key(5)),
-            }),
+            unifiedLightningSend(
+                {
+                    solverPubkey: key(1),
+                    operatorPubkey: key(3),
+                    paymentHash: "da".repeat(32),
+                    refundLocktime: 1_800_000_000,
+                    claimDelay: claim,
+                    senderPubkey: key(13),
+                    receiverPkScript: p2tr(key(1)),
+                    refundPkScript: p2tr(key(5)),
+                },
+                2_100,
+            ),
         ).not.toThrow();
     });
 
@@ -542,16 +271,21 @@ describe("requests", () => {
         expect("contract_versions" in plain).toBe(false);
         const advertised = arkadeSwapRequest({
             ...base,
-            contractVersions: [ASSET_SWAP_DIRECTED, ASSET_SWAP_V2],
+            contractVersions: [ASSET_SWAP_DIRECTED_NONCE_V2, ASSET_SWAP_V2],
         }) as Record<string, unknown>;
-        expect(advertised.contract_versions).toEqual([ASSET_SWAP_DIRECTED, ASSET_SWAP_V2]);
+        expect(advertised.contract_versions).toEqual([ASSET_SWAP_DIRECTED_NONCE_V2, ASSET_SWAP_V2]);
         expect(advertised.profile).toEqual(plain.profile);
     });
 
     it("resolves a contract version, defaulting to asset-swap-v2", () => {
         expect(assetSwapContractVersion(ASSET_SWAP_V2)).toBe(ASSET_SWAP_V2);
         expect(assetSwapContractVersion(undefined)).toBe(ASSET_SWAP_V2);
-        for (const unknown of ["asset-swap-v3", "asset-swap-v999"]) {
+        for (const unknown of [
+            "asset-swap-v3",
+            "asset-swap-v999",
+            "asset-swap-directed",
+            "asset-swap-directed-nonce",
+        ]) {
             expect(() => assetSwapContractVersion(unknown)).toThrow(
                 `unknown contract version ${unknown}`,
             );
@@ -566,7 +300,6 @@ describe("requests", () => {
             expect(ASSET_SWAP_DERIVABLE_VERSIONS).toContain(version);
         }
         expect(ASSET_SWAP_DERIVABLE_VERSIONS).toContain(ASSET_SWAP_DIRECTED_NONCE_V2);
-        expect(assetSwapContractVersion(ASSET_SWAP_DIRECTED)).toBe(ASSET_SWAP_DIRECTED);
         expect(assetSwapContractVersion("asset-swap-directed-nonce-v2")).toBe(
             ASSET_SWAP_DIRECTED_NONCE_V2,
         );
@@ -601,10 +334,6 @@ describe("guardrails", () => {
 
     it("verifyLockupAddress accepts the matching candidate of an array, and reports every candidate tried", () => {
         const quote = quoteFixture();
-        // The derivation itself is ambiguous while solvers roll out the
-        // timelocked non-interactive refund leaf, so callers derive BOTH
-        // shapes and the quote's own lockup_address picks one. Newest first:
-        // a full-suite match, not the legacy one, is what gets returned.
         expect(verifyLockupAddress(quote, ["ark1qother", "ark1qexample"])).toBe("ark1qexample");
         const mismatch = ((): unknown => {
             try {

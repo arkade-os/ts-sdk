@@ -65,50 +65,6 @@ describe("resolveCorridorDeps", () => {
         });
     });
 
-    describe("the deprecated covclaimd deployment key", () => {
-        // A fresh module per test: the warning is once per process.
-        const freshResolve = async () => {
-            vi.resetModules();
-            return (await import("../../../src/client/corridors/deps")).resolveCorridorDeps;
-        };
-
-        it("is silent when absent", async () => {
-            const resolve = await freshResolve();
-            const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-            expect(resolve("lightning", undefined, corridorBaseFor("regtest"))).not.toHaveProperty(
-                "covclaimd",
-            );
-            expect(warn).not.toHaveBeenCalled();
-            warn.mockRestore();
-        });
-
-        it("is ignored when configured, warning once", async () => {
-            const resolve = await freshResolve();
-            const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-            const overrides: CorridorOverrides = {
-                lightning: { covclaimd: { pubkey: `02${"11".repeat(32)}` } },
-            };
-            for (let i = 0; i < 2; i++) {
-                expect(
-                    resolve("lightning", overrides, corridorBaseFor("regtest")),
-                ).not.toHaveProperty("covclaimd");
-            }
-            expect(warn).toHaveBeenCalledTimes(1);
-            expect(warn).toHaveBeenCalledWith(expect.stringContaining("covclaimd is deprecated"));
-            warn.mockRestore();
-        });
-
-        it("refuses `null`", () => {
-            expect(() =>
-                resolveCorridorDeps(
-                    "lightning",
-                    { lightning: { covclaimd: null } },
-                    corridorBaseFor("regtest"),
-                ),
-            ).toThrow(/the lightning corridor has no covclaimd deployment key/);
-        });
-    });
-
     describe("the onchain chain source", () => {
         it("defaults to one built on `ESPLORA_URL[network]`", () => {
             const fetchImpl = vi.fn(async () =>

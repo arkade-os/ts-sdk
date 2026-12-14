@@ -12,15 +12,13 @@ import { concatBytes } from "@scure/btc-signer/utils.js";
 import {
     ASSET_CARRIER_SATS as SDK_ASSET_CARRIER_SATS,
     ArkAddress,
-    RestOperatorProvider,
-    RestEmulatorProvider,
-    RestIndexerProvider,
     arkade,
     asset,
     networkFromOperatorInfo,
     toXOnlySignerHex,
     type ArkTxInput,
     type OperatorInfo,
+    type SubmitProvider,
     type EmulatorProvider,
     type IWallet,
     type Outpoint,
@@ -30,9 +28,7 @@ import {
 import {
     ASSET_SWAP_BASELINE,
     ASSET_SWAP_CONTRACTS,
-    ASSET_SWAP_DERIVABLE_VERSIONS,
-    ASSET_SWAP_DIRECTED,
-    ASSET_SWAP_DIRECTED_NONCE,
+    ASSET_SWAP_DIRECTED_NONCE_V2,
     type AssetSwapContractVersion,
     assetSwapContractVersion,
     bindsNonce,
@@ -132,8 +128,6 @@ export function withExitClosure(
     };
 }
 
-const NONCE_SHAPES = ASSET_SWAP_DERIVABLE_VERSIONS.filter(bindsNonce);
-
 /** Exported for the asset-id vector tests (the args are the only place both asset-id forms are
  * visible). Deliberately absent from the package index -- not public API.
  * A carried `swapPkScript` selects the version that compiles to it; without one,
@@ -149,29 +143,20 @@ export function swapProgramBinding(
     if (offer.makerPkScript.length !== FIELDS.makerPkScript.width) {
         throw new Error("makerPkScript is not a 34-byte taproot scriptPubKey");
     }
-    const directed = offer.taker !== undefined;
-    const candidate: AssetSwapContractVersion =
-        offer.nonce !== undefined
-            ? ASSET_SWAP_DIRECTED_NONCE
-            : directed
-              ? ASSET_SWAP_DIRECTED
-              : ASSET_SWAP_BASELINE;
+    const nonced = offer.nonce !== undefined;
+    if (contractVersion === undefined && !nonced && offer.taker !== undefined) {
+        throw new Error("an offer with a taker and no nonce uses the removed asset-swap-directed");
+    }
+    const candidate: AssetSwapContractVersion = nonced
+        ? ASSET_SWAP_DIRECTED_NONCE_V2
+        : ASSET_SWAP_BASELINE;
     const version = contractVersion ?? candidate;
     const expected = offer.swapPkScript;
     if (!expected?.length) return bindSwapProgram(offer, operatorPubkey, version);
-    const nonced = offer.nonce !== undefined;
-    // the nonce versions carry the same fields, so only the script they compile to tells them apart
-    for (const shape of nonced ? NONCE_SHAPES : [candidate]) {
-        try {
-            const binding = bindSwapProgram(offer, operatorPubkey, shape);
-            if (pkOf(binding) === hex.encode(expected)) return binding;
-        } catch {
-            // a key only one shape uses (v1 tweaks `emulatorPubkey`) must not end the probe
-        }
-    }
+    const binding = bindSwapProgram(offer, operatorPubkey, candidate);
     // No match (usually a rotated operator key): callers throw with that diagnosis.
-    const keepsVersion = nonced ? bindsNonce(version) : !directed;
-    return bindSwapProgram(offer, operatorPubkey, keepsVersion ? version : candidate);
+    if (pkOf(binding) === hex.encode(expected) || (nonced && !bindsNonce(version))) return binding;
+    return bindSwapProgram(offer, operatorPubkey, version);
 }
 
 function bindSwapProgram(
@@ -970,6 +955,21 @@ export function emulatorPubkeyFor(
     );
 }
 
+/** An RFQ asset swap settles under {@link ASSET_SWAP_DIRECTED_NONCE_V2}, which the operator co-signs
+ * alone, so a co-signer the caller named would otherwise be dropped without a word. */
+export function assertOperatorCosigner(
+    info: Pick<OperatorInfo, "signerPubkey">,
+    override: string | undefined,
+): void {
+    if (override === undefined) return;
+    const named = hex.encode(emulatorPubkeyFor(info, override));
+    if (named !== hex.encode(emulatorPubkeyFor(info))) {
+        throw new Error(
+            `${ASSET_SWAP_DIRECTED_NONCE_V2} is co-signed by the operator alone, not by ${named}`,
+        );
+    }
+}
+
 /** Derive and encode an offer. Writes nothing, locally or remotely. */
 export async function deriveOffer(wallet: IWallet, params: OfferParams): Promise<DerivedOffer> {
     if (Boolean(params.wantAsset) === Boolean(params.offerAsset)) {
@@ -1200,7 +1200,7 @@ export async function prepareOfferCancel(
         wallet.getSubmitProvider(),
     ]);
     const client = await arkade.Arkade.connect({
-        arkade: { getInfo: async () => info, ...submitter },
+        arkade: operatorVia(info, submitter),
         indexer: reader,
         identity: wallet.identity,
         // registered offers resolve VTXOs from the contract repository; the indexer is the fallback
@@ -1316,7 +1316,6 @@ export interface SponsorFillInput {
  */
 export async function fillOffer(
     wallet: IWallet,
-    operatorUrl: string,
     offerHex: string | OfferBinding | LegacyOfferBinding,
     opts: {
         fund: FillFunding[];
@@ -1332,7 +1331,7 @@ export async function fillOffer(
         assetCarrierSats?: bigint;
 
         /** Not needed when the operator holds the offer's emulator key: it cosigns the fill. */
-        emulator?: EmulatorProvider | string;
+        emulator?: EmulatorProvider;
 
         emulatorPubkey?: string;
     },
@@ -1348,7 +1347,7 @@ export async function fillOffer(
         emulatorPubkey,
     } = opts;
     const target = typeof offerHex === "string" ? decodeOffer(hex.decode(offerHex)) : offerHex;
-    const contract = await connectFillContract(wallet, operatorUrl, target, {
+    const contract = await connectFillContract(wallet, target, {
         swapAddress,
         emulator,
         emulatorPubkey,
@@ -1367,29 +1366,38 @@ export async function fillOffer(
     return txid;
 }
 
+/** Forwards rather than spreads: a spread drops the methods of a class-based provider. */
+function operatorVia(info: OperatorInfo, submitter: SubmitProvider) {
+    return {
+        getInfo: async () => info,
+        submitTx: (...args: Parameters<SubmitProvider["submitTx"]>) => submitter.submitTx(...args),
+        finalizeTx: (...args: Parameters<SubmitProvider["finalizeTx"]>) =>
+            submitter.finalizeTx(...args),
+    };
+}
+
 export async function connectFillContract(
     wallet: IWallet,
-    operatorUrl: string,
     offer: Offer | OfferBinding | LegacyOfferBinding,
     opts: {
         swapAddress?: string;
-        emulator?: EmulatorProvider | string;
+        emulator?: EmulatorProvider;
         emulatorPubkey?: string;
     } = {},
 ): Promise<arkade.ArkadeContract> {
     const { swapAddress, emulator, emulatorPubkey } = opts;
-    const contractManager = await wallet.getContractManager();
+    const [contractManager, info, indexer, submitter] = await Promise.all([
+        wallet.getContractManager(),
+        wallet.getOperatorInfo({ requireLive: true }),
+        wallet.getOutputIndexer(),
+        wallet.getSubmitProvider(),
+    ]);
     const client = await arkade.Arkade.connect({
-        arkade: new RestOperatorProvider(operatorUrl),
-        indexer: new RestIndexerProvider(operatorUrl),
+        arkade: operatorVia(info, submitter),
+        indexer,
         identity: wallet.identity,
         contractManager,
-        ...(emulator !== undefined
-            ? {
-                  emulator:
-                      typeof emulator === "string" ? new RestEmulatorProvider(emulator) : emulator,
-              }
-            : {}),
+        ...(emulator !== undefined ? { emulator } : {}),
         ...(emulatorPubkey ? { emulatorPubkey } : {}),
     });
 
@@ -1402,7 +1410,7 @@ export async function connectFillContract(
     const rebuilt = compileSwapBinding(binding);
     if (funded && hex.encode(rebuilt.pkScript) !== hex.encode(funded)) {
         throw new Error(
-            "rebuilt covenant does not match the offer's swapPkScript — the server " +
+            "rebuilt covenant does not match the offer's swapPkScript — the operator " +
                 "signing key has likely rotated since funding; pass swapAddress (the " +
                 "funded address) to pin the original key",
         );

@@ -24,7 +24,7 @@ import {
 
 /**
  * Extract the raw x-only pubkey hex the wallet signs with from the path
- * context, best-effort (mirrors the VHTLC handler's role resolution).
+ * context, best-effort.
  */
 function walletKeyFrom(context: PathContext): string | undefined {
     if (!context.walletDescriptor) return undefined;

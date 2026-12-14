@@ -1,7 +1,7 @@
 /**
  * The serializable projection of a monitored RFQ swap.
  *
- * {@link RfqSwap} holds `Uint8Array`s and a `VHTLC.ScriptV2` instance, and IndexedDB's structured
+ * {@link RfqSwap} holds `Uint8Array`s and an `ArkadeProgramScript` instance, and IndexedDB's structured
  * clone strips prototypes, so a consumer stores THIS and rebuilds the live record at boot.
  *
  * **The covenant is not stored here.** Every RFQ lockup registers a contract row (keyed by the
@@ -12,7 +12,7 @@
  * **No record written here carries a private key.** The descriptor and the per-swap salt P derives
  * from are public; `preimageHex` appears only when the SDK says P cannot be re-derived at all.
  */
-import { ArkAddress, ArkadeContractHandler, VHTLCV2ContractHandler } from "@arkade-os/sdk";
+import { ArkAddress, ArkadeContractHandler } from "@arkade-os/sdk";
 import { isUnifiedLockup, lockupTerms, type SwapLockupScript } from "./lockupContract";
 import { hex } from "@scure/base";
 import type { LightningReceiveSwap, LightningSendSwap, OnchainSendSwap } from "./swapManager";
@@ -24,12 +24,12 @@ import "./rfqCorridors";
 
 /**
  * The swap kinds this projection covers — all three the manager monitors. The onchain legs' L1 keys
- * ride in their profiles, since no contract row or `OnchainHtlc` field can give them back.
+ * ride in their profiles, since no contract row or HTLC field can give them back.
  */
 export type PersistableRfqSwap = LightningSendSwap | LightningReceiveSwap | OnchainSendSwap;
 
 /**
- * The serialized covenant parameters a rebuild is given: `VHTLCV2ContractHandler`'s own wire shape,
+ * The serialized covenant parameters a rebuild is given: `ArkadeContractHandler`'s own wire shape,
  * exactly what a lockup's contract row stores under `params`.
  */
 export type LockupParams = Record<string, string>;
@@ -278,14 +278,11 @@ function lockupScript(
     lockupAddress: string,
     contractVersion: string | undefined,
 ): SwapLockupScript {
-    if (contractVersion !== undefined && contractVersion !== UNIFIED_HTLC_V1) {
-        throw new Error(`unsupported HTLC contract version ${contractVersion}`);
+    if (contractVersion !== UNIFIED_HTLC_V1) {
+        throw new Error(`unsupported HTLC contract version ${contractVersion ?? "(none)"}`);
     }
-    const script =
-        contractVersion === UNIFIED_HTLC_V1
-            ? ArkadeContractHandler.createScript(params)
-            : VHTLCV2ContractHandler.createScript(params);
-    if (isUnifiedLockup(script) !== (contractVersion === UNIFIED_HTLC_V1)) {
+    const script = ArkadeContractHandler.createScript(params);
+    if (!isUnifiedLockup(script)) {
         throw new Error(`unified HTLC contract version mismatch for ${lockupAddress}`);
     }
     const funded = ArkAddress.decode(lockupAddress).pkScript;

@@ -581,30 +581,6 @@ describe("createArkadeBatchHandler boarding inputs", () => {
         expect(input.tapScriptSig).toBeUndefined();
     });
 
-    it("refuses, before confirming, an arkd that does not sign a boarding input", async () => {
-        const arkProvider = makeArkProvider();
-        vi.mocked(arkProvider.getInfo).mockResolvedValueOnce({
-            ...(await arkProvider.getInfo()),
-            version: "v0.9.27-rc.6",
-        } as never);
-        const handler = createArkadeBatchHandler(
-            INTENT_ID,
-            [boarding],
-            undefined,
-            proofDeclaring(),
-            { onchain_output_indexes: [] } as unknown as Proof.RegisterMessage,
-            makeSession(),
-            arkProvider,
-            undefined,
-            networks.regtest,
-        );
-
-        await expect(handler.onBatchStarted(makeEvents().batchStarted)).rejects.toThrow(
-            /does not sign a boarding input/,
-        );
-        expect(arkProvider.confirmRegistration).not.toHaveBeenCalled();
-    });
-
     it("signs only the boarding inputs whose leaf names the signer's key", async () => {
         const key = new Uint8Array(32).fill(7);
         const owned = new VtxoScript([Script.encode([key, "CHECKSIG"])]);

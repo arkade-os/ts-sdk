@@ -458,6 +458,7 @@ export const restoredCorridorRecord = (
         state: v1.state,
         kind: v1.kind,
         rfqId: v1.rfqId,
+        ...(v1.contractVersion === undefined ? {} : { contractVersion: v1.contractVersion }),
         lockupAddress: v1.lockupAddress,
         lockupPkScript: hex.encode(ArkAddress.decode(v1.lockupAddress).pkScript),
         lock: { hash },

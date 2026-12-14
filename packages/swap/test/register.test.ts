@@ -7,7 +7,6 @@ import {
     CSVMultisigTapscript,
     InMemoryContractRepository,
     InMemoryWalletRepository,
-    ProviderUnavailableError,
     ReadonlySingleKey,
     ReadonlyWallet,
     type OperatorProvider,
@@ -18,11 +17,7 @@ import {
 } from "@arkade-os/sdk";
 import { createOffer, decodeOffer, OFFER_CONTRACT_KIND, OFFER_CONTRACT_LABEL } from "../src/offer";
 import { requestArkadeSwap } from "../src/rfq";
-import {
-    ASSET_SWAP_DIRECTED_NONCE,
-    ASSET_SWAP_DIRECTED_NONCE_V2,
-    assetRfqNonce,
-} from "../src/program";
+import { ASSET_SWAP_DIRECTED_NONCE_V2, assetRfqNonce } from "../src/program";
 import type { AttestingRfqTransport } from "../src/client/transport";
 
 // the covenant derivation, Arkade.connect, ArkadeContract and register() are
@@ -115,7 +110,7 @@ const createDirected = (rfqId: string) =>
         wantAsset: testAsset,
         emulatorPubkey,
         taker: hex.decode(TAKER),
-        contractVersion: ASSET_SWAP_DIRECTED_NONCE,
+        contractVersion: ASSET_SWAP_DIRECTED_NONCE_V2,
         nonce: assetRfqNonce(rfqId),
     });
 
@@ -148,7 +143,7 @@ describe("offer contract registration", () => {
                 to_amount: "50000",
                 solver_pubkey: TAKER,
                 valid_until: 1_800_000_060,
-                contract_version: ASSET_SWAP_DIRECTED_NONCE,
+                contract_version: ASSET_SWAP_DIRECTED_NONCE_V2,
                 carrier_sats: "1000",
                 profile: {
                     offer_address: expected.address,
@@ -164,7 +159,6 @@ describe("offer contract registration", () => {
             amount: 50_000n,
             amountSide: "to" as const,
             rfqId,
-            emulatorPubkey,
             now: 1_800_000_000,
         };
         // Unbounded, the caller funds it: the named side matches, so nothing objects.
@@ -207,7 +201,7 @@ describe("offer contract registration", () => {
                 to_amount: "50000",
                 solver_pubkey: TAKER,
                 valid_until: 1_800_000_060,
-                contract_version: ASSET_SWAP_DIRECTED_NONCE,
+                contract_version: ASSET_SWAP_DIRECTED_NONCE_V2,
                 carrier_sats: "1000",
                 profile: {
                     offer_address: expected.address,
@@ -223,7 +217,6 @@ describe("offer contract registration", () => {
             wantAsset: testAsset,
             amount: 700n,
             rfqId,
-            emulatorPubkey,
             now: 1_800_000_000,
         });
 
@@ -231,7 +224,7 @@ describe("offer contract registration", () => {
             expect.objectContaining({
                 pair,
                 amount: "700",
-                contract_versions: [ASSET_SWAP_DIRECTED_NONCE, ASSET_SWAP_DIRECTED_NONCE_V2],
+                contract_versions: [ASSET_SWAP_DIRECTED_NONCE_V2],
             }),
         );
         expect(swap).toMatchObject({ pair, fundAmount: 700n, carrierSats: 1000n });
@@ -258,7 +251,7 @@ describe("offer contract registration", () => {
                 ...(carrier === undefined ? {} : { carrier_sats: carrier }),
                 solver_pubkey: TAKER,
                 valid_until: 1_800_000_060,
-                contract_version: ASSET_SWAP_DIRECTED_NONCE,
+                contract_version: ASSET_SWAP_DIRECTED_NONCE_V2,
                 profile: {
                     offer_address: expected.address,
                     offer_pk_script: hex.encode(expected.swapPkScript),
@@ -281,7 +274,6 @@ describe("offer contract registration", () => {
                 wantAsset: testAsset,
                 amount: 700n,
                 rfqId,
-                emulatorPubkey,
                 now: 1_800_000_000,
             });
 
@@ -302,7 +294,7 @@ describe("offer contract registration", () => {
             offerAsset,
             emulatorPubkey,
             taker: hex.decode(TAKER),
-            contractVersion: ASSET_SWAP_DIRECTED_NONCE,
+            contractVersion: ASSET_SWAP_DIRECTED_NONCE_V2,
             nonce: assetRfqNonce(rfqId),
         });
         const quoteWith = (carrier?: string): AttestingRfqTransport => ({
@@ -317,7 +309,7 @@ describe("offer contract registration", () => {
                 ...(carrier === undefined ? {} : { carrier_sats: carrier }),
                 solver_pubkey: TAKER,
                 valid_until: 1_800_000_060,
-                contract_version: ASSET_SWAP_DIRECTED_NONCE,
+                contract_version: ASSET_SWAP_DIRECTED_NONCE_V2,
                 profile: {
                     offer_address: expected.address,
                     offer_pk_script: hex.encode(expected.swapPkScript),
@@ -331,7 +323,6 @@ describe("offer contract registration", () => {
                 offerAsset,
                 amount: 700n,
                 rfqId,
-                emulatorPubkey,
                 now: 1_800_000_000,
             });
 
@@ -504,12 +495,10 @@ describe("a new offer's unilateral exit", () => {
 
 // ── Re-offering a retired script, against a real contract manager ────────────
 
-/** Offline: every indexer read fails retryably, so the row still persists. */
-const offlineIndexer = () =>
+/** Answers every read with nothing: retiring a script syncs it first, so it needs an indexer. */
+const emptyIndexer = () =>
     ({
-        getVtxos: async () => {
-            throw new ProviderUnavailableError("operator down");
-        },
+        getVtxos: async () => ({ vtxos: [] }),
         subscribeForScripts: async () => "sub-1",
         unsubscribeForScripts: async () => undefined,
         getSubscription: async function* () {},
@@ -520,7 +509,7 @@ const realWallet = async (contractRepository = new InMemoryContractRepository())
         arkProvider: {
             getInfo: async () => arkInfo(),
         } as Partial<OperatorProvider> as OperatorProvider,
-        indexerProvider: offlineIndexer(),
+        indexerProvider: emptyIndexer(),
         onchainProvider: {
             getCoins: async () => [],
             getTransactions: async () => [],

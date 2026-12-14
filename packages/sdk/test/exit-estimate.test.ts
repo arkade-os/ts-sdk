@@ -1,11 +1,12 @@
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { base64, hex } from "@scure/base";
 import { p2tr } from "@scure/btc-signer";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { InMemoryContractRepository } from "../src/repositories/inMemory/contractRepository";
-import { VHTLCContractHandler } from "../src/contracts/handlers";
+import { contractHandlers, DefaultContractHandler } from "../src/contracts/handlers";
 import type { Contract } from "../src/contracts/types";
-import { VHTLC } from "../src/script/vhtlc";
+import { DefaultVtxo } from "../src/script/default";
+import { KEY_GATED, keyGatedHandler } from "./contracts/helpers";
 import { ChainTxType } from "../src/providers/indexer";
 import { SingleKey } from "../src/identity/singleKey";
 import { getNetwork } from "../src/networks";
@@ -182,28 +183,19 @@ async function estimateFixture(opts?: {
     return { exitOpts, vtxo };
 }
 
-/**
- * A VHTLC the wallet holds as *receiver*, with the preimage. Only the receiver's unilateral claim
- * leaf is a path this wallet can sweep, and the handler offers it only once it can tell which side
- * we are — so a quote that names it proves the wallet's key reached the contract handler.
- */
-async function vhtlcReceiverFixture() {
+async function keyGatedRow() {
     const params = {
-        sender: schnorr.getPublicKey(new Uint8Array(32).fill(0xcc)),
-        receiver: (await identity.xOnlyPublicKey())!,
-        server: schnorr.getPublicKey(new Uint8Array(32).fill(0xbb)),
-        preimageHash: new Uint8Array(20).fill(7),
-        refundLocktime: 800_000n,
-        unilateralClaimDelay: timelock,
-        unilateralRefundDelay: timelock,
-        unilateralRefundWithoutReceiverDelay: timelock,
+        pubKey: (await identity.xOnlyPublicKey())!,
+        serverPubKey: schnorr.getPublicKey(new Uint8Array(32).fill(0xbb)),
+        csvTimelock: timelock,
     };
-    const script = new VHTLC.Script(params);
-    const serialized = VHTLCContractHandler.serializeParams(params);
-    serialized.preimage = hex.encode(new Uint8Array(32).fill(5));
+    const script = new DefaultVtxo.Script(params);
     const row: Contract = {
-        type: "vhtlc",
-        params: serialized,
+        type: KEY_GATED,
+        params: {
+            ...DefaultContractHandler.serializeParams(params),
+            preimage: hex.encode(new Uint8Array(32).fill(5)),
+        },
         script: hex.encode(script.pkScript),
         address: "unused",
         state: "active",
@@ -213,16 +205,18 @@ async function vhtlcReceiverFixture() {
 }
 
 describe("estimate", () => {
+    beforeAll(() => contractHandlers.register(keyGatedHandler));
+    afterAll(() => contractHandlers.unregister(KEY_GATED));
+
     it("carries the wallet's key into contract path resolution", async () => {
-        // Regression: with the identity dropped, `resolveRole` cannot place the wallet, the VHTLC
-        // handler offers no paths at all, and every contract VTXO is silently skipped as
-        // unexitable — the coins this whole path exists to rescue.
-        const { exitOpts } = await estimateFixture({ contract: await vhtlcReceiverFixture() });
+        // Regression: with the identity dropped, a handler cannot place the wallet and every
+        // contract VTXO is silently skipped as unexitable.
+        const { exitOpts } = await estimateFixture({ contract: await keyGatedRow() });
         const quote = await estimate(exitOpts);
 
         expect(quote.vtxos).toHaveLength(1);
         expect(quote.vtxos[0].skipped).toBeUndefined();
-        expect(quote.vtxos[0].path).toBe("vhtlc:unilateral");
+        expect(quote.vtxos[0].path).toBe(`${KEY_GATED}:unilateral`);
         expect(quote.vtxos[0].delay).toEqual({ type: "blocks", value: 144 });
     });
 

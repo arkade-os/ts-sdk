@@ -4,7 +4,7 @@ import { ArkAddress, asset, type OperatorInfo, type IWallet } from "@arkade-os/s
 import { requestArkadeSwap, type RfqTransport } from "../src/rfq";
 import { acceptWallet, SOLVER_DISCOVERY_KEY } from "./client/fixtures";
 import { decodeOffer, deriveOffer } from "../src/offer";
-import { ASSET_SWAP_DIRECTED } from "../src/program";
+import { ASSET_SWAP_DIRECTED_NONCE_V2, assetRfqNonce } from "../src/program";
 import type { AttestingRfqTransport } from "../src/client/transport";
 
 const server = hex.decode("4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa");
@@ -100,6 +100,7 @@ describe("offer receive payout derivation", () => {
 });
 
 describe("RFQ offer receive payout", () => {
+    const RFQ_ID = "11".repeat(32);
     const setup = async (receiveAddress?: string) => {
         const f = await acceptWallet();
         const address = await f.wallet.getAddress();
@@ -107,20 +108,23 @@ describe("RFQ offer receive payout", () => {
         const receiver = new ArkAddress(owner.serverPubKey, recipientKey, owner.hrp).encode();
         const destination = receiveAddress === "receiver" ? receiver : receiveAddress;
         const expected = await deriveOffer(f.wallet, {
-            ...params,
+            wantAmount: params.wantAmount,
+            wantAsset: params.wantAsset,
             receiveAddress: destination,
             taker: hex.decode(SOLVER_DISCOVERY_KEY),
+            contractVersion: ASSET_SWAP_DIRECTED_NONCE_V2,
+            nonce: assetRfqNonce(RFQ_ID),
         });
         const requestQuote = vi.fn(async () => ({
             v: 1 as const,
             type: "rfq_quote" as const,
-            rfq_id: "11".repeat(32),
+            rfq_id: RFQ_ID,
             pair: `arkade:BTC->arkade:${params.wantAsset}`,
             from_amount: "700",
             to_amount: "50000",
             solver_pubkey: SOLVER_DISCOVERY_KEY,
             valid_until: 1_800_000_060,
-            contract_version: ASSET_SWAP_DIRECTED,
+            contract_version: ASSET_SWAP_DIRECTED_NONCE_V2,
             profile: {
                 offer_address: expected.address,
                 offer_pk_script: hex.encode(expected.swapPkScript),
@@ -137,7 +141,7 @@ describe("RFQ offer receive payout", () => {
     const rfqParams = {
         wantAsset: params.wantAsset,
         amount: 700n,
-        emulatorPubkey: params.emulatorPubkey,
+        rfqId: RFQ_ID,
         now: 1_800_000_000,
     };
 

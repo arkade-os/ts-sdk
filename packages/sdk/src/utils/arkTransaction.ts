@@ -1129,7 +1129,7 @@ export async function submitViaEmulator(
  * over a PSBT that no longer matches once the field is present — which the
  * server rejects as `INVALID_SIGNATURE`. Decorate per spend, never wallet-wide.
  *
- * For any condition-leaf spend (VHTLC claims on both swap directions); the
+ * For any condition-leaf spend (HTLC claims on both swap directions); the
  * generic signature keeps the decorated identity's own type, so the result is
  * still whatever was passed in.
  */

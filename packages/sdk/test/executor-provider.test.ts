@@ -624,44 +624,6 @@ describe("ExecutorManagerImpl.register", () => {
         await expect(manager.registerBoarding(params, trusted)).resolves.toBeDefined();
     });
 
-    it.each(["v0.9.26", "v0.9.27-rc.1"])(
-        "refuses the template the operator signs alone under arkd %j",
-        async (version) => {
-            const provider = makeProvider();
-            const operator = { ...(await wallet.getOperatorInfo()), version };
-            const manager = new ExecutorManagerImpl(provider, {
-                ...wallet,
-                getOperatorInfo: async () => operator,
-            });
-            await expect(manager.registerBoarding(params)).rejects.toThrow(
-                `operator version "${version}" is not arkd 0.9.27 or later`,
-            );
-            expect(provider.registerDelegation).not.toHaveBeenCalled();
-            await expect(manager.registerBoarding(params, trusted)).resolves.toBeDefined();
-        },
-    );
-
-    it.each(["", "dev"])(
-        "registers the template the operator signs alone under an unreadable arkd version %j",
-        async (version) => {
-            const { pkScript, templateId } = vectors.operatorOnly.boarding;
-            const address = onchainAddressOf(pkScript);
-            const provider = makeProvider({
-                inputs: [{ ...boardingInput, script: pkScript, address }],
-                templateId,
-            });
-            const operator = { ...(await wallet.getOperatorInfo()), version };
-            const manager = new ExecutorManagerImpl(provider, {
-                ...wallet,
-                getOperatorInfo: async () => operator,
-            });
-            await expect(manager.registerBoarding(params)).resolves.toMatchObject({
-                address,
-                templateId,
-            });
-        },
-    );
-
     it("refuses an emulator key the Executor does not hold", async () => {
         const provider = makeProvider();
         const manager = new ExecutorManagerImpl(provider, wallet);

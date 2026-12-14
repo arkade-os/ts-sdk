@@ -53,7 +53,7 @@ export const fundingsIn = (
         ),
     );
 
-/** `network` is `requestOnchainSend`'s `l1Network`, and only decodes scripts to
+/** `network` is the onchain send's `l1Network`, and only decodes scripts to
  *  addresses — the provider decides which chain is read, so mismatching the two
  *  yields addresses it knows nothing about rather than an error.
  */

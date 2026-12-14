@@ -403,23 +403,6 @@ function advertisedLimit(fromServer: unknown): bigint | undefined {
 }
 
 /**
- * Whether arkd `version` predates v0.`minor`.`patch`, as its pre-releases do; undefined when the
- * version is unreadable.
- *
- * @internal
- */
-export function arkdPredates(version: string, minor: number, patch: number): boolean | undefined {
-    const match = /^v?(\d+)\.(\d+)\.(\d+)(-)?/.exec(version);
-    if (!match) return undefined;
-    const [major, m, p] = match.slice(1, 4).map(Number);
-    if (major !== 0) return false;
-    return m < minor || (m === minor && (p < patch || (p === patch && match[4] !== undefined)));
-}
-
-/** `POST /v1/tx/onchain/cosign` arrived in arkd v0.9.22; an unreadable version is not judged. */
-const predatesOnchainCosign = (version: string): boolean => arkdPredates(version, 9, 22) === true;
-
-/**
  * REST-based operator provider implementation.
  *
  * @see https://buf.build/arkade-os/arkd/docs/main:ark.v1#ark.v1.ArkService
@@ -446,7 +429,6 @@ export class RestOperatorProvider implements OperatorProvider {
      * stale. Empty until the first {@link getInfo}.
      */
     private _digest = "";
-    private _onchainCosignUnsupported = false;
     private _hasServerInfo = false;
     private _suppressNextGetInfoChangeEmit = false;
 
@@ -465,7 +447,6 @@ export class RestOperatorProvider implements OperatorProvider {
     }
 
     private emitServerInfoChanged(info: OperatorInfo): void {
-        this._onchainCosignUnsupported = predatesOnchainCosign(info.version);
         for (const listener of this._serverInfoListeners) {
             try {
                 listener(info);
@@ -667,7 +648,6 @@ export class RestOperatorProvider implements OperatorProvider {
         ) {
             this.emitServerInfoChanged(info);
         }
-        if (predatesOnchainCosign(info.version)) this._onchainCosignUnsupported = true;
         return info;
     }
 
@@ -701,7 +681,6 @@ export class RestOperatorProvider implements OperatorProvider {
     }
 
     async cosignOnchainTx(psbtB64: string): Promise<string> {
-        if (this._onchainCosignUnsupported) throw new OnchainCosignUnsupportedError();
         let response: Response;
         let text: string;
         try {
@@ -725,10 +704,6 @@ export class RestOperatorProvider implements OperatorProvider {
             });
         }
         const arkError = maybeArkError(new Error(text));
-        if (!arkError && (response.status === 404 || response.status === 501)) {
-            this._onchainCosignUnsupported = true;
-            throw new OnchainCosignAmbiguousError(`${response.status} with no cosign endpoint`);
-        }
         // arkd answers INTERNAL_ERROR even after a successful broadcast (failed db write).
         if (!arkError || arkError.name === ArkErrorName.INTERNAL_ERROR) {
             throw new OnchainCosignAmbiguousError(

@@ -31,7 +31,11 @@ export interface SolverMarket {
     readonly give: Side;
 }
 
-/** Scope preference bookkeeping to provenance; a claimed key does not authenticate a solver. */
+/**
+ * Scope preference bookkeeping to provenance: network, source type, source, label and claimed key.
+ * An open transport market is the exception: network and its signed `discovery_pubkey` alone, so
+ * a relabel or another relay keeps the ID. Elsewhere a claimed key does not authenticate a solver.
+ */
 export function solverId(
     card: Pick<DiscoveredMarket, "solver" | "source" | "discovery_pubkey"> &
         Partial<Pick<DiscoveredMarket, "sourceType">>,

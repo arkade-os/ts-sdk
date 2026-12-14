@@ -598,6 +598,34 @@ const CARD_REJECTIONS: Array<{ name: string; mutate: (c: any) => void; expect: R
         expect: /transports is required when any market has a non-arkade corridor/,
     },
     {
+        name: "corridor market without discovery_pubkey",
+        mutate: (c) => {
+            c.transports = RELAYS;
+            c.markets[0].quote_asset = {
+                ...c.markets[0].base_asset,
+                id: "bolt11:bitcoin/slip44:0",
+            };
+            delete c.markets[0].price_feed;
+            delete c.markets[0].price_feed_schema;
+            delete c.markets[0].price_decimals;
+        },
+        expect: /discovery_pubkey is required when any market has a non-arkade corridor/,
+    },
+    {
+        name: "EVM corridor market on a version 0 card",
+        mutate: (c) => {
+            c.discovery_pubkey = "d".repeat(64);
+            c.transports = RELAYS;
+            c.markets[0].quote_asset = {
+                id: "eip155:1/erc20:0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+                name: "USD Coin",
+                ticker: "USDC",
+                decimals: 6,
+            };
+        },
+        expect: /version must be 1 when a market uses a corridor introduced after version 0/,
+    },
+    {
         name: "non-ws[s] relay",
         mutate: (c) => (c.transports = { nostr: { relays: ["https://relay.example.com"] } }),
         expect: /must be a ws\[s\]:\/\/ URL/,
@@ -637,6 +665,11 @@ const CARD_REJECTIONS: Array<{ name: string; mutate: (c: any) => void; expect: R
         name: "malformed price feed URL",
         mutate: (c) => (c.markets[0].price_feed = "http://"),
         expect: /price_feed/,
+    },
+    {
+        name: "price_decimals above 18",
+        mutate: (c) => (c.markets[0].price_decimals = 19),
+        expect: /price_decimals must be an integer in -18\.\.18/,
     },
     { name: "fee out of range", mutate: (c) => (c.markets[0].fee_bps = 20_000), expect: /fee_bps/ },
     {
@@ -730,6 +763,73 @@ test("validateIndex: rejects a bad commit and a market missing solver", () => {
     assert.equal(r.ok, false);
     assert.match(r.errors.join("\n"), /commit/);
     assert.match(r.errors.join("\n"), /solver/);
+});
+
+test("validateIndex: rejects a v0 id that names another asset than its caip19_id", () => {
+    const idx = validIndex();
+    const { base_asset, quote_asset } = idx.markets[0];
+    idx.markets[0] = {
+        ...idx.markets[0],
+        base_asset: { ...base_asset, id: "btc", caip19_id: base_asset.id },
+        quote_asset: { ...quote_asset, id: "a".repeat(68), caip19_id: quote_asset.id },
+        pair: "BTC/USDT",
+    };
+    assert.equal(validateIndex(idx, "bitcoin").ok, true, validateIndex(idx).errors.join("\n"));
+    idx.markets[0].base_asset.id = "c".repeat(68);
+    assert.deepEqual(validateIndex(idx, "bitcoin").errors, [
+        "/markets/0/base_asset/id must be the v0 projection of caip19_id",
+    ]);
+});
+
+test("validateIndex: a v0 id that refuses string conversion is an error, not a throw", () => {
+    const idx = validIndex();
+    const { base_asset } = idx.markets[0];
+    const id = JSON.parse('{"toString":null}') as string;
+    idx.markets[0] = {
+        ...idx.markets[0],
+        base_asset: { ...base_asset, id, caip19_id: base_asset.id },
+    };
+    assert.deepEqual(validateIndex(idx, "bitcoin").errors, [
+        '/markets/0/base_asset/id must be "btc" or 68 lowercase hex chars',
+    ]);
+});
+
+test("validateIndex: rejects a market whose ids name another network than the index", () => {
+    const idx = validIndex();
+    idx.network = "signet";
+    assert.deepEqual(validateIndex(idx, "signet").errors, [
+        '/markets/0 base_asset/id names network "bitcoin", expected "signet" for this index',
+        '/markets/0 quote_asset/id names network "bitcoin", expected "signet" for this index',
+    ]);
+    const dual = validIndex();
+    dual.markets[0] = {
+        ...makeCorridorMarket("lightning"),
+        base_asset: {
+            ...dual.markets[0].base_asset,
+            id: "btc",
+            caip19_id: "arkade:signet/slip44:1",
+        },
+        quote_asset: {
+            ...dual.markets[0].base_asset,
+            id: "btc",
+            caip19_id: "bolt11:signet/slip44:1",
+        },
+        quote_corridor: "lightning",
+        pair: "BTC/lightning:BTC",
+        solver: "bob",
+    };
+    assert.match(validateIndex(dual, "bitcoin").errors.join("\n"), /names network "signet"/);
+});
+
+test("validateIndex: rejects two solvers entries with one name", () => {
+    const idx = validIndex();
+    const entry = (pk: string) => ({ name: "carol", discovery_pubkey: pk, transports: RELAYS });
+    idx.solvers = [entry("a".repeat(64))];
+    assert.equal(validateIndex(idx, "bitcoin").ok, true);
+    idx.solvers.push(entry("b".repeat(64)));
+    assert.deepEqual(validateIndex(idx, "bitcoin").errors, [
+        "/solvers/1/name duplicates an earlier entry",
+    ]);
 });
 
 // Cards and index entries part ways here, and the difference is deliberate.

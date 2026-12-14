@@ -10,6 +10,7 @@ import {
     assetIdOf,
     isAmount,
     isSameAssetMarket,
+    legacyAssetId,
     marketCorridor,
     type AssetInfo,
     type Market,
@@ -97,8 +98,17 @@ export type PlanOfferInput = {
     carrierSats?: bigint;
 } & OfferAmountInput;
 
+// Not LEGACY_ASSET_ID, which also matches "btc".
+const LEGACY_ISSUANCE_ID = /^[0-9a-f]{68}$/;
+
 function isAssetLeg(asset: AssetInfo | undefined): boolean {
-    return (assetIdOf(asset) ?? "").includes("/asset:");
+    const id = assetIdOf(asset) ?? "";
+    return id.includes("/asset:") || LEGACY_ISSUANCE_ID.test(id);
+}
+
+function settlesInSats(asset: AssetInfo): boolean {
+    const id = assetIdOf(asset);
+    return id === "btc" || legacyAssetId(id) === "btc";
 }
 
 /** Only the ARKADE rail has a carrier: the namespace halves are orthogonal, so
@@ -117,7 +127,9 @@ function amount(asset: AssetInfo, atomic: bigint): OfferAmount {
 }
 
 function inputAmount(value: AmountValue, decimals: number): bigint {
-    return typeof value === "bigint" ? value : toAtomic(value, decimals);
+    if (typeof value !== "bigint") return toAtomic(value, decimals);
+    if (value < 0n) throw new Error(`amount must be non-negative, got ${value}`);
+    return value;
 }
 
 function resolveOfferAmount(input: {
@@ -228,6 +240,12 @@ export function planOffer(input: PlanOfferInput): OfferPlan {
         market.charges_delivered_carrier === true &&
         ridesOnCarrier(market, otherSide(give)) &&
         !ridesOnCarrier(market, give);
+    // Skipping the charge would under-deposit, as below.
+    if (carrierDue && !settlesInSats(depositAsset)) {
+        throw new Error(
+            "this market charges for the delivered carrier in sats, and this deposit does not settle in sats",
+        );
+    }
     // Defaulting to zero here would under-deposit and get the offer refused after
     // it is funded on chain — the one failure this field exists to prevent.
     if (carrierDue && input.carrierSats === undefined) {
@@ -245,7 +263,9 @@ export function planOffer(input: PlanOfferInput): OfferPlan {
     // Unconditional, and absent carrierSats only under-asks, which the solver
     // accepts — so unlike the charge this does not throw.
     const carrierReturned =
-        ridesOnCarrier(market, give) && !isAssetLeg(receiveAsset) ? (input.carrierSats ?? 0n) : 0n;
+        ridesOnCarrier(market, give) && settlesInSats(receiveAsset)
+            ? (input.carrierSats ?? 0n)
+            : 0n;
     const safetyBps = input.safetyBps ?? DEFAULT_SAFETY_BPS;
     let price: Rational;
     if (isSameAssetMarket(market)) {
@@ -272,7 +292,7 @@ export function planOffer(input: PlanOfferInput): OfferPlan {
                 safetyBps,
                 feeFlat,
                 depositCharges,
-            }) + carrierReturned;
+            }) + (depositAtomic > 0n ? carrierReturned : 0n);
     } else {
         receiveAtomic = inputAmount(offerAmount.value, receiveAsset.decimals);
         // Taken back off before inverting, since the forward direction added it last.
@@ -286,6 +306,8 @@ export function planOffer(input: PlanOfferInput): OfferPlan {
             feeFlat,
             depositCharges,
         });
+        // The carrier covers this want, but it only comes back on a deposit it rode in on.
+        if (depositAtomic === 0n && receiveAtomic > 0n) depositAtomic = 1n;
     }
 
     const priceDisplay = displayPriceString(price, {

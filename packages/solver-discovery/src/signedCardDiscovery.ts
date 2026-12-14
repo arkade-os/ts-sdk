@@ -15,6 +15,7 @@ import {
     type Card,
     type IndexMarket,
     type IndexSolver,
+    type Market,
     type Network,
 } from "./types.ts";
 import { cardErrors } from "./validate.ts";
@@ -54,8 +55,24 @@ function projectTransportCard(card: Card, label: string, warnings: string[]): In
     return markets;
 }
 
-function fetchError(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
+/** A pin also keeps a canonical-only market, such as an EVM leg, that a registry listing holds out. */
+export function pinnedIndexMarket(card: Card, market: Market): IndexMarket {
+    const projected = indexMarketFromCard(card, market);
+    if (projected.ok) return projected.market;
+    const entry: IndexMarket = { ...market, solver: card.name };
+    if (card.discovery_pubkey) entry.discovery_pubkey = card.discovery_pubkey;
+    if (card.transports) entry.transports = card.transports;
+    return entry;
+}
+
+export function fetchError(error: unknown): string {
+    if (error instanceof Error) return error.message;
+    try {
+        return String(error);
+    } catch {
+        // A rejection can refuse conversion, e.g. Object.create(null).
+        return "unprintable error";
+    }
 }
 
 export async function resolveTransportCards(
@@ -99,11 +116,14 @@ export async function resolveTransportCards(
                 );
                 continue;
             }
-            const markets = projectTransportCard(
-                card,
-                `transport card for ${solver.name}`,
-                listing.report.warnings,
-            );
+            const markets =
+                listing.report.sourceType === "local"
+                    ? (card.markets ?? []).map((market) => pinnedIndexMarket(card, market))
+                    : projectTransportCard(
+                          card,
+                          `transport card for ${solver.name}`,
+                          listing.report.warnings,
+                      );
             listing.markets = listing.markets
                 .filter((m) => m.solver !== solver.name)
                 .concat(markets);

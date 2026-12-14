@@ -42,7 +42,7 @@ function unifiedLockup(
 }
 
 export function unifiedLightningSend(
-    terms: Omit<LightningSendContractParams, "emulatorPubkey" | "legacy">,
+    terms: LightningSendContractParams,
     amount: number,
 ): ReturnType<typeof UnifiedHTLC.script> {
     return unifiedLockup(
@@ -57,7 +57,7 @@ export function unifiedLightningSend(
 }
 
 export function unifiedLightningReceive(
-    terms: Omit<LightningReceiveContractParams, "emulatorPubkey" | "legacy"> & {
+    terms: LightningReceiveContractParams & {
         refundWithoutReceiverDelay: number;
     },
     amount: number,

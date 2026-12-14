@@ -291,14 +291,6 @@ export interface IndexerUtxo extends Outpoint {
     spendConfirmation?: { height: number; time: number };
 }
 
-/** The operator runs an arkd older than v0.9.22, which added `GetUtxos`. */
-export class IndexerUtxosUnsupportedError extends Error {
-    constructor() {
-        super("The operator does not support GetUtxos");
-        this.name = "IndexerUtxosUnsupportedError";
-    }
-}
-
 export interface IndexerProvider {
     /**
      * Fetch the virtual output tree for a batch outpoint.
@@ -424,8 +416,7 @@ export interface IndexerProvider {
 
     /**
      * Fetch onchain coins whose spend the operator signed or watched: boarding inputs of a
-     * batch, inputs of a cosigned onchain tx, and spent unrolled VTXOs. Optional; a server
-     * without it throws {@link IndexerUtxosUnsupportedError}.
+     * batch, inputs of a cosigned onchain tx, and spent unrolled VTXOs. Optional.
      */
     getUtxos?(opts: GetUtxosOptions): Promise<{ utxos: IndexerUtxo[]; page?: PageResponse }>;
 
@@ -472,12 +463,6 @@ export interface IndexerProvider {
 export class RestIndexerProvider implements IndexerProvider {
     /** Overrides {@link configureEventSource} for this provider's subscription. */
     protected readonly eventSource?: EventSourceFactory;
-
-    /** Set by a 404 for this provider's lifetime: a server upgraded meanwhile needs a new one. */
-    private utxosUnsupported = false;
-
-    /** Set by a 404 on `/v1/indexer/virtualTxs` (arkd before v0.9.27) for this provider's lifetime. */
-    private virtualTxsLegacyRoute = false;
 
     /** @see fetchVtxosJson */
     private readonly inFlightVtxoReads = new Map<
@@ -719,18 +704,9 @@ export class RestIndexerProvider implements IndexerProvider {
         if (txids.length === 0) return { txs: [] };
         const params = new URLSearchParams();
         txids.forEach((txid) => params.append("txids", txid));
-        let res = this.virtualTxsLegacyRoute
-            ? undefined
-            : await indexerFetch(
-                  withPage(`${this.serverUrl}/v1/indexer/virtualTxs?${params}`, opts),
-              );
-        // A valid query answers 200 even when nothing matches; 404 is arkd before v0.9.27.
-        if (res === undefined || res.status === 404) {
-            this.virtualTxsLegacyRoute = true;
-            res = await indexerFetch(
-                withPage(`${this.serverUrl}/v1/indexer/virtualTx/${txids.join(",")}`, opts),
-            );
-        }
+        const res = await indexerFetch(
+            withPage(`${this.serverUrl}/v1/indexer/virtualTxs?${params}`, opts),
+        );
         if (!res.ok) {
             throw new Error(`Failed to fetch virtual txs: ${res.statusText}`);
         }
@@ -909,18 +885,12 @@ export class RestIndexerProvider implements IndexerProvider {
         if (hasScripts === hasOutpoints) {
             throw new Error("getUtxos needs either scripts or outpoints");
         }
-        if (this.utxosUnsupported) throw new IndexerUtxosUnsupportedError();
         const params = new URLSearchParams();
         for (const script of opts.scripts ?? []) params.append("scripts", script);
         for (const o of opts.outpoints ?? []) params.append("outpoints", `${o.txid}:${o.vout}`);
         if (opts.pageIndex !== undefined) params.append("page.index", opts.pageIndex.toString());
         if (opts.pageSize !== undefined) params.append("page.size", opts.pageSize.toString());
         const res = await indexerFetch(`${this.serverUrl}/v1/indexer/utxos?${params.toString()}`);
-        // A valid query answers 200 even when nothing matches; 404 is a server without the route.
-        if (res.status === 404) {
-            this.utxosUnsupported = true;
-            throw new IndexerUtxosUnsupportedError();
-        }
         if (!res.ok) {
             throw new Error(`Failed to fetch utxos: ${res.statusText}`);
         }

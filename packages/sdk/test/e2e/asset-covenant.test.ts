@@ -45,11 +45,9 @@
 
 import { describe, it, expect, beforeEach } from "vitest";
 import { hex } from "@scure/base";
-import { schnorr } from "@noble/curves/secp256k1.js";
 import type { TransactionOutput } from "@scure/btc-signer/psbt.js";
 import {
     arkade,
-    VHTLC,
     asset as assetExt,
     networks,
     RestOperatorProvider,
@@ -65,18 +63,6 @@ const OPERATOR_URL = "http://localhost:7070";
 const PREIMAGE = new Uint8Array(32).fill(0x42);
 // RIPEMD160(SHA256(PREIMAGE)) — same constant the sibling non-interactive test uses.
 const PREIMAGE_HASH = hex.decode("8739f40ec4dbf569dcb38134c6e7310908566981");
-
-/**
- * Filler for the covenant suite's refund destination. The byte-equality proofs
- * below read only `nonInteractiveClaimArkadeScript`, which is a function of
- * `receiverPkScript` alone — but the suite is all-or-nothing, so a valid P2TR
- * `senderPkScript` must be present for the group to build at all.
- */
-const FILLER_SENDER_PK_SCRIPT = Uint8Array.from([
-    0x51,
-    0x20,
-    ...schnorr.getPublicKey(new Uint8Array(32).fill(6)),
-]);
 
 /** Sat carrier the asset VTXO rides on. Assets do not travel without one. */
 const CARRIER_SATS = 10_000n;
@@ -120,20 +106,19 @@ const assetCovenantHTLC = {
             },
             arkadeScript: {
                 asm: [
-                    // THE ASSET CLAUSE, INPUT-RELATIVE — mirroring what
-                    // `VHTLC.ScriptV2` actually builds rather than a simplified
-                    // stand-in. Two of these opcodes had never been executed by
+                    // THE ASSET CLAUSE, INPUT-RELATIVE — the shape a real asset
+                    // HTLC builds rather than a simplified stand-in. Two of these opcodes had never been executed by
                     // anything in this repo: `INSPECTINASSETLOOKUP`, which is
                     // what makes the comparison relative to what was locked
                     // rather than to a constant baked into the script, and
                     // `INSPECTOUTASSETCOUNT`, which stops a spend injecting
                     // further assets alongside the bound one. A stack-order or
-                    // counting quirk in either would make every ScriptV2 asset
+                    // counting quirk in either would make every asset
                     // contract unspendable on its covenant leaves, and byte-
                     // pinning unit tests cannot find that — they passed for the
                     // pre-flip txid too.
                     //
-                    // Index `0` where ScriptV2 writes `PUSHCURRENTINPUTINDEX`.
+                    // Index `0` where a real contract writes `PUSHCURRENTINPUTINDEX`.
                     // Equivalent for this spend, which has one contract input at
                     // 0 paying output 0, and the same self-send alignment the sat
                     // clause below already relies on.
@@ -165,69 +150,6 @@ const assetCovenantHTLC = {
                     "INSPECTOUTPUTVALUE",
                     "$amount",
                     "EQUAL",
-                ],
-                witness: [],
-            },
-        },
-    },
-} satisfies arkade.Program;
-
-/**
- * The SAME contract shape, with the arkadeScript written to match
- * `VHTLC.ScriptV2`'s own covenant token for token.
- *
- * The artifact above is a probe: literal `0` for the output index, `$amount
- * EQUAL` for the sats. Convenient — it keeps the misdirection cases
- * constructable — and it means the emulator never executes the exact bytes a
- * consumer locks funds to. This one closes that, and the test PROVES the match
- * with `resolveAsm` rather than asserting it by eye.
- */
-const scriptV2Shaped = {
-    version: 1,
-    params: [
-        { name: "hash", type: "bytes20" },
-        { name: "receiver", type: "pubkey" },
-        { name: "assetTxid", type: "bytes32" },
-        { name: "assetGidx", type: "int" },
-        { name: "server", type: "pubkey" },
-    ],
-    functions: {
-        claim: {
-            tapscript: {
-                signers: ["$server"],
-                asm: ["HASH160", "$hash", "EQUAL"],
-                inputs: [{ name: "preimage", type: "bytes" }] as const,
-                witness: ["preimage"],
-            },
-            arkadeScript: {
-                asm: [
-                    "PUSHCURRENTINPUTINDEX",
-                    "$assetTxid",
-                    "$assetGidx",
-                    "INSPECTOUTASSETLOOKUP",
-                    "VERIFY",
-                    "PUSHCURRENTINPUTINDEX",
-                    "$assetTxid",
-                    "$assetGidx",
-                    "INSPECTINASSETLOOKUP",
-                    "VERIFY",
-                    "GREATERTHANOREQUAL",
-                    "VERIFY",
-                    "PUSHCURRENTINPUTINDEX",
-                    "INSPECTOUTASSETCOUNT",
-                    1,
-                    "EQUALVERIFY",
-                    "PUSHCURRENTINPUTINDEX",
-                    "DUP",
-                    "INSPECTOUTPUTSCRIPTPUBKEY",
-                    1,
-                    "EQUALVERIFY",
-                    "$receiver",
-                    "EQUALVERIFY",
-                    "INSPECTOUTPUTVALUE",
-                    "PUSHCURRENTINPUTINDEX",
-                    "INSPECTINPUTVALUE",
-                    "GREATERTHANOREQUAL",
                 ],
                 witness: [],
             },
@@ -274,9 +196,6 @@ describe("asset-denominated non-interactive covenant", () => {
         );
 
         // Reversed HERE because this probe pushes the id into a raw artifact.
-        // `VHTLC.ScriptV2` does the same flip internally, so a contract built
-        // through the SDK takes the id in canonical order and callers do not think
-        // about it; this test is the layer below that.
         // Namespaced: the entry point re-exports this module as `export * as
         // asset`, so the class is `asset.AssetId` and a bare `AssetId` import
         // type-checks (the TYPE is re-exported) and is undefined at runtime.
@@ -309,8 +228,7 @@ describe("asset-denominated non-interactive covenant", () => {
             // below, which are the only ones the asset clause alone refuses,
             // would be unconstructable.
             amount: Number(CARRIER_SATS + DUST_SATS),
-            // BOTH assets, which is the shape the caveat on `VHTLC.Options.asset`
-            // warns about: only the bound one is protected.
+            // BOTH assets: only the bound one is protected.
             assets: [
                 { assetId, amount: ASSET_LOCKED },
                 { assetId: otherId, amount: ASSET_TAGALONG },
@@ -420,106 +338,6 @@ describe("asset-denominated non-interactive covenant", () => {
             .send();
 
         const [vtxo] = await waitForVtxo(indexerProvider, receiverPkScript);
-        expect(vtxo.txid).toBe(txid);
-    });
-
-    it("spends a covenant PROVEN byte-identical to VHTLC.ScriptV2's own", {
-        timeout: 180000,
-    }, async () => {
-        // THE GAP THIS CLOSES. Every other test here runs a probe artifact, so
-        // the emulator had never executed the byte sequence `ScriptV2` actually
-        // builds — the one a consumer locks funds to. A stack-order or counting
-        // quirk in it would leave every asset contract unspendable on its
-        // covenant leaves, and no test would say so.
-        // A receiver of this test's own: the module-level one is already paid
-        // by the test above, so waiting on it returns THAT spend's vtxo and
-        // the txid assertion below compares two unrelated transactions.
-        const payee = randomP2TR();
-        const alice = await createTestArkWallet();
-        const aliceAddress = await alice.wallet.getAddress();
-        faucetOffchain(aliceAddress!, Number(CARRIER_SATS) * 6);
-        await waitFor(async () => (await alice.wallet.getBalance()).total >= Number(CARRIER_SATS));
-
-        const { assetId } = await alice.wallet.assetManager.issue({
-            amount: ASSET_SUPPLY,
-            metadata: { decimals: 0, name: "ScriptV2 Shaped", ticker: "SV2" },
-        });
-        await waitFor(
-            async () => assetBalanceOf(await alice.wallet.getBalance(), assetId) >= ASSET_LOCKED,
-        );
-        const parsed = assetExt.AssetId.fromString(assetId);
-        const assetTxid = Uint8Array.from(parsed.txid).reverse();
-        const assetGidx = BigInt(parsed.groupIndex);
-
-        // THE PROOF, and the reason this is worth more than the spend below.
-        // `resolveAsm` binds the artifact's placeholders exactly as the compiler
-        // does, so this compares the bytes the emulator is about to run against
-        // the bytes `ScriptV2` emits for the same asset and destination. Equal
-        // means the spend exercises ScriptV2's covenant, not a lookalike.
-        const fromSdk = new VHTLC.ScriptV2({
-            preimageHash: PREIMAGE_HASH,
-            sender: schnorr.getPublicKey(new Uint8Array(32).fill(1)),
-            receiver: schnorr.getPublicKey(new Uint8Array(32).fill(2)),
-            server: schnorr.getPublicKey(new Uint8Array(32).fill(3)),
-            refundLocktime: 1_800_000_000n,
-            unilateralClaimDelay: { type: "seconds", value: 512n },
-            unilateralRefundDelay: { type: "seconds", value: 1024n },
-            unilateralRefundWithoutReceiverDelay: { type: "seconds", value: 1536n },
-            nonInteractiveParameters: {
-                receiverPkScript: payee,
-                senderPkScript: FILLER_SENDER_PK_SCRIPT,
-                emulatorPubkey: schnorr.getPublicKey(new Uint8Array(32).fill(5)),
-            },
-            asset: { txid: parsed.txid, groupIndex: parsed.groupIndex },
-        }).nonInteractiveClaimArkadeScript!;
-        const fromArtifact = arkade.resolveAsm(
-            scriptV2Shaped.functions.claim.arkadeScript.asm as never,
-            {
-                hash: PREIMAGE_HASH,
-                receiver: payee.slice(2),
-                assetTxid,
-                assetGidx,
-            },
-        );
-        expect(hex.encode(fromArtifact)).toBe(hex.encode(fromSdk));
-
-        const ark = await arkade.Arkade.connect({
-            arkade: arkProvider,
-            indexer: indexerProvider,
-            identity: alice.identity,
-            emulator,
-            emulatorPubkey: REGTEST_EMULATOR_PUBKEY,
-            network: networks.regtest,
-        });
-        const contract = ark.contract(scriptV2Shaped, {
-            hash: PREIMAGE_HASH,
-            receiver: payee.slice(2),
-            assetTxid,
-            assetGidx,
-        });
-
-        await alice.wallet.send({
-            address: contract.address,
-            amount: Number(CARRIER_SATS),
-            assets: [{ assetId, amount: ASSET_LOCKED }],
-        });
-        await waitForVtxo(indexerProvider, contract.pkScript);
-
-        // Everything through to output 0. Input-relative on both quantities, so
-        // the whole input must arrive — no second output, and none needed: the
-        // misdirection cases live on the probe artifact, which differs from this
-        // only in the index literal and the sat clause form.
-        const { txid } = await contract.functions
-            .claim({ tapscript: [PREIMAGE] })
-            .withAsset({
-                assetId,
-                inputs: [{ vin: 0, amount: ASSET_LOCKED }],
-                outputs: [{ vout: 0, amount: ASSET_LOCKED }],
-            })
-            .to(payee, CARRIER_SATS)
-            .send();
-
-        const [vtxo] = await waitForVtxo(indexerProvider, payee);
         expect(vtxo.txid).toBe(txid);
     });
 });

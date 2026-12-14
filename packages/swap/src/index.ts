@@ -197,6 +197,7 @@ export {
 // ── The durable record ──────────────────────────────────────────────────────
 // The builders and projections below this (`recordLeg`, `splitRecords`, ...) are on `./advanced`.
 export {
+    LEGACY_SWAP_CONTRACT,
     assetSwapIdOf,
     familyOfSwapId,
     quoteIdOfSwapId,
@@ -232,13 +233,6 @@ export {
     InMemoryAssetSwapRepository,
 } from "./repository";
 export { IndexedDbAssetSwapRepository } from "./indexedDbRepository";
-export {
-    appendArkadeScript,
-    CLAIM_PACKET_TYPE,
-    claimPacketShape,
-    type ClaimPacketShape,
-    SEALED_CIPHERTEXT_LENGTH,
-} from "./claimPacket";
 
 // `SwapClientConfig.operator`, for a second operator or a test.
 export { type SwapOperator } from "./refund";

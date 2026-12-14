@@ -8,26 +8,34 @@ import { hex } from "@scure/base";
 import * as btc from "@scure/btc-signer";
 import type { ExplorerTransaction, OnchainProvider } from "@arkade-os/sdk";
 import { chainSourceFrom } from "../src/chainSource";
-import {
-    buildHtlcClaim,
-    classifyOnchainHtlc,
-    onchainHtlcScript,
-    paymentHashOf,
-} from "../src/onchainHtlc";
+import { classifyOnchainHtlc, paymentHashOf } from "../src/onchainHtlc";
+import { covenantOnchainHtlc } from "../src/unifiedOnchainHtlc";
+import { l1Spend } from "./helpers/l1Spend";
 import { schnorr } from "@noble/curves/secp256k1.js";
 
 const priv = (fill: number): Uint8Array => new Uint8Array(32).fill(fill);
 const key = (fill: number): Uint8Array => schnorr.getPublicKey(priv(fill));
+const p2tr = (program: Uint8Array): Uint8Array => Uint8Array.from([0x51, 0x20, ...program]);
 
 const PREIMAGE = new Uint8Array(32).fill(7);
 
-const HTLC = onchainHtlcScript(
+const HTLC = covenantOnchainHtlc(
     {
         paymentHash: paymentHashOf(PREIMAGE),
         claimKey: key(15),
         refundKey: key(11),
         refundLocktime: 1_800_000_000,
     },
+    {
+        serverKey: hex.encode(key(9)),
+        payoutPkScript: hex.encode(p2tr(key(5))),
+        refundPkScript: hex.encode(p2tr(key(11))),
+        refundDelay: 8192,
+        claimDelay: 8704,
+        maxNetworkFee: "1000",
+        boardingExitDelay: 4096,
+    },
+    100_000n,
     "regtest",
 );
 
@@ -308,14 +316,11 @@ describe("chainSourceFrom.getSpendingTx", () => {
 
 describe("a claimed HTLC on a deployment that omits the spender txid", () => {
     it("classifies as claimed with the preimage, not as unfunded", async () => {
-        const claim = await buildHtlcClaim({
-            htlc: HTLC,
-            utxo: { txid: "aa".repeat(32), vout: 0, amount: 100_000n },
-            preimage: PREIMAGE,
-            payoutPkScript: Uint8Array.from([0x51, 0x20, ...key(5)]),
-            feeRateSatVb: 1,
-            sign: async (sighash) => schnorr.sign(sighash, priv(15)),
-        });
+        const claim = l1Spend(
+            { txid: "aa".repeat(32), vout: 0, amount: 100_000n },
+            [new Uint8Array(64), PREIMAGE],
+            p2tr(key(5)),
+        );
         const chain = chainSourceFrom(
             providerWith({
                 getCoins: vi.fn(async () => []),

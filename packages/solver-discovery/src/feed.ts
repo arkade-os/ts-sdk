@@ -71,6 +71,8 @@ export async function fetchText(url: string, opts: FetchTextOptions = {}): Promi
 }
 
 const JSON_POINTER = /^(?:\/(?:[^~/]|~0|~1)*)*$/;
+// RFC 6901: an own property like `length` is not an array index.
+const ARRAY_INDEX = /^(?:0|[1-9][0-9]*)$/;
 
 function isNumericFeedValue(value: unknown): value is string | number {
     if (typeof value === "number") return Number.isFinite(value);
@@ -94,7 +96,8 @@ export function readJsonPointer(body: unknown, pointer: string): unknown {
         if (
             value === null ||
             typeof value !== "object" ||
-            !Object.prototype.hasOwnProperty.call(value, token)
+            !Object.prototype.hasOwnProperty.call(value, token) ||
+            (Array.isArray(value) && !ARRAY_INDEX.test(token))
         ) {
             throw new Error(`price path ${JSON.stringify(pointer)} not found in feed response`);
         }

@@ -9,7 +9,7 @@ import { InMemoryAssetSwapRepository } from "../../src/repository";
 import { collectOpenRfqBids } from "../../src/openRfqTransport";
 import { btcOn } from "../../src/client/assetId";
 import { QuoteExpired, QuoteVerificationFailed } from "../../src/client/errors";
-import { ASSET_SWAP_DIRECTED_NONCE } from "../../src/protocol";
+import { ASSET_SWAP_DIRECTED_NONCE_V2 } from "../../src/protocol";
 import { UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
 import {
     acceptWallet,
@@ -18,7 +18,6 @@ import {
     BITCOIN_PAYOUT_ADDRESS,
     BOARDING_ADDRESS,
     clockAt,
-    EMULATOR_PUBKEY_HEX,
     EUR_ASSET_ID,
     feedServing,
     hdWallet,
@@ -119,7 +118,6 @@ const setup = async (
         wallet,
         repository: new InMemoryAssetSwapRepository(),
         discovery: { snapshot: over.snapshot ?? [] },
-        emulatorPubkey: EMULATOR_PUBKEY_HEX,
         fetchImpl: feedServing(over.price).fetch,
         ...(over.corridors === undefined ? {} : { corridors: over.corridors }),
         policy: {
@@ -253,7 +251,7 @@ describe("open RFQ selection", () => {
             arkadeAssetAnswer(
                 { ...payload, amount: "25000" },
                 { ...clockAt(NOW), validUntil: NOW + 30 },
-                { toAmount: paymentInput.amount, supportsNonce: true, taker: hex.decode(pubkey) },
+                { toAmount: paymentInput.amount, taker: hex.decode(pubkey) },
             ),
         );
         const { client, attempted, wallet } = await setup({ answer });
@@ -495,7 +493,7 @@ describe("open RFQ selection", () => {
     it("pins canonical asset identities even when a bidder swaps ticker labels", async () => {
         const { client } = await setup({
             snapshot: [assetCard],
-            answer: (payload) => arkadeAssetAnswer(payload, clockAt(NOW), { supportsNonce: true }),
+            answer: (payload) => arkadeAssetAnswer(payload, clockAt(NOW)),
         });
         const card = rawCard();
         card.markets![0].base_asset.ticker = "USD";
@@ -510,7 +508,7 @@ describe("open RFQ selection", () => {
         expect(quote.give.asset).toBe(give);
         expect(quote.take.asset).toBe(take);
         expect(client.preparationOf(quote.id)).toMatchObject({
-            offer: { offerBinding: { version: ASSET_SWAP_DIRECTED_NONCE } },
+            offer: { offerBinding: { version: ASSET_SWAP_DIRECTED_NONCE_V2 } },
         });
         await expect(
             client.accept({ ...quote, auction: undefined, expiresAt: NOW + 3600 }),
@@ -526,7 +524,6 @@ describe("open RFQ selection", () => {
         const amountSide = amountOn === "give" ? "from" : "to";
         const answer = vi.fn<SolverAnswer>((payload) =>
             arkadeAssetAnswer(payload, clockAt(NOW), {
-                supportsNonce: true,
                 taker: hex.decode(pubkey),
                 toAmount: 25_000n,
                 quote: { carrier_sats: "330" },

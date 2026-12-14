@@ -707,6 +707,43 @@ test("carrier charges affect cost and missing required carrier makes an estimate
     assert.deepEqual(names(await rankSolverMarkets(candidates, opts)), ["plain", "charged"]);
 });
 
+test("a carrier charged to a deposit that does not settle in sats makes an estimate unavailable", async () => {
+    const market: Partial<Market> = {
+        base_asset: {
+            id: `arkade:bitcoin/asset:${"4".repeat(68)}`,
+            name: "DePix",
+            ticker: "DePix",
+            decimals: 8,
+        },
+        quote_asset: {
+            id: `eip155:1/erc20:0x${"a".repeat(40)}`,
+            name: "USDC",
+            ticker: "USDC",
+            decimals: 6,
+        },
+        price_feed: "https://feed.example/depix-usdc",
+        price_feed_schema: { type: "json", price_path: "/price" },
+        price_decimals: 0,
+    };
+    const candidates = [
+        candidate("charged", { ...market, charges_delivered_carrier: true }, "quote"),
+        candidate("plain", { ...market, solver_fee: { quote: { flat: "400" } } }, "quote"),
+    ];
+    const fetchImpl: typeof fetch = async () => new Response('{"price":"1"}');
+    assert.deepEqual(
+        names(
+            await rankSolverMarkets(candidates, {
+                network,
+                preferences: { mode: "cost" },
+                amount: { on: "give", value: 2_000n },
+                carrierSats: 330n,
+                fetchImpl,
+            }),
+        ),
+        ["plain", "charged"],
+    );
+});
+
 test("cost ties follow manual priority and ranking leaves frozen input untouched", async () => {
     const candidates = Object.freeze([
         Object.freeze(candidate("a")),

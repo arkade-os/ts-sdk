@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { IndexerUtxosUnsupportedError, RestIndexerProvider, configureEventSource } from "../src";
+import { RestIndexerProvider, configureEventSource } from "../src";
 import { isEventSourceError } from "../src/providers/utils";
 import { MockEventSource } from "./mocks/eventSource";
 import { jsonResponse } from "./helpers/response";
@@ -385,35 +385,6 @@ describe("RestIndexerProvider", () => {
             expect(res.txs).toEqual(["deadbeef"]);
         });
 
-        it("falls back to the legacy route on a server without /virtualTxs, and stays there", async () => {
-            mockFetch
-                .mockResolvedValueOnce(
-                    jsonResponse({ code: 5, message: "Not Found", details: [] }, { status: 404 }),
-                )
-                .mockResolvedValueOnce(jsonResponse({ txs: ["deadbeef"] }))
-                .mockResolvedValueOnce(jsonResponse({ txs: ["cafe"] }));
-
-            const provider = new RestIndexerProvider("http://localhost:7070");
-            const first = await provider.getVirtualTxs(["aa".repeat(32), "bb".repeat(32)], {
-                pageIndex: 2,
-                pageSize: 10,
-            });
-            const second = await provider.getVirtualTxs(["cc".repeat(32)]);
-
-            expect(mockFetch).toHaveBeenCalledTimes(3);
-            const legacy = new URL(mockFetch.mock.calls[1][0]);
-            expect(legacy.pathname).toBe(
-                `/v1/indexer/virtualTx/${"aa".repeat(32)},${"bb".repeat(32)}`,
-            );
-            expect(legacy.searchParams.get("page.index")).toBe("2");
-            expect(legacy.searchParams.get("page.size")).toBe("10");
-            expect(first.txs).toEqual(["deadbeef"]);
-            expect(new URL(mockFetch.mock.calls[2][0]).pathname).toBe(
-                `/v1/indexer/virtualTx/${"cc".repeat(32)}`,
-            );
-            expect(second.txs).toEqual(["cafe"]);
-        });
-
         it("answers an empty txid list without a request", async () => {
             const provider = new RestIndexerProvider("http://localhost:7070");
 
@@ -421,7 +392,7 @@ describe("RestIndexerProvider", () => {
             expect(mockFetch).not.toHaveBeenCalled();
         });
 
-        it("throws on a server error other than a missing route", async () => {
+        it("throws on a server error", async () => {
             mockFetch.mockResolvedValueOnce(
                 jsonResponse({}, { status: 400, statusText: "Bad Request" }),
             );
@@ -522,20 +493,15 @@ describe("RestIndexerProvider", () => {
             expect(mockFetch).not.toHaveBeenCalled();
         });
 
-        it("reports a server without the route, then stops asking", async () => {
+        it("throws on a server error", async () => {
             mockFetch.mockResolvedValueOnce(
-                jsonResponse({ code: 5, message: "Not Found", details: [] }, { status: 404 }),
+                jsonResponse({}, { status: 404, statusText: "Not Found" }),
             );
             const provider = new RestIndexerProvider("http://localhost:7070");
-            const query = { outpoints: [{ txid: "aa".repeat(32), vout: 0 }] };
 
-            await expect(provider.getUtxos(query)).rejects.toBeInstanceOf(
-                IndexerUtxosUnsupportedError,
-            );
-            await expect(provider.getUtxos(query)).rejects.toBeInstanceOf(
-                IndexerUtxosUnsupportedError,
-            );
-            expect(mockFetch).toHaveBeenCalledTimes(1);
+            await expect(
+                provider.getUtxos({ outpoints: [{ txid: "aa".repeat(32), vout: 0 }] }),
+            ).rejects.toThrow("Failed to fetch utxos: Not Found");
         });
 
         it.each([

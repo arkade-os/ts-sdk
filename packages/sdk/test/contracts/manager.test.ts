@@ -10,6 +10,7 @@ import {
     IndexerProvider,
     InMemoryContractRepository,
     InMemoryWalletRepository,
+    ProviderUnavailableError,
 } from "../../src";
 import { ContractRepository } from "../../src/repositories";
 import { contractHandlers } from "../../src/contracts/handlers";
@@ -814,6 +815,177 @@ describe("ContractManager", () => {
             } finally {
                 await manager.dispose();
             }
+        });
+
+        describe("retiring a contract", () => {
+            const lockup = {
+                type: "default",
+                params: createDefaultContractParams(),
+                script: TEST_DEFAULT_SCRIPT,
+                address: "lockup-address",
+            } as const;
+            const unspent = () =>
+                createMockContractVtxo(TEST_DEFAULT_SCRIPT, { txid: "cd".repeat(32) });
+            const getVtxos = () => mockIndexer.getVtxos as any;
+
+            it("syncs the script once, while watched, and persists a spend the repository lacks", async () => {
+                const walletRepo = new InMemoryWalletRepository();
+                const mgr = await newManager(walletRepo);
+                try {
+                    getVtxos().mockResolvedValue({ vtxos: [unspent()] });
+                    await mgr.createContract(lockup);
+                    expect((await collectVtxos(walletRepo, lockup.address))[0].isSpent).toBe(false);
+
+                    // The counterparty spent it while the manager wasn't looking.
+                    getVtxos().mockClear();
+                    let watchDuringSync: string | undefined;
+                    getVtxos().mockImplementation(async () => {
+                        watchDuringSync = (await mgr.getContracts({ script: lockup.script }))[0]
+                            ?.watch;
+                        return {
+                            vtxos: [{ ...unspent(), isSpent: true, spentBy: "ab".repeat(32) }],
+                        };
+                    });
+
+                    await mgr.setContractWatchState(lockup.script, "retained");
+
+                    expect(getVtxos()).toHaveBeenCalledTimes(1);
+                    expect(collectRequestedScripts(mockIndexer)).toEqual(new Set([lockup.script]));
+                    expect(watchDuringSync).not.toBe("retained");
+                    expect((await collectVtxos(walletRepo, lockup.address))[0].isSpent).toBe(true);
+                    expect((await mgr.getContracts({ script: lockup.script }))[0].watch).toBe(
+                        "retained",
+                    );
+                } finally {
+                    await mgr.dispose();
+                }
+            });
+
+            it("stays watched, and throws, when the last sync fails", async () => {
+                const mgr = await newManager();
+                try {
+                    await mgr.createContract(lockup);
+                    const down = new ProviderUnavailableError("operator down");
+                    getVtxos().mockRejectedValue(down);
+
+                    const attempt = mgr.setContractWatchState(lockup.script, "retained");
+                    await expect(attempt).rejects.toThrow(`Cannot retire ${lockup.script}`);
+                    await expect(attempt).rejects.toMatchObject({ cause: down });
+
+                    expect((await mgr.getContracts({ script: lockup.script }))[0].watch).not.toBe(
+                        "retained",
+                    );
+                    getVtxos().mockReset();
+                    getVtxos().mockResolvedValue({ vtxos: [] });
+                    await mgr.refreshVtxos();
+                    expect(collectRequestedScripts(mockIndexer).has(lockup.script)).toBe(true);
+                } finally {
+                    await mgr.dispose();
+                }
+            });
+
+            it("rethrows a non-retryable sync failure as is, leaving the row watched", async () => {
+                const mgr = await newManager();
+                try {
+                    await mgr.createContract(lockup);
+                    getVtxos().mockRejectedValue(new Error("bad request"));
+
+                    await expect(
+                        mgr.setContractWatchState(lockup.script, "retained"),
+                    ).rejects.toThrow("bad request");
+                    expect((await mgr.getContracts({ script: lockup.script }))[0].watch).not.toBe(
+                        "retained",
+                    );
+                } finally {
+                    await mgr.dispose();
+                }
+            });
+
+            it("refuses to retire a row it cannot annotate, before any indexer call", async () => {
+                const mgr = await newManager();
+                try {
+                    const unreadable = { ...lockup, type: "unregistered-type", state: "active" };
+                    await (mgr as any).config.contractRepository.saveContract({
+                        ...unreadable,
+                        createdAt: 1,
+                    });
+                    getVtxos().mockClear();
+
+                    await expect(
+                        mgr.setContractWatchState(lockup.script, "retained"),
+                    ).rejects.toThrow(`Cannot retire ${lockup.script}: its VTXOs cannot be read`);
+                    expect(getVtxos()).not.toHaveBeenCalled();
+                    expect((await mgr.getContracts({ script: lockup.script }))[0].watch).not.toBe(
+                        "retained",
+                    );
+                } finally {
+                    await mgr.dispose();
+                }
+            });
+
+            it.each([
+                ["already retained", "retained", "retained"],
+                ["moving away from retained", "retained", "watched"],
+                ["a non-retiring change", "watched", "awaiting-funds"],
+            ] as const)("makes no last-look call for %s", async (_name, from, to) => {
+                const mgr = await newManager();
+                try {
+                    await mgr.createContract({ ...lockup, watch: from });
+                    getVtxos().mockClear();
+
+                    await mgr.setContractWatchState(lockup.script, to);
+
+                    expect(getVtxos()).not.toHaveBeenCalled();
+                    expect((await mgr.getContracts({ script: lockup.script }))[0].watch).toBe(to);
+                } finally {
+                    await mgr.dispose();
+                }
+            });
+
+            it("keeps a funded awaiting-funds row watched when it cannot annotate it", async () => {
+                const walletRepo = new InMemoryWalletRepository();
+                const mgr = await newManager(walletRepo);
+                try {
+                    await (mgr as any).config.contractRepository.saveContract({
+                        ...lockup,
+                        type: "unregistered-type",
+                        state: "active",
+                        watch: "awaiting-funds",
+                        createdAt: 1,
+                    });
+                    await walletRepo.saveVtxos(lockup.address, [
+                        createMockExtendedVtxo({ txid: "cd".repeat(32), script: lockup.script }),
+                    ]);
+                    getVtxos().mockResolvedValue({ vtxos: [unspent()] });
+
+                    await mgr.getContractsWithVtxos({ script: lockup.script });
+
+                    expect((await mgr.getContracts({ script: lockup.script }))[0].watch).toBe(
+                        "awaiting-funds",
+                    );
+                } finally {
+                    await mgr.dispose();
+                }
+            });
+
+            it("demoting a funded awaiting-funds row makes no extra indexer call", async () => {
+                const mgr = await newManager();
+                try {
+                    await mgr.createContract({ ...lockup, watch: "awaiting-funds" });
+                    getVtxos().mockReset();
+                    getVtxos().mockResolvedValue({ vtxos: [unspent()] });
+
+                    await mgr.refreshVtxos();
+
+                    expect((await mgr.getContracts({ script: lockup.script }))[0].watch).toBe(
+                        "retained",
+                    );
+                    // The refresh's own query; a last look would be a second.
+                    expect(getVtxos()).toHaveBeenCalledTimes(1);
+                } finally {
+                    await mgr.dispose();
+                }
+            });
         });
 
         it("filters by watch state through the manager, not just the repository", async () => {

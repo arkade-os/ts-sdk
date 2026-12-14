@@ -33,7 +33,8 @@ import { collectSwapRecords, type AssetSwapRepository } from "../repository";
 import type { LockupSpendIndexer } from "../refund";
 import type { SwapDrive } from "./drive";
 import { offerFactsOf, splitRecords } from "./driveRecords";
-import type { OfferSwapRecord } from "./record";
+import { assetSwapIdOf, isCurrentContractVersion, type OfferSwapRecord } from "./record";
+import { NotCancellable } from "./errors";
 
 /** What `cancel()` did to the deposit. An `indeterminate` spend is `needs_recovery`: value moved
  * and the local rebuild cannot name how. */
@@ -69,6 +70,8 @@ export const cancelSwap = async (input: CancelInput): Promise<{ outcome: CancelO
     if (outcome === "cancelled" || outcome === "filled" || outcome === "needs_recovery") {
         return { outcome };
     }
+    if (!isCurrentContractVersion(record))
+        throw new NotCancellable(assetSwapIdOf("offer", record.id));
 
     // Before the gate: a record that cannot be rebuilt must not be left `cancelling`.
     const offer = storedOffer(record);

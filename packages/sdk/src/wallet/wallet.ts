@@ -2604,7 +2604,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
      * // Create a contract for a Boltz swap
      * const contract = await manager.createContract({
      *   label: "Boltz Swap",
-     *   type: "vhtlc",
+     *   type: "arkade",
      *   params: { ... },
      *   script: swapScript,
      *   address: swapAddress,

@@ -367,8 +367,8 @@ export interface WalletBalance {
      */
     available: number;
     /**
-     * Owned but refused by the generic-spending gate: a VHTLC lockup, an unmarked `arkade`
-     * program, or an unregistered contract type. In `settled`/`preconfirmed` and `total`, never
+     * Owned but refused by the generic-spending gate: an unmarked `arkade` program, or an
+     * unregistered contract type. In `settled`/`preconfirmed` and `total`, never
      * `available`. Takes precedence over {@link pendingSettlement} (the gate is durable; a lock clears).
      *
      * Subtract it from `settled + preconfirmed`, never from `total`, which also carries boarding,

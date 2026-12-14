@@ -8,7 +8,7 @@ import {
 import { InMemoryAssetSwapRepository } from "../src/repository";
 import type { LockupSpendIndexer } from "../src/refund";
 import type { RfqSwapRecord } from "../src/rfqRecord";
-import { lightningSendContract } from "../src/rfq";
+import { unifiedLightningSend } from "./e2e/unifiedLightningLockup";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { hex } from "@scure/base";
@@ -149,17 +149,19 @@ describe("rfqSwapActivityInputs", () => {
     const p2tr = (program: Uint8Array) => Uint8Array.from([0x51, 0x20, ...program]);
     /** A real lockup address: the helper decodes it to ask the indexer, so a
      * made-up one would exercise the wrong branch. */
-    const LOCKUP_ADDRESS = lightningSendContract({
-        solverPubkey: key(1),
-        operatorPubkey: key(3),
-        paymentHash: hex.encode(sha256(new Uint8Array(32).fill(7))),
-        refundLocktime: 1_800_000_000,
-        claimDelay: 4096,
-        emulatorPubkey: key(9),
-        refundPkScript: p2tr(key(5)),
-        senderPubkey: key(13),
-        receiverPkScript: p2tr(key(1)),
-    })
+    const LOCKUP_ADDRESS = unifiedLightningSend(
+        {
+            solverPubkey: key(1),
+            operatorPubkey: key(3),
+            paymentHash: hex.encode(sha256(new Uint8Array(32).fill(7))),
+            refundLocktime: 1_800_000_000,
+            claimDelay: 4096,
+            refundPkScript: p2tr(key(5)),
+            senderPubkey: key(13),
+            receiverPkScript: p2tr(key(1)),
+        },
+        100_000,
+    )
         .address("tark", key(3))
         .encode();
 

@@ -21,6 +21,9 @@ import { cancelSwap } from "../../src/client/cancel";
 import { createSwapDrive, type SwapDrive } from "../../src/client/drive";
 import type { SwapUpdate } from "../../src/client/outcome";
 import type { OfferSwapRecord } from "../../src/client/record";
+import { NotCancellable } from "../../src/client/errors";
+import { ASSET_SWAP_DIRECTED_NONCE_V2 } from "../../src/rfq-contract";
+import legacyFixture from "../fixtures/legacy-swap-records.json";
 import {
     OfferCovenantMismatchError,
     bindingFromOffer,
@@ -194,6 +197,19 @@ const build = async (
             }),
     };
 };
+
+describe("cancel() — a removed contract version", () => {
+    it("refuses before the cancelling gate", async () => {
+        const legacy = (legacyFixture.records as unknown as OfferSwapRecord[]).find(
+            (r) => r.id === "asset-swap-directed-pending",
+        )!;
+        const h = await build({ record: { ...legacy, fundingTxid: FUNDING_TXID } });
+
+        await expect(h.cancel()).rejects.toBeInstanceOf(NotCancellable);
+        expect((await h.stored()).status).toBe("pending");
+        expect(state.sends).toBe(0);
+    });
+});
 
 describe("cancel() — the ordering", () => {
     it("gates on the cancelling write, then records the spend it broadcast", async () => {
@@ -450,11 +466,10 @@ describe("cancel() — a deposit funded on the removed asset-swap-v3", () => {
 
 describe("the drive cancels a directed deposit its quote let lapse", () => {
     const { swapPkScript: _, ...terms } = OFFER;
-    const taker = key(30);
+    const directed = { ...terms, taker: key(30), nonce: new Uint8Array(32).fill(7) };
     const DIRECTED: Offer = {
-        ...terms,
-        taker,
-        swapPkScript: offerContract({ ...terms, taker }, OPERATOR).pkScript,
+        ...directed,
+        swapPkScript: offerContract(directed, OPERATOR, ASSET_SWAP_DIRECTED_NONCE_V2).pkScript,
     };
     const lapsed = (over: Partial<OfferSwapRecord> = {}): OfferSwapRecord =>
         offerRecord({

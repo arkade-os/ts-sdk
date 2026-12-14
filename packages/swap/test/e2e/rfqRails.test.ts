@@ -10,7 +10,7 @@ import { collectSwapRecords } from "../../src/repository";
  * that takes over is priced by arkd's own fee schedule.
  *
  * The `rfq` prefix is the routing, not the subject — see `rfqVerbs.test.ts`.
- * `lightningSendContract` needs the seconds-typed `swap-rfq` profile.
+ * The unified lockup needs the seconds-typed `swap-rfq` profile.
  */
 import { beforeAll, describe, expect, it } from "vitest";
 import { execSync } from "child_process";

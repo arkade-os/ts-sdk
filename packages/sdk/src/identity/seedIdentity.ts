@@ -5,7 +5,7 @@ import { SigHash } from "@scure/btc-signer";
 import { hex } from "@scure/base";
 import { assertAllowedSighashTypes, Transaction } from "../utils/transaction";
 import { SignerSession, TreeSignerSession } from "../tree/signingSession";
-import { schnorr, signAsync } from "@noble/secp256k1";
+import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
 import {
     HDKey,
     expand,
@@ -232,7 +232,7 @@ export class SeedIdentity implements HDCapableIdentity {
      * whose random aux_rand would make the signature unreproducible.
      */
     async signSchnorrDeterministic(messageHash: Uint8Array): Promise<Uint8Array> {
-        return schnorr.signAsync(messageHash, this.derivedKey, new Uint8Array(32));
+        return schnorr.sign(messageHash, this.derivedKey, new Uint8Array(32));
     }
 
     signerSession(): SignerSession {
@@ -291,7 +291,7 @@ export class SeedIdentity implements HDCapableIdentity {
             throw new Error(`Descriptor ${descriptor} does not belong to this identity`);
         }
         const key = this.derivePrivateKeyForDescriptor(descriptor);
-        return schnorr.signAsync(messageHash, key, new Uint8Array(32));
+        return schnorr.sign(messageHash, key, new Uint8Array(32));
     }
 
     // ── internal helpers ─────────────────────────────────────────────
@@ -352,13 +352,13 @@ export class SeedIdentity implements HDCapableIdentity {
         return txCpy;
     }
 
-    private signMessageWithKey(
+    private async signMessageWithKey(
         key: Uint8Array,
         message: Uint8Array,
         signatureType: "schnorr" | "ecdsa",
     ): Promise<Uint8Array> {
-        if (signatureType === "ecdsa") return signAsync(message, key, { prehash: false });
-        return schnorr.signAsync(message, key);
+        if (signatureType === "ecdsa") return secp256k1.sign(message, key, { prehash: false });
+        return schnorr.sign(message, key);
     }
 }
 

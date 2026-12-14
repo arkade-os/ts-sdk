@@ -8,24 +8,25 @@ import type { DiscoveredMarket } from "@arkade-os/solver-discovery";
 import { sha256 } from "@noble/hashes/sha2.js";
 import {
     SingleKey,
+    Transaction,
     UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
     type ExecutorProvider,
+    type IWallet,
 } from "@arkade-os/sdk";
 import { createSwapClient } from "../../src/client/client";
 import { createSwapDrive } from "../../src/client/drive";
 import { offlineClaimExecutor } from "../../src/client/offlineClaim";
 import { ONCHAIN_CLAIM_FEE_RATE_SATVB, resolveCorridorDeps } from "../../src/client/corridors/deps";
-import {
-    ONCHAIN_CLAIM_VSIZE,
-    ONCHAIN_DUST_SATS,
-    buildHtlcClaim,
-    onchainHtlcScript,
-} from "../../src/onchainHtlc";
+import { ONCHAIN_CLAIM_VSIZE, ONCHAIN_DUST_SATS } from "../../src/onchainHtlc";
 import { UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
+import { onchainSendProfile } from "../../src/rfqCorridors";
 import { RFQ_CONFIGURATION_REFUSAL } from "../../src/swapManager";
+import { covenantOnchainHtlc } from "../../src/unifiedOnchainHtlc";
 import {
+    ARK_INFO,
     BITCOIN_PAYOUT_ADDRESS,
     EMULATOR_PUBKEY_HEX,
+    OPERATOR_PUBKEY,
     clockAt,
     feedServing,
     hdWallet,
@@ -250,7 +251,7 @@ const realNow = (): number => Math.floor(Date.now() / 1000);
 /**
  * The HTLC's refund deadline: past the drive's fake clock AND past the
  * claim's own wall-clock margin, so both `nextOnchainAction` and
- * `claimOnchainFill` agree the window is open. The Arkade lockup's own
+ * `claimCovenantOnchainFill` agree the window is open. The Arkade lockup's own
  * REFUND_LOCKTIME + 200h keeps the protocol's timelock order as well.
  */
 const HTLC_LOCKTIME = REFUND_LOCKTIME + 200 * 3600;
@@ -264,27 +265,35 @@ const HTLC_LOCKTIME = REFUND_LOCKTIME + 200 * 3600;
 const onchainSendRecord = async () => {
     const payoutPubkey = await SENDER.xOnlyPublicKey();
     const solverRefundKey = await SingleKey.fromRandomBytes().xOnlyPublicKey();
-    const htlc = onchainHtlcScript(
-        {
-            paymentHash: CLAIM_PAYMENT_HASH,
-            claimKey: payoutPubkey,
-            refundKey: solverRefundKey,
-            refundLocktime: HTLC_LOCKTIME,
-        },
-        "regtest",
-    );
     const payoutPkScript = Uint8Array.from([0x51, 0x20, ...payoutPubkey]);
+    const htlcParams = {
+        paymentHash: CLAIM_PAYMENT_HASH,
+        claimKey: payoutPubkey,
+        refundKey: solverRefundKey,
+        refundLocktime: HTLC_LOCKTIME,
+    };
+    const onchainHtlc = {
+        serverKey: hex.encode(OPERATOR_PUBKEY),
+        payoutPkScript: hex.encode(payoutPkScript),
+        refundPkScript: hex.encode(Uint8Array.from([0x51, 0x20, ...solverRefundKey])),
+        refundDelay: 16_384,
+        claimDelay: 16_896,
+        maxNetworkFee: "1000",
+        boardingExitDelay: 8192,
+    };
+    const htlc = covenantOnchainHtlc(htlcParams, onchainHtlc, 99_152n, "regtest");
     const profile = {
         signer: { signingDescriptor: `tr(${hex.encode(payoutPubkey)})` },
         hashlock: { paymentHash: CLAIM_PAYMENT_HASH, preimageHex: hex.encode(PREIMAGE) },
-        claimKey: hex.encode(payoutPubkey),
-        refundKey: hex.encode(solverRefundKey),
-        htlcLocktime: HTLC_LOCKTIME,
-        network: "regtest",
-        htlcAddress: htlc.address,
-        minConfirmations: 1,
-        expectedAmount: 99_152,
-        payoutPkScript: hex.encode(payoutPkScript),
+        ...onchainSendProfile({
+            htlc,
+            htlcParams,
+            onchainHtlc,
+            l1Network: "regtest",
+            minConfirmations: 1,
+            expectedAmount: 99_152,
+            payoutPkScript,
+        }),
     };
     return {
         htlc,
@@ -304,12 +313,17 @@ const chainWithFill = (
     feeRate?: number,
 ): { chain: object; broadcasts: string[] } => {
     const broadcasts: string[] = [];
+    const fund = new Transaction();
+    fund.addInput({ txid: new Uint8Array(32), index: 0 });
+    fund.addOutput({ script: htlc.pkScript, amount });
+    fund.updateInput(0, { finalScriptWitness: [new Uint8Array(64)] });
     const chain = {
         getScriptUtxos: async (pkScript: Uint8Array) =>
             hex.encode(pkScript) === hex.encode(htlc.pkScript)
-                ? [{ txid: "bb".repeat(32), vout: 0, amount, confirmations: 3 }]
+                ? [{ txid: fund.id, vout: 0, amount, confirmations: 3 }]
                 : [],
         getSpendingTx: async () => null,
+        getRawTransaction: async () => fund.toBytes(true, true),
         broadcast: async (txHex: string) => {
             broadcasts.push(txHex);
             return "cc".repeat(32);
@@ -318,6 +332,13 @@ const chainWithFill = (
         ...(feeRate === undefined ? {} : { getFeeRate: async () => feeRate }),
     };
     return { chain, broadcasts };
+};
+
+/** The operator half of a covenant claim: the wallet co-signs, so nothing is broadcast locally. */
+const cosigning = (wallet: IWallet) => {
+    const cosignOnchainTx = vi.fn(async (_tx: Transaction) => "cc".repeat(32));
+    Object.assign(wallet, { getOperatorInfo: async () => ARK_INFO, cosignOnchainTx });
+    return cosignOnchainTx;
 };
 
 describe("the drive's offline claim of a withdrawal", () => {
@@ -377,14 +398,10 @@ describe("the drive's offline claim of a withdrawal", () => {
     it("settles a withdrawal the Executor claimed while the client was away", async () => {
         const { htlc, payoutPkScript, record } = await onchainSendRecord();
         const fill = { txid: "bb".repeat(32), vout: 0, amount: 99_152n };
-        const l1Claim = await buildHtlcClaim({
-            htlc,
-            utxo: fill,
-            preimage: PREIMAGE,
-            payoutPkScript,
-            feeRateSatVb: 1,
-            sign: (sighash) => SENDER.signMessage(sighash, "schnorr"),
-        });
+        const l1Claim = new Transaction();
+        l1Claim.addInput({ txid: hex.decode(fill.txid), index: fill.vout });
+        l1Claim.addOutput({ script: payoutPkScript, amount: fill.amount - 1_000n });
+        l1Claim.updateInput(0, { finalScriptWitness: [new Uint8Array(64), PREIMAGE] });
         const repository = memoryRepository();
         await repository.saveSwapRecord({
             ...record,
@@ -403,7 +420,7 @@ describe("the drive's offline claim of a withdrawal", () => {
             ...chainWithFill(htlc, 0n).chain,
             getScriptUtxos: async () => [],
             getScriptFundings: async () => [fill],
-            getSpendingTx: async () => ({ txHex: l1Claim.txHex }),
+            getSpendingTx: async () => ({ txHex: l1Claim.hex }),
             getTxStatus: async () => "confirmed",
         };
         const lockupSpend = claimSpend(PREIMAGE);
@@ -428,21 +445,22 @@ describe("the drive's offline claim of a withdrawal", () => {
         expect(drive.swap("q1")?.outcome).toBe("claimed");
         expect(await repository.getSwapRecord("q1")).toMatchObject({
             state: "settled",
-            profile: { claimTxid: l1Claim.txid },
+            profile: { claimTxid: l1Claim.id },
         });
         await drive.dispose();
     });
 });
 
 describe("the wallet-backed default claim", () => {
-    it("claims the fill itself when no claim callback is wired, at the default rate", async () => {
-        const { htlc, record } = await onchainSendRecord();
+    it("co-signs the claim itself when no claim callback is wired", async () => {
+        const { htlc, payoutPkScript, record } = await onchainSendRecord();
         const { chain, broadcasts } = chainWithFill(htlc, 99_152n);
         const repository = memoryRepository();
         await repository.saveSwapRecord(record);
         const contracts = fakeContracts([SEND_LOCKUP]);
         const corridors = fakeCorridors({ chain, claimFeeRateSatVb: 1 });
         const { wallet } = fakeWallet({ contracts, identity: SENDER });
+        const cosignOnchainTx = cosigning(wallet);
         const drive = createSwapDrive({
             wallet,
             repository,
@@ -457,9 +475,14 @@ describe("the wallet-backed default claim", () => {
         await drive.ready;
         await drive.idle();
 
-        // The fill was claimed, not parked: one broadcast went out, and the
-        // swap never read as `needs_recovery` for want of a callback.
-        expect(broadcasts).toHaveLength(1);
+        // The fill was claimed, not parked, and the swap never read as
+        // `needs_recovery` for want of a callback.
+        expect(cosignOnchainTx).toHaveBeenCalledTimes(1);
+        expect(cosignOnchainTx.mock.calls[0]?.[0].getOutput(0)).toMatchObject({
+            script: payoutPkScript,
+            amount: 98_152n,
+        });
+        expect(broadcasts).toHaveLength(0);
         expect(drive.swap("q1")?.outcome).toBe("funded");
         expect(drive.swap("q1")?.blockedReason).toBeUndefined();
         await drive.dispose();
@@ -497,14 +520,15 @@ describe("the wallet-backed default claim", () => {
         await drive.dispose();
     });
 
-    it("builds at the live estimate when it beats the corridor's rate, and records it", async () => {
+    it("withholds a claim the live estimate prices above the committed fee", async () => {
         const { htlc, record } = await onchainSendRecord();
-        const { chain, broadcasts } = chainWithFill(htlc, 99_152n, 5);
+        const { chain } = chainWithFill(htlc, 99_152n, 1_000);
         const repository = memoryRepository();
         await repository.saveSwapRecord(record);
         const contracts = fakeContracts([SEND_LOCKUP]);
         const corridors = fakeCorridors({ chain, claimFeeRateSatVb: 1 });
         const { wallet } = fakeWallet({ contracts, identity: SENDER });
+        const cosignOnchainTx = cosigning(wallet);
         const drive = createSwapDrive({
             wallet,
             repository,
@@ -519,11 +543,11 @@ describe("the wallet-backed default claim", () => {
         await drive.ready;
         await drive.idle();
 
-        expect(broadcasts).toHaveLength(1);
+        expect(cosignOnchainTx).not.toHaveBeenCalled();
         const stored = await repository.getSwapRecord("q1");
         const profile = stored?.family === "rfq" ? stored.profile : undefined;
-        expect(profile?.claimFeeRateSatVb).toBe(5);
-        expect(profile?.claimTxid).toBe("cc".repeat(32));
+        expect(profile?.claimTxid).toBeUndefined();
+        expect(profile?.claimSubmittedAt).toBeUndefined();
         await drive.dispose();
     });
 

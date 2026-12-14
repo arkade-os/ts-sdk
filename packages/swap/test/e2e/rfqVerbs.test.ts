@@ -19,7 +19,7 @@ import { collectSwapRecords } from "../../src/repository";
  * The `rfq` prefix on the filename is the ROUTING, not the subject: it is what
  * puts the file on the seconds-typed `swap-rfq` profile and keeps it off the
  * block-typed `swap` one (`packages/swap/package.json`'s two e2e scripts split
- * on exactly that prefix). `lightningSendContract` emits seconds-typed
+ * on exactly that prefix). The unified lockup emits seconds-typed
  * timelocks and `unilateralClaimDelay` refuses a server exit delay below 512s,
  * so on the offer suite's arkd (`ARKD_UNILATERAL_EXIT_DELAY=20`) this suite
  * throws in `beforeAll` before a single verb runs. See `.env.regtest.rfq`.

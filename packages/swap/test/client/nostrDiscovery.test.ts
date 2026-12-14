@@ -520,7 +520,6 @@ describe("Nostr solver card discovery", () => {
         const client = createSwapClient({
             wallet: wallet.wallet,
             discovery: { registryUrl: null, nostr: { ...NOSTR, allowedPriceFeeds: [ASSET_FEED] } },
-            emulatorPubkey: EMULATOR_PUBKEY_HEX,
             fetchImpl,
             transportFor: () => transport,
         });

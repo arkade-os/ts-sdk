@@ -18,7 +18,6 @@ import {
     TreeSignerSession,
     type Coin,
 } from "../../src";
-import { arkdPredates } from "../../src/providers/ark";
 import { createTestIdentity, ESPLORA_API_URL, faucetOnchain, OPERATOR_URL, waitFor } from "./utils";
 
 const ESPLORA_URL = process.env.ESPLORA_URL ?? ESPLORA_API_URL;
@@ -26,15 +25,7 @@ const AMOUNT = 100_000;
 
 const timelock = (value: bigint) => ({ value, type: value < 512n ? "blocks" : "seconds" }) as const;
 
-// arkd signs an operator-signed boarding input from 0.9.27; the sdk-executor stack runs one.
-const { version } = await new RestOperatorProvider(OPERATOR_URL).getInfo();
-const supported = arkdPredates(version, 9, 27) !== true;
-if (!supported) {
-    if (process.env.CI) throw new Error(`arkd ${version} does not sign a keyless boarding input`);
-    console.warn(`keyless boarding e2e skipped: arkd ${version} predates 0.9.27`);
-}
-
-describe.skipIf(!supported)("keyless boarding", () => {
+describe("keyless boarding", () => {
     it("boards a DelegatedBoarding deposit through board() with no key", {
         timeout: 180_000,
     }, async () => {

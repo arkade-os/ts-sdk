@@ -23,6 +23,7 @@ import {
     isNetwork,
     isRfqMarket,
     isSameAssetMarket,
+    legacyAssetId,
     legacyMarketCorridor,
     marketCorridor,
     pairSideLabel,
@@ -148,12 +149,11 @@ const ASSET_ID_MESSAGE = `must be ${ASSET_ID_FORMS.slice(0, -1)
     .join(", ")}, or ${ASSET_ID_FORMS[ASSET_ID_FORMS.length - 1]!.describedAs}`;
 const NAME = /^[a-z0-9-]+$/;
 const PUBKEY = /^[0-9a-f]{64}$/;
-// ponytail: RELAY is looser than the schema's `format: uri` — full URI
-// validation needs a spec-grade parser (Ajv brings one; this dependency-free
-// client does not), and the operative guarantees — ws or wss scheme, no
-// whitespace — are what the checks downstream rely on. The reducer still
-// applies the strict schema to everything that merges; tighten here only if a
-// malformed relay ever survives to a maker.
+// ponytail: RELAY is looser than the schema's `format: uri`; the operative
+// guarantees — ws or wss scheme, no whitespace — are what the checks downstream
+// rely on. The registry reducer (registry.ts) applies the full `uri` check to
+// everything that merges; tighten here only if a malformed relay ever survives
+// to a maker.
 const RELAY_PROTOCOL = /^[a-z0-9-]+$/;
 const RELAY = /^wss?:\/\/[^\s]+$/;
 // Format only: signatures are verified at CI and on transport cards, never on a local pin.
@@ -257,6 +257,15 @@ function checkAsset(
             LEGACY_ASSET_ID,
             'must be "btc" or 68 lowercase hex chars',
         );
+        // A v0 client trades `id` and this one `caip19_id`, so they must name one asset.
+        if (
+            typeof v.caip19_id === "string" &&
+            typeof v.id === "string" &&
+            LEGACY_ASSET_ID.test(v.id) &&
+            v.id !== legacyAssetId(v.caip19_id)
+        ) {
+            add(errors, `${path}/id`, "must be the v0 projection of caip19_id");
+        }
     } else if (!strict) {
         if (typeof v.id !== "string" || (!LEGACY_ASSET_ID.test(v.id) && !ASSET_ID.test(v.id))) {
             add(
@@ -477,7 +486,7 @@ export function marketCorridorErrors(
 export function marketNetworkErrors(
     market: { base_asset?: unknown; quote_asset?: unknown },
     network: string,
-    scope: "directory" | "local" = "directory",
+    scope: "directory" | "local" | "index" = "directory",
 ): string[] {
     const errors: string[] = [];
     for (const side of ["base", "quote"] as const) {
@@ -487,9 +496,9 @@ export function marketNetworkErrors(
         const reference = chainReferenceOf(assetIdOf(asset));
         if (reference !== undefined && reference !== network) {
             errors.push(
-                scope === "local"
-                    ? `${side}_asset/id names network "${reference}", expected "${network}" for this pin`
-                    : `${side}_asset/id names network "${reference}" but this card lives under the "${network}" directory`,
+                scope === "directory"
+                    ? `${side}_asset/id names network "${reference}" but this card lives under the "${network}" directory`
+                    : `${side}_asset/id names network "${reference}", expected "${network}" for this ${scope === "local" ? "pin" : "index"}`,
             );
         }
     }
@@ -737,9 +746,11 @@ function checkTransports(errors: string[], path: string, v: unknown): void {
 }
 
 /** An index entry is a market plus reducer-added provenance (`solver`, optional pubkey/transports). */
-function checkIndexMarket(errors: string[], path: string, v: unknown): void {
+function checkIndexMarket(errors: string[], path: string, v: unknown, network?: Network): void {
     checkMarket(errors, path, v, false);
     if (!isObject(v)) return;
+    if (network)
+        for (const message of marketNetworkErrors(v, network, "index")) add(errors, path, message);
     checkPattern(errors, `${path}/solver`, v.solver, NAME, 'must match "^[a-z0-9-]+$"');
     if (v.discovery_pubkey !== undefined) {
         checkPattern(
@@ -872,11 +883,22 @@ export function validateIndex(
     if (!Array.isArray(input.markets)) {
         add(errors, "/markets", "must be an array");
     } else {
-        input.markets.forEach((m, i) => checkIndexMarket(errors, `/markets/${i}`, m));
+        const network = isNetwork(input.network) ? input.network : undefined;
+        input.markets.forEach((m, i) => checkIndexMarket(errors, `/markets/${i}`, m, network));
     }
     if (input.solvers !== undefined) {
         if (!Array.isArray(input.solvers)) add(errors, "/solvers", "must be an array");
-        else input.solvers.forEach((s, i) => checkIndexSolver(errors, `/solvers/${i}`, s));
+        else {
+            // Transport refresh replaces a listing's markets by solver name.
+            const names = new Set<unknown>();
+            input.solvers.forEach((s, i) => {
+                checkIndexSolver(errors, `/solvers/${i}`, s);
+                if (!isObject(s)) return;
+                if (names.has(s.name))
+                    add(errors, `/solvers/${i}/name`, "duplicates an earlier entry");
+                names.add(s.name);
+            });
+        }
     }
 
     return errors.length === 0
