@@ -150,6 +150,10 @@ func execute(raw []byte) (any, error) {
 	f := &fetcher{outs: map[wire.OutPoint]*wire.TxOut{}, arkTxs: map[wire.OutPoint]*wire.MsgTx{}}
 	for i, p := range r.Prevouts {
 		op := tx.TxIn[i].PreviousOutPoint
+		// The prevouts are served by outpoint, so a repeated one would answer for the wrong input.
+		if _, dup := f.outs[op]; dup {
+			return nil, fmt.Errorf("input %d spends the outpoint of an earlier input", i)
+		}
 		amount, err := strconv.ParseInt(p.Amount, 10, 64)
 		if err != nil || amount < 0 {
 			return nil, fmt.Errorf("prevout %d amount must be a decimal string of satoshis", i)

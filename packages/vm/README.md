@@ -47,7 +47,7 @@ version(): Promise<string> // the VM module's version, as go/go.mod pins it
 
 The fields of `ExecuteRequest` and `ExecuteResult` are documented in [`src/index.ts`](src/index.ts).
 
-A script that fails is a result with `error` set. A malformed request (bad hex, `inputIndex` out of range, a number of prevouts that differs from the number of inputs) rejects with `VmError`. The script, stack and element size limits apply. The VM has no tapscript context, which the Go module grants only to a leaf read from a PSBT: the signature opcodes (`OP_CHECKSIG`, `OP_CHECKSIGVERIFY`, `OP_CHECKSIGADD`, `OP_CODESEPARATOR`, `OP_SIGHASH`) fail, and the emulator's per-input compute limits do not apply.
+A script that fails is a result with `error` set. A malformed request (bad hex, `inputIndex` out of range, a number of prevouts that differs from the number of inputs, two inputs spending one outpoint) rejects with `VmError`. The script, stack and element size limits apply. The VM has no tapscript context, which the Go module grants only to a leaf read from a PSBT: the signature opcodes (`OP_CHECKSIG`, `OP_CHECKSIGVERIFY`, `OP_CHECKSIGADD`, `OP_CODESEPARATOR`, `OP_SIGHASH`) fail, and the emulator's per-input compute limits do not apply.
 
 ## Loading
 
