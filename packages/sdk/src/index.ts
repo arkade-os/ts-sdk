@@ -553,6 +553,7 @@ import type {
 import { ChainedTxType } from "./repositories/virtualTxRepository";
 import type {
     WalletRepository,
+    WalletState,
     AtomicWalletState,
     TransactionHistoryPageFilter,
     TransactionHistoryPageCursor,
@@ -591,8 +592,21 @@ export {
     collectUtxos,
     collectScriptVtxos,
     collectTransactionHistory,
+    compareOutpoints,
+    compareHistoryCursors,
+    assertHistoryPageFilter,
+    utxoEntries,
+    applyWalletStateUpdate,
+    pageOutpoints,
+    pageTransactionHistory,
 } from "./repositories/walletRepository";
-export { collectContracts } from "./repositories/contractRepository";
+export {
+    collectContracts,
+    contractFilterMatchesNothing,
+    pageContracts,
+} from "./repositories/contractRepository";
+export { watchStateOf } from "./contracts/types";
+export { scopeOf } from "./contracts/scope";
 export { collectBatchRegistrations, collectIntents } from "./repositories/intentRepository";
 export {
     classifyBoardingExpiry,
@@ -670,6 +684,7 @@ import type {
     Contract,
     ContractVtxo,
     ContractState,
+    ContractWatchState,
     ContractScope,
     ContractEvent,
     ContractEventCallback,
@@ -1244,6 +1259,7 @@ export type {
     Contract,
     ContractVtxo,
     ContractState,
+    ContractWatchState,
     ContractScope,
     ContractEvent,
     ContractEventCallback,
@@ -1309,6 +1325,7 @@ export type {
     // Repositories
     ManagedConnection,
     WalletRepository,
+    WalletState,
     AtomicWalletState,
     TransactionHistoryPageFilter,
     TransactionHistoryPageCursor,
