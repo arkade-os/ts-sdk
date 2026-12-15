@@ -1206,7 +1206,8 @@ type KeptSubscription = {
 /**
  * An {@link ElectrumSocket} that owns reconnection: `ws-electrumx-client` never dials again after a
  * failed dial, so each attempt is a new `ElectrumWS`. Dials on first use. A request waits for a
- * connection and rejects if its socket drops; a subscription is kept and sent to every new socket.
+ * connection and rejects if its socket drops; a subscription is kept and sent to every new socket,
+ * and again while that socket refuses it.
  */
 export class ReconnectingElectrumSocket implements ElectrumSocket {
     /** The socket being dialed or in use. */
@@ -1215,12 +1216,16 @@ export class ReconnectingElectrumSocket implements ElectrumSocket {
     private closed = false;
     private failures = 0;
     private redial?: ReturnType<typeof setTimeout>;
+    private dialDeadline?: ReturnType<typeof setTimeout>;
+    /** Re-sends of a refused subscription, all on the current socket. */
+    private readonly retries = new Set<ReturnType<typeof setTimeout>>();
     private readonly waiting = new Set<Waiter>();
     private readonly subscriptions = new Map<string, KeptSubscription>();
 
     constructor(
         private readonly url: string,
         private readonly backoffBaseMs?: number,
+        private readonly connectTimeoutMs = READ_TIMEOUT_MS,
     ) {}
 
     private dial(): void {
@@ -1238,21 +1243,42 @@ export class ReconnectingElectrumSocket implements ElectrumSocket {
         this.ws = ws;
         ws.on("connected", () => this.onConnected(ws));
         ws.on("close", () => this.drop(ws));
+        // The library sets no handshake deadline, and `ws` on Node none either: one that never
+        // completes would hold `this.ws` forever.
+        this.dialDeadline = setTimeout(() => this.drop(ws), this.connectTimeoutMs);
     }
 
     private onConnected(ws: ElectrumWS): void {
         if (this.ws !== ws) return;
+        clearTimeout(this.dialDeadline);
         this.connected = true;
         for (const waiter of this.waiting) waiter.resolve(ws);
         this.waiting.clear();
         const kept = [...this.subscriptions.values()];
         // After the library's own resubscribe loop, which would otherwise send these twice.
         queueMicrotask(() => {
-            Promise.all(kept.map((s) => ws.subscribe(s.method, s.callback, ...s.params))).then(
-                // Not before: a server refusing the replay would be re-dialed at the base delay.
-                () => (this.failures = 0),
-                () => this.drop(ws),
+            Promise.all(kept.map((s) => this.replay(ws, s, 0))).then(() => {
+                // Not before: a server that drops every new socket would be re-dialed at the
+                // base delay.
+                if (this.ws === ws) this.failures = 0;
+            });
+        });
+    }
+
+    /** A refusal is retried alone: re-dialing would end every other subscription with it. */
+    private replay(ws: ElectrumWS, kept: KeptSubscription, attempt: number): Promise<void> {
+        const key = subscriptionKey(kept.method, kept.params);
+        const current = () => this.ws === ws && this.subscriptions.get(key) === kept;
+        return ws.subscribe(kept.method, kept.callback, ...kept.params).catch(() => {
+            if (!current()) return;
+            const retry = setTimeout(
+                () => {
+                    this.retries.delete(retry);
+                    if (current()) this.replay(ws, kept, attempt + 1);
+                },
+                reconnectDelayMs(attempt, this.backoffBaseMs),
             );
+            this.retries.add(retry);
         });
     }
 
@@ -1260,9 +1286,16 @@ export class ReconnectingElectrumSocket implements ElectrumSocket {
         if (this.ws !== ws) return;
         this.ws = undefined;
         this.connected = false;
+        this.clearTimers();
         // Rejects the requests in flight, which the library leaves to their timeout.
         ws.close("disconnected").catch(() => {});
         this.scheduleRedial();
+    }
+
+    private clearTimers(): void {
+        clearTimeout(this.dialDeadline);
+        for (const retry of this.retries) clearTimeout(retry);
+        this.retries.clear();
     }
 
     private scheduleRedial(): void {
@@ -1337,6 +1370,7 @@ export class ReconnectingElectrumSocket implements ElectrumSocket {
         this.closed = true;
         this.connected = false;
         clearTimeout(this.redial);
+        this.clearTimers();
         for (const waiter of this.waiting) waiter.reject(this.closedError());
         this.waiting.clear();
         this.subscriptions.clear();

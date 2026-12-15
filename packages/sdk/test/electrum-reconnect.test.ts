@@ -63,8 +63,8 @@ async function electrumServer(reply: Reply = answer) {
     return { url: `ws://127.0.0.1:${port}`, calls, state, up, down };
 }
 
-function electrumSocket(url: string) {
-    const socket = new ReconnectingElectrumSocket(url, BACKOFF_MS);
+function electrumSocket(url: string, connectTimeoutMs?: number) {
+    const socket = new ReconnectingElectrumSocket(url, BACKOFF_MS, connectTimeoutMs);
     teardown.push(() => socket.close());
     return socket;
 }
@@ -168,9 +168,10 @@ describe("ReconnectingElectrumSocket", () => {
         expect(sentOn(server.calls, 2)).toEqual(["blockchain.scripthash.subscribe"]);
     });
 
-    it("re-dials when the server refuses a replayed subscription", async () => {
+    it("re-sends a replayed subscription the server refused, on the same socket", async () => {
+        let refused = 0;
         const server = await electrumServer((call) =>
-            call.connection === 2 ? new Error("busy") : answer(call),
+            call.connection === 2 && refused++ === 0 ? new Error("busy") : answer(call),
         );
         const socket = electrumSocket(server.url);
         const statuses: unknown[] = [];
@@ -181,7 +182,82 @@ describe("ReconnectingElectrumSocket", () => {
         await server.up();
 
         await until(() => expect(statuses).toEqual(["status-of-aa", "status-of-aa"]));
-        expect(server.state.connections).toBe(3);
+        expect(server.state.connections).toBe(2);
+    });
+
+    it("keeps the socket and its other subscriptions while one replay is refused", async () => {
+        const server = await electrumServer((call) =>
+            call.connection === 2 && call.params[0] === "bad" ? new Error("limit") : answer(call),
+        );
+        const socket = electrumSocket(server.url);
+        const statuses: unknown[] = [];
+        await socket.request("server.ping");
+        await socket.subscribe(SCRIPT_METHOD, (_hash, status) => statuses.push(status), "aa");
+        await socket.subscribe(SCRIPT_METHOD, () => {}, "bad");
+
+        await server.down();
+        await server.up();
+
+        await until(() => expect(statuses).toEqual(["status-of-aa", "status-of-aa"]));
+        await until(() =>
+            expect(
+                server.calls.filter((c) => c.connection === 2 && c.params[0] === "bad").length,
+            ).toBeGreaterThan(2),
+        );
+        await expect(socket.request("server.ping")).resolves.toBe("ok");
+        expect(server.state.connections).toBe(2);
+    });
+
+    it("stops re-sending a refused subscription once it is unsubscribed", async () => {
+        const server = await electrumServer((call) =>
+            call.method === "blockchain.scripthash.subscribe" && call.connection === 2
+                ? new Error("limit")
+                : answer(call),
+        );
+        const socket = electrumSocket(server.url);
+        await socket.request("server.ping");
+        await socket.subscribe(SCRIPT_METHOD, () => {}, "aa");
+        await server.down();
+        await server.up();
+        await until(() =>
+            expect(sentOn(server.calls, 2)).toContain("blockchain.scripthash.subscribe"),
+        );
+
+        await socket.unsubscribe(SCRIPT_METHOD, "aa");
+        await pause(50);
+        const sent = server.calls.length;
+        await pause(200);
+
+        expect(server.calls).toHaveLength(sent);
+    });
+
+    it("abandons a dial whose handshake never completes and dials again", async () => {
+        let attempts = 0;
+        const held: (() => void)[] = [];
+        const server = new WebSocketServer({
+            port: 0,
+            host: "127.0.0.1",
+            verifyClient: (_info, accept) =>
+                ++attempts === 1 ? held.push(() => accept(false)) : accept(true),
+        });
+        server.on("connection", (ws) =>
+            ws.on("message", (data) => {
+                const { id } = JSON.parse(data.toString());
+                ws.send(`${JSON.stringify({ jsonrpc: "2.0", id, result: "ok" })}\n`);
+            }),
+        );
+        teardown.push(async () => {
+            for (const release of held) release();
+            for (const client of server.clients) client.terminate();
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+        });
+        await once(server, "listening");
+        const { port } = server.address() as { port: number };
+        // past the library's 500ms between `open` and `connected`
+        const socket = electrumSocket(`ws://127.0.0.1:${port}`, 1000);
+
+        await expect(socket.request("server.ping")).resolves.toBe("ok");
+        expect(attempts).toBe(2);
     });
 
     it("never dials again once closed", async () => {
