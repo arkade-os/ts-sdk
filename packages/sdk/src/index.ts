@@ -461,6 +461,7 @@ import {
     createExitChainResolver,
     deserializeExitPackage,
     serializeExitPackage,
+    verifyVtxoChain,
 } from "./wallet/exit";
 import type {
     ExitDelay,
@@ -477,6 +478,7 @@ import type {
     ExitCaptureMode,
     ExitChainResolver,
     ExitDataSource,
+    VerifyVtxoChainParams,
 } from "./wallet/exit";
 import {
     ArkError,
@@ -956,6 +958,7 @@ export {
     notifyExitObserved,
     type OnExitObserved,
     createExitChainResolver,
+    verifyVtxoChain,
     serializeExitPackage,
     deserializeExitPackage,
     Transaction,
@@ -1227,6 +1230,7 @@ export type {
     ExitCaptureMode,
     ExitChainResolver,
     ExitDataSource,
+    VerifyVtxoChainParams,
     ExitDelay,
     ExitMode,
     ExitPackage,

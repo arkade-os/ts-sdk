@@ -119,7 +119,7 @@ export function validateVtxoTxGraph(
     }
 }
 
-function cosignersOutputScript(tx: Transaction, sweepTapTreeRoot: Uint8Array): Uint8Array {
+export function cosignersOutputScript(tx: Transaction, sweepTapTreeRoot: Uint8Array): Uint8Array {
     const cosigners = getArkPsbtFields(tx, 0, CosignerPublicKey);
     if (cosigners.length === 0) throw ErrMissingCosignersPublicKeys;
     const keys = cosigners.map((c) => c.key);
