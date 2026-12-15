@@ -13,6 +13,8 @@ import {
 import { jsonResponse } from "./helpers/response";
 import { DefaultVtxo } from "../src/script/default";
 import { timelockToSequence } from "../src/utils/timelock";
+import { toOnchainCoinRow } from "../src/contracts/onchainCoins";
+import { saveVtxosForContract } from "../src/contracts/vtxoOwnership";
 
 /**
  * Per-derivation boarding rotation (plan §6-II).
@@ -585,6 +587,37 @@ describe("Wallet boarding rotation", () => {
                     await wallet.dispose();
                 },
             );
+
+            it("does not read a unilateral exit at a coalesced row's address as a deposit", async () => {
+                const contractRepo = new InMemoryContractRepository();
+                const walletRepo = new InMemoryWalletRepository();
+                const wallet = await makeHdWallet(walletRepo, contractRepo);
+                const script = await saveDefaultRow(wallet, contractRepo, { scope: "both" });
+                const [contract] = await collectContracts(contractRepo, {
+                    script: hexEncode(script.pkScript),
+                });
+                const coin = (txid: string) => ({
+                    txid,
+                    vout: 0,
+                    value: 10_000,
+                    status: { confirmed: true, block_height: 1, block_time: 1 },
+                });
+                const exit = coin("aa".repeat(32));
+                const deposit = coin("bb".repeat(32));
+                // The indexer's unrolled VTXO: the row an exit leaves, without `fromExplorer`.
+                const row = toOnchainCoinRow(exit, contract, script);
+                await saveVtxosForContract(walletRepo, contract, [
+                    { ...row, status: { ...row.status, fromExplorer: undefined } },
+                ]);
+                vi.spyOn(wallet.onchainProvider, "getCoins").mockImplementation(async (a) =>
+                    a === script.onchainAddress(wallet.network) ? [exit, deposit] : [],
+                );
+
+                expect((await wallet.getBoardingUtxos()).map((u) => u.txid)).toEqual([
+                    deposit.txid,
+                ]);
+                await wallet.dispose();
+            });
 
             it("skips a plain offchain default row", async () => {
                 const contractRepo = new InMemoryContractRepository();

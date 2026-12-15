@@ -211,7 +211,12 @@ import type {
     CreateContractParams,
 } from "../contracts/contractManager";
 import { contractHandlers } from "../contracts/handlers";
-import { migrateLegacyUtxos, offchainSnapshot, onchainRows } from "../contracts/onchainCoins";
+import {
+    isExplorerCoin,
+    migrateLegacyUtxos,
+    offchainSnapshot,
+    onchainRows,
+} from "../contracts/onchainCoins";
 import { BoardingContractHandler } from "../contracts/handlers/boarding";
 import { ExecutorContractHandler, executorKeysOf } from "../contracts/handlers/executor";
 import { scopeOf } from "../contracts/scope";
@@ -2233,11 +2238,13 @@ export class ReadonlyWallet implements IReadonlyWallet {
         return Promise.all(
             tapscripts.map(async (tapscript, i) => {
                 const contract = contracts.get(scripts[i]);
-                // The fetch is the coin list; stored rows only veto spent (incl. pending) outpoints.
+                // The fetch is the coin list; stored rows only veto spent (incl. pending) outpoints,
+                // and an unrolled VTXO: a unilateral exit lands on its own address, which a `both`
+                // row shares with boarding, and re-boarding it would undo the exit.
                 const spent = new Set(
                     contract
                         ? (await getVtxosForContract(this.walletRepository, contract))
-                              .filter(isVtxoSpent)
+                              .filter((v) => isVtxoSpent(v) || (v.isUnrolled && !isExplorerCoin(v)))
                               .map(vtxoOutpoint)
                         : [],
                 );
