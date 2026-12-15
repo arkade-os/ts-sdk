@@ -1,13 +1,23 @@
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { base64, hex } from "@scure/base";
+import * as musig from "@scure/btc-signer/musig2.js";
+import { tapLeafHash } from "@scure/btc-signer/payment.js";
 import { describe, expect, it, vi } from "vitest";
 import { verifyVtxoChain } from "../src";
+import { SCRIPT_QUERY_CHUNK_SIZE } from "../src/contracts/constants";
+import { aggregateKeys } from "../src/musig2";
 import { ChainTxType, type ChainTx } from "../src/providers/indexer";
 import { DefaultVtxo } from "../src/script/default";
 import { CSVMultisigTapscript } from "../src/script/tapscript";
 import { P2A } from "../src/utils/anchor";
 import { buildOffchainTx } from "../src/utils/arkTransaction";
 import { Transaction } from "../src/utils/transaction";
+import {
+    CosignerPublicKey,
+    OperatorKeyTweak,
+    setArkPsbtField,
+    VtxoTreeExpiry,
+} from "../src/utils/unknownFields";
 
 describe("verifyVtxoChain", () => {
     const userPriv = new Uint8Array(32).fill(1);
@@ -25,19 +35,45 @@ describe("verifyVtxoChain", () => {
         pubkeys: [serverPubKey],
         timelock: { type: "blocks", value: 144n },
     });
-    const treePrevScript = new Uint8Array([0x51, 0x20, ...treePubKey]);
+    const forfeitPubkey = schnorr.getPublicKey(new Uint8Array(32).fill(5));
+    const expiry = { type: "blocks" as const, value: 144n };
+    const sweep = CSVMultisigTapscript.encode({ pubkeys: [forfeitPubkey], timelock: expiry });
+    const taprootTweak = tapLeafHash(sweep.script);
+    const cosigners = [musig.IndividualPubkey(treePriv)];
+    const { preTweakedKey, finalKey } = aggregateKeys(cosigners, true, { taprootTweak });
+    const tweak = schnorr.utils.taggedHash("TapTweak", preTweakedKey.slice(1), taprootTweak);
+    const treePrevScript = new Uint8Array([0x51, 0x20, ...finalKey.slice(1)]);
     const commitment = new Transaction({ version: 2 });
     commitment.addInput({ txid: "11".repeat(32), index: 0 });
     commitment.addOutput({ script: treePrevScript, amount: 20_000n });
 
-    const makeTree = (secondOutScript = defaultScript.pkScript, extra = 0n, anchor = true) => {
+    const makeTree = (
+        secondOutScript = defaultScript.pkScript,
+        extra = 0n,
+        anchor = true,
+        batch = commitment,
+    ) => {
         const tx = new Transaction({ version: 3 });
-        tx.addInput({ txid: commitment.id, index: 0 });
+        tx.addInput({ txid: batch.id, index: 0 });
+        setArkPsbtField(tx, 0, CosignerPublicKey, { index: 0, key: cosigners[0] });
+        setArkPsbtField(tx, 0, VtxoTreeExpiry, expiry);
         tx.addOutput({ script: defaultScript.pkScript, amount: 10_000n });
         tx.addOutput({ script: secondOutScript, amount: 10_000n + extra });
         if (anchor) tx.addOutput(P2A);
-        const sigHash = tx.preimageWitnessV1(0, [treePrevScript], 0, [20_000n]);
-        tx.updateInput(0, { tapKeySig: schnorr.sign(sigHash, treePriv) });
+        const sigHash = tx.preimageWitnessV1(0, [batch.getOutput(0).script!], 0, [20_000n]);
+        const nonce = musig.nonceGen(cosigners[0], treePriv);
+        const session = new musig.Session(
+            musig.nonceAggregate([nonce.public]),
+            cosigners,
+            sigHash,
+            [tweak],
+            [true],
+        );
+        const tapKeySig =
+            batch === commitment
+                ? session.partialSigAgg([session.sign(nonce.secret, treePriv)])
+                : schnorr.sign(sigHash, treePriv);
+        tx.updateInput(0, { tapKeySig });
         return tx;
     };
 
@@ -71,21 +107,27 @@ describe("verifyVtxoChain", () => {
         expiresAt: "",
         spends: [],
     };
-    function branch(tree = makeTree()) {
+    function branch(tree = makeTree(), batch = commitment) {
         const chain = [
-            { type: ChainTxType.TREE, txid: tree.id, expiresAt: "", spends: [commitment.id] },
-            root,
+            { type: ChainTxType.TREE, txid: tree.id, expiresAt: "", spends: [batch.id] },
+            { ...root, txid: batch.id },
         ];
         const vtxo = { txid: tree.id, vout: 0, value: 10_000, script };
         const resolver = {
             getVtxoChain: async () => chain,
             getVirtualTxs: async () => [base64.encode(tree.toPSBT())],
         };
-        return { vtxo, resolver, onchain, operatorPubkey: null };
+        return {
+            vtxo,
+            resolver,
+            onchain: { ...onchain, getRawTransaction: async () => batch.toBytes() },
+            forfeitPubkey,
+            operatorPubkey: null,
+            trustedCommitmentTxid: batch.id,
+        };
     }
 
-    function offchain(conflicting = false) {
-        const tree = makeTree();
+    function offchain(conflicting = false, tree = makeTree()) {
         const other = conflicting ? makeTree(treePrevScript) : tree;
         const inputs = [
             { txid: tree.id, vout: 0 },
@@ -117,7 +159,15 @@ describe("verifyVtxoChain", () => {
             getVirtualTxs: async () => txs.map((tx) => base64.encode(tx.toPSBT())),
         };
         const vtxo = { txid: arkTx.id, vout: 0, value: 20_000, script };
-        return { vtxo, resolver, onchain, operatorPubkey: serverPubKey, checkpoints, arkTx };
+        return {
+            vtxo,
+            resolver,
+            onchain,
+            forfeitPubkey,
+            operatorPubkey: serverPubKey,
+            checkpoints,
+            arkTx,
+        };
     }
 
     it("accepts a signed TREE without PSBT prevout or internal key metadata", async () => {
@@ -127,6 +177,88 @@ describe("verifyVtxoChain", () => {
     it("accepts distinct outputs of one TREE spent through two checkpoints", async () => {
         await verifyVtxoChain(offchain());
     });
+
+    it("rejects an attacker-signed TREE spending an ordinary confirmed P2TR output", async () => {
+        const fake = new Transaction({ version: 2 });
+        fake.addInput({ txid: "22".repeat(32), index: 0 });
+        fake.addOutput({ script: new Uint8Array([0x51, 0x20, ...treePubKey]), amount: 20_000n });
+        const tree = makeTree(defaultScript.pkScript, 0n, true, fake);
+        await expect(verifyVtxoChain(branch(tree, fake))).rejects.toThrow(/invalid batch output/i);
+    });
+    it("requires a locally trusted commitment even when the sweep key matches", async () => {
+        const proof = branch();
+        await expect(
+            verifyVtxoChain({ ...proof, trustedCommitmentTxid: undefined }),
+        ).rejects.toThrow(/trusted commitment/i);
+        await expect(
+            verifyVtxoChain({ ...proof, trustedCommitmentTxid: "33".repeat(32) }),
+        ).rejects.toThrow(/trusted commitment/i);
+    });
+    it("also checks the sweep key on an ARK receipt's TREE ancestor", async () => {
+        await expect(
+            verifyVtxoChain({ ...offchain(), forfeitPubkey: serverPubKey }),
+        ).rejects.toThrow(/invalid batch output/i);
+    });
+    it("rejects missing TREE expiry instead of trusting the aggregate signature alone", async () => {
+        const tree = makeTree();
+        tree.updateInput(0, { unknown: undefined }, true);
+        await expect(verifyVtxoChain(branch(tree))).rejects.toThrow(/TREE expiry/i);
+    });
+
+    it("distinguishes unsupported operator tweaks from a missing signer", async () => {
+        const proof = offchain();
+        proof.arkTx.updateInput(
+            0,
+            { unknown: [OperatorKeyTweak.encode([new Uint8Array(32).fill(1)])] },
+            true,
+        );
+        await expect(verifyVtxoChain({ ...proof, operatorPubkey: forfeitPubkey })).rejects.toThrow(
+            /unsupported operator key tweak/i,
+        );
+    });
+
+    const subdust = new Uint8Array([0x6a, 0x20, ...defaultScript.pkScript.slice(2)]);
+    it("identifies a sub-dust receipt even when the indexer reports P2TR", async () => {
+        const proof = branch(makeTree(subdust));
+        proof.vtxo.vout = 1;
+        await expect(verifyVtxoChain(proof)).rejects.toThrow(/unsupported sub-dust/i);
+    });
+    it("identifies an input spending a sub-dust output", async () => {
+        await expect(verifyVtxoChain(offchain(false, makeTree(subdust)))).rejects.toThrow(
+            /unsupported sub-dust/i,
+        );
+    });
+
+    it("verifies a long chain with bounded, order-independent PSBT requests", async () => {
+        const childScript = new Uint8Array([0x51, 0x20, ...treePubKey]);
+        const first = makeTree(childScript);
+        const proof = branch(first);
+        const chain = await proof.resolver.getVtxoChain();
+        const psbts = new Map([[first.id, base64.encode(first.toPSBT())]]);
+        for (let i = 0; i < 128; i++) {
+            const child = new Transaction({ version: 3 });
+            const parent = proof.vtxo.txid;
+            child.addInput({ txid: parent, index: i === 0 ? 1 : 0 });
+            child.addOutput({
+                script: i === 127 ? defaultScript.pkScript : childScript,
+                amount: 10_000n,
+            });
+            child.addOutput(P2A);
+            const message = child.preimageWitnessV1(0, [childScript], 0, [10_000n]);
+            child.updateInput(0, { tapKeySig: schnorr.sign(message, treePriv) });
+            psbts.set(child.id, base64.encode(child.toPSBT()));
+            chain.push({ ...root, type: ChainTxType.TREE, txid: child.id, spends: [parent] });
+            proof.vtxo.txid = child.id;
+        }
+        const getVirtualTxs = vi.fn(async (ids: string[]) => {
+            expect(ids.length).toBeLessThanOrEqual(SCRIPT_QUERY_CHUNK_SIZE);
+            return ids.map((id) => psbts.get(id)!).reverse();
+        });
+        await verifyVtxoChain({ ...proof, resolver: { ...proof.resolver, getVirtualTxs } });
+        expect(getVirtualTxs).toHaveBeenCalledTimes(
+            Math.ceil(psbts.size / SCRIPT_QUERY_CHUNK_SIZE),
+        );
+    }, 15_000);
 
     it("rejects two signed trees spending the same batch output", async () => {
         await expect(verifyVtxoChain(offchain(true))).rejects.toThrow(/double spend|spent twice/i);
@@ -215,7 +347,13 @@ describe("verifyVtxoChain", () => {
     it("rejects an offchain chain signed only by attacker keys", async () => {
         const expectedOperator = schnorr.getPublicKey(new Uint8Array(32).fill(4));
         const proof = offchain();
-        await verifyVtxoChain({ ...proof, operatorPubkey: null });
+        await expect(
+            verifyVtxoChain({
+                ...proof,
+                operatorPubkey: null,
+                trustedCommitmentTxid: commitment.id,
+            }),
+        ).rejects.toThrow(/ARK verification requires/);
         await expect(
             verifyVtxoChain({ ...proof, operatorPubkey: expectedOperator }),
         ).rejects.toThrow(/operator/i);
@@ -235,7 +373,7 @@ describe("verifyVtxoChain", () => {
     it("does not silently opt out when the operator key is missing", async () => {
         const { vtxo, resolver } = branch();
         // @ts-expect-error JavaScript callers can omit this required field.
-        await expect(verifyVtxoChain({ vtxo, resolver, onchain })).rejects.toThrow(
+        await expect(verifyVtxoChain({ vtxo, resolver, onchain, forfeitPubkey })).rejects.toThrow(
             /operatorPubkey/,
         );
     });

@@ -351,7 +351,15 @@ describe("Indexer provider", () => {
             },
             { timeout: 30_000, interval: 500 },
         );
-        await verifyVtxoChain({ vtxo: aliceVtxo, resolver, onchain, operatorPubkey: null });
+        const forfeitPubkey = alice.wallet.forfeitPubkey;
+        await verifyVtxoChain({
+            vtxo: aliceVtxo,
+            resolver,
+            onchain,
+            forfeitPubkey,
+            operatorPubkey: null,
+            trustedCommitmentTxid: commitmentTxid,
+        });
 
         // then alice sends a vtxo to herself via an offchain tx
         const aliceOffchainAddress = await alice.wallet.getAddress();
@@ -406,6 +414,7 @@ describe("Indexer provider", () => {
             vtxo: aliceVtxosAfterArkTx[0],
             resolver,
             onchain,
+            forfeitPubkey,
             operatorPubkey: alice.wallet.operatorPubkey,
         });
     });
