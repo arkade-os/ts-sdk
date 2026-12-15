@@ -610,13 +610,6 @@ async function refreshSweptStateOfExpiredInputs(
 const PENDING_RECOVERY_REASON =
     "is past its operator signer's rotation cutoff — the operator will not co-sign it until it recovers";
 
-/**
- * Reported from the raw snapshot, not via the other exclusions: {@link filterSnapshotVtxos}
- * removes unrolled coins first, so an exclusion there could never match.
- */
-const UNROLLED_REASON =
-    "was unilaterally exited and lives onchain — `Unroll.completeUnroll` is the only spend that reaches it";
-
 /** The script a send's change is locked to, and the contract bucket (address) it is stored under. */
 type ChangeDestination = {
     tapscript: DefaultVtxo.Script | DelegateVtxo.Script;
@@ -1668,8 +1661,8 @@ export class ReadonlyWallet implements IReadonlyWallet {
         );
         const locked = await this.lockedOutpoints();
         const unlocked = selectable.filter((coin) => !locked.has(`${coin.txid}:${coin.vout}`));
+        // Only coins that will come back: the gate is structural and the scan runs every poll.
         logExcludedVtxos("getSpendableVtxos", vtxos, [
-            gateExclusion(gated),
             outpointExclusion(pendingRecovery, PENDING_RECOVERY_REASON),
             outpointExclusion(this._heldOutpoints, "is held by reserveVtxos"),
             outpointExclusion(
@@ -1677,17 +1670,6 @@ export class ReadonlyWallet implements IReadonlyWallet {
                 "is locked by an in-flight settlement intent",
             ),
         ]);
-        // Separate call: widening the set above to the raw snapshot would report every
-        // terminally-spent coin under a gated contract as gated. A completed unroll stays out.
-        if (!filter?.withUnrolled) {
-            logExcludedVtxos(
-                "getSpendableVtxos",
-                snapshot
-                    .flatMap((contract) => contract.vtxos)
-                    .filter((vtxo) => vtxo.isUnrolled && !isVtxoSpent(vtxo)),
-                [() => UNROLLED_REASON],
-            );
-        }
         return unlocked;
     }
 
