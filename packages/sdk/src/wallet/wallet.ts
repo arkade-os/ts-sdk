@@ -230,6 +230,13 @@ import {
 import { timelockToSequence } from "../utils/timelock";
 import { clearSyncCursor, updateWalletState } from "../utils/syncCursors";
 import {
+    WATCH_EXCLUSIONS_KEY,
+    parseWatchExclusions,
+    serializeWatchExclusions,
+    withoutExcluded,
+    type WatchExclusions,
+} from "./watchExclusions";
+import {
     validateVtxosForScript,
     saveVtxosForContract,
     getVtxosForContract,
@@ -1077,9 +1084,137 @@ export class ReadonlyWallet implements IReadonlyWallet {
     /** Deprecated signers (x-only) a receive script of this wallet could have been minted under. */
     protected discoverableDeprecatedSigners(): Uint8Array[] {
         const birthday = this.identityBirthday;
-        return [...this._deprecatedSigners]
-            .filter(([, cutoff]) => !signerRetiredBefore(cutoff, birthday))
-            .map(([signer]) => hex.decode(signer));
+        return withoutExcluded(
+            [...this._deprecatedSigners]
+                .filter(([, cutoff]) => !signerRetiredBefore(cutoff, birthday))
+                .map(([signer]) => signer),
+            this._watchExclusions?.deprecatedSigners,
+        ).map((signer) => hex.decode(signer));
+    }
+
+    /**
+     * Keys this wallet was created after the retirement of: not watched. Set at birth by
+     * {@link loadWatchExclusions}, absent for wallets without a record.
+     */
+    protected _watchExclusions?: WatchExclusions;
+
+    /** Deprecated signers (x-only hex) the boarding watch fans over: all but the recorded ones. */
+    protected watchedDeprecatedSigners(): string[] {
+        return withoutExcluded(
+            [...this._deprecatedSigners.keys()],
+            this._watchExclusions?.deprecatedSigners,
+        );
+    }
+
+    /** Whether the contract repository holds no row; the guard for honouring `newWallet`. */
+    protected static async isContractRepositoryEmpty(
+        repository: Pick<ContractRepository, "getContractsPage">,
+    ): Promise<boolean> {
+        const page = await repository.getContractsPage(undefined, { limit: 1 });
+        return page.items.length === 0;
+    }
+
+    /**
+     * Load the birth record, or write it for a wallet created just now on an empty repository.
+     * Fail open: any failure leaves the full watch set.
+     */
+    protected async loadWatchExclusions(opts: {
+        newWallet: boolean;
+        repoWasEmpty: boolean;
+    }): Promise<void> {
+        try {
+            const read = async () =>
+                parseWatchExclusions(
+                    (await this.walletRepository.getWalletState())?.settings?.[
+                        WATCH_EXCLUSIONS_KEY
+                    ],
+                );
+            const stored = await read();
+            if (stored) {
+                this._watchExclusions = stored;
+                await this.pruneWatchExclusions();
+                return;
+            }
+            if (!opts.newWallet) return;
+            if (!opts.repoWasEmpty) {
+                console.warn("newWallet ignored: the contract repository is not empty");
+                return;
+            }
+            const delegate = this.configuredDelegateKey();
+            const record: WatchExclusions = {
+                deprecatedSigners: new Set(this._deprecatedSigners.keys()),
+                retiredDelegates: new Set(
+                    retiredDelegatePubKeys(this.network, [
+                        hex.encode(this.offchainTapscript.options.serverPubKey),
+                        ...this._deprecatedSigners.keys(),
+                    ])
+                        .map((key) => hex.encode(key))
+                        .filter((key) => key !== delegate),
+                ),
+            };
+            // A concurrent tab's record wins.
+            await updateWalletState(this.walletRepository, (state) =>
+                state.settings?.[WATCH_EXCLUSIONS_KEY] !== undefined
+                    ? state
+                    : {
+                          ...state,
+                          settings: {
+                              ...state.settings,
+                              [WATCH_EXCLUSIONS_KEY]: serializeWatchExclusions(record),
+                          },
+                      },
+            );
+            this._watchExclusions = await read();
+        } catch (e) {
+            this._watchExclusions = undefined;
+            console.warn("Unable to load the watch exclusions; watching every signer", e);
+        }
+    }
+
+    /** x-only hex of the delegator this wallet's receive script is configured with, if any. */
+    private configuredDelegateKey(): string | undefined {
+        return this.offchainTapscript instanceof DelegateVtxo.Script
+            ? toXOnlySignerHex(hex.encode(this.offchainTapscript.options.delegatePubKey))
+            : undefined;
+    }
+
+    /**
+     * Drop from the record the keys the wallet is seen using (its active signer, its configured
+     * delegator): watched for good from now on. No-op without a record.
+     */
+    protected async pruneWatchExclusions(): Promise<void> {
+        const record = this._watchExclusions;
+        if (!record) return;
+        const signer = toXOnlySignerHex(hex.encode(this.offchainTapscript.options.serverPubKey));
+        const delegate = this.configuredDelegateKey();
+        const dropSigner = record.deprecatedSigners.has(signer);
+        const dropDelegate = delegate !== undefined && record.retiredDelegates.has(delegate);
+        if (!dropSigner && !dropDelegate) return;
+        await updateWalletState(this.walletRepository, (state) => {
+            const stored = parseWatchExclusions(state.settings?.[WATCH_EXCLUSIONS_KEY]);
+            if (!stored) return state;
+            stored.deprecatedSigners.delete(signer);
+            if (delegate !== undefined) stored.retiredDelegates.delete(delegate);
+            return {
+                ...state,
+                settings: {
+                    ...state.settings,
+                    [WATCH_EXCLUSIONS_KEY]: serializeWatchExclusions(stored),
+                },
+            };
+        });
+        record.deprecatedSigners.delete(signer);
+        if (delegate !== undefined) record.retiredDelegates.delete(delegate);
+    }
+
+    /** Delete the record: `restore()` rescans every signer and delegator. */
+    protected async clearWatchExclusions(): Promise<void> {
+        this._watchExclusions = undefined;
+        await updateWalletState(this.walletRepository, (state) => {
+            if (state.settings?.[WATCH_EXCLUSIONS_KEY] === undefined) return state;
+            const { [WATCH_EXCLUSIONS_KEY]: _dropped, ...settings } = state.settings;
+            return { ...state, settings };
+        });
     }
 
     /**
@@ -1088,17 +1223,20 @@ export class ReadonlyWallet implements IReadonlyWallet {
      */
     protected retiredDelegateKeys(): Uint8Array[] {
         if (!this.executorProvider) return [];
-        return retiredDelegatePubKeys(this.network, [
-            hex.encode(this.offchainTapscript.options.serverPubKey),
-            ...this._deprecatedSigners.keys(),
-        ]);
+        return withoutExcluded(
+            retiredDelegatePubKeys(this.network, [
+                hex.encode(this.offchainTapscript.options.serverPubKey),
+                ...this._deprecatedSigners.keys(),
+            ]),
+            this._watchExclusions?.retiredDelegates,
+        );
     }
 
     /** Boarding WATCH/HISTORY signer set: current ∪ deprecated (spend stays current-only). */
     protected watchedBoardingSigners(): Set<string> {
         return new Set([
             toXOnlySignerHex(hex.encode(this.boardingTapscript.options.serverPubKey)),
-            ...this._deprecatedSigners.keys(),
+            ...this.watchedDeprecatedSigners(),
         ]);
     }
 
@@ -1418,6 +1556,9 @@ export class ReadonlyWallet implements IReadonlyWallet {
         }
 
         const setup = await ReadonlyWallet.setupWalletConfig(config, pubkey);
+        const repoWasEmpty = config.newWallet
+            ? await ReadonlyWallet.isContractRepositoryEmpty(setup.contractRepository)
+            : false;
 
         const wallet = new this(
             config.identity,
@@ -1452,6 +1593,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
             wallet._serverInfoLastOnlineAt = setup.serverInfoLastOnlineAt;
         }
         wallet.refreshDeprecatedSigners(setup.info);
+        await wallet.loadWatchExclusions({ newWallet: config.newWallet === true, repoWasEmpty });
         return wallet;
     }
 
@@ -2803,7 +2945,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
                 this.boardingTapscript.options.csvTimelock ?? DefaultVtxo.Script.DEFAULT_TIMELOCK;
             const boardingSigners = [
                 this.offchainTapscript.options.serverPubKey,
-                ...[...this._deprecatedSigners.keys()].map((h) => hex.decode(h)),
+                ...this.watchedDeprecatedSigners().map((h) => hex.decode(h)),
             ];
             for (const serverPubKey of boardingSigners) {
                 const baselineBoarding = new DefaultVtxo.Script({
@@ -3897,6 +4039,13 @@ export class Wallet
         // Decoded up front in `rotateServerSigner`, so this commit cannot fail mid-rotation.
         this.setServerUnrollScriptForRotation(newServerUnrollScript);
 
+        // An operator rolling back to a recorded signer: it is in use now, so it is watched.
+        try {
+            await this.pruneWatchExclusions();
+        } catch (e) {
+            console.warn("pruning the watch exclusions after server-signer rotation failed", e);
+        }
+
         // The old band embedded the previous operator key; speculative old-signer entries drop out
         // (persisted ones stay watched). Best-effort: the rotation has already committed.
         try {
@@ -4235,6 +4384,9 @@ export class Wallet
         // non-HD provider exposing a same-named method would TypeError mid-scan.
         const provider = this._hdProvider;
         const hd = provider !== undefined;
+
+        // First, so a scan that fails midway leaves the wallet on the full watch set.
+        await this.clearWatchExclusions();
 
         // Manager init, the static identity descriptor, and operator info do not use each other.
         const [manager, staticDescriptor, arkInfo, executorWatches] = await Promise.all([
@@ -4608,6 +4760,10 @@ export class Wallet
         }
 
         const setup = await ReadonlyWallet.setupWalletConfig(config, pubkey);
+        // Before the boot wiring below, which may write contracts.
+        const repoWasEmpty = config.newWallet
+            ? await ReadonlyWallet.isContractRepositoryEmpty(setup.contractRepository)
+            : false;
 
         // The operator expects forfeited funds at this address.
         const forfeitPubkey = toXOnly(hex.decode(setup.info.forfeitPubkey), "forfeit key");
@@ -4702,6 +4858,7 @@ export class Wallet
             wallet._serverInfoLastOnlineAt = setup.serverInfoLastOnlineAt;
         }
         wallet.refreshDeprecatedSigners(setup.info);
+        await wallet.loadWatchExclusions({ newWallet: config.newWallet === true, repoWasEmpty });
         // Re-derive signer-dependent state when the provider refetches info on DIGEST_MISMATCH.
         // Duck-typed: only RestOperatorProvider implements it.
         {
@@ -4814,6 +4971,14 @@ export class Wallet
         // boarding watch path and spendability split match the source wallet's.
         (readonly as unknown as { _deprecatedSigners: Map<string, bigint> })._deprecatedSigners =
             new Map(this._deprecatedSigners);
+        // The clone shares the repositories and writes its own baseline: it must skip the same rows.
+        (readonly as unknown as { _watchExclusions?: WatchExclusions })._watchExclusions = this
+            ._watchExclusions
+            ? {
+                  deprecatedSigners: new Set(this._watchExclusions.deprecatedSigners),
+                  retiredDelegates: new Set(this._watchExclusions.retiredDelegates),
+              }
+            : undefined;
         return readonly;
     }
 

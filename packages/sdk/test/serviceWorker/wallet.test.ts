@@ -2223,6 +2223,41 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
         expect(getInitWalletMessage(serviceWorker).payload.lazyBoarding).toBe(true);
     });
 
+    it.each([false, true])(
+        "forwards newWallet on the first init only, for readonly=%s",
+        async (readonly) => {
+            const identity = SingleKey.fromHex(TEST_PRIVATE_KEY_HEX);
+            const { serviceWorker } = await setup(identity);
+            const factory = readonly ? ServiceWorkerReadonlyWallet : ServiceWorkerWallet;
+            const wallet = await factory.create({
+                serviceWorker: serviceWorker as any,
+                operatorUrl: "https://ark.test",
+                identity,
+                storage: storage(),
+                newWallet: true,
+            });
+            expect(getInitializeMessage(serviceWorker).config.newWallet).toBe(true);
+
+            // The cached config feeds `reinitialize()`: a replay must not stamp a late record.
+            expect((wallet as any).initConfig).not.toHaveProperty("newWallet");
+            serviceWorker.postMessage.mockClear();
+            await (wallet as any).reinitialize();
+            expect(getInitializeMessage(serviceWorker).config.newWallet).toBeUndefined();
+        },
+    );
+
+    it("omits newWallet when unset", async () => {
+        const identity = SingleKey.fromHex(TEST_PRIVATE_KEY_HEX);
+        const { serviceWorker } = await setup(identity);
+        await ServiceWorkerWallet.create({
+            serviceWorker: serviceWorker as any,
+            operatorUrl: "https://ark.test",
+            identity,
+            storage: storage(),
+        });
+        expect(getInitializeMessage(serviceWorker).config.newWallet).toBeUndefined();
+    });
+
     it("ServiceWorkerWallet.create uses the default operator URL when omitted", async () => {
         const identity = SingleKey.fromHex(TEST_PRIVATE_KEY_HEX);
         const { serviceWorker } = await setup(identity);

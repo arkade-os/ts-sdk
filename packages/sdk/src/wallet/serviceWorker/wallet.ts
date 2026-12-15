@@ -506,6 +506,8 @@ class ServiceWorkerAssetManager extends ServiceWorkerReadonlyAssetManager implem
 interface ServiceWorkerWalletOptions {
     /** Start contract synchronization in the background; inspect provider connection state. */
     lazyInitialization?: boolean;
+    /** @see ReadonlyWalletConfig.newWallet */
+    newWallet?: boolean;
     /** Defer boarding and history loading; render boarding.loaded=false as unknown. */
     lazyBoarding?: boolean;
     /** The operator's URL. */
@@ -608,6 +610,7 @@ export type ServiceWorkerWalletSetupOptions = ServiceWorkerWalletOptions & {
 
 type MessageBusInitConfig = {
     lazyInitialization?: boolean;
+    newWallet?: boolean;
     wallet: SerializedIdentity;
     operatorUrl: string;
     delegateUrl?: string;
@@ -775,6 +778,7 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
             delegateUrl: options.delegateUrl,
             executorUrl: options.executorUrl,
             lazyInitialization: options.lazyInitialization,
+            newWallet: options.newWallet,
             watcherConfig: options.watcherConfig,
         });
     }
@@ -838,8 +842,10 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
         };
 
         // Persist the full init config (including messageTimeouts) so
-        // reinitialize() re-sends the same map to a restarted worker.
-        wallet.initConfig = busInitConfig;
+        // reinitialize() re-sends the same map to a restarted worker. Without `newWallet`: a
+        // replay after `clear()` would stamp a birth record on a wallet that already has history.
+        const { newWallet: _birth, ...replayConfig } = busInitConfig;
+        wallet.initConfig = replayConfig;
         wallet.initWalletPayload = initWalletPayload;
         wallet.messageBusTimeoutMs = options.messageBusTimeoutMs;
         wallet.messageTimeouts = messageTimeouts;
@@ -2125,6 +2131,7 @@ export class ServiceWorkerWallet
             concurrentSpending: options.concurrentSpending,
             walletMode: options.walletMode,
             lazyInitialization: options.lazyInitialization,
+            newWallet: options.newWallet,
             watcherConfig: options.watcherConfig,
             lookAheadWindow: options.lookAheadWindow,
             oneShotSubmit: options.oneShotSubmit,
