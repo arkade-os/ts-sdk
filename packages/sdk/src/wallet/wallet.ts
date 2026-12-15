@@ -2110,8 +2110,8 @@ export class ReadonlyWallet implements IReadonlyWallet {
 
     /**
      * Every boarding tapscript whose UTXOs belong to this wallet (rotation spreads them over
-     * several addresses), deduplicated by scriptPubKey. Includes index-0 `default` rows when a
-     * baseline boarding script coalesced with one.
+     * several addresses), deduplicated by scriptPubKey. Includes `default` rows that a boarding
+     * script coalesced onto (scope `both`), at their own historical delay.
      *
      * @param allowedSigners - x-only operator keys whose persisted boarding rows are included;
      *   defaults to the current signer (the foreign-ASP guard). Migration widens it to old signers.
@@ -2141,8 +2141,9 @@ export class ReadonlyWallet implements IReadonlyWallet {
         }
         // Current display boarding tapscript (may be a rotated index).
         add(this.boardingTapscript);
-        // The baseline boarding script can coalesce onto a `default` row when their CSV delays
-        // match. Read those index-zero defaults too, preserving the historical delay after rotation.
+        // A boarding script that coalesced onto a `default` row widens it to `both`: that row is a
+        // boarding address at its own historical delay, for any signer and key. Rows from before
+        // widening carry no marker, so only the baseline key under a deprecated signer is read.
         const baselinePubkeyHex = toXOnlySignerHex(hex.encode(baselinePubkey));
         const allowed = signers;
         const boardingContracts = await collectContracts(this.contractRepository, {
@@ -2156,6 +2157,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
                 if (!allowed.has(serverSigner)) continue;
                 if (
                     c.type === "default" &&
+                    scopeOf(c) !== "both" &&
                     (serverSigner === currentServerSigner ||
                         toXOnlySignerHex(c.params.pubKey) !== baselinePubkeyHex)
                 ) {

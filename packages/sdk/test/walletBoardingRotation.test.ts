@@ -482,6 +482,77 @@ describe("Wallet boarding rotation", () => {
             expect(getCoins).toHaveBeenCalledWith(baseline.onchainAddress(wallet.network));
             await wallet.dispose();
         });
+
+        describe("current-signer default rows", () => {
+            const OLD_CSV = { type: "blocks", value: 288n } as const;
+
+            async function saveDefaultRow(
+                wallet: Awaited<ReturnType<typeof makeHdWallet>>,
+                contractRepo: InMemoryContractRepository,
+                opts: { pubKey?: Uint8Array; scope?: "both" },
+            ) {
+                const script = new DefaultVtxo.Script({
+                    pubKey: opts.pubKey ?? (await wallet.identity.xOnlyPublicKey()),
+                    serverPubKey: wallet.boardingTapscript.options.serverPubKey,
+                    csvTimelock: OLD_CSV,
+                });
+                await contractRepo.saveContract({
+                    type: "default",
+                    params: {
+                        pubKey: hexEncode(script.options.pubKey),
+                        serverPubKey: hexEncode(script.options.serverPubKey),
+                        csvTimelock: String(timelockToSequence(OLD_CSV)),
+                    },
+                    script: hexEncode(script.pkScript),
+                    address: script
+                        .address(wallet.network.hrp, script.options.serverPubKey)
+                        .encode(),
+                    state: "active",
+                    createdAt: 1,
+                    ...(opts.scope ? { scope: opts.scope } : {}),
+                });
+                return script;
+            }
+
+            it("reads a coalesced (`both`) row whose delay differs from the current boarding delay", async () => {
+                const contractRepo = new InMemoryContractRepository();
+                const wallet = await makeHdWallet(new InMemoryWalletRepository(), contractRepo);
+                const script = await saveDefaultRow(wallet, contractRepo, { scope: "both" });
+                const getCoins = vi.spyOn(wallet.onchainProvider, "getCoins");
+
+                expect(await wallet.getBoardingAddresses()).toContain(
+                    script.onchainAddress(wallet.network),
+                );
+                await wallet.getBoardingUtxos();
+                expect(getCoins).toHaveBeenCalledWith(script.onchainAddress(wallet.network));
+                await wallet.dispose();
+            });
+
+            it("reads a coalesced row under a non-baseline key", async () => {
+                const contractRepo = new InMemoryContractRepository();
+                const wallet = await makeHdWallet(new InMemoryWalletRepository(), contractRepo);
+                const script = await saveDefaultRow(wallet, contractRepo, {
+                    pubKey: hex.decode(SINGLEKEY_HEX),
+                    scope: "both",
+                });
+
+                expect(await wallet.getBoardingAddresses()).toContain(
+                    script.onchainAddress(wallet.network),
+                );
+                await wallet.dispose();
+            });
+
+            it("skips a plain offchain default row", async () => {
+                const contractRepo = new InMemoryContractRepository();
+                const wallet = await makeHdWallet(new InMemoryWalletRepository(), contractRepo);
+                const script = await saveDefaultRow(wallet, contractRepo, {});
+
+                expect(await wallet.getBoardingAddresses()).not.toContain(
+                    script.onchainAddress(wallet.network),
+                );
+                await wallet.dispose();
+            });
+        });
     });
 });
 
