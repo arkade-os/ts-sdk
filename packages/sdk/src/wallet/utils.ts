@@ -258,7 +258,7 @@ export function getSelectableBoardingUtxos(
 export async function getSelectableBoardingUtxoGroups(
     wallet: Pick<IWallet, "getBoardingUtxos">,
     currentSigner: string,
-): Promise<Pick<BoardingUtxoGroup, "serverPubKey" | "coins" | "delegated">[]> {
+): Promise<Pick<BoardingUtxoGroup, "serverPubKey" | "coins" | "delegated" | "shortDelay">[]> {
     const groups = (
         wallet as { getSelectableBoardingUtxoGroups?: () => Promise<BoardingUtxoGroup[]> }
     ).getSelectableBoardingUtxoGroups;

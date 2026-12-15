@@ -247,8 +247,19 @@ describe("concurrentSpending", () => {
             boardingUtxo("ee"),
         ];
         const thisArg = {
-            boardingTapscript: { options: { serverPubKey: new Uint8Array(32).fill(2) } },
-            getBoardingUtxosForSigners: async () => [{ coins: [spending, locked, free] }],
+            boardingTapscript: {
+                options: {
+                    serverPubKey: new Uint8Array(32).fill(2),
+                    csvTimelock: { type: "blocks", value: 144n },
+                },
+            },
+            getBoardingUtxosForSigners: async () => [
+                { csvTimelock: { type: "blocks", value: 144n }, coins: [spending, locked, free] },
+            ],
+            currentSignerBoardingGroups: () =>
+                (Wallet.prototype as any).currentSignerBoardingGroups.call(thisArg),
+            hasShortDelay: (csv: unknown) =>
+                (Wallet.prototype as any).hasShortDelay.call(thisArg, csv),
             _pendingSpendOutpoints: new Set([`${spending.txid}:0`]),
             intentRepository: {
                 getLockedVtxoOutpoints: async () => [{ txid: locked.txid, vout: 0 }],

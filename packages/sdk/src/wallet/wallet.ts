@@ -725,6 +725,11 @@ export interface BoardingUtxoGroup {
     coins: ExtendedCoin[];
     /** A live executor boarding watch: the executor boards these, settle leaves them alone. */
     delegated?: true;
+    /**
+     * The exit delay is shorter than the operator's current one, which it refuses as a settle
+     * input. Only the expired-boarding sweep takes these.
+     */
+    shortDelay?: true;
 }
 
 /**
@@ -2293,26 +2298,45 @@ export class ReadonlyWallet implements IReadonlyWallet {
      * recovery goes through the deprecated-signer migration API.
      */
     async getBoardingUtxos(): Promise<ExtendedCoin[]> {
+        return (await this.currentSignerBoardingGroups()).flatMap((g) => g.coins);
+    }
+
+    private async currentSignerBoardingGroups(): Promise<BoardingUtxoGroup[]> {
         const currentOnly = new Set([
             toXOnlySignerHex(hex.encode(this.boardingTapscript.options.serverPubKey)),
         ]);
         const groups = await this.getBoardingUtxosForSigners(currentOnly);
         this.boardingLoaded = true;
-        return groups.flatMap((g) => g.coins);
+        return groups;
+    }
+
+    /**
+     * Whether a boarding address's exit delay is shorter than the operator's current one. A
+     * delay of the other unit counts as short: it cannot be compared, and a wrong guess here
+     * fails every settle that includes the coin, where the sweep still recovers it.
+     */
+    private hasShortDelay(csv: RelativeTimelock): boolean {
+        const current =
+            this.boardingTapscript.options.csvTimelock ?? DefaultVtxo.Script.DEFAULT_TIMELOCK;
+        return csv.type !== current.type || csv.value < current.value;
     }
 
     /**
      * @internal {@link getBoardingUtxos} minus those an in-flight settle is spending, an
-     * unresolved intent locks or a live executor watch leaves to the executor, for SDK picks. The getter itself lists them: callers that mirror it
+     * unresolved intent locks, a live executor watch leaves to the executor or an exit delay
+     * below the operator's current one makes unsettleable, for SDK picks. The getter itself lists them: callers that mirror it
      * (the worker's cache and broadcasts, balances) must not see a settle's inputs vanish, and then
      * stay gone if it fails.
      */
     async getSelectableBoardingUtxos(): Promise<ExtendedCoin[]> {
-        const [utxos, locked, delegated] = await Promise.all([
-            this.getBoardingUtxos(),
+        const [groups, locked, delegated] = await Promise.all([
+            this.currentSignerBoardingGroups(),
             this.lockedOutpoints(),
             this.liveDelegatedBoardingTrees(),
         ]);
+        const utxos = groups
+            .filter((g) => !this.hasShortDelay(g.csvTimelock))
+            .flatMap((g) => g.coins);
         return excludeUnselectable(
             delegated.size === 0
                 ? utxos
@@ -2325,7 +2349,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
     /**
      * @internal {@link getSelectableBoardingUtxos} for every boarding address history shows,
      * current and deprecated signers, grouped by signer. The periodic settle takes the current
-     * signer's groups except `delegated` ones; the boarding sweep takes them all: a unilateral
+     * signer's groups except `delegated` and `shortDelay` ones; the boarding sweep takes them all: a unilateral
      * exit needs no operator, so it recovers coins that `settle` must not take.
      */
     async getSelectableBoardingUtxoGroups(): Promise<BoardingUtxoGroup[]> {
@@ -2347,6 +2371,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
             ...(delegated.size > 0 && delegated.has(hex.encode(group.tapscript.encode()))
                 ? { delegated: true as const }
                 : {}),
+            ...(this.hasShortDelay(group.csvTimelock) ? { shortDelay: true as const } : {}),
         }));
     }
 
