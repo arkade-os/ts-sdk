@@ -1,10 +1,21 @@
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { compile as compileSource } from "@arkade-os/compiler";
 import { compile } from "@arkade-os/sdk/compiler";
 import { describe, expect, it } from "vitest";
 import priceFloor from "./fixtures/price-floor.ark";
 import quicknetRelease from "./fixtures/quicknet.ark";
-import { BeaconBatch, BeaconMember, BeaconOrder, DIA, Evmnet, Quicknet, TokenVault } from "../src";
+import {
+    BeaconBatch,
+    BeaconMember,
+    BeaconOrder,
+    DIA,
+    ElasticBank,
+    ElasticLiquidity,
+    Evmnet,
+    Quicknet,
+    TokenVault,
+} from "../src";
 
 const arkFiles = (dir: string) =>
     readdirSync(new URL(`../${dir}/`, import.meta.url)).filter((f) => f.endsWith(".ark"));
@@ -54,11 +65,26 @@ describe("spellbook", () => {
             Quicknet,
             Evmnet,
             TokenVault,
+            ElasticBank,
+            ElasticLiquidity,
             BeaconBatch,
         ]) {
             expect(spell.files).toBe(DIA.files);
             expect(spell.files[spell.path]).toContain("pragma arkade");
         }
+    });
+
+    it("pins the Arkade 0.3 treasury and its relative liquidity import", () => {
+        expect(ElasticBank.path).toBe("@arkade-os/spellbook/lib/beacon_elastic_bank.ark");
+        expect(ElasticLiquidity.path).toBe("@arkade-os/spellbook/lib/beacon_elastic_liquidity.ark");
+        const digest = (path: string) =>
+            createHash("sha256").update(ElasticBank.files[path]).digest("hex");
+        expect(digest(ElasticBank.path)).toBe(
+            "6b850956f4afba56813c9c827e79158345281057c4a2487d27f3bc788ba829fa",
+        );
+        expect(digest(ElasticLiquidity.path)).toBe(
+            "36f7901c572b30a2b03348358a9e2dd11fbc4ae4af57db9c9a1948918f819ecd",
+        );
     });
 
     it("compiles an independent Quicknet consumer with one operator key", async () => {

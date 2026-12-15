@@ -122,7 +122,37 @@
             }
         },
         "./contracts/beacon_order.json": "./contracts/beacon_order.json",
-        "./contracts/beacon_member.json": "./contracts/beacon_member.json"
+        "./contracts/beacon_member.json": "./contracts/beacon_member.json",
+        "./drand-clock": {
+            "import": {
+                "types": "./dist/drand-clock.d.ts",
+                "default": "./dist/drand-clock.js"
+            },
+            "require": {
+                "types": "./dist/drand-clock.d.cts",
+                "default": "./dist/drand-clock.cjs"
+            }
+        },
+        "./drand": {
+            "import": {
+                "types": "./dist/drand.d.ts",
+                "default": "./dist/drand.js"
+            },
+            "require": {
+                "types": "./dist/drand.d.cts",
+                "default": "./dist/drand.cjs"
+            }
+        },
+        "./elastic-vault": {
+            "import": {
+                "types": "./dist/elastic-vault.d.ts",
+                "default": "./dist/elastic-vault.js"
+            },
+            "require": {
+                "types": "./dist/elastic-vault.d.cts",
+                "default": "./dist/elastic-vault.cjs"
+            }
+        }
     },
     "files": [
         "dist",
@@ -130,7 +160,7 @@
         "contracts"
     ],
     "scripts": {
-        "build": "tsup src/index.ts src/quicknet.ts src/quicknet-clock.ts src/evmnet.ts src/evmnet-clock.ts src/token-vault.ts src/beacon-order.ts src/renewal.ts src/funding.ts src/odds.ts src/txid-reader.ts --format esm,cjs --dts --clean --loader .ark=text",
+        "build": "tsup src/index.ts src/quicknet.ts src/quicknet-clock.ts src/evmnet.ts src/evmnet-clock.ts src/token-vault.ts src/beacon-order.ts src/renewal.ts src/funding.ts src/odds.ts src/txid-reader.ts src/drand-clock.ts src/drand.ts src/elastic-vault.ts --format esm,cjs --dts --clean --loader .ark=text",
         "compile": "node scripts/compile.mjs",
         "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
         "format": "biome format --write src test scripts",
@@ -191,6 +221,15 @@
             ],
             "odds": [
                 "dist/odds.d.ts"
+            ],
+            "drand-clock": [
+                "dist/drand-clock.d.ts"
+            ],
+            "drand": [
+                "dist/drand.d.ts"
+            ],
+            "elastic-vault": [
+                "dist/elastic-vault.d.ts"
             ]
         }
     },

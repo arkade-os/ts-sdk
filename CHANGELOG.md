@@ -64,6 +64,10 @@ style and have not been backfilled.
 
 ### Features
 
+- **`@arkade-os/spellbook/elastic-vault` coordinates a treasury and four independent slots.** The ElasticBank and ElasticLiquidity sources, funded order codec, split and merge planner, share pricing and history helpers support one LP token. Partial cash-only exits require explicit consent.
+
+- **`@arkade-os/spellbook/drand` shares a chain-selected verifier for Quicknet and EVMnet.** The separate `drand-clock` entry point schedules funding and admission and parses relay records without loading the pairing code.
+
 - **`@arkade-os/spellbook/evmnet` verifies drand EVMnet rounds.** The BN254 verifier checks the pinned group key, derives randomness from the signature and isolates persisted proofs by chain. Contracts can use the EVMnet spell to verify the committed round.
 
 - **`@arkade-os/spellbook/txid-reader` can prefetch required transactions for a single verification.** `withTxidPrefetch` lets dependent lookups reuse the same indexed rows after requests finish. It checks every required ID, rejects incomplete responses and releases the rows when the check ends.

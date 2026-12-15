@@ -1,0 +1,87 @@
+import { describe, expect, it } from "vitest";
+import { elasticEquity, orderElasticMoves } from "../src/elastic-history";
+
+const coin = (id: number, vout: number, time = 0) => ({
+    txid: id.toString(16).padStart(64, "0"),
+    vout,
+    createdAt: new Date(time),
+});
+
+describe("elastic vault equity", () => {
+    const bank = { outpoint: coin(1, 0), navSats: 80n, supply: 123n, activeCount: 1 };
+    const active = {
+        outpoint: coin(2, 0),
+        navSats: 20n,
+        supply: 100n,
+        lockedSats: 50n,
+        valueSats: 400n,
+    };
+    const parked = { outpoint: coin(1, 2), navSats: 0n, supply: 50n, valueSats: 330n };
+
+    it("uses only committed NAV and current treasury supply across all controls", () => {
+        expect(elasticEquity(bank, [active, parked], 2)).toEqual({ navSats: 100n, supply: 123n });
+        const navSats = 1n << 54n;
+        const treasury = { ...bank, navSats, activeCount: 0 };
+        expect(elasticEquity(treasury, [parked], 1)).toEqual({ navSats, supply: 123n });
+    });
+
+    it("requires the full control set, including parked slots and the treasury", () => {
+        expect(elasticEquity(undefined, [active, parked], 2)).toBeUndefined();
+        expect(elasticEquity(bank, [active], 2)).toBeUndefined();
+        expect(elasticEquity(bank, [active, undefined], 2)).toBeUndefined();
+        expect(elasticEquity(bank, [active, parked], 1)).toBeUndefined();
+        expect(elasticEquity({ ...bank, activeCount: 2 }, [active, parked], 2)).toBeUndefined();
+        expect(elasticEquity({ ...bank, activeCount: 0 }, [], 0)).toBeUndefined();
+    });
+
+    it("rejects reused outputs, invalid amounts and missing supply", () => {
+        for (const outpoint of [bank.outpoint, parked.outpoint, coin(1, -1), coin(3, 2 ** 32)]) {
+            expect(elasticEquity(bank, [{ ...active, outpoint }, parked], 2)).toBeUndefined();
+        }
+        expect(elasticEquity(bank, [active, { ...parked, navSats: -1n }], 2)).toBeUndefined();
+        expect(elasticEquity({ ...bank, supply: 0n }, [active, parked], 2)).toBeUndefined();
+        expect(elasticEquity({ ...bank, navSats: -1n }, [active, parked], 2)).toBeUndefined();
+    });
+});
+
+describe("elastic vault history", () => {
+    const output = (id: number, vout: number, time = 0) => ({ coin: coin(id, vout, time) });
+    type Entry = ReturnType<typeof output>;
+    const replay = (lanes: Entry[][]) => orderElasticMoves(lanes, (row) => row.coin);
+
+    it("waits for every predecessor of a shared transaction even when timestamps regress", () => {
+        const bank = [output(1, 0), output(4, 0, 100), output(2, 0, 1)];
+        const first = [output(1, 2), output(4, 1, 100), output(3, 0), output(2, 1, 1)];
+        const second = [output(1, 3), output(5, 0, 100)];
+        const steps = replay([bank, first, second]);
+        expect(steps.map(([move]) => move.after.coin.txid)).toEqual(
+            [4, 3, 2, 5].map((id) => coin(id, 0).txid),
+        );
+        expect(steps[2]).toEqual([
+            { lane: 0, before: bank[1], after: bank[2] },
+            { lane: 1, before: first[2], after: first[3] },
+        ]);
+        expect(steps[1][0].after).toBe(first[2]);
+    });
+
+    it("orders independent transactions by time then transaction ID", () => {
+        const steps = replay([
+            [output(1, 0), output(2, 0, 5)],
+            [output(1, 1), output(4, 0, 1)],
+            [output(1, 2), output(3, 0, 1)],
+        ]);
+        expect(steps.map(([move]) => move.lane)).toEqual([2, 1, 0]);
+        expect(replay([[output(1, 0)], [output(1, 1)]])).toEqual([]);
+    });
+
+    it("refuses contradictory shared spend order or an incomplete activation", () => {
+        const bank = [output(1, 0), output(2, 0), output(3, 0)];
+        expect(() => replay([bank, [output(1, 1), output(3, 1), output(2, 1)]])).toThrow(
+            /spend order/,
+        );
+        expect(() => replay([bank, []])).toThrow(/Missing/);
+        expect(() => replay([bank, [output(4, 0)]])).toThrow(/activations/);
+        expect(() => replay([bank, [output(1, 0)]])).toThrow(/duplicate/);
+        expect(() => replay([[...bank, output(2, 1)]])).toThrow(/Repeated/);
+    });
+});

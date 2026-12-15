@@ -98,6 +98,61 @@ In TypeScript, `@arkade-os/spellbook/evmnet` provides `verifyEvmnet`, `createEvm
 
 The verifier uses the drand construction implemented in the [Arkade Heroes beacon](https://github.com/Kukks/Arkade-Heroes/tree/2085b0491125616b007b511ddabd83534e138f88/packages/beacon).
 
+## Choosing and verifying a drand round
+
+Select the chain from the contract policy. Commit its round before the draw. Keep the chain, round and application inputs fixed through retries and restarts. A failure to fetch or verify a proof leaves that draw unresolved.
+
+```ts
+import { drandFundingWindow, drandAdmissionWindow } from "@arkade-os/spellbook/drand-clock";
+import { createDrandVerifier } from "@arkade-os/spellbook/drand";
+
+const chain = "quicknet";
+const now = Date.now();
+const { round, minExpiryMs } = drandFundingWindow(chain, now, {
+    leadMs: 3000, minLifetimeSeconds: 7200,
+});
+const window = drandAdmissionWindow(chain, round, now, { minLeadMs: 1000, maxLeadMs: 9000 });
+// Check input expiry against minExpiryMs and recheck window.open at admission.
+// After publication, use the round from the accepted transaction.
+const verifier = createDrandVerifier(chain);
+const proof = await verifier.readRound(round);
+console.log(proof.randomness);
+```
+
+`drand-clock` has no pairing dependencies. Its timestamps ending in `Ms` are Unix milliseconds. The draw time `expires` is in Unix seconds. Admission includes the opening instant and excludes the cutoff. `parseDrandProofRecord` checks the transport format only. Use `verifyStoredDrandProof(chain, round, record)` on persisted data and require a verified result. A verified signature determines the randomness. If the contract mixes in a domain, ticket and index, pass those exact bytes and the verified signature to `verifier.deriveDraw`. Never switch chains on failure. The EVMnet restrictions above still apply.
+
+## Elastic vaults with a shared LP token
+
+Use the `ElasticBank` and `ElasticLiquidity` source bundles from the package root with an **Arkade 0.3** compiler. Their entries are `lib/beacon_elastic_bank.ark` and `lib/beacon_elastic_liquidity.ark`. Compile the bank with the sibling liquidity source. The npm 0.2 compiler used by the package's older fixtures cannot compile these sources. Pin the resulting artifacts, constructor parameters and signing mode at funding.
+
+One treasury tracks the share supply and the number of funded slots. Its constructor binds the treasury control, share asset, reserve recipient, fees, recovery margin and **four** independent slot control IDs. Each slot needs its own application contract enforcing activation, allocation authorization, local work, settlement, renewal, return and retirement. Check the original control issuance and slot scripts before trusting a deployment. The bank does not define the application's settlement rules.
+
+```ts
+import { planElasticVault, quoteElasticScale } from "@arkade-os/spellbook/elastic-vault";
+
+const treasury = { phase: "idle", navSats: 100_000n, supply: 100_000n, activeCount: 0 };
+const slots = Array.from({ length: 4 }, () => ({ phase: "idle", navSats: 0n, ready: true }));
+const plan = planElasticVault(treasury, slots, [true, true, true, true]);
+if (plan.action === "scale") {
+    const next = quoteElasticScale(treasury, slots[plan.lane]!, plan.amount);
+    // First split leaves 80,000 sats in the treasury and 20,000 in slot zero.
+    console.log(next.bankNav, next.slotNav, next.activeCount);
+}
+```
+
+Give the planner independently verified heads in control order. Use `undefined` for missing slots and `ready: false` for unspendable heads. Supply the desired capacity as a boolean per slot. Each step spends the bank and at most one slot for scaling. Read fresh heads after confirmation and plan again. Work inside funded slots proceeds independently. The planner never signs or submits a transaction.
+
+| Operation | Rule |
+| --- | --- |
+| Split or merge | Open a parked slot with 2,500 to 1,000,000 sats, at most half the treasury cash. Leave room to merge every slot at its cap. Merge returns an idle slot's full equity. Supply stays constant. |
+| Deposit | Park all slots first. Mint at the current price after the retained deposit fee. Resulting treasury equity cannot exceed 1,000,000 sats on deposit. |
+| Ordinary withdrawal | Park all slots first. Burn at full equity, up to 5,000,000 sats. The last burn waives the fee and requires all four parked controls. The five 330-sat carriers go to the configured reserve recipient. |
+| Partial cash-only withdrawal | Requires explicit consent in the order. Burn against treasury cash after available merges, subject to the signed minimum. The exiting shares give up their claim on the remaining slots. |
+
+`encodeLiquidityOrder` and `decodeLiquidityOrder` handle the 66 bytes of packet 46. To prioritize funded requests, pass `{ fees, orders, member }` as a fourth argument to `planElasticVault`. Each request carries an `order`. The member callback checks the request and returns its input value and shares, or undefined if ineligible. The planner quotes requests in order against projected cash after available merges. It skips a final redemption until it can collect all four controls. Check funding, destination, deadlines and signed terms again against the actual inputs on fill. An expired request can refund its original sats and shares.
+
+Use `orderElasticMoves` to replay verified histories from a common activation, advancing shared transactions atomically. Use `elasticEquity(treasuryHead, slotHeads, 4)` for the combined NAV and the treasury's share supply. Exclude carriers and pending stakes from each head's NAV. Incomplete or contradictory heads yield no valuation. Pass the result to the `token-vault` share and position helpers below. Only transaction verification can establish that the heads are genuine and current.
+
 ## Token vault and batches
 
 | Import | Purpose |
