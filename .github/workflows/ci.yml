@@ -46,6 +46,12 @@ jobs:
       - name: Type-check sdk type tests
         run: pnpm -C packages/sdk run typecheck:types
 
+      # Before the build, so tests resolve @arkade-os/sdk to source (vitest
+      # aliases, #986). With no dist to fall back on, CI fails on any SDK
+      # import that isn't aliased, instead of silently using a stale build.
+      - name: Unit tests
+        run: pnpm run test:unit
+
       - name: Build
         run: pnpm run build
 
@@ -58,9 +64,6 @@ jobs:
 
       - name: Verify publish shape
         run: pnpm -r exec npm pack --dry-run --ignore-scripts
-
-      - name: Unit tests
-        run: pnpm run test:unit
 
   integration:
     name: Integration (${{ matrix.package }} / ${{ matrix.group }})
