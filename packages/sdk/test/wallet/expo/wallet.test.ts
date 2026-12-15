@@ -132,6 +132,21 @@ describe("ExpoWallet", () => {
         expect(walletStub.dispose).toHaveBeenCalledTimes(1);
     });
 
+    it("setup hands newWallet to Wallet.create", async () => {
+        walletCreateMock.mockResolvedValue(createWalletStub());
+        const { ExpoWallet } = await loadExpoWallet();
+
+        const wallet = await ExpoWallet.setup({
+            identity: {} as any,
+            storage: {} as any,
+            newWallet: true,
+            background: { taskQueue: new QueueWithConfig() as any },
+        } as any);
+
+        expect(walletCreateMock.mock.calls[0][0].newWallet).toBe(true);
+        await wallet.dispose();
+    });
+
     it("foreground polling runs tasks, acknowledges results, and reseeds", async () => {
         vi.useFakeTimers();
 

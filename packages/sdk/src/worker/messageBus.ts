@@ -195,6 +195,8 @@ type Initialize = {
         concurrentSpending?: boolean;
         walletMode?: "auto" | "static" | "hd";
         lazyInitialization?: boolean;
+        /** @see ReadonlyWalletConfig.newWallet */
+        newWallet?: boolean;
         watcherConfig?: Partial<Omit<ContractWatcherConfig, "indexerProvider">>;
         /** @see WalletConfig.lookAheadWindow */
         lookAheadWindow?: number;
@@ -629,6 +631,7 @@ export class MessageBus {
                 concurrentSpending: config.concurrentSpending,
                 walletMode: config.walletMode,
                 lazyInitialization: config.lazyInitialization,
+                newWallet: config.newWallet,
                 watcherConfig: config.watcherConfig,
                 lookAheadWindow: config.lookAheadWindow,
                 oneShotSubmit: config.oneShotSubmit,
@@ -648,6 +651,7 @@ export class MessageBus {
         const identity = hydrateIdentity(serialized) as ReadonlyIdentity;
         const readonlyWallet = await ReadonlyWallet.create({
             lazyInitialization: config.lazyInitialization,
+            newWallet: config.newWallet,
             identity,
             arkProvider,
             indexerProvider,
