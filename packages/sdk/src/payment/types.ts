@@ -99,8 +99,8 @@ export interface PaymentRequest {
     /**
      * Spend exactly these (normalized) virtual outputs, as {@link SendParams.selectedVtxos}:
      * ungated like `settle({ inputs })`, and a shortfall is an error, not a top-up. Only rails
-     * spending the wallet's own coins (`ark`, `ark-asset`, `onchain`) can honour it;
-     * counterparty-funded rails must REFUSE, not ignore it.
+     * spending the wallet's own coins (`ark`, `ark-asset`, `onchain`, `collab-exit`) can honour
+     * it; counterparty-funded rails must REFUSE, not ignore it.
      */
     selectedVtxos?: NormalizedExtendedVirtualCoin[];
 }

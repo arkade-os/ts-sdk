@@ -1,4 +1,5 @@
 import { hex } from "@scure/base";
+import { Address, OutScript } from "@scure/btc-signer";
 import { equalBytes } from "@scure/btc-signer/utils.js";
 import type { IWallet } from ".";
 import {
@@ -16,6 +17,8 @@ import {
     executorContractParams,
     executorKeysOf,
 } from "../contracts/handlers/executor";
+import { ArkadeContractHandler } from "../contracts/handlers/arkade";
+import { serializeArkadeContractParams } from "../arkade/program";
 import { deriveDescriptorLeafPubKey, identityDescriptor } from "../identity/descriptor";
 import {
     type Network,
@@ -25,6 +28,8 @@ import {
 } from "../networks";
 import { ArkAddress } from "../script/address";
 import {
+    COLLAB_EXIT_TEMPLATE_ID,
+    collabExitContract,
     DEFAULT_TEMPLATE_IDS,
     type ExecutorDefault,
     type DelegationParams,
@@ -96,6 +101,13 @@ export interface RegistrationOptions {
      * Without it the operator's key alone signs for the function with Arkade Script.
      */
     emulatorPubkey?: string;
+}
+
+export interface CollabExitRegistration {
+    address: string;
+    templateId: string;
+    variables: Record<string, string>;
+    delegation: ExecutorDelegation;
 }
 
 /** What the manager needs of a wallet: its key, its operator and its contracts. */
@@ -601,6 +613,16 @@ export interface IExecutorManager {
         params: DelegationOptions,
         options?: RegistrationOptions,
     ): Promise<ExecutorWatchRegistration>;
+    supportsCollabExit(): Promise<boolean>;
+    /**
+     * Register a collaborative exit to `destination`, a segwit address, that the executor runs in
+     * its next batch. The contract is persisted, not generically spendable, so the wallet can
+     * spend back a coin the executor never exits.
+     */
+    registerCollabExit(
+        destination: string,
+        options: { maxFee: number; exitDelay?: number },
+    ): Promise<CollabExitRegistration>;
 }
 
 /** What a public call reads once, however many keys it registers, and only when it needs it. */
@@ -650,6 +672,64 @@ export class ExecutorManagerImpl implements IExecutorManager {
         registration?: RegistrationOptions,
     ): Promise<ExecutorWatchRegistration> {
         return this.registerBoardingAt(undefined, options, registration);
+    }
+
+    async supportsCollabExit(): Promise<boolean> {
+        const templates = await this.executorProvider.listTemplates();
+        return templates.some((t) => t.id === COLLAB_EXIT_TEMPLATE_ID && t.status === "active");
+    }
+
+    async registerCollabExit(
+        destination: string,
+        options: { maxFee: number; exitDelay?: number },
+    ): Promise<CollabExitRegistration> {
+        const { info, operator, network, hrp, serverPubKey } = await this.lazyReads().context();
+        if (!Number.isSafeInteger(options.maxFee) || options.maxFee < 0) {
+            throw new Error(`maxFee ${options.maxFee} must be a non-negative integer`);
+        }
+        const { script, variables } = collabExitContract(
+            { batchCosignerPubkey: info.batchCosignerPubkey, operatorPubkey: info.operatorPubkey },
+            await this.wallet.identity.compressedPublicKey(),
+            OutScript.encode(Address(network).decode(destination)),
+            {
+                maxFee: options.maxFee,
+                exitDelay: options.exitDelay ?? delaySequence(operator.unilateralExitDelay),
+            },
+        );
+        const address = script.address(hrp, serverPubKey).encode();
+        const delegation = await this.executorProvider.registerDelegation(
+            COLLAB_EXIT_TEMPLATE_ID,
+            variables,
+            { signal: timeoutSignal(EXECUTOR_REQUEST_TIMEOUT_MS) },
+        );
+        const [input] = delegation.inputs;
+        if (delegation.inputs.length !== 1 || !input || input.onchain) {
+            throw new Error(
+                `executor's collab exit delegation has ${delegation.inputs.length} inputs, expected one offchain input`,
+            );
+        }
+        if (input.address.toLowerCase() !== address) {
+            throw new Error(
+                `executor derived a different address: expected ${address}, got ${input.address}`,
+            );
+        }
+        if (delegation.status !== "active") {
+            throw new Error(`executor collab exit ${address} is ${delegation.status}`);
+        }
+        const manager = await this.wallet.getContractManager();
+        await manager.createContract({
+            type: ArkadeContractHandler.type,
+            params: serializeArkadeContractParams({
+                program: script.program,
+                args: script.args,
+                operatorKey: script.keys.operatorKey,
+            }),
+            script: hex.encode(script.pkScript),
+            address,
+            label: "Delegated collaborative exit",
+            metadata: { collabExitDestination: destination },
+        });
+        return { address, templateId: COLLAB_EXIT_TEMPLATE_ID, variables, delegation };
     }
 
     async registerRenewal(

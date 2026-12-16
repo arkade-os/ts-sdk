@@ -7,6 +7,7 @@ export { PaymentRouter, AmbiguousRouteError } from "./router";
 export { arkRail } from "./rails/ark";
 export { arkAssetRail, ASSET_CARRIER_SATS } from "./rails/arkAsset";
 export { onchainRail, walletFeeSource } from "./rails/onchain";
+export { collabExitRail, COLLAB_EXIT_RAIL } from "./rails/collabExit";
 
 import { PaymentRouter } from "./router";
 import { arkRail } from "./rails/ark";

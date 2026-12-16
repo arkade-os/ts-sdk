@@ -569,6 +569,7 @@ import {
     DELEGATION_REGISTERED_KEY,
     DELEGATION_STATUS_KEY,
     DelegatedWallet,
+    CollabExitRegistration,
     DelegationOptions,
     ExecutorManagerImpl,
     ExecutorWatchMetadata,
@@ -1321,6 +1322,7 @@ export type {
     DelegationOptions,
     ExecutorWatchMetadata,
     ExecutorWatchRegistration,
+    CollabExitRegistration,
     RegistrationOptions,
     // Repositories
     ManagedConnection,
@@ -1355,6 +1357,7 @@ export type {
     ExecutorDefault,
 } from "./script/executor/executorTemplate";
 export {
+    COLLAB_EXIT_TEMPLATE_ID,
     DELEGATED_BOARDING_ARTIFACT,
     DELEGATED_BOARDING_PROGRAM,
     UNIFIED_CLAIM_TEMPLATE_ID,

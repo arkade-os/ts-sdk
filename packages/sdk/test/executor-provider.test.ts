@@ -3,13 +3,17 @@ import { Address, OutScript, ScriptNum } from "@scure/btc-signer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RestExecutorProvider } from "../src/providers/executor";
 import { ExecutorRequestError } from "../src/providers/executor";
-import { DEFAULT_TEMPLATE_IDS } from "../src/script/executor/executorTemplate";
+import {
+    COLLAB_EXIT_TEMPLATE_ID,
+    DEFAULT_TEMPLATE_IDS,
+} from "../src/script/executor/executorTemplate";
 import {
     delegatedContracts,
     ExecutorManagerImpl,
     watchExecutorContracts,
 } from "../src/wallet/executor";
 import { ExecutorContractHandler } from "../src/contracts/handlers/executor";
+import { ArkadeContractHandler } from "../src/contracts/handlers/arkade";
 import { WALLET_RECEIVE_SOURCE } from "../src/contracts/metadata";
 import { rateGate } from "../src/providers/rateGate";
 import { ContractManager, InMemoryContractRepository, InMemoryWalletRepository } from "../src";
@@ -1594,6 +1598,69 @@ describe("watchExecutorContracts", () => {
         } finally {
             await manager.dispose();
         }
+    });
+});
+
+describe("ExecutorManagerImpl.registerCollabExit", () => {
+    const destination = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
+    const pkScript = "5120647ad92253fd1010d064557238c82898ba2dbe9bf47e02c39dfb58b369cdc578";
+    const address = new ArkAddress(
+        hex.decode(vectors.operatorPubkey).subarray(1),
+        hex.decode(pkScript).subarray(2),
+        "tark",
+    ).encode();
+    const variables = {
+        owner: vectors.owner,
+        exit_delay: "010040",
+        dest_version: "",
+        dest_program: "751e76e8199196d454941c45d1b3a323f1433bd6",
+        dest_script: "0014751e76e8199196d454941c45d1b3a323f1433bd6",
+        max_fee: "e803",
+    };
+    const input = { name: "funds", onchain: false, script: pkScript, address };
+
+    beforeEach(() => contractManager.createContract.mockClear());
+
+    it("registers the address the executor derives and persists it as an arkade contract", async () => {
+        const provider = makeProvider({ inputs: [input] });
+        const registration = await new ExecutorManagerImpl(provider, wallet).registerCollabExit(
+            destination,
+            { maxFee: 1000 },
+        );
+        expect(registration).toMatchObject({ address, templateId: COLLAB_EXIT_TEMPLATE_ID });
+        expect(provider.registerDelegation).toHaveBeenCalledWith(
+            COLLAB_EXIT_TEMPLATE_ID,
+            variables,
+            { signal: expect.any(AbortSignal) },
+        );
+        expect(contractManager.createContract).toHaveBeenCalledWith(
+            expect.objectContaining({ type: "arkade", script: pkScript, address }),
+        );
+        const [[row]] = contractManager.createContract.mock.calls as unknown as [
+            [{ params: Record<string, string> }],
+        ];
+        expect(hex.encode(ArkadeContractHandler.createScript(row.params).pkScript)).toBe(pkScript);
+    });
+
+    it("persists nothing when the executor derives another address", async () => {
+        const provider = makeProvider({ inputs: [{ ...input, address: "tark1qother" }] });
+        await expect(
+            new ExecutorManagerImpl(provider, wallet).registerCollabExit(destination, {
+                maxFee: 1000,
+            }),
+        ).rejects.toThrow("executor derived a different address");
+        expect(contractManager.createContract).not.toHaveBeenCalled();
+    });
+
+    it("refuses a destination on another network before asking the executor", async () => {
+        const provider = makeProvider({ inputs: [input] });
+        await expect(
+            new ExecutorManagerImpl(provider, wallet).registerCollabExit(
+                "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
+                { maxFee: 1000 },
+            ),
+        ).rejects.toThrow();
+        expect(provider.registerDelegation).not.toHaveBeenCalled();
     });
 });
 

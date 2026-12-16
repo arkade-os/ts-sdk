@@ -1,8 +1,8 @@
 /**
  * `onchain-swap` — pay an L1 address out of an Arkade balance through a solver, via the v2 swap
- * client. Ranked ahead of core's `onchain` rail with both registered: an out-of-range request
- * drops this rail at `available()` and `onchain` wins with no error. The id is what an app's
- * `priority` array names, so it must stay `"onchain-swap"`.
+ * client. Ranked ahead of core's `collab-exit` and `onchain` rails: an out-of-range request
+ * drops this rail at `available()` and a collaborative exit wins with no error. The id is what
+ * an app's `priority` array names, so it must stay `"onchain-swap"`.
  *
  * **The claim fee.** The trader claims the solver's L1 HTLC itself and the fee comes out of the
  * output (`payout = utxo.amount - fee`), which the swap quote knows nothing about. So the rail
@@ -46,8 +46,8 @@ export const claimFeeSats = (deps: OnchainSwapRailDeps): bigint =>
     BigInt(Math.ceil((deps.claimVsize ?? ONCHAIN_CLAIM_VSIZE) * deps.claimFeeRateSatVb));
 
 /**
- * Register alongside core's rails, ranked ahead of `onchain`:
- * `["ark", "lightning", "onchain-swap", "onchain"]`. See
+ * Register alongside core's rails, ranked ahead of `collab-exit` and `onchain`:
+ * `["ark", "lightning", "onchain-swap", "collab-exit", "onchain"]`. See
  * {@link createSwapPaymentRouter}.
  */
 export function onchainSwapRail(client: SwapRailClient, deps: OnchainSwapRailDeps): PaymentRail {
