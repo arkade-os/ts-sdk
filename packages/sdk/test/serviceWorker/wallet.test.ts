@@ -311,12 +311,11 @@ describe("ServiceWorkerReadonlyWallet", () => {
         const pick = [{ txid: "pick" }];
         const { navigatorServiceWorker, serviceWorker } = createServiceWorkerHarness((message) => {
             if (message.type !== "GET_BOARDING_UTXOS") return null;
-            const selectable = message.payload?.selectable;
             return {
                 id: message.id,
                 tag: messageTag,
                 type: "BOARDING_UTXOS",
-                payload: { utxos: selectable ? pick : all, selectable },
+                payload: { utxos: message.payload?.selectable ? pick : all },
             };
         });
         vi.stubGlobal("navigator", { serviceWorker: navigatorServiceWorker } as any);

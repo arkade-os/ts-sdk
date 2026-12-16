@@ -350,7 +350,7 @@ export const isLongRunningCashAction = (
 ) => request.action === "create" || request.action === "claim";
 export type ResponseGetBoardingUtxos = ResponseEnvelope & {
     type: "BOARDING_UTXOS";
-    payload: { utxos: ExtendedCoin[]; selectable?: true };
+    payload: { utxos: ExtendedCoin[] };
 };
 
 export type RequestGetTransactionHistory = RequestEnvelope & {
@@ -1806,14 +1806,13 @@ export class WalletMessageHandler
                     if (!readonlyWallet) {
                         throw new WalletNotInitializedError();
                     }
-                    const selectable = message.payload?.selectable;
-                    const utxos = selectable
+                    const utxos = message.payload?.selectable
                         ? await readonlyWallet.getSelectableBoardingUtxos()
                         : await readonlyWallet.getBoardingUtxos();
                     return this.tagged({
                         id,
                         type: "BOARDING_UTXOS",
-                        payload: { utxos, selectable },
+                        payload: { utxos },
                     });
                 }
                 case "GET_TRANSACTION_HISTORY": {

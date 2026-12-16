@@ -1413,7 +1413,7 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
 
     /**
      * @internal See {@link Wallet.getSelectableBoardingUtxos}. A worker predating the flag
-     * answers with the full list, and arkd still refuses what it cannot settle.
+     * answers with the full list, as before.
      */
     getSelectableBoardingUtxos(): Promise<ExtendedCoin[]> {
         return this.requestBoardingUtxos({ selectable: true });

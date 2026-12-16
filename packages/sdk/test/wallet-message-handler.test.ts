@@ -494,14 +494,11 @@ describe("WalletMessageHandler handleMessage", () => {
             ...request,
             payload: { selectable: true },
         } as any);
-        expect(selectable).toMatchObject({
-            payload: { utxos: [{ txid: "pick" }], selectable: true },
-        });
+        expect(selectable).toMatchObject({ payload: { utxos: [{ txid: "pick" }] } });
         expect(getBoardingUtxos).not.toHaveBeenCalled();
 
         const full = (await dispatch(updater, request as any)) as any;
         expect(full.payload.utxos).toEqual([{ txid: "all" }]);
-        expect(full.payload.selectable).toBeUndefined();
     });
 
     it("handles GET_BOARDING_UTXOS messages by asking the provider", async () => {
