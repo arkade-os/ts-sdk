@@ -71,7 +71,9 @@ describe("RestExecutorProvider", () => {
         await expect(
             new RestExecutorProvider("https://executor.test").listTemplates(),
         ).resolves.toEqual([template]);
-        expect(mockFetch).toHaveBeenCalledWith("https://executor.test/v1/templates");
+        expect(mockFetch).toHaveBeenCalledWith("https://executor.test/v1/templates", {
+            signal: undefined,
+        });
     });
 
     it("posts templateId and variables and unwraps the delegation", async () => {
@@ -1548,6 +1550,22 @@ describe("ExecutorManagerImpl.defaultTemplates", () => {
     });
 });
 
+describe("ExecutorManagerImpl.supportsCollabExit", () => {
+    it("asks again after a no, and not after a yes", async () => {
+        const provider = makeProvider();
+        const listed = (status: string) => [{ id: COLLAB_EXIT_TEMPLATE_ID, status }];
+        provider.listTemplates
+            .mockResolvedValueOnce(listed("disabled"))
+            .mockResolvedValue(listed("active"));
+        const manager = new ExecutorManagerImpl(provider, wallet);
+        expect(await manager.supportsCollabExit()).toBe(false);
+        expect(await manager.supportsCollabExit()).toBe(true);
+        expect(await manager.supportsCollabExit()).toBe(true);
+        expect(provider.listTemplates).toHaveBeenCalledTimes(2);
+        expect(provider.listTemplates).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) });
+    });
+});
+
 describe("watchExecutorContracts", () => {
     it("registers the wallet's renewal and boarding contracts, which then hold its virtual outputs", async () => {
         const indexerProvider = createMockIndexerProvider();
@@ -1649,6 +1667,16 @@ describe("ExecutorManagerImpl.registerCollabExit", () => {
                 maxFee: 1000,
             }),
         ).rejects.toThrow("executor derived a different address");
+        expect(contractManager.createContract).not.toHaveBeenCalled();
+    });
+
+    it("persists nothing when the executor's delegation is not active", async () => {
+        const provider = makeProvider({ inputs: [input], status: "cancelled" });
+        await expect(
+            new ExecutorManagerImpl(provider, wallet).registerCollabExit(destination, {
+                maxFee: 1000,
+            }),
+        ).rejects.toThrow("is cancelled");
         expect(contractManager.createContract).not.toHaveBeenCalled();
     });
 

@@ -19,6 +19,9 @@ import type { IExecutorManager } from "../../wallet/executor";
 
 export const COLLAB_EXIT_RAIL = "collab-exit";
 
+/** The executor's bound (`maxFeeRounds`): fewer would refuse a fee it can price. */
+const MAX_FEE_ROUNDS = 32;
+
 type CollabExitExecutor = Pick<IExecutorManager, "supportsCollabExit" | "registerCollabExit">;
 
 function segwitScript(address: string): Uint8Array | undefined {
@@ -59,7 +62,7 @@ function exitFee(fees: FeeInfo, amount: number, script: Uint8Array, expiry?: Dat
     }).satoshis;
     const birth = new Date();
     let fee = output;
-    for (let round = 0; round < 8; round++) {
+    for (let round = 0; round < MAX_FEE_ROUNDS; round++) {
         const next =
             output +
             estimator.evalOffchainInput({
@@ -82,6 +85,9 @@ function exitFee(fees: FeeInfo, amount: number, script: Uint8Array, expiry?: Dat
  * The contract is funded with the amount plus the quoted fee and the executor pays out what its
  * own fee leaves, up to twice the quote: the recipient gets exactly `quote.amount` only when the
  * executor charges the quoted fee.
+ *
+ * Sends to one destination at one fee share a contract: the executor exits its coins one at a
+ * time, so a second payment waits for the first one's batch.
  */
 export function collabExitRail(deps: {
     feeInfo: () => Promise<FeeInfo>;

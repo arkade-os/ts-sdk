@@ -87,7 +87,7 @@ export class ExecutorRequestError extends Error {
 
 export interface ExecutorProvider {
     getInfo(): Promise<ExecutorInfo>;
-    listTemplates(): Promise<ExecutorTemplate[]>;
+    listTemplates(options?: { signal?: AbortSignal }): Promise<ExecutorTemplate[]>;
     registerDelegation(
         templateId: string,
         variables: Record<string, string>,
@@ -133,9 +133,11 @@ export class RestExecutorProvider implements ExecutorProvider {
         return parseExecutorInfo(await response.json());
     }
 
-    async listTemplates(): Promise<ExecutorTemplate[]> {
+    async listTemplates(options?: { signal?: AbortSignal }): Promise<ExecutorTemplate[]> {
         const url = this.endpoint("/v1/templates");
-        const response = await rateGate.runHttp(url, () => baseFetch(url));
+        const response = await rateGate.runHttp(url, () =>
+            baseFetch(url, { signal: options?.signal }),
+        );
         if (!response.ok) {
             throw await failure(response, "list executor templates");
         }

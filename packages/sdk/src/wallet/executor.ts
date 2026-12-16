@@ -48,6 +48,9 @@ import { isVtxoSpent } from "./vtxo";
  */
 export const EXECUTOR_REQUEST_TIMEOUT_MS = 30_000;
 
+/** `supportsCollabExit` runs on every onchain route: a dead executor must not hold it for long. */
+const COLLAB_EXIT_PROBE_TIMEOUT_MS = 5_000;
+
 /** Metadata key: the service's status of a delegated watch. */
 export const DELEGATION_STATUS_KEY = "delegationStatus";
 /** Metadata key: the watch's expiry, in unix seconds; 0 or absent when it has none. */
@@ -636,6 +639,7 @@ export interface IExecutorManager {
         params: DelegationOptions,
         options?: RegistrationOptions,
     ): Promise<ExecutorWatchRegistration>;
+    /** Whether the executor lists the `collab_exit` template active. A `true` is cached. */
     supportsCollabExit(): Promise<boolean>;
     /**
      * Register a collaborative exit to `destination`, a segwit address, that the executor runs in
@@ -697,9 +701,18 @@ export class ExecutorManagerImpl implements IExecutorManager {
         return this.registerBoardingAt(undefined, options, registration);
     }
 
+    // Safe to keep: an executor that drops the template refuses the registration, before funding.
+    private collabExitSupported = false;
+
     async supportsCollabExit(): Promise<boolean> {
-        const templates = await this.executorProvider.listTemplates();
-        return templates.some((t) => t.id === COLLAB_EXIT_TEMPLATE_ID && t.status === "active");
+        if (this.collabExitSupported) return true;
+        const templates = await this.executorProvider.listTemplates({
+            signal: timeoutSignal(COLLAB_EXIT_PROBE_TIMEOUT_MS),
+        });
+        this.collabExitSupported = templates.some(
+            (t) => t.id === COLLAB_EXIT_TEMPLATE_ID && t.status === "active",
+        );
+        return this.collabExitSupported;
     }
 
     async registerCollabExit(
