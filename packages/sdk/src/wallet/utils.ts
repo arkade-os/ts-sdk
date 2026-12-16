@@ -239,7 +239,7 @@ export function getOwnBoardingAddress(
 }
 
 /**
- * Boarding UTXOs an SDK pick may take. A `Wallet` leaves out those an in-flight settle is
+ * Boarding UTXOs an SDK pick may take. The SDK's wallets leave out those an in-flight settle is
  * spending; any other `IWallet` answers with its full list, and its `settle` refuses a clash.
  */
 export function getSelectableBoardingUtxos(

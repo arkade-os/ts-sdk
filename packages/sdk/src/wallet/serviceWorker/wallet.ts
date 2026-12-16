@@ -1407,11 +1407,26 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
         }
     }
 
-    async getBoardingUtxos(): Promise<ExtendedCoin[]> {
+    getBoardingUtxos(): Promise<ExtendedCoin[]> {
+        return this.requestBoardingUtxos();
+    }
+
+    /**
+     * @internal See {@link Wallet.getSelectableBoardingUtxos}. A worker predating the flag
+     * answers with the full list, and arkd still refuses what it cannot settle.
+     */
+    getSelectableBoardingUtxos(): Promise<ExtendedCoin[]> {
+        return this.requestBoardingUtxos({ selectable: true });
+    }
+
+    private async requestBoardingUtxos(
+        payload?: RequestGetBoardingUtxos["payload"],
+    ): Promise<ExtendedCoin[]> {
         const message: RequestGetBoardingUtxos = {
             id: getRandomId(),
             tag: this.messageTag,
             type: "GET_BOARDING_UTXOS",
+            payload,
         };
 
         try {
