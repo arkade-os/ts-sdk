@@ -176,7 +176,9 @@ export interface ReadonlyWalletConfig extends BaseWalletConfig {
      * The wallet then stops watching operator signers and Arkade delegators retired before it
      * existed. Ignored unless the contract repository is empty. Coins under an excluded key (for
      * example at an address minted from a shared seed under a retired signer) show up only after
-     * `restore()`, which lifts the exclusion.
+     * `Wallet.restore()`, which lifts the exclusion. A `ReadonlyWallet` has no `restore()`: to
+     * lift it, `clear()` the wallet, which deletes its locally stored data, and create it again
+     * without `newWallet`.
      */
     newWallet?: boolean;
     /** Readonly identity used to derive wallet addresses. */

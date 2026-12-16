@@ -435,6 +435,47 @@ describe("newWallet watch scope", () => {
         }
     });
 
+    it("losing a concurrent create drops its own delegator from the winning record", async () => {
+        const repos = freshRepos();
+        // Another tab, configured without the delegator, writes its record between this
+        // wallet's read and its birth write.
+        const atomic = repos.walletRepository.atomicWalletState!;
+        const update = atomic.update.bind(atomic);
+        let raced = false;
+        vi.spyOn(atomic, "update").mockImplementation(async (updater) => {
+            const before = (await repos.walletRepository.getWalletState()) ?? {};
+            const birthWrite =
+                before.settings?.[WATCH_EXCLUSIONS_KEY] === undefined &&
+                updater(structuredClone(before)).settings?.[WATCH_EXCLUSIONS_KEY] !== undefined;
+            if (birthWrite && !raced) {
+                raced = true;
+                await seed(repos, {
+                    v: 1,
+                    deprecatedSigners: DEPRECATED,
+                    retiredDelegates: [RETIRED_DELEGATE],
+                });
+            }
+            return update(updater);
+        });
+        const { wallet } = await boot({
+            repos,
+            newWallet: true,
+            hd: true,
+            delegateKey: `02${RETIRED_DELEGATE}`,
+        });
+        try {
+            expect(raced).toBe(true);
+            expect(await storedRecord(repos)).toEqual({
+                v: 1,
+                deprecatedSigners: DEPRECATED,
+                retiredDelegates: [],
+            });
+            expect(internals(wallet)._watchExclusions?.retiredDelegates).toEqual(new Set());
+        } finally {
+            await wallet.dispose();
+        }
+    });
+
     it("a readonly wallet honours the flag", async () => {
         const repos = freshRepos();
         const wallet = await ReadonlyWallet.create({

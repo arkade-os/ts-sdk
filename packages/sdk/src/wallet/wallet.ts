@@ -1165,6 +1165,8 @@ export class ReadonlyWallet implements IReadonlyWallet {
                       },
             );
             this._watchExclusions = await read();
+            // The winner may have recorded the delegator this wallet is configured with.
+            await this.pruneWatchExclusions();
         } catch (e) {
             this._watchExclusions = undefined;
             console.warn("Unable to load the watch exclusions; watching every signer", e);
