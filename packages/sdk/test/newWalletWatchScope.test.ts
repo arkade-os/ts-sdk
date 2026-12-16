@@ -426,32 +426,37 @@ describe("newWallet watch scope", () => {
                 expect(
                     keys(internals(wallet).receiveCandidateDeps().deprecatedSignerPubKeys),
                 ).toEqual(DEPRECATED);
-            } finally {
-                await wallet.dispose();
-            }
-
-            // The next boot catches the baseline up on the full set.
-            const next = await boot({ repos, hd: true });
-            try {
+                // The baseline covers the full set without a reboot.
                 expect(new Set((await rows(repos)).map((c) => x(c.params.serverPubKey)))).toEqual(
                     new Set([ACTIVE, ...DEPRECATED]),
                 );
             } finally {
-                await next.wallet.dispose();
+                await wallet.dispose();
             }
         }, 20_000);
 
-        it("a scan that throws still leaves no record", async () => {
-            const { wallet, repos } = await boot({ newWallet: true });
+        it("a scan that throws still leaves no record, and the full set watched", async () => {
+            const { wallet, repos } = await boot({ newWallet: true, hd: true });
             try {
+                const manager = await wallet.getContractManager();
+                const refill = vi.spyOn(manager, "refillLookAhead");
+                const notify = vi.spyOn(
+                    wallet as unknown as { notifyBoardingRotation(): void },
+                    "notifyBoardingRotation",
+                );
                 vi.spyOn(wallet.arkProvider, "getInfo").mockRejectedValue(new Error("scan failed"));
                 await expect(wallet.restore()).rejects.toThrow("scan failed");
                 expect(await storedRecord(repos)).toBeUndefined();
                 expect(internals(wallet)._watchExclusions).toBeUndefined();
+                expect(new Set((await rows(repos)).map((c) => x(c.params.serverPubKey)))).toEqual(
+                    new Set([ACTIVE, ...DEPRECATED]),
+                );
+                expect(refill).toHaveBeenCalled();
+                expect(notify).toHaveBeenCalled();
             } finally {
                 await wallet.dispose();
             }
-        });
+        }, 20_000);
     });
 
     it.each([

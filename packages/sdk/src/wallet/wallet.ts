@@ -1106,7 +1106,11 @@ export class ReadonlyWallet implements IReadonlyWallet {
         );
     }
 
-    /** Whether the contract repository holds no row; the guard for honouring `newWallet`. */
+    /**
+     * Whether the contract repository holds no row; the guard for honouring `newWallet`. Nothing
+     * stops a write between this probe and the record: `newWallet` assumes a seed generated just
+     * now, which no other wallet shares a repository with.
+     */
     protected static async isContractRepositoryEmpty(
         repository: Pick<ContractRepository, "getContractsPage">,
     ): Promise<boolean> {
@@ -1222,8 +1226,12 @@ export class ReadonlyWallet implements IReadonlyWallet {
         for (const key of delegates) unsaved.retiredDelegates.delete(key);
     }
 
-    /** Delete the record: `restore()` rescans every signer and delegator. */
-    protected async clearWatchExclusions(): Promise<void> {
+    /**
+     * Delete the record: `restore()` rescans every signer and delegator. Whether this wallet was
+     * running on one, whose watches now need widening.
+     */
+    protected async clearWatchExclusions(): Promise<boolean> {
+        const hadRecord = this._watchExclusions !== undefined;
         this._watchExclusions = undefined;
         this._unsavedPrunes.deprecatedSigners.clear();
         this._unsavedPrunes.retiredDelegates.clear();
@@ -1232,6 +1240,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
             const { [WATCH_EXCLUSIONS_KEY]: _dropped, ...settings } = state.settings;
             return { ...state, settings };
         });
+        return hadRecord;
     }
 
     /**
@@ -2813,6 +2822,116 @@ export class ReadonlyWallet implements IReadonlyWallet {
         return undefined;
     }
 
+    /** The boot's always-active rows, from the current signer set and exclusions. */
+    protected baselineContracts(baselinePubkey: Uint8Array): CreateContractParams[] {
+        // Baseline always-active contracts: `walletContractTimelocks` × {default, delegate}, bound
+        // to INDEX 0 (identity x-only key) as the permanent fallback set. Rotated display
+        // contracts are single-timelock at the current delay and tagged WALLET_RECEIVE_SOURCE;
+        // the matrix is deliberately NOT re-registered at rotated keys (it would expand per boot).
+        // The matrix also fans the OPERATOR-signer axis (current + every deprecated signer), so funds
+        // on a rotated-signer contract are watched from boot, not only after restore(). Deduped
+        // by scriptHex.
+        // Delegate rows fan over the configured key and Arkade's retired ones.
+        const delegatePubKeys = delegateDiscoveryKeys({
+            delegatePubKey:
+                this.offchainTapscript instanceof DelegateVtxo.Script
+                    ? this.offchainTapscript.options.delegatePubKey
+                    : undefined,
+            retiredDelegatePubKeys: this.retiredDelegateKeys(),
+        });
+        const baselineSigners = [
+            this.offchainTapscript.options.serverPubKey,
+            ...this.discoverableDeprecatedSigners(),
+        ];
+        const seenBaselineScripts = new Set<string>();
+        const baseline: CreateContractParams[] = [];
+        for (const serverPubKey of baselineSigners) {
+            for (const csvTimelock of this.walletContractTimelocks) {
+                const csvTimelockStr = timelockToSequence(csvTimelock).toString();
+                const defaultScript = new DefaultVtxo.Script({
+                    pubKey: baselinePubkey,
+                    serverPubKey,
+                    csvTimelock,
+                });
+                const defaultScriptHex = hex.encode(defaultScript.pkScript);
+
+                if (!seenBaselineScripts.has(defaultScriptHex)) {
+                    seenBaselineScripts.add(defaultScriptHex);
+                    // Persisted before the boarding baseline below, so in the degenerate
+                    // equal-delay collision the index-0 row stays `default` (first-wins).
+                    baseline.push({
+                        type: "default",
+                        params: {
+                            pubKey: hex.encode(defaultScript.options.pubKey),
+                            serverPubKey: hex.encode(serverPubKey),
+                            csvTimelock: csvTimelockStr,
+                        },
+                        script: defaultScriptHex,
+                        address: defaultScript.address(this.network.hrp, serverPubKey).encode(),
+                        state: "active",
+                    });
+                }
+
+                for (const delegatePubKey of delegatePubKeys) {
+                    const delegateScript = new DelegateVtxo.Script({
+                        pubKey: baselinePubkey,
+                        serverPubKey,
+                        delegatePubKey,
+                        csvTimelock,
+                    });
+                    const delegateScriptHex = hex.encode(delegateScript.pkScript);
+
+                    if (seenBaselineScripts.has(delegateScriptHex)) continue;
+                    seenBaselineScripts.add(delegateScriptHex);
+                    baseline.push({
+                        type: "delegate",
+                        params: {
+                            pubKey: hex.encode(delegateScript.options.pubKey),
+                            serverPubKey: hex.encode(serverPubKey),
+                            delegatePubKey: hex.encode(delegateScript.options.delegatePubKey),
+                            csvTimelock: csvTimelockStr,
+                        },
+                        script: delegateScriptHex,
+                        address: delegateScript.address(this.network.hrp, serverPubKey).encode(),
+                        state: "active",
+                    });
+                }
+            }
+        }
+
+        // Baseline boarding rows, anchored at INDEX 0 (`baselinePubkey`, NOT the possibly-rotated
+        // `boardingTapscript`) so baseline deposits stay visible regardless of rotation; the CSV
+        // is index-independent. Same signer axis as above; only the signer fans, since the
+        // boarding CSV is operator-wide. Idempotent (keyed by script); a script colliding with a
+        // default one (degenerate equal delays) keeps that type and the manager widens its scope.
+        const boardingCsvTimelock =
+            this.boardingTapscript.options.csvTimelock ?? DefaultVtxo.Script.DEFAULT_TIMELOCK;
+        const boardingSigners = [
+            this.offchainTapscript.options.serverPubKey,
+            ...this.watchedDeprecatedSigners().map((h) => hex.decode(h)),
+        ];
+        for (const serverPubKey of boardingSigners) {
+            const baselineBoarding = new DefaultVtxo.Script({
+                pubKey: baselinePubkey,
+                serverPubKey,
+                csvTimelock: boardingCsvTimelock,
+            });
+            const boardingScriptHex = hex.encode(baselineBoarding.pkScript);
+            baseline.push({
+                type: "boarding",
+                params: {
+                    pubKey: hex.encode(baselineBoarding.options.pubKey),
+                    serverPubKey: hex.encode(serverPubKey),
+                    csvTimelock: timelockToSequence(boardingCsvTimelock).toString(),
+                },
+                script: boardingScriptHex,
+                address: baselineBoarding.address(this.network.hrp, serverPubKey).encode(),
+                state: "active",
+            });
+        }
+        return baseline;
+    }
+
     private async initializeContractManager(): Promise<ContractManager> {
         // When a virtualTxRepository is configured, capture each received VTXO's
         // unilateral-exit branch and prune it on spend (both best-effort).
@@ -2875,115 +2994,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
             onOnchainContractCreated: () => this.notifyBoardingRotation(),
         });
         try {
-            // Baseline always-active contracts: `walletContractTimelocks` × {default, delegate}, bound
-            // to INDEX 0 (identity x-only key) as the permanent fallback set. Rotated display
-            // contracts are single-timelock at the current delay and tagged WALLET_RECEIVE_SOURCE;
-            // the matrix is deliberately NOT re-registered at rotated keys (it would expand per boot).
-            const baselinePubkey = await baselinePubkeyPromise;
-            // The matrix also fans the OPERATOR-signer axis (current + every deprecated signer), so funds
-            // on a rotated-signer contract are watched from boot, not only after restore(). Deduped
-            // by scriptHex.
-            // Delegate rows fan over the configured key and Arkade's retired ones.
-            const delegatePubKeys = delegateDiscoveryKeys({
-                delegatePubKey:
-                    this.offchainTapscript instanceof DelegateVtxo.Script
-                        ? this.offchainTapscript.options.delegatePubKey
-                        : undefined,
-                retiredDelegatePubKeys: this.retiredDelegateKeys(),
-            });
-            const baselineSigners = [
-                this.offchainTapscript.options.serverPubKey,
-                ...this.discoverableDeprecatedSigners(),
-            ];
-            const seenBaselineScripts = new Set<string>();
-            const baseline: CreateContractParams[] = [];
-            for (const serverPubKey of baselineSigners) {
-                for (const csvTimelock of this.walletContractTimelocks) {
-                    const csvTimelockStr = timelockToSequence(csvTimelock).toString();
-                    const defaultScript = new DefaultVtxo.Script({
-                        pubKey: baselinePubkey,
-                        serverPubKey,
-                        csvTimelock,
-                    });
-                    const defaultScriptHex = hex.encode(defaultScript.pkScript);
-
-                    if (!seenBaselineScripts.has(defaultScriptHex)) {
-                        seenBaselineScripts.add(defaultScriptHex);
-                        // Persisted before the boarding baseline below, so in the degenerate
-                        // equal-delay collision the index-0 row stays `default` (first-wins).
-                        baseline.push({
-                            type: "default",
-                            params: {
-                                pubKey: hex.encode(defaultScript.options.pubKey),
-                                serverPubKey: hex.encode(serverPubKey),
-                                csvTimelock: csvTimelockStr,
-                            },
-                            script: defaultScriptHex,
-                            address: defaultScript.address(this.network.hrp, serverPubKey).encode(),
-                            state: "active",
-                        });
-                    }
-
-                    for (const delegatePubKey of delegatePubKeys) {
-                        const delegateScript = new DelegateVtxo.Script({
-                            pubKey: baselinePubkey,
-                            serverPubKey,
-                            delegatePubKey,
-                            csvTimelock,
-                        });
-                        const delegateScriptHex = hex.encode(delegateScript.pkScript);
-
-                        if (seenBaselineScripts.has(delegateScriptHex)) continue;
-                        seenBaselineScripts.add(delegateScriptHex);
-                        baseline.push({
-                            type: "delegate",
-                            params: {
-                                pubKey: hex.encode(delegateScript.options.pubKey),
-                                serverPubKey: hex.encode(serverPubKey),
-                                delegatePubKey: hex.encode(delegateScript.options.delegatePubKey),
-                                csvTimelock: csvTimelockStr,
-                            },
-                            script: delegateScriptHex,
-                            address: delegateScript
-                                .address(this.network.hrp, serverPubKey)
-                                .encode(),
-                            state: "active",
-                        });
-                    }
-                }
-            }
-
-            // Baseline boarding rows, anchored at INDEX 0 (`baselinePubkey`, NOT the possibly-rotated
-            // `boardingTapscript`) so baseline deposits stay visible regardless of rotation; the CSV
-            // is index-independent. Same signer axis as above; only the signer fans, since the
-            // boarding CSV is operator-wide. Idempotent (keyed by script); a script colliding with a
-            // default one (degenerate equal delays) keeps that type and the manager widens its scope.
-            const boardingCsvTimelock =
-                this.boardingTapscript.options.csvTimelock ?? DefaultVtxo.Script.DEFAULT_TIMELOCK;
-            const boardingSigners = [
-                this.offchainTapscript.options.serverPubKey,
-                ...this.watchedDeprecatedSigners().map((h) => hex.decode(h)),
-            ];
-            for (const serverPubKey of boardingSigners) {
-                const baselineBoarding = new DefaultVtxo.Script({
-                    pubKey: baselinePubkey,
-                    serverPubKey,
-                    csvTimelock: boardingCsvTimelock,
-                });
-                const boardingScriptHex = hex.encode(baselineBoarding.pkScript);
-                baseline.push({
-                    type: "boarding",
-                    params: {
-                        pubKey: hex.encode(baselineBoarding.options.pubKey),
-                        serverPubKey: hex.encode(serverPubKey),
-                        csvTimelock: timelockToSequence(boardingCsvTimelock).toString(),
-                    },
-                    script: boardingScriptHex,
-                    address: baselineBoarding.address(this.network.hrp, serverPubKey).encode(),
-                    state: "active",
-                });
-            }
-            await manager.createContracts(baseline);
+            await manager.createContracts(this.baselineContracts(await baselinePubkeyPromise));
         } catch (error) {
             // No caller holds it yet, so nothing else would stop its watcher's stream and polling.
             await manager.dispose().catch(() => undefined);
@@ -4395,6 +4406,23 @@ export class Wallet
         return [...templates, ...emulated.filter((t) => !stored.has(key(t)))];
     }
 
+    /**
+     * Bring the running watches up to the set the exclusions held back: baseline rows, the
+     * boarding watcher and the look-ahead band. Best-effort: the scan persists what it finds.
+     */
+    private async watchFullScope(): Promise<void> {
+        try {
+            const manager = await this.getContractManager();
+            await manager.createContracts(
+                this.baselineContracts(await this.identity.xOnlyPublicKey()),
+            );
+            this.notifyBoardingRotation();
+            await manager.refillLookAhead();
+        } catch (e) {
+            console.warn("Widening the watch set after clearing the exclusions failed", e);
+        }
+    }
+
     private async _runRestore(gapLimit: number, ignoreBirthday: boolean): Promise<void> {
         // Keyring foreign keys sit outside the derivation tree the gap scan walks, so only the
         // unwrapped HD provider counts. `instanceof` (inside the getter), not duck-typing: a
@@ -4403,7 +4431,7 @@ export class Wallet
         const hd = provider !== undefined;
 
         // First, so a scan that fails midway leaves the wallet on the full watch set.
-        await this.clearWatchExclusions();
+        if (await this.clearWatchExclusions()) await this.watchFullScope();
 
         // Manager init, the static identity descriptor, and operator info do not use each other.
         const [manager, staticDescriptor, arkInfo, executorWatches] = await Promise.all([
