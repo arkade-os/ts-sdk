@@ -216,6 +216,7 @@ import { BoardingContractHandler } from "../contracts/handlers/boarding";
 import { ExecutorContractHandler, executorKeysOf } from "../contracts/handlers/executor";
 import { scopeOf } from "../contracts/scope";
 import {
+    COLLAB_EXIT_DESTINATION_KEY,
     delegatedContracts,
     type DelegatedContractWatch,
     type DelegationOptions,
@@ -398,6 +399,8 @@ const EXECUTOR_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const EXECUTOR_REFRESHED_KEY = "executorRefreshedAt";
 /** How long a failed registration of the receive key's twin waits before the poll tries again. */
 const EXECUTOR_RECEIVE_RETRY_MS = 10 * 60 * 1000;
+/** The executor exits a collab-exit coin in its next batch: one older than this, it is failing to. */
+const COLLAB_EXIT_RECLAIM_AFTER_MS = 60 * 60 * 1000;
 
 function dedupeTimelocks(timelocks: RelativeTimelock[]): RelativeTimelock[] {
     const seen = new Set<string>();
@@ -3363,10 +3366,44 @@ export class Wallet
     refreshExecutorWatches(): Promise<void> {
         this._executorRefreshing ??= this.refreshExecutorWatchesNow()
             .then(() => this.syncReceiveDelegation())
+            .then(() => this.reclaimCollabExits())
             .finally(() => {
                 this._executorRefreshing = undefined;
             });
         return this._executorRefreshing;
+    }
+
+    private async reclaimCollabExits(): Promise<void> {
+        if (!this._executorManager) return;
+        try {
+            const manager = await this.getContractManager();
+            const scripts = new Set(
+                (await manager.getContracts({ type: "arkade" }))
+                    .filter((c) => typeof c.metadata?.[COLLAB_EXIT_DESTINATION_KEY] === "string")
+                    .map((c) => c.script),
+            );
+            if (scripts.size === 0) return;
+            const overdue = Date.now() - COLLAB_EXIT_RECLAIM_AFTER_MS;
+            const stuck = (await this.getStoredVtxos({ withRecoverable: false })).filter(
+                (vtxo) => scripts.has(vtxo.script) && vtxo.createdAt.getTime() <= overdue,
+            );
+            for (const vtxo of stuck) {
+                if (this._executorStopping) return;
+                try {
+                    await this.send({
+                        recipients: [{ address: await this.getAddress(), amount: vtxo.value }],
+                        selectedVtxos: [vtxo],
+                    });
+                } catch (e) {
+                    console.warn(
+                        `Failed to send back the collab exit coin ${vtxo.txid}:${vtxo.vout}`,
+                        e,
+                    );
+                }
+            }
+        } catch (e) {
+            console.warn("Failed to send back the collab exits the executor did not process", e);
+        }
     }
 
     private async refreshExecutorWatchesNow(): Promise<void> {

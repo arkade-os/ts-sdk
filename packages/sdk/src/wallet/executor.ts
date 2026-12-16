@@ -59,6 +59,8 @@ export const DELEGATION_REGISTERED_KEY = "delegationRegisteredAt";
  * companion of a registration, such as the renewal contract a boarding watch boards into.
  */
 export const DELEGATION_LOCAL_STATUS = "local";
+/** Metadata key: the onchain address a collab-exit contract pays, which marks its row. */
+export const COLLAB_EXIT_DESTINATION_KEY = "collabExitDestination";
 
 /** How a delegated watch was registered, persisted on its contract row. */
 export interface ExecutorWatchMetadata {
@@ -616,8 +618,8 @@ export interface IExecutorManager {
     supportsCollabExit(): Promise<boolean>;
     /**
      * Register a collaborative exit to `destination`, a segwit address, that the executor runs in
-     * its next batch. The contract is persisted, not generically spendable, so the wallet can
-     * spend back a coin the executor never exits.
+     * its next batch. The contract is persisted, not generically spendable, so the wallet sends
+     * back to itself a coin the executor has not exited after an hour.
      */
     registerCollabExit(
         destination: string,
@@ -727,7 +729,7 @@ export class ExecutorManagerImpl implements IExecutorManager {
             script: hex.encode(script.pkScript),
             address,
             label: "Delegated collaborative exit",
-            metadata: { collabExitDestination: destination },
+            metadata: { [COLLAB_EXIT_DESTINATION_KEY]: destination },
         });
         return { address, templateId: COLLAB_EXIT_TEMPLATE_ID, variables, delegation };
     }

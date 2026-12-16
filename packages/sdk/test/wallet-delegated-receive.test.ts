@@ -8,9 +8,12 @@ import {
     RestArkProvider,
     Wallet,
     type Contract,
+    type SendParams,
 } from "../src";
+import { serializeArkadeContractParams } from "../src/arkade/program";
 import { RETIRED_EMULATOR_PUBKEYS } from "../src/networks";
-import { DEFAULT_TEMPLATE_IDS } from "../src/script/executor/executorTemplate";
+import { collabExitContract, DEFAULT_TEMPLATE_IDS } from "../src/script/executor/executorTemplate";
+import { COLLAB_EXIT_DESTINATION_KEY } from "../src/wallet/executor";
 import { saveVtxosForContract } from "../src/contracts/vtxoOwnership";
 import { collectContracts } from "../src/repositories/contractRepository";
 import { HDDescriptorProvider } from "../src/wallet/hdDescriptorProvider";
@@ -435,5 +438,53 @@ describe("an HD wallet's receive address under an Executor", () => {
             expect(await statusOf(wallet, oldest)).toBe("expired");
             await wallet.dispose();
         });
+    });
+});
+
+describe("a collab exit the Executor does not process", () => {
+    it("is sent back to the wallet's address after an hour", async () => {
+        const { wallet } = await hdWallet({ opted: false });
+        const { script } = collabExitContract(
+            {
+                batchCosignerPubkey: vectors.batchCosignerPubkey,
+                operatorPubkey: vectors.operatorPubkey,
+            },
+            await wallet.identity.compressedPublicKey(),
+            hex.decode("0014751e76e8199196d454941c45d1b3a323f1433bd6"),
+            { exitDelay: 144, maxFee: 1000 },
+        );
+        const contract = await (await wallet.getContractManager()).createContract({
+            type: "arkade",
+            params: serializeArkadeContractParams({
+                program: script.program,
+                args: script.args,
+                operatorKey: script.keys.operatorKey,
+            }),
+            script: hex.encode(script.pkScript),
+            address: script.address(wallet.network.hrp, wallet.operatorPubkey).encode(),
+            metadata: {
+                [COLLAB_EXIT_DESTINATION_KEY]: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx",
+            },
+        });
+        const coin = (txid: string, age: number) =>
+            createMockExtendedVtxo({
+                txid: txid.repeat(32),
+                value: 10_304,
+                script: contract.script,
+                createdAt: new Date(Date.now() - age),
+            });
+        await saveVtxosForContract(wallet.walletRepository, contract, [
+            coin("aa", 61 * 60 * 1000),
+            coin("bb", 59 * 60 * 1000),
+        ]);
+        const send = vi.spyOn(wallet, "send").mockResolvedValue("txBACK");
+
+        await wallet.refreshExecutorWatches();
+
+        expect(send).toHaveBeenCalledOnce();
+        const [{ recipients, selectedVtxos }] = send.mock.calls[0] as [SendParams];
+        expect(recipients).toEqual([{ address: await wallet.getAddress(), amount: 10_304 }]);
+        expect(selectedVtxos!.map((v) => v.txid)).toEqual(["aa".repeat(32)]);
+        await wallet.dispose();
     });
 });
