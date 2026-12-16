@@ -1,4 +1,5 @@
 import { execSync } from "node:child_process";
+import { keccak_256 } from "@noble/hashes/sha3.js";
 import { compile } from "@arkade-os/sdk/compiler";
 import {
     arkade,
@@ -9,8 +10,11 @@ import {
     type VirtualCoin,
 } from "@arkade-os/sdk";
 import { expect, it, vi } from "vitest";
+import { DIA, OCR2 } from "../../src";
+import apple from "../fixtures/aapl-ocr2.json";
+import diaRotation from "../fixtures/dia-rotation.ark";
+import ocr2Floor from "../fixtures/ocr2-floor.ark";
 import priceFloor from "../fixtures/price-floor.ark";
-import { DIA } from "../../src";
 
 const operatorUrl = `http://localhost:${process.env.ARKD_PORT ?? "7070"}`;
 const indexer = new RestIndexerProvider(operatorUrl);
@@ -61,6 +65,62 @@ const OTHER_SIGNER = {
         "hex",
     ),
 };
+
+it("spends with a published OCR2 median only for the pinned configuration", {
+    timeout: TIMEOUT,
+}, async () => {
+    const entry = "contracts/ocr2-floor.ark";
+    const { program } = await compile(
+        { entry, files: { [entry]: ocr2Floor, ...OCR2.files } },
+        { singleOperatorKey: false },
+    );
+    const ark = await connect();
+    const hex = (s: string) => Buffer.from(s.slice(2), "hex");
+    const configDigest = hex(apple.configDigest);
+    const roster = Buffer.concat(apple.roster.map(hex));
+    const {
+        contextTail: context,
+        report,
+        votes,
+        timestamp,
+        price,
+    } = OCR2.median4Witness(hex(apple.transmit), configDigest, roster);
+    const receiver = await randomP2TR();
+    const contract = ark.contract(program, {
+        owner: await randomOwner(),
+        configDigest,
+        roster,
+        fromTime: BigInt(apple.observedAt),
+        untilTime: BigInt(apple.observedAt) + 60n,
+        floor: BigInt(apple.median),
+    });
+    const [vtxo] = await fund(contract);
+    const spend = (arkadeScript: (Uint8Array | bigint)[]) =>
+        contract.functions.spend({ arkadeScript }).from(vtxo).to(receiver, AMOUNT).send();
+    const changed = (b: Uint8Array, i: number) => {
+        const copy = Buffer.from(b);
+        copy[i] ^= 1;
+        return copy;
+    };
+    const duplicate = Buffer.from(votes);
+    duplicate.copy(duplicate, 129, 0, 129);
+    for (const forged of [
+        [changed(context, 63), report, votes, timestamp, price],
+        [context, changed(report, 63), votes, timestamp, price],
+        [context, report, duplicate, timestamp, price],
+        [context, report, changed(votes, 0), timestamp, price],
+        [context, report, changed(votes, 65), timestamp, price],
+        [context, report, votes.subarray(129), timestamp, price],
+        [context, report, votes, timestamp + 1n, price],
+        [context, report, votes, timestamp, price + 1n],
+    ]) {
+        await expect(spend(forged)).rejects.toMatchObject({ name: "INVALID_ARK_PSBT" });
+    }
+    await spend([context, report, votes, timestamp, price]);
+    expect(await vtxosAt(receiver)).toContainEqual(
+        expect.objectContaining({ value: Number(AMOUNT) }),
+    );
+});
 
 it("spends only with a price DIA signed", { timeout: TIMEOUT }, async () => {
     const { program } = await compile(
@@ -146,4 +206,111 @@ async function vtxosAt(script: Uint8Array) {
         { timeout: 30_000, interval: 250 },
     );
     return vtxos;
+}
+
+it("accepts only fresh DIA reports from the active key window", { timeout: TIMEOUT }, async () => {
+    const entry = "contracts/dia-rotation.ark";
+    const { diagnostics, program } = await compile(
+        { entry, files: { [entry]: diaRotation, ...DIA.files } },
+        { singleOperatorKey: false },
+    );
+    expect(diagnostics).toEqual([]);
+    const ark = await connect();
+    const outgoing = SingleKey.fromRandomBytes();
+    const incoming = SingleKey.fromRandomBytes();
+    const receiver = await randomP2TR();
+    const now = BigInt(Math.floor(Date.now() / 1000));
+    const maxAge = 900n;
+    const expiry = now + 2400n;
+
+    async function setup(incomingStartsAt: bigint, outgoingEndsAt: bigint) {
+        const contract = ark.contract(program, {
+            owner: await randomOwner(),
+            keyring: DIA.keyring([
+                {
+                    key: await outgoing.compressedPublicKey(),
+                    from: now - 3600n,
+                    until: outgoingEndsAt,
+                },
+                {
+                    key: await incoming.compressedPublicKey(),
+                    from: incomingStartsAt,
+                    until: now + 3600n,
+                },
+            ]),
+            maxAge,
+        });
+        const [vtxo] = await fund(contract);
+        return (keyIndex: number, witness: Awaited<ReturnType<typeof signedDiaWitness>>) =>
+            contract.functions
+                .spend({ arkadeScript: [keyIndex, ...witness] })
+                .from(vtxo)
+                .to(receiver, AMOUNT)
+                .send();
+    }
+
+    const cutover = now - 120n;
+    const active = now - 30n;
+    const overlap = await setup(cutover, now + 600n);
+    await expect(
+        overlap(2, await signedDiaWitness(incoming, active, expiry)),
+    ).rejects.toMatchObject({
+        name: "INVALID_ARK_PSBT",
+    });
+    for (const witness of [
+        await signedDiaWitness(SingleKey.fromRandomBytes(), active, expiry),
+        await signedDiaWitness(outgoing, now - maxAge - 30n, expiry),
+    ]) {
+        await expect(overlap(0, witness)).rejects.toMatchObject({ name: "INVALID_ARK_PSBT" });
+    }
+    await overlap(0, await signedDiaWitness(outgoing, active, expiry));
+    const secondOverlap = await setup(cutover, now + 600n);
+    await secondOverlap(1, await signedDiaWitness(incoming, active, expiry));
+
+    const after = await setup(cutover, cutover);
+    await expect(
+        after(0, await signedDiaWitness(outgoing, cutover - 1n, expiry)),
+    ).rejects.toMatchObject({ name: "INVALID_ARK_PSBT" });
+    for (const witness of [
+        await signedDiaWitness(incoming, cutover - 1n, expiry),
+        await signedDiaWitness(incoming, now + 600n, expiry),
+        await signedDiaWitness(incoming, active, now - 15n),
+    ]) {
+        await expect(after(1, witness)).rejects.toMatchObject({ name: "INVALID_ARK_PSBT" });
+    }
+    await after(1, await signedDiaWitness(incoming, cutover, expiry));
+    await vi.waitFor(async () => expect(await vtxosAt(receiver)).toHaveLength(3), {
+        timeout: 30_000,
+        interval: 250,
+    });
+});
+
+async function signedDiaWitness(signer: SingleKey, timestamp: bigint, expiry: bigint) {
+    const price = INTENT.price;
+    const nonce = timestamp;
+    const abiWord = (n: bigint) => Buffer.from(n.toString(16).padStart(64, "0"), "hex");
+    const hashText = (s: string) => keccak_256(Buffer.from(s));
+    const domain = Buffer.from(
+        "f57d55f057fd4aba6b1a7f8bccb6a3e826cf71fd34971f22a39d7ffd6e620fb3",
+        "hex",
+    );
+    const body = keccak_256(
+        Buffer.concat([
+            hashText(
+                "OracleIntent(string intentType,string version,uint256 chainId,uint256 nonce,uint256 expiry,string symbol,uint256 price,uint256 timestamp,string source)",
+            ),
+            hashText("OracleUpdate"),
+            hashText("1.0"),
+            abiWord(1050n),
+            abiWord(nonce),
+            abiWord(expiry),
+            hashText("BTC/USD"),
+            abiWord(price),
+            abiWord(timestamp),
+            hashText("DIA Oracle"),
+        ]),
+    );
+    const digest = keccak_256(Buffer.concat([Buffer.from("1901", "hex"), domain, body]));
+    const signature = await signer.signMessage(digest, "ecdsa");
+    return [price, timestamp, nonce, expiry, signature];
 }
