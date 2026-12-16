@@ -24,6 +24,7 @@ import {
     InMemoryContractRepository,
     InMemoryWalletRepository,
     REGTEST_EMULATOR_PUBKEY,
+    RestEmulatorProvider,
     RestOperatorProvider,
     RestIndexerProvider,
     SingleKey,
@@ -145,7 +146,7 @@ describe("filling an offer (regtest)", () => {
             });
 
             const coins = await taker.getVtxos();
-            const fillTxid = await fillOffer(taker, OPERATOR_URL, offer.offerHex, {
+            const fillTxid = await fillOffer(taker, offer.offerHex, {
                 fund: coins.map((c) => ({
                     txid: c.txid,
                     vout: c.vout,
@@ -154,7 +155,7 @@ describe("filling an offer (regtest)", () => {
                     tapTree: c.tapTree,
                 })),
                 fundingTxid,
-                emulator: EMULATOR_URL,
+                emulator: new RestEmulatorProvider(EMULATOR_URL),
             });
             expect(fillTxid).toHaveLength(64);
 

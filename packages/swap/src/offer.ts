@@ -12,15 +12,13 @@ import { concatBytes } from "@scure/btc-signer/utils.js";
 import {
     ASSET_CARRIER_SATS as SDK_ASSET_CARRIER_SATS,
     ArkAddress,
-    RestOperatorProvider,
-    RestEmulatorProvider,
-    RestIndexerProvider,
     arkade,
     asset,
     networkFromOperatorInfo,
     toXOnlySignerHex,
     type ArkTxInput,
     type OperatorInfo,
+    type SubmitProvider,
     type EmulatorProvider,
     type IWallet,
     type Outpoint,
@@ -1202,7 +1200,7 @@ export async function prepareOfferCancel(
         wallet.getSubmitProvider(),
     ]);
     const client = await arkade.Arkade.connect({
-        arkade: { getInfo: async () => info, ...submitter },
+        arkade: operatorVia(info, submitter),
         indexer: reader,
         identity: wallet.identity,
         // registered offers resolve VTXOs from the contract repository; the indexer is the fallback
@@ -1318,7 +1316,6 @@ export interface SponsorFillInput {
  */
 export async function fillOffer(
     wallet: IWallet,
-    operatorUrl: string,
     offerHex: string | OfferBinding | LegacyOfferBinding,
     opts: {
         fund: FillFunding[];
@@ -1334,7 +1331,7 @@ export async function fillOffer(
         assetCarrierSats?: bigint;
 
         /** Not needed when the operator holds the offer's emulator key: it cosigns the fill. */
-        emulator?: EmulatorProvider | string;
+        emulator?: EmulatorProvider;
 
         emulatorPubkey?: string;
     },
@@ -1350,7 +1347,7 @@ export async function fillOffer(
         emulatorPubkey,
     } = opts;
     const target = typeof offerHex === "string" ? decodeOffer(hex.decode(offerHex)) : offerHex;
-    const contract = await connectFillContract(wallet, operatorUrl, target, {
+    const contract = await connectFillContract(wallet, target, {
         swapAddress,
         emulator,
         emulatorPubkey,
@@ -1369,29 +1366,38 @@ export async function fillOffer(
     return txid;
 }
 
+/** Forwards rather than spreads: a spread drops the methods of a class-based provider. */
+function operatorVia(info: OperatorInfo, submitter: SubmitProvider) {
+    return {
+        getInfo: async () => info,
+        submitTx: (...args: Parameters<SubmitProvider["submitTx"]>) => submitter.submitTx(...args),
+        finalizeTx: (...args: Parameters<SubmitProvider["finalizeTx"]>) =>
+            submitter.finalizeTx(...args),
+    };
+}
+
 export async function connectFillContract(
     wallet: IWallet,
-    operatorUrl: string,
     offer: Offer | OfferBinding | LegacyOfferBinding,
     opts: {
         swapAddress?: string;
-        emulator?: EmulatorProvider | string;
+        emulator?: EmulatorProvider;
         emulatorPubkey?: string;
     } = {},
 ): Promise<arkade.ArkadeContract> {
     const { swapAddress, emulator, emulatorPubkey } = opts;
-    const contractManager = await wallet.getContractManager();
+    const [contractManager, info, indexer, submitter] = await Promise.all([
+        wallet.getContractManager(),
+        wallet.getOperatorInfo({ requireLive: true }),
+        wallet.getOutputIndexer(),
+        wallet.getSubmitProvider(),
+    ]);
     const client = await arkade.Arkade.connect({
-        arkade: new RestOperatorProvider(operatorUrl),
-        indexer: new RestIndexerProvider(operatorUrl),
+        arkade: operatorVia(info, submitter),
+        indexer,
         identity: wallet.identity,
         contractManager,
-        ...(emulator !== undefined
-            ? {
-                  emulator:
-                      typeof emulator === "string" ? new RestEmulatorProvider(emulator) : emulator,
-              }
-            : {}),
+        ...(emulator !== undefined ? { emulator } : {}),
         ...(emulatorPubkey ? { emulatorPubkey } : {}),
     });
 
@@ -1404,7 +1410,7 @@ export async function connectFillContract(
     const rebuilt = compileSwapBinding(binding);
     if (funded && hex.encode(rebuilt.pkScript) !== hex.encode(funded)) {
         throw new Error(
-            "rebuilt covenant does not match the offer's swapPkScript — the server " +
+            "rebuilt covenant does not match the offer's swapPkScript — the operator " +
                 "signing key has likely rotated since funding; pass swapAddress (the " +
                 "funded address) to pin the original key",
         );

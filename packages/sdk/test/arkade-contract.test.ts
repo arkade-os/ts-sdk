@@ -932,6 +932,64 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
         expect(captured.arkTx).toBeUndefined();
     });
 
+    it("passes an empty signature through both witnesses", async () => {
+        const { ark } = await connect();
+        const program = {
+            version: 1,
+            params: [
+                { name: "hash", type: "bytes20" },
+                { name: "receiver", type: "pubkey" },
+                { name: "amount", type: "int" },
+                { name: "server", type: "pubkey" },
+            ],
+            functions: {
+                claim: {
+                    tapscript: {
+                        signers: ["$server"],
+                        asm: [1],
+                        inputs: [{ name: "condSig", type: "signature" }],
+                        witness: ["condSig"],
+                    },
+                    arkadeScript: {
+                        asm: payTo,
+                        inputs: [
+                            { name: "sigs.0", type: "signature" },
+                            { name: "sigs.1", type: "signature" },
+                        ],
+                        witness: ["sigs.0", "sigs.1"],
+                    },
+                },
+            },
+        } satisfies arkade.Program;
+        const signed = new Uint8Array(64).fill(1);
+        const empty = new Uint8Array(0);
+        const contract = ark.contract(program, {
+            hash: HASH,
+            receiver,
+            amount: AMOUNT,
+            server,
+        } as any);
+        const claim = (condSig: Uint8Array, second: Uint8Array) =>
+            (contract.functions.claim as any)({
+                tapscript: [condSig],
+                arkadeScript: [[signed, second]],
+            });
+
+        expect(() => claim(empty, new Uint8Array(63))).toThrow(/64-byte/);
+
+        const { arkTx, checkpoints } = await claim(empty, empty)
+            .from(COIN)
+            .to(new Uint8Array([0x51, 0x20, ...receiver]), AMOUNT)
+            .build();
+        for (const tx of [arkTx, checkpoints[0]]) {
+            expect(getArkPsbtFields(tx, 0, ConditionWitness)[0]).toEqual([empty]);
+        }
+        const packet = Array.from({ length: arkTx.outputsLength }, (_, i) => arkTx.getOutput(i))
+            .filter((out) => out.script && Extension.isExtension(out.script))
+            .map((out) => Extension.fromBytes(out.script!).getEmulatorPacket())[0]!;
+        expect(RawWitness.decode(packet.entries[0].witness!)).toEqual([signed, empty]);
+    });
+
     describe("OperatorKeyTweak", () => {
         const user = xOnly();
         const out = new Uint8Array([0x51, 0x20, ...receiver]);

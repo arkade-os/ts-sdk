@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { hex } from "@scure/base";
-import { ArkAddress, asset, type IWallet } from "@arkade-os/sdk";
+import {
+    ArkAddress,
+    RestEmulatorProvider,
+    asset,
+    type IWallet,
+    type SubmitProvider,
+} from "@arkade-os/sdk";
 import {
     ASSET_CARRIER_SATS,
     fillOffer,
@@ -27,7 +33,7 @@ const state = vi.hoisted(() => ({
     calls: [] as { fn: string; args: unknown[] }[],
     // What `Arkade.connect` was configured with — the emulator lives here, and
     // the builder refuses a covenant spend without one.
-    connects: [] as { emulator?: unknown }[],
+    connects: [] as { emulator?: unknown; arkade?: unknown }[],
     sends: 0,
 }));
 
@@ -111,14 +117,29 @@ const STRAY_ASSET = "cc".repeat(32) + "0000";
 
 /** `fulfill` is a covenant path, so the builder refuses to submit without a
  * co-signer. Required, hence present on every call below. */
-const EMULATOR = "http://emulator.test";
+const EMULATOR = new RestEmulatorProvider("http://emulator.test");
 
 const TAKER_PAYOUT = hex.decode("5120" + "11".repeat(32));
+// a class instance: its methods live on the prototype, which a spread would drop
+class Submitter {
+    calls: unknown[][] = [];
+    async submitTx(...args: unknown[]) {
+        this.calls.push(["submitTx", ...args]);
+        return {};
+    }
+    async finalizeTx(...args: unknown[]) {
+        this.calls.push(["finalizeTx", ...args]);
+    }
+}
+const submitter = new Submitter();
 const wallet = {
     identity: {},
     getAddress: async () =>
         new ArkAddress(fundedServerKey, hex.decode("22".repeat(32)), "tark").encode(),
     getContractManager: async () => ({}),
+    getOperatorInfo: async () => ({}),
+    getOutputIndexer: async () => ({}),
+    getSubmitProvider: async () => submitter,
 } as unknown as IWallet;
 
 /** A sats-only deposit — what a want-ASSET offer is funded with. */
@@ -149,9 +170,9 @@ describe("fillOffer refuses what it cannot build correctly", () => {
         // the caller knows what they carry. Building a spend that cannot deliver
         // leaves the emulator to refuse it, reporting nothing more than that the
         // covenant said no — so name the shortfall here instead.
-        await expect(
-            fillOffer(wallet, "http://ark", wantAssetHex, { fund, emulator: EMULATOR }),
-        ).rejects.toThrow(/needs 50000 of .*`fund` declares 0/);
+        await expect(fillOffer(wallet, wantAssetHex, { fund, emulator: EMULATOR })).rejects.toThrow(
+            /needs 50000 of .*`fund` declares 0/,
+        );
         expect(state.sends).toBe(0);
     });
 
@@ -162,7 +183,7 @@ describe("fillOffer refuses what it cannot build correctly", () => {
         // go to and arkd would refuse the spend without explaining why.
         state.utxos = [{ ...coin, value: 49_999, assets: [{ assetId: DEPOSIT_ASSET, amount: 7 }] }];
         await expect(
-            fillOffer(wallet, "http://ark", wantBtcHex, {
+            fillOffer(wallet, wantBtcHex, {
                 fund: fundingCoin({ value: 1 }),
                 emulator: EMULATOR,
             }),
@@ -173,7 +194,7 @@ describe("fillOffer refuses what it cannot build correctly", () => {
     it("refuses an empty fund, since nothing would pay wantAmount", async () => {
         reset();
         await expect(
-            fillOffer(wallet, "http://ark", wantBtcHex, { fund: [], emulator: EMULATOR }),
+            fillOffer(wallet, wantBtcHex, { fund: [], emulator: EMULATOR }),
         ).rejects.toThrow(/`fund` is empty/);
         expect(state.sends).toBe(0);
     });
@@ -183,17 +204,17 @@ describe("fillOffer refuses what it cannot build correctly", () => {
         state.operatorKey = rotatedServerKey;
         // Same failure mode cancelOffer names: a mismatched rebuild makes
         // getUtxos return nothing, and "no deposit" is the wrong diagnosis.
-        await expect(
-            fillOffer(wallet, "http://ark", wantBtcHex, { fund, emulator: EMULATOR }),
-        ).rejects.toThrow(/signing key has likely rotated/);
+        await expect(fillOffer(wallet, wantBtcHex, { fund, emulator: EMULATOR })).rejects.toThrow(
+            /signing key has likely rotated/,
+        );
     });
 
     it("refuses to guess which deposit to fill when the address holds several", async () => {
         reset();
         state.utxos = [coin, { ...coin, txid: "ab".repeat(32) }];
-        await expect(
-            fillOffer(wallet, "http://ark", wantBtcHex, { fund, emulator: EMULATOR }),
-        ).rejects.toThrow(/pass fundingTxid/);
+        await expect(fillOffer(wallet, wantBtcHex, { fund, emulator: EMULATOR })).rejects.toThrow(
+            /pass fundingTxid/,
+        );
         expect(state.sends).toBe(0);
     });
 
@@ -203,9 +224,9 @@ describe("fillOffer refuses what it cannot build correctly", () => {
         // A funder may cancel between the read and the broadcast. Cancel's own
         // JSDoc uses this wording for the mirror case; a caller should read it
         // as "the offer is gone", not as a fault.
-        await expect(
-            fillOffer(wallet, "http://ark", wantBtcHex, { fund, emulator: EMULATOR }),
-        ).rejects.toThrow(/no spendable VTXO at the swap address/);
+        await expect(fillOffer(wallet, wantBtcHex, { fund, emulator: EMULATOR })).rejects.toThrow(
+            /no spendable VTXO at the swap address/,
+        );
     });
 
     // `offerAsset` is a TLV claim about a deposit the covenant never inspects.
@@ -217,9 +238,9 @@ describe("fillOffer refuses what it cannot build correctly", () => {
         ["carrying a zero amount of it", [{ assetId: DEPOSIT_ASSET, amount: 0 }]],
     ])("refuses a deposit %s the offer says it sells", async (_label, assets) => {
         reset([{ ...satsDeposit, assets: assets ?? [] }]);
-        await expect(
-            fillOffer(wallet, "http://ark", wantBtcHex, { fund, emulator: EMULATOR }),
-        ).rejects.toThrow(/carries no aa+0000, which this offer sells/);
+        await expect(fillOffer(wallet, wantBtcHex, { fund, emulator: EMULATOR })).rejects.toThrow(
+            /carries no aa+0000, which this offer sells/,
+        );
         expect(state.sends).toBe(0);
     });
 });
@@ -229,7 +250,7 @@ describe("fillOffer builds the spend the covenant inspects", () => {
 
     it("pays the maker at OUTPUT 0, which is the output the covenant checks", async () => {
         reset();
-        const txid = await fillOffer(wallet, "http://ark", wantBtcHex, {
+        const txid = await fillOffer(wallet, wantBtcHex, {
             fund,
             emulator: EMULATOR,
             payoutScript: TAKER_PAYOUT,
@@ -247,7 +268,7 @@ describe("fillOffer builds the spend the covenant inspects", () => {
 
     it("pays an ASSET want through the packet, with only a carrier at output 0", async () => {
         reset([{ ...satsDeposit, assets: [] }]);
-        const txid = await fillOffer(wallet, "http://ark", wantAssetHex, {
+        const txid = await fillOffer(wallet, wantAssetHex, {
             fund: fundingCoin({ assets: [{ assetId: WANTED_ASSET, amount: 50_000 }] }),
             emulator: EMULATOR,
             payoutScript: TAKER_PAYOUT,
@@ -276,7 +297,7 @@ describe("fillOffer builds the spend the covenant inspects", () => {
 
     it("returns the taker's surplus of the wanted asset, in the same group", async () => {
         reset([{ ...satsDeposit, assets: [] }]);
-        await fillOffer(wallet, "http://ark", wantAssetHex, {
+        await fillOffer(wallet, wantAssetHex, {
             fund: fundingCoin({ assets: [{ assetId: WANTED_ASSET, amount: 80_000 }] }),
             emulator: EMULATOR,
             payoutScript: TAKER_PAYOUT,
@@ -300,7 +321,7 @@ describe("fillOffer builds the spend the covenant inspects", () => {
         // asset; whatever else those coins hold comes along, and undeclared it
         // takes the whole fill down.
         state.utxos = [{ ...coin, assets: [{ assetId: DEPOSIT_ASSET, amount: 900 }] }];
-        await fillOffer(wallet, "http://ark", wantBtcHex, {
+        await fillOffer(wallet, wantBtcHex, {
             fund: fundingCoin({ assets: [{ assetId: STRAY_ASSET, amount: 7 }] }),
             emulator: EMULATOR,
             payoutScript: TAKER_PAYOUT,
@@ -326,7 +347,7 @@ describe("fillOffer builds the spend the covenant inspects", () => {
         // unrelated asset added ahead of the wanted one makes the covenant
         // inspect the wrong group and refuse.
         state.utxos = [{ ...coin, assets: [{ assetId: STRAY_ASSET, amount: 3 }] }];
-        await fillOffer(wallet, "http://ark", wantAssetHex, {
+        await fillOffer(wallet, wantAssetHex, {
             fund: fundingCoin({ assets: [{ assetId: WANTED_ASSET, amount: 50_000 }] }),
             emulator: EMULATOR,
             payoutScript: TAKER_PAYOUT,
@@ -338,7 +359,7 @@ describe("fillOffer builds the spend the covenant inspects", () => {
 
     it("lets the caller raise the carrier for a higher dust threshold", async () => {
         reset([{ ...satsDeposit, assets: [] }]);
-        await fillOffer(wallet, "http://ark", wantAssetHex, {
+        await fillOffer(wallet, wantAssetHex, {
             fund: fundingCoin({ assets: [{ assetId: WANTED_ASSET, amount: 50_000 }] }),
             emulator: EMULATOR,
             payoutScript: TAKER_PAYOUT,
@@ -355,7 +376,7 @@ describe("fillOffer builds the spend the covenant inspects", () => {
         // per-network default to fall back on, so it has to come from the caller
         // — and every other test here mocks the builder, so nothing else would
         // notice a client built without one.
-        await fillOffer(wallet, "http://ark", wantBtcHex, {
+        await fillOffer(wallet, wantBtcHex, {
             fund,
             emulator: EMULATOR,
             payoutScript: TAKER_PAYOUT,
@@ -364,9 +385,26 @@ describe("fillOffer builds the spend the covenant inspects", () => {
         expect(state.connects[0].emulator).toBeDefined();
     });
 
+    it("submits through the wallet's own submit provider", async () => {
+        reset();
+        await fillOffer(wallet, wantBtcHex, {
+            fund,
+            emulator: EMULATOR,
+            payoutScript: TAKER_PAYOUT,
+        });
+        const ark = state.connects[0].arkade as SubmitProvider;
+        submitter.calls = [];
+        await ark.submitTx("signed", ["checkpoint"]);
+        await ark.finalizeTx("txid", ["final"]);
+        expect(submitter.calls).toEqual([
+            ["submitTx", "signed", ["checkpoint"]],
+            ["finalizeTx", "txid", ["final"]],
+        ]);
+    });
+
     it("takes the deposit as input 0 and the taker's coins as inputs 1..n", async () => {
         reset();
-        await fillOffer(wallet, "http://ark", wantBtcHex, {
+        await fillOffer(wallet, wantBtcHex, {
             fund,
             emulator: EMULATOR,
             payoutScript: TAKER_PAYOUT,
@@ -381,7 +419,7 @@ describe("fillOffer builds the spend the covenant inspects", () => {
 
     it("sends the taker's proceeds to the payout script it was given", async () => {
         reset();
-        await fillOffer(wallet, "http://ark", wantBtcHex, {
+        await fillOffer(wallet, wantBtcHex, {
             fund,
             emulator: EMULATOR,
             payoutScript: TAKER_PAYOUT,
@@ -393,7 +431,7 @@ describe("fillOffer builds the spend the covenant inspects", () => {
 
     it("defaults the payout to the wallet's own address when none is given", async () => {
         reset();
-        await fillOffer(wallet, "http://ark", wantBtcHex, { fund, emulator: EMULATOR });
+        await fillOffer(wallet, wantBtcHex, { fund, emulator: EMULATOR });
         const expected = ArkAddress.decode(await wallet.getAddress()).pkScript;
         expect(hex.encode(callsOf("change")[0].args[0] as Uint8Array)).toBe(hex.encode(expected));
     });
@@ -402,7 +440,7 @@ describe("fillOffer builds the spend the covenant inspects", () => {
         reset();
         const assetId = "aa".repeat(32) + "0000";
         state.utxos = [{ ...coin, assets: [{ assetId, amount: 2_000 }] }];
-        await fillOffer(wallet, "http://ark", wantBtcHex, {
+        await fillOffer(wallet, wantBtcHex, {
             fund,
             emulator: EMULATOR,
             payoutScript: TAKER_PAYOUT,
@@ -430,7 +468,7 @@ describe("fillOffer builds the spend the covenant inspects", () => {
                 ],
             },
         ]);
-        await fillOffer(wallet, "http://ark", wantBtcHex, {
+        await fillOffer(wallet, wantBtcHex, {
             fund,
             emulator: EMULATOR,
             payoutScript: TAKER_PAYOUT,
@@ -450,7 +488,7 @@ describe("fillOffer builds the spend the covenant inspects", () => {
         reset();
         const wanted = { ...coin, txid: "ab".repeat(32) };
         state.utxos = [coin, wanted];
-        await fillOffer(wallet, "http://ark", wantBtcHex, {
+        await fillOffer(wallet, wantBtcHex, {
             fund,
             emulator: EMULATOR,
             fundingTxid: wanted.txid,
@@ -462,7 +500,7 @@ describe("fillOffer builds the spend the covenant inspects", () => {
     it("pins the funded server key when swapAddress is given, past a rotation", async () => {
         reset();
         state.operatorKey = rotatedServerKey;
-        const txid = await fillOffer(wallet, "http://ark", wantBtcHex, {
+        const txid = await fillOffer(wallet, wantBtcHex, {
             fund,
             emulator: EMULATOR,
             swapAddress: fundedAddress,
