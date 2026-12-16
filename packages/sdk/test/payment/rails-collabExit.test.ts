@@ -18,8 +18,8 @@ const executor = (supported = true) => ({
 const rail = (ex: ReturnType<typeof executor> | null = executor()) =>
     collabExitRail({ feeInfo: async () => fees as never, executor: async () => ex ?? undefined });
 
-const ctx = (send = vi.fn(async () => "txFUND")): RouterContext => ({
-    wallet: { send } as never,
+const ctx = (send = vi.fn(async () => "txFUND"), coins: unknown[] = []): RouterContext => ({
+    wallet: { send, getSpendableVtxos: async () => coins } as never,
     prefs: {},
 });
 
@@ -56,6 +56,22 @@ describe("collabExitRail", () => {
         expect(ex.registerCollabExit.mock.invocationCallOrder[0]).toBeLessThan(
             send.mock.invocationCallOrder[0],
         );
+    });
+
+    it("prices an expiry-based fee program on the funding's earliest input", async () => {
+        const soon = { expiresAt: new Date(Date.now() + 60_000) };
+        const late = { expiresAt: new Date(Date.now() + 86_400_000) };
+        const r = collabExitRail({
+            feeInfo: async () =>
+                ({
+                    intentFee: { offchainInput: "expiry - now() < 3600.0 ? 50.0 : 10.0" },
+                }) as never,
+            executor: async () => executor(),
+        });
+        const wallet = ctx(undefined, [late, soon]);
+        expect((await r.quote({ raw: segwit, amount: 10_000 }, wallet)).fee).toBe(50);
+        const named = { raw: segwit, amount: 10_000, selectedVtxos: [late] as never };
+        expect((await r.quote(named, wallet)).fee).toBe(10);
     });
 
     it("does not fund the contract when the executor refuses the registration", async () => {

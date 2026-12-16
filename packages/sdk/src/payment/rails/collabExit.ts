@@ -13,6 +13,7 @@ import { Estimator } from "../../arkfee";
 import type { FeeInfo } from "../../providers/ark";
 import { offboardDestinationScript } from "../../wallet/ramps";
 import { DUST_AMOUNT } from "../../wallet/utils";
+import type { NormalizedExtendedVirtualCoin } from "../../wallet/vtxo";
 import { segwitProgram } from "../../script/executor/executorTemplate";
 import type { IExecutorManager } from "../../wallet/executor";
 
@@ -29,7 +30,28 @@ function segwitScript(address: string): Uint8Array | undefined {
     }
 }
 
-function exitFee(fees: FeeInfo, amount: number, script: Uint8Array): number {
+/**
+ * When the funded contract's coin expires: with its earliest input. Unselected, that is the
+ * wallet's earliest-expiring spendable coin, which generic selection spends first.
+ */
+async function fundingExpiry(
+    wallet: RouterContext["wallet"],
+    selected: NormalizedExtendedVirtualCoin[] | undefined,
+): Promise<Date | undefined> {
+    const coins =
+        selected ??
+        (await wallet.getSpendableVtxos({
+            withRecoverable: false,
+            genericallySpendableOnly: true,
+        }));
+    let earliest: Date | undefined;
+    for (const { expiresAt } of coins) {
+        if (expiresAt && (!earliest || expiresAt < earliest)) earliest = expiresAt;
+    }
+    return earliest;
+}
+
+function exitFee(fees: FeeInfo, amount: number, script: Uint8Array, expiry?: Date): number {
     const estimator = new Estimator(fees?.intentFee ?? {});
     const output = estimator.evalOnchainOutput({
         amount: BigInt(amount),
@@ -45,6 +67,7 @@ function exitFee(fees: FeeInfo, amount: number, script: Uint8Array): number {
                 type: "vtxo",
                 weight: 0,
                 birth,
+                expiry,
             }).satoshis;
         if (next === fee) return fee;
         fee = next;
@@ -55,6 +78,10 @@ function exitFee(fees: FeeInfo, amount: number, script: Uint8Array): number {
 /**
  * On-chain BTC send through the executor's `collab_exit` template: the wallet funds a delegated
  * contract offchain and the executor exits it in its next batch, without the wallet online.
+ *
+ * The contract is funded with the amount plus the quoted fee and the executor pays out what its
+ * own fee leaves, up to twice the quote: the recipient gets exactly `quote.amount` only when the
+ * executor charges the quoted fee.
  */
 export function collabExitRail(deps: {
     feeInfo: () => Promise<FeeInfo>;
@@ -83,8 +110,13 @@ export function collabExitRail(deps: {
             const amount = resolveSendAmount(COLLAB_EXIT_RAIL, req.raw, req.amount);
             const executor = await deps.executor();
             if (!executor) throw new Error(`${COLLAB_EXIT_RAIL}: the wallet has no executor`);
-            const fee = exitFee(await deps.feeInfo(), amount, script);
             const selectedVtxos = selectionOf(req);
+            const fee = exitFee(
+                await deps.feeInfo(),
+                amount,
+                script,
+                await fundingExpiry(ctx.wallet, selectedVtxos),
+            );
             return {
                 railId: COLLAB_EXIT_RAIL,
                 amount,
