@@ -212,7 +212,7 @@ import type {
 } from "../contracts/contractManager";
 import { contractHandlers } from "../contracts/handlers";
 import {
-    isExplorerCoin,
+    isUnrolledExit,
     migrateLegacyUtxos,
     offchainSnapshot,
     onchainRows,
@@ -946,6 +946,9 @@ export class ReadonlyWallet implements IReadonlyWallet {
      */
     protected _serverInfoSource: ServerInfoSource = "live";
 
+    /** The operator's `boardingExitDelay`; a `boardingTimelock` override may exceed it. */
+    protected _operatorBoardingTimelock?: RelativeTimelock;
+
     /**
      * Epoch-ms of the last live operator contact, or the cached snapshot's `savedAt` when the
      * latest resolution fell back.
@@ -1462,6 +1465,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
             wallet._serverInfoLastOnlineAt = setup.serverInfoLastOnlineAt;
         }
         wallet.refreshDeprecatedSigners(setup.info);
+        wallet._operatorBoardingTimelock = toTimelock(setup.info.boardingExitDelay);
         return wallet;
     }
 
@@ -1959,6 +1963,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
         const utxos: NormalizedVirtualCoin[] = [];
         const commitmentsToIgnore = new Set<string>();
         const tapscripts = await this.getBoardingTapscripts(this.watchedBoardingSigners());
+        const exits = await this.unrolledExitOutpoints(tapscripts);
 
         // One in-flight promise per provider call. A sequential cache never overlapped the
         // round trips, and two outputs of one tx would each refetch `/outspends`.
@@ -2031,6 +2036,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
                 for (let i = 0; i < tx.vout.length; i++) {
                     const vout = tx.vout[i];
                     if (vout.scriptpubkey_address !== boardingAddress) continue;
+                    if (exits.has(`${tx.txid}:${i}`)) continue;
                     const commitmentFromVin = commitmentByOutpoint.get(`${tx.txid}:${i}`);
                     outputs.push({
                         txid: tx.txid,
@@ -2244,7 +2250,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
                 const spent = new Set(
                     contract
                         ? (await getVtxosForContract(this.walletRepository, contract))
-                              .filter((v) => isVtxoSpent(v) || (v.isUnrolled && !isExplorerCoin(v)))
+                              .filter((v) => isVtxoSpent(v) || isUnrolledExit(v))
                               .map(vtxoOutpoint)
                         : [],
                 );
@@ -2264,6 +2270,17 @@ export class ReadonlyWallet implements IReadonlyWallet {
                 };
             }),
         );
+    }
+
+    /** Outpoints of VTXOs unrolled onto these addresses, which history must not read as deposits. */
+    private async unrolledExitOutpoints(tapscripts: DefaultVtxo.Script[]): Promise<Set<string>> {
+        const contracts = await collectContracts(this.contractRepository, {
+            script: tapscripts.map((t) => hex.encode(t.pkScript)),
+        });
+        const vtxos = await Promise.all(
+            contracts.map((c) => getVtxosForContract(this.walletRepository, c)),
+        );
+        return new Set(vtxos.flat().filter(isUnrolledExit).map(vtxoOutpoint));
     }
 
     /** `undefined` when a lookup under one of `skipFailedSigners` failed or timed out. */
@@ -2324,16 +2341,18 @@ export class ReadonlyWallet implements IReadonlyWallet {
      */
     private hasShortDelay(csv: RelativeTimelock): boolean {
         const current =
-            this.boardingTapscript.options.csvTimelock ?? DefaultVtxo.Script.DEFAULT_TIMELOCK;
+            this._operatorBoardingTimelock ??
+            this.boardingTapscript.options.csvTimelock ??
+            DefaultVtxo.Script.DEFAULT_TIMELOCK;
         return csv.type !== current.type || csv.value < current.value;
     }
 
     /**
      * @internal {@link getBoardingUtxos} minus those an in-flight settle is spending, an
      * unresolved intent locks, a live executor watch leaves to the executor or an exit delay
-     * below the operator's current one makes unsettleable, for SDK picks. The getter itself lists them: callers that mirror it
-     * (the worker's cache and broadcasts, balances) must not see a settle's inputs vanish, and then
-     * stay gone if it fails.
+     * below the operator's current one makes unsettleable, for SDK picks. `getBoardingUtxos`
+     * still lists them: callers that mirror it (the worker's cache and broadcasts, balances) must
+     * not see a settle's inputs vanish, and then stay gone if it fails.
      */
     async getSelectableBoardingUtxos(): Promise<ExtendedCoin[]> {
         const [groups, locked, delegated] = await Promise.all([
@@ -2976,8 +2995,12 @@ export class Wallet
         checkpointTapscript: string;
         // without cutoffDate a past-cutoff signer reads as DUE_NOW
         deprecatedSigners?: readonly { pubkey?: string; cutoffDate?: bigint }[];
+        boardingExitDelay?: bigint;
     }): Promise<void> {
         this.refreshDeprecatedSigners(info);
+        if (info.boardingExitDelay !== undefined) {
+            this._operatorBoardingTimelock = toTimelock(info.boardingExitDelay);
+        }
         try {
             const newActive = toXOnlySignerHex(info.signerPubkey);
             const current = toXOnlySignerHex(hex.encode(this.operatorPubkey));
@@ -4736,6 +4759,7 @@ export class Wallet
             wallet._serverInfoLastOnlineAt = setup.serverInfoLastOnlineAt;
         }
         wallet.refreshDeprecatedSigners(setup.info);
+        wallet._operatorBoardingTimelock = toTimelock(setup.info.boardingExitDelay);
         // Re-derive signer-dependent state when the provider refetches info on DIGEST_MISMATCH.
         // Duck-typed: only RestOperatorProvider implements it.
         {
@@ -4848,6 +4872,9 @@ export class Wallet
         // boarding watch path and spendability split match the source wallet's.
         (readonly as unknown as { _deprecatedSigners: Map<string, bigint> })._deprecatedSigners =
             new Map(this._deprecatedSigners);
+        (
+            readonly as unknown as { _operatorBoardingTimelock?: RelativeTimelock }
+        )._operatorBoardingTimelock = this._operatorBoardingTimelock;
         return readonly;
     }
 

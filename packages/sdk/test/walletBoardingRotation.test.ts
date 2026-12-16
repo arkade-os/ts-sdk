@@ -86,9 +86,11 @@ afterEach(() => {
 function makeHdWallet(
     walletRepo?: InMemoryWalletRepository,
     contractRepo?: InMemoryContractRepository,
+    boardingTimelock?: { type: "blocks"; value: bigint },
 ) {
     return Wallet.create({
         identity: MnemonicIdentity.fromMnemonic(MNEMONIC, { isMainnet: false }),
+        boardingTimelock,
         walletMode: "hd",
         arkProvider: new RestOperatorProvider("http://localhost:7070"),
         storage: {
@@ -588,6 +590,34 @@ describe("Wallet boarding rotation", () => {
                 },
             );
 
+            it("measures a short delay against the operator's, not a longer `boardingTimelock`", async () => {
+                const contractRepo = new InMemoryContractRepository();
+                const wallet = await makeHdWallet(new InMemoryWalletRepository(), contractRepo, {
+                    type: "blocks",
+                    value: 288n,
+                });
+                // The operator's 144 blocks: arkd accepts it.
+                const script = await saveDefaultRow(wallet, contractRepo, {
+                    scope: "both",
+                    csv: { type: "blocks", value: 144n },
+                });
+                vi.spyOn(wallet.onchainProvider, "getCoins").mockImplementation(async (a) =>
+                    a === script.onchainAddress(wallet.network)
+                        ? [
+                              {
+                                  txid: "aa".repeat(32),
+                                  vout: 0,
+                                  value: 10_000,
+                                  status: { confirmed: true, block_height: 1, block_time: 1 },
+                              },
+                          ]
+                        : [],
+                );
+
+                expect(await wallet.getSelectableBoardingUtxos()).toHaveLength(1);
+                await wallet.dispose();
+            });
+
             it("does not read a unilateral exit at a coalesced row's address as a deposit", async () => {
                 const contractRepo = new InMemoryContractRepository();
                 const walletRepo = new InMemoryWalletRepository();
@@ -616,6 +646,22 @@ describe("Wallet boarding rotation", () => {
                 expect((await wallet.getBoardingUtxos()).map((u) => u.txid)).toEqual([
                     deposit.txid,
                 ]);
+
+                const address = script.onchainAddress(wallet.network);
+                const tx = (txid: string) => ({
+                    txid,
+                    vin: [],
+                    vout: [{ scriptpubkey_address: address, value: 10_000 }],
+                    status: { confirmed: true, block_height: 1, block_time: 1 },
+                });
+                vi.spyOn(wallet.onchainProvider, "getTransactions").mockImplementation(async (a) =>
+                    a === address ? ([tx(exit.txid), tx(deposit.txid)] as never) : [],
+                );
+                vi.spyOn(wallet.onchainProvider, "getTxOutspends").mockResolvedValue([
+                    { spent: false },
+                ] as never);
+                const { boardingTxs } = await wallet.getBoardingTxs();
+                expect(boardingTxs.map((t) => t.key.boardingTxid)).toEqual([deposit.txid]);
                 await wallet.dispose();
             });
 
