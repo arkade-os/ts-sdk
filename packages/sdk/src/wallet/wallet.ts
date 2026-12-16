@@ -3387,11 +3387,13 @@ export class Wallet
             const stuck = (await this.getStoredVtxos({ withRecoverable: false })).filter(
                 (vtxo) => scripts.has(vtxo.script) && vtxo.createdAt.getTime() <= overdue,
             );
+            if (stuck.length === 0) return;
+            const address = await this.getAddress();
             for (const vtxo of stuck) {
                 if (this._executorStopping) return;
                 try {
                     await this.send({
-                        recipients: [{ address: await this.getAddress(), amount: vtxo.value }],
+                        recipients: [{ address, amount: vtxo.value }],
                         selectedVtxos: [vtxo],
                     });
                 } catch (e) {

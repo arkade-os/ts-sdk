@@ -514,6 +514,27 @@ function renewalWindowFault(
     return undefined;
 }
 
+/** Refuses a delegation unless its one input is at `address`, onchain or offchain as `onchain`. */
+function assertDelegatedInput(
+    delegation: ExecutorDelegation,
+    what: string,
+    address: string,
+    onchain: boolean,
+): void {
+    const [input] = delegation.inputs;
+    if (delegation.inputs.length !== 1 || !input || Boolean(input.onchain) !== onchain) {
+        throw new Error(
+            `executor's ${what} delegation has ${delegation.inputs.length} inputs, expected one ${onchain ? "onchain" : "offchain"} input`,
+        );
+    }
+    // bech32 is case-insensitive, and the service may answer in upper case
+    if (input.address.toLowerCase() !== address) {
+        throw new Error(
+            `executor derived a different address: expected ${address}, got ${input.address}`,
+        );
+    }
+}
+
 /** An operator delay as a BIP 68 sequence: below 512 it counts blocks, else seconds. */
 function delaySequence(delay: bigint): number {
     return Number(timelockToSequence({ value: delay, type: delay < 512n ? "blocks" : "seconds" }));
@@ -685,10 +706,10 @@ export class ExecutorManagerImpl implements IExecutorManager {
         destination: string,
         options: { maxFee: number; exitDelay?: number },
     ): Promise<CollabExitRegistration> {
-        const { info, operator, network, hrp, serverPubKey } = await this.lazyReads().context();
         if (!Number.isSafeInteger(options.maxFee) || options.maxFee < 0) {
             throw new Error(`maxFee ${options.maxFee} must be a non-negative integer`);
         }
+        const { info, operator, network, hrp, serverPubKey } = await this.lazyReads().context();
         const { script, variables } = collabExitContract(
             { batchCosignerPubkey: info.batchCosignerPubkey, operatorPubkey: info.operatorPubkey },
             await this.wallet.identity.compressedPublicKey(),
@@ -704,17 +725,7 @@ export class ExecutorManagerImpl implements IExecutorManager {
             variables,
             { signal: timeoutSignal(EXECUTOR_REQUEST_TIMEOUT_MS) },
         );
-        const [input] = delegation.inputs;
-        if (delegation.inputs.length !== 1 || !input || input.onchain) {
-            throw new Error(
-                `executor's collab exit delegation has ${delegation.inputs.length} inputs, expected one offchain input`,
-            );
-        }
-        if (input.address.toLowerCase() !== address) {
-            throw new Error(
-                `executor derived a different address: expected ${address}, got ${input.address}`,
-            );
-        }
+        assertDelegatedInput(delegation, "collab exit", address, false);
         if (delegation.status !== "active") {
             throw new Error(`executor collab exit ${address} is ${delegation.status}`);
         }
@@ -1227,22 +1238,7 @@ export class ExecutorManagerImpl implements IExecutorManager {
         // and says nothing of the batch cosigner key. That is safe while the batch cosigner key is
         // in no leaf; a template that gives it one must check it here. Checked before anything is
         // persisted.
-        const [input] = delegation.inputs;
-        if (
-            delegation.inputs.length !== 1 ||
-            !input ||
-            (template === "boarding" ? !input.onchain : input.onchain)
-        ) {
-            throw new Error(
-                `executor's ${template} delegation has ${delegation.inputs.length} inputs, expected one ${template === "boarding" ? "onchain" : "offchain"} input`,
-            );
-        }
-        // bech32 is case-insensitive, and the service may answer in upper case
-        if (input.address.toLowerCase() !== watchAddress) {
-            throw new Error(
-                `executor derived a different address: expected ${watchAddress}, got ${input.address}`,
-            );
-        }
+        assertDelegatedInput(delegation, template, watchAddress, template === "boarding");
         const registered: ExecutorWatchMetadata = {
             template,
             status: delegation.status,

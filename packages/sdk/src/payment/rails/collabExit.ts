@@ -117,23 +117,23 @@ export function collabExitRail(deps: {
                 script,
                 await fundingExpiry(ctx.wallet, selectedVtxos),
             );
+            const total = amount + fee;
             return {
                 railId: COLLAB_EXIT_RAIL,
                 amount,
                 fee,
-                total: amount + fee,
+                total,
                 send: async () =>
                     makeHandle(COLLAB_EXIT_RAIL, async (emit) => {
                         const { address: contract } = await executor.registerCollabExit(address, {
                             maxFee: fee * 2,
                         });
-                        const funding = amount + fee;
                         const txid = selectedVtxos
                             ? await ctx.wallet.send({
-                                  recipients: [{ address: contract, amount: funding }],
+                                  recipients: [{ address: contract, amount: total }],
                                   selectedVtxos,
                               })
-                            : await ctx.wallet.send({ address: contract, amount: funding });
+                            : await ctx.wallet.send({ address: contract, amount: total });
                         const result = { railId: COLLAB_EXIT_RAIL, txid };
                         emit({ status: "sent", result });
                         return result;
