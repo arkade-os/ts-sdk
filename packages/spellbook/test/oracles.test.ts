@@ -8,21 +8,18 @@ import floor from "./fixtures/ocr2-floor.ark";
 const hex = (s: string) => Buffer.from(s.slice(2), "hex");
 const calldata = hex(apple.transmit);
 const digest = hex(apple.configDigest);
-const roster = Buffer.concat(apple.roster.map(hex));
+const roster = hex(apple.roster);
 
-it.each([
-    ["DIA", rotation],
-    ["OCR2", floor],
-])("compiles %s signature checks", async (_, source) => {
+const sources = Object.entries({ DIA: rotation, OCR2: floor });
+it.each(sources)("compiles %s signature checks", async (_, source) => {
     const entry = "contracts/oracle.ark";
     const { artifact, diagnostics } = await compile({
         entry,
         files: { [entry]: source, ...OCR2.files },
     });
     expect(diagnostics).toEqual([]);
-    expect(artifact?.functions.find((fn) => fn.name === "spend")?.arkade?.asm).toContain(
-        "OP_CHECKSIGFROMSTACK",
-    );
+    const spend = artifact?.functions.find((fn) => fn.name === "spend");
+    expect(spend?.arkade?.asm).toContain("OP_CHECKSIGFROMSTACK");
 });
 
 it("recovers the four AAPL signers and upper median from the forwarded transmit call", () => {

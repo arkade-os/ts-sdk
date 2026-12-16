@@ -64,6 +64,9 @@ export function median4Witness(calldata: Uint8Array, configDigest: Uint8Array, r
     const report = data.subarray(8 * 32, rs * 32);
     const message = keccak_256(concatBytes(keccak_256(report), data.subarray(0, 96)));
     const votes = new Uint8Array(4 * 129);
+    const signers = Array.from({ length: roster.length / 20 }, (_, i) =>
+        roster.subarray(i * 20, i * 20 + 20),
+    );
     const seen = new Set<number>();
     for (let i = 0; i < 4; i++) {
         const sig = concatBytes(word(rs + 1 + i), word(ss + 1 + i));
@@ -72,14 +75,8 @@ export function median4Witness(calldata: Uint8Array, configDigest: Uint8Array, r
         if (v > 1 || compact.hasHighS()) throw new Error("Invalid OCR2 signature");
         const key = compact.addRecoveryBit(v).recoverPublicKey(message).toBytes(false).subarray(1);
         const address = keccak_256(key).subarray(12);
-        let index = 0;
-        while (
-            index * 20 < roster.length &&
-            !equalBytes(address, roster.subarray(index * 20, (index + 1) * 20))
-        )
-            index++;
-        if (index * 20 === roster.length || seen.has(index))
-            throw new Error("Unknown or repeated OCR2 signer");
+        const index = signers.findIndex((signer) => equalBytes(signer, address));
+        if (index < 0 || seen.has(index)) throw new Error("Unknown or repeated OCR2 signer");
         seen.add(index);
         votes[i * 129] = index;
         votes.set(key, i * 129 + 1);
