@@ -308,6 +308,81 @@ describe("newWallet watch scope", () => {
                 await wallet.dispose();
             }
         });
+
+        it("drops the configured delegator a seeded record still holds, persisted", async () => {
+            const repos = freshRepos();
+            await seed(repos, {
+                v: 1,
+                deprecatedSigners: DEPRECATED,
+                retiredDelegates: [RETIRED_DELEGATE],
+            });
+            const { wallet } = await boot({
+                repos,
+                hd: true,
+                delegateKey: `02${RETIRED_DELEGATE}`,
+            });
+            try {
+                expect(await storedRecord(repos)).toEqual({
+                    v: 1,
+                    deprecatedSigners: DEPRECATED,
+                    retiredDelegates: [],
+                });
+                expect(internals(wallet)._watchExclusions?.retiredDelegates).toEqual(new Set());
+            } finally {
+                await wallet.dispose();
+            }
+        });
+
+        it("keeps a signer in use watched when its prune fails, and stores it later", async () => {
+            const { wallet, repos } = await boot({ newWallet: true, hd: true });
+            const atomic = repos.walletRepository.atomicWalletState!;
+            const update = atomic.update.bind(atomic);
+            let failPrune = true;
+            vi.spyOn(atomic, "update").mockImplementation(async (updater) => {
+                const before = (await repos.walletRepository.getWalletState()) ?? {};
+                const after = updater(structuredClone(before));
+                const prunes =
+                    JSON.stringify(after.settings?.[WATCH_EXCLUSIONS_KEY]) !==
+                    JSON.stringify(before.settings?.[WATCH_EXCLUSIONS_KEY]);
+                if (prunes && failPrune) throw new Error("storage unavailable");
+                return update(updater);
+            });
+            try {
+                // Back to a recorded signer; the stored removal fails.
+                await wallet.rotateServerSigner(
+                    hex.decode(DEPRECATED[0]),
+                    mockArkInfo.checkpointTapscript,
+                );
+                expect(internals(wallet)._watchExclusions?.deprecatedSigners).toEqual(
+                    new Set([DEPRECATED[1]]),
+                );
+                expect(
+                    ((await storedRecord(repos)) as { deprecatedSigners: string[] })
+                        .deprecatedSigners,
+                ).toEqual(DEPRECATED);
+
+                // Away from it again, with storage back: its removal is written with this prune.
+                failPrune = false;
+                wallet.refreshDeprecatedSigners({
+                    deprecatedSigners: [
+                        { pubkey: `02${DEPRECATED[0]}`, cutoffDate: 0n },
+                        ...info.deprecatedSigners,
+                    ],
+                });
+                await wallet.rotateServerSigner(
+                    hex.decode(NEW_SERVER),
+                    mockArkInfo.checkpointTapscript,
+                );
+                expect(await storedRecord(repos)).toEqual({
+                    v: 1,
+                    deprecatedSigners: [DEPRECATED[1]],
+                    retiredDelegates: [RETIRED_DELEGATE],
+                });
+                expect(internals(wallet).watchedBoardingSigners()).toContain(DEPRECATED[0]);
+            } finally {
+                await wallet.dispose();
+            }
+        });
     });
 
     it("7. a toReadonly() clone skips the excluded rows too", async () => {

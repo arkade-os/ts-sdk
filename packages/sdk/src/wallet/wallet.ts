@@ -1180,6 +1180,12 @@ export class ReadonlyWallet implements IReadonlyWallet {
             : undefined;
     }
 
+    /** Keys pruned from the in-memory record whose removal has not been stored yet. */
+    private readonly _unsavedPrunes: WatchExclusions = {
+        deprecatedSigners: new Set(),
+        retiredDelegates: new Set(),
+    };
+
     /**
      * Drop from the record the keys the wallet is seen using (its active signer, its configured
      * delegator): watched for good from now on. No-op without a record.
@@ -1189,14 +1195,21 @@ export class ReadonlyWallet implements IReadonlyWallet {
         if (!record) return;
         const signer = toXOnlySignerHex(hex.encode(this.offchainTapscript.options.serverPubKey));
         const delegate = this.configuredDelegateKey();
-        const dropSigner = record.deprecatedSigners.has(signer);
-        const dropDelegate = delegate !== undefined && record.retiredDelegates.has(delegate);
-        if (!dropSigner && !dropDelegate) return;
+        const unsaved = this._unsavedPrunes;
+        // In memory first, so a failed write cannot keep a key in use unwatched; the removal
+        // stays pending and every later prune writes it again until one lands.
+        if (record.deprecatedSigners.delete(signer)) unsaved.deprecatedSigners.add(signer);
+        if (delegate !== undefined && record.retiredDelegates.delete(delegate)) {
+            unsaved.retiredDelegates.add(delegate);
+        }
+        const signers = [...unsaved.deprecatedSigners];
+        const delegates = [...unsaved.retiredDelegates];
+        if (signers.length === 0 && delegates.length === 0) return;
         await updateWalletState(this.walletRepository, (state) => {
             const stored = parseWatchExclusions(state.settings?.[WATCH_EXCLUSIONS_KEY]);
             if (!stored) return state;
-            stored.deprecatedSigners.delete(signer);
-            if (delegate !== undefined) stored.retiredDelegates.delete(delegate);
+            for (const key of signers) stored.deprecatedSigners.delete(key);
+            for (const key of delegates) stored.retiredDelegates.delete(key);
             return {
                 ...state,
                 settings: {
@@ -1205,13 +1218,15 @@ export class ReadonlyWallet implements IReadonlyWallet {
                 },
             };
         });
-        record.deprecatedSigners.delete(signer);
-        if (delegate !== undefined) record.retiredDelegates.delete(delegate);
+        for (const key of signers) unsaved.deprecatedSigners.delete(key);
+        for (const key of delegates) unsaved.retiredDelegates.delete(key);
     }
 
     /** Delete the record: `restore()` rescans every signer and delegator. */
     protected async clearWatchExclusions(): Promise<void> {
         this._watchExclusions = undefined;
+        this._unsavedPrunes.deprecatedSigners.clear();
+        this._unsavedPrunes.retiredDelegates.clear();
         await updateWalletState(this.walletRepository, (state) => {
             if (state.settings?.[WATCH_EXCLUSIONS_KEY] === undefined) return state;
             const { [WATCH_EXCLUSIONS_KEY]: _dropped, ...settings } = state.settings;
