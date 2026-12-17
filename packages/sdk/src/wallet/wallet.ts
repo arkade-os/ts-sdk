@@ -5790,6 +5790,25 @@ export class Wallet
         return this._withTxLock(async () => this._cosignOnchainTxImpl(await build(false)));
     }
 
+    /**
+     * Whether {@link sendOnchain} would build this spend from the wallet's onchain coins now: it
+     * runs the same preflight and signs and submits nothing. Answers false at once when the
+     * repository holds no onchain coin, so that case costs no sync, chain tip or fee rate read.
+     * @internal
+     */
+    async canSendOnchain(params: SendOnchainParams): Promise<boolean> {
+        if (params.sweepTo ? params.outputs.length > 0 : params.outputs.length === 0) return false;
+        try {
+            if ((await this.onchainCoins(await this.getContractManager())).length === 0) {
+                return false;
+            }
+            await this._buildOnchainSpend(params, true);
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
     private async _buildOnchainSpend(
         { outputs, inputs, sweepTo }: SendOnchainParams,
         sync: boolean,

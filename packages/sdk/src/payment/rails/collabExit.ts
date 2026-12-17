@@ -58,6 +58,25 @@ function limitViolation(limits: PayoutLimits, amount: number, fee?: number): str
     return undefined;
 }
 
+/**
+ * Whether the wallet's onchain coins can pay `amount` to `address` now, with no batch: what
+ * `Ramps.offboardExact` tries first. A wallet that cannot say, or whose answer fails, is taken as
+ * unable, so the rail stays on offer as it was before the check.
+ */
+async function onchainCoinsCanPay(
+    wallet: RouterContext["wallet"],
+    address: string,
+    amount: number,
+): Promise<boolean> {
+    if (!("canSendOnchain" in wallet) || typeof wallet.canSendOnchain !== "function") return false;
+    try {
+        return (await wallet.canSendOnchain({ outputs: [{ address, amount }] })) === true;
+    } catch (e) {
+        console.warn(`${COLLAB_EXIT_RAIL}: failed to ask whether onchain coins can pay`, e);
+        return false;
+    }
+}
+
 function segwitScript(address: string): Uint8Array | undefined {
     try {
         const script = offboardDestinationScript(address);
@@ -123,7 +142,8 @@ function exitFee(fees: FeeInfo, amount: number, script: Uint8Array, expiry?: Dat
  * own fee leaves. It may charge up to twice the quote, or the quote plus 500 sats when that is
  * more, and never so much that the payout falls under the operator's minimum: the recipient gets
  * exactly `quote.amount` only when the executor charges the quoted fee. The rail drops itself for
- * an amount the operator would not take as an onchain output, or fund as one coin.
+ * an amount the operator would not take as an onchain output, or fund as one coin, and for a send
+ * that the wallet's onchain coins can pay at once, which the `onchain` rail then takes.
  *
  * Sends to one destination at one fee share a contract: the executor exits its coins one at a
  * time, so a second payment waits for the first one's batch.
@@ -153,7 +173,12 @@ export function collabExitRail(deps: {
             const balance = coins.reduce((sum, coin) => sum + coin.value, 0);
             if (balance < amount) return false;
             const fee = exitFee(await deps.feeInfo(), amount, script, fundingExpiry(coins));
-            return balance >= amount + fee && !limitViolation(limits, amount, fee);
+            if (balance < amount + fee || limitViolation(limits, amount, fee)) return false;
+            // Last, as the dearest check: onchain coins that can pay at once leave it to `onchain`.
+            return (
+                selectionOf(req) !== undefined ||
+                !(await onchainCoinsCanPay(ctx.wallet, address!, amount))
+            );
         },
         quote: async (req, ctx: RouterContext) => {
             assertNoAssets(COLLAB_EXIT_RAIL, req);

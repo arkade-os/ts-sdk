@@ -8,6 +8,13 @@ const legacy = "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn";
 const arkAddr = new ArkAddress(new Uint8Array(32).fill(1), new Uint8Array(32).fill(2)).encode();
 const contract = new ArkAddress(new Uint8Array(32).fill(1), new Uint8Array(32).fill(3)).encode();
 
+/** A coin that outlives the reclaim: the rail funds only with those. */
+const lasting = (value: number, extra: object = {}) => ({
+    value,
+    expiresAt: new Date(Date.now() + 2 * 3_600_000),
+    ...extra,
+});
+
 const fees = { intentFee: { onchainOutput: "200.0", offchainInput: "amount * 0.01" } };
 
 const executor = (supported = true) => ({
@@ -41,7 +48,66 @@ const ctx = (
     prefs: {},
 });
 
+/** `ctx()` whose wallet also answers `canSendOnchain`. */
+const withOnchain = (canSendOnchain: (params: unknown) => Promise<boolean>): RouterContext => {
+    const base = ctx();
+    return { ...base, wallet: { ...base.wallet, canSendOnchain } as never };
+};
+
 describe("collabExitRail", () => {
+    describe("when onchain coins can pay", () => {
+        const request = { raw: segwit, amount: 10_000 };
+
+        it("drops itself, asking with the destination and amount", async () => {
+            const can = vi.fn(async (_params: unknown) => true);
+            expect(await rail().available!(request, withOnchain(can))).toBe(false);
+            expect(can).toHaveBeenCalledWith({ outputs: [{ address: segwit, amount: 10_000 }] });
+        });
+
+        it("stays available when the coins cannot pay", async () => {
+            expect(
+                await rail().available!(
+                    request,
+                    withOnchain(async () => false),
+                ),
+            ).toBe(true);
+        });
+
+        it("stays available for named selectedVtxos, which skip the direct path", async () => {
+            const can = vi.fn(async () => true);
+            const named = { ...request, selectedVtxos: [lasting(100_000)] } as never;
+            expect(await rail().available!(named, withOnchain(can))).toBe(true);
+            expect(can).not.toHaveBeenCalled();
+        });
+
+        it("stays available when the wallet has no such method", async () => {
+            expect(await rail().available!(request, ctx())).toBe(true);
+        });
+
+        it("stays available when the answer fails", async () => {
+            const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+            const failing = withOnchain(async () => {
+                throw new Error("offline");
+            });
+            expect(await rail().available!(request, failing)).toBe(true);
+            warn.mockRestore();
+        });
+
+        it("asks only once the cheap checks pass", async () => {
+            const can = vi.fn(async () => true);
+            const poor = {
+                ...withOnchain(can),
+                wallet: { ...ctx(vi.fn(), [lasting(100)]).wallet, canSendOnchain: can },
+            };
+            expect(await rail().available!(request, poor as never)).toBe(false);
+            expect(await rail(null).available!(request, withOnchain(can))).toBe(false);
+            expect(await rail().available!({ raw: legacy, amount: 10_000 }, withOnchain(can))).toBe(
+                false,
+            );
+            expect(can).not.toHaveBeenCalled();
+        });
+    });
+
     it("is available for a segwit address with an executor that has the template", async () => {
         expect(await rail().available!({ raw: segwit, amount: 10_000 }, ctx())).toBe(true);
     });

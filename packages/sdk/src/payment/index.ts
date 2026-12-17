@@ -30,7 +30,12 @@ import type { Wallet } from "../index";
  * ends at `sent`, not `settled`, and its payout is short of the amount when the
  * executor's fee rose since the quote (by up to the quoted fee, or 500 sats if
  * that is more):
- * `remove(COLLAB_EXIT_RAIL)` keeps every exit interactive.
+ * `remove(COLLAB_EXIT_RAIL)` keeps every exit interactive. It also drops itself for a send
+ * the wallet's onchain coins can pay at once, with no batch, which `onchain` then takes.
+ *
+ * With an executor, an onchain send can have two rails, so `tieBreak: "require-choice"`
+ * throws {@link AmbiguousRouteError}: the two differ in what `settled` waits for, whether the app
+ * must stay open, and the fee guarantee. Choose through `options()`, or `remove(COLLAB_EXIT_RAIL)`.
  */
 export function createDefaultPaymentRouter(wallet: Wallet): PaymentRouter {
     return new PaymentRouter({

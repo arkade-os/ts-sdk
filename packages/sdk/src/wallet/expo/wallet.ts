@@ -440,6 +440,11 @@ export class ExpoWallet
         return this.wallet.sendOnchain(params);
     }
 
+    /** @internal */
+    canSendOnchain(params: SendOnchainParams): Promise<boolean> {
+        return this.wallet.canSendOnchain(params);
+    }
+
     get assetManager(): IAssetManager {
         return this.wallet.assetManager;
     }

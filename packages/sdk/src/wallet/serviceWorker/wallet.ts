@@ -159,6 +159,8 @@ import {
     ResponseCosignOnchainTx,
     RequestSendOnchain,
     ResponseSendOnchain,
+    RequestCanSendOnchain,
+    ResponseCanSendOnchain,
     RequestMigrateDeprecatedSignerVtxos,
     ResponseMigrateDeprecatedSignerVtxos,
     ResponseMigrateDeprecatedSignerVtxosEvent,
@@ -346,6 +348,8 @@ export const DEFAULT_MESSAGE_TIMEOUTS: Readonly<Record<RequestType, number>> = {
     COSIGN_ONCHAIN_TX: 50_000,
     COSIGN_ONCHAIN_TX_WITH_DEADLINE: 50_000,
     SEND_ONCHAIN: 50_000,
+    // A preflight: one onchain sync, the chain tip and the fee rate.
+    CAN_SEND_ONCHAIN: 30_000,
     // Streaming/long-running like RENEW_VTXOS (rotation + settle); the value is
     // kept for type completeness and is never enforced as an inactivity deadline.
     MIGRATE_DEPRECATED_SIGNER_VTXOS: 50_000,
@@ -2539,6 +2543,28 @@ export class ServiceWorkerWallet
             return (response as ResponseSendOnchain).payload.txid;
         } catch (e) {
             throw cosignWorkerError(e);
+        }
+    }
+
+    /**
+     * @internal
+     * Asks the worker with a message of its own and never `SEND_ONCHAIN` with a flag: a worker
+     * that predates it ignores the flag and sends the payment. It answers "Unknown message" to a
+     * new type, which reads as false here.
+     */
+    async canSendOnchain(params: SendOnchainParams): Promise<boolean> {
+        const message: RequestCanSendOnchain = {
+            tag: this.messageTag,
+            type: "CAN_SEND_ONCHAIN",
+            id: getRandomId(),
+            payload: params,
+        };
+        try {
+            const response = await this.sendMessage(message);
+            return (response as ResponseCanSendOnchain).payload.can;
+        } catch (e) {
+            if (e instanceof Error && e.message === "Unknown message") return false;
+            throw e;
         }
     }
 

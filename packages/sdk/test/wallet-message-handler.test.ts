@@ -1436,6 +1436,25 @@ describe("WalletMessageHandler handleMessage", () => {
         expect(updater.isLongRunning(send as any)).toBe(true);
     });
 
+    it("answers CAN_SEND_ONCHAIN from canSendOnchain, never from sendOnchain", async () => {
+        const wallet = {
+            canSendOnchain: vi.fn().mockResolvedValue(true),
+            sendOnchain: vi.fn(),
+        };
+        (updater as any).readonlyWallet = {};
+        (updater as any).wallet = wallet;
+        const params = { outputs: [{ address: "bc1-dest", amount: 1_000 }] };
+        const message = { ...baseMessage(), type: "CAN_SEND_ONCHAIN", payload: params };
+
+        expect(await dispatch(updater, message as any)).toMatchObject({
+            type: "CAN_SEND_ONCHAIN_SUCCESS",
+            payload: { can: true },
+        });
+        expect(wallet.canSendOnchain).toHaveBeenCalledWith(params);
+        expect(wallet.sendOnchain).not.toHaveBeenCalled();
+        expect(updater.isLongRunning(message as any)).toBe(false);
+    });
+
     it("returns a SEND_ONCHAIN failure as the response error", async () => {
         (updater as any).readonlyWallet = {};
         (updater as any).wallet = {

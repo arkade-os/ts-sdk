@@ -291,6 +291,29 @@ describe("an onchain send the solver cannot take (regtest)", () => {
         expect(pastCeiling.map((o) => o.railId)).toEqual([COLLAB_EXIT_RAIL, "onchain"]);
     }, 120_000);
 
+    it("pays from a confirmed boarding coin with the onchain rail, and the offchain balance does not move", async () => {
+        const wallet = await createWallet();
+        await fund(wallet);
+        const boarding = await wallet.getBoardingAddress();
+        bitcoin("sendtoaddress", boarding, "0.0005");
+        mine();
+        await waitFor("the boarding coin", async () =>
+            (await wallet.getBoardingUtxos()).some((utxo) => utxo.status.confirmed),
+        );
+        await (await wallet.getContractManager()).syncOnchain();
+        const destination = bitcoin("getnewaddress", "", "bech32");
+
+        // Out of the solver's range, with the executor up: the coins that can pay at once go first.
+        const quote = await routerOf(wallet).route({ raw: destination, amount: EXIT_SATS });
+        expect(quote.railId).toBe("onchain");
+
+        await quote.send();
+        await waitFor("the payment", async () => (await paidTo(destination)).length > 0);
+        expect(await paidTo(destination)).toEqual([EXIT_SATS]);
+        expect((await wallet.getBalance()).available).toBe(FAUCET_SATS);
+        expect(await exitCoins(wallet)).toEqual([]);
+    }, 240_000);
+
     it.each([
         ["a segwit v0 address", "bech32"],
         ["a taproot address", "bech32m"],
