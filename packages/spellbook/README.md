@@ -191,6 +191,8 @@ Give the planner independently verified heads in control order. Use `undefined` 
 
 Use `orderElasticMoves(histories, coinFor, participantsFor)` to replay verified histories from a common activation. Decode the participating lane indices from each spending transaction in `participantsFor(txid, entry)`. A missing side of a shared move aborts replay. Before using `elasticEquity(treasuryHead, slotHeads, 4)`, verify the full history and reread the unspent tips as a coherent snapshot. Counts alone cannot detect two stale reads with offsetting changes. Exclude carriers and pending stakes from each head's NAV.
 
+A final burn produces no successor entries. If the last tips are spent, fetch the terminal transaction separately. Verify that it consumes the treasury and all four parked controls, burns the entire outstanding supply and pays the committed destinations before recording closure. Keep the pool unavailable for quotes while the final spend is unknown.
+
 Before signing a member, wager order or liquidity request call `assertRefundableFunding(Extension.fromTx(built.arkTx).getAssetPacket(), vout, shares)` from `@arkade-os/spellbook/funding`. Use `undefined` for plain sats and the expected asset ID and amount for shares. The refund leaves inspect packet 0 for the entire funding transaction. Even an unrelated sibling asset output makes a plain refund ineligible. Use dedicated plain funding transactions.
 
 ## Token vault and batches
@@ -374,9 +376,11 @@ An operator can register a set of watches through the SDK providers. Each networ
 import { RestExecutorProvider } from "@arkade-os/sdk";
 import { registerExecutorRenewals } from "@arkade-os/spellbook/renewal";
 
+const network = client.network.name;
+if (!network) throw new Error("Cannot register renewal watches on an unidentified network");
 const watches = await registerExecutorRenewals(
     {
-        network: client.network.name,
+        network,
         operatorKey: client.operatorKey,
         registry: new RestExecutorProvider(adminUrl),
         executor: new RestExecutorProvider(publicUrl),
@@ -402,16 +406,22 @@ When indexing a settled contract from its latest output, call `traceRenewalOrigi
 ```ts
 import { traceRenewalChain, traceRenewalOrigin } from "@arkade-os/spellbook/renewal";
 
-// Each indexed coin here also carries the application's decoded packet and input kind.
-const sameState = (a: StagedCoin, b: StagedCoin) => a.packetHex === b.packetHex;
-const latest = await traceRenewalChain(staged, history, sameState);
+// The app derives verifiedParent from a proof binding this specific output
+// to the spent outpoint. Leave it absent if that binding is unavailable.
+const continues = (next: StagedCoin, prev: StagedCoin) =>
+    next.verifiedParent?.txid === prev.txid &&
+    next.verifiedParent.vout === prev.vout &&
+    next.packetHex === prev.packetHex;
+const latest = await traceRenewalChain(staged, history, continues);
 if (latest) {
-    const original = await traceRenewalOrigin(latest, history, coin => coin.hasProofInput, sameState);
+    const original = await traceRenewalOrigin(
+        latest, history, coin => coin.hasProofInput, (prev, next) => continues(next, prev),
+    );
     if (original) console.log(original.txid, original.vout);
 }
 ```
 
-Both functions index the supplied snapshot once by settlement commitment. Reuse an already verified origin when replaying a receipt from the original action.
+Both functions index the supplied snapshot once by settlement commitment. Two outputs can have the same script, value, assets and packet in one batch. Even a single visible match can be unrelated if the index is incomplete. Require proof of the specific link in both directions. Reuse an already verified origin when replaying a receipt from the original action.
 
 ## DIA
 
