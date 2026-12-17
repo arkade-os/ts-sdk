@@ -1734,8 +1734,11 @@ function bindInputs(
         if (!declared.has(name)) throw new Error(`${label}: unexpected input '${name}'`);
     }
     for (const def of inputs) {
-        if (bound[def.name] === undefined) throw new Error(`${label}: missing input '${def.name}'`);
-        validateParamValue(def, bound[def.name]);
+        const value = bound[def.name];
+        if (value === undefined) throw new Error(`${label}: missing input '${def.name}'`);
+        // An empty signature says this key did not sign.
+        if (def.type === "signature" && value instanceof Uint8Array && value.length === 0) continue;
+        validateParamValue(def, value);
     }
     return bound;
 }

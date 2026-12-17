@@ -33,11 +33,15 @@ jobs:
       - name: Audit dependencies
         run: pnpm audit --audit-level high
 
+      # pnpm -r skips a package without the script, so a missing one would pass unnoticed.
+      - name: Check package scripts
+        run: >-
+          pnpm -r exec node -e 'const s=require("./package.json").scripts||{};
+          const m=["build","lint","typecheck","test:unit","prepack"].filter(k=>!s[k]);
+          if(m.length){console.error(process.cwd()+": missing "+m.join(", "));process.exit(1)}'
+
       - name: Lint
         run: pnpm run lint
-
-      - name: Type-check sdk (src and tests)
-        run: pnpm -C packages/sdk run typecheck
 
       - name: Type-check sdk type tests
         run: pnpm -C packages/sdk run typecheck:types
@@ -45,29 +49,15 @@ jobs:
       - name: Build
         run: pnpm run build
 
-      - name: Type-check swap (src and tests)
-        run: pnpm -C packages/swap run typecheck
+      # After the build: packages resolve each other's types from dist.
+      - name: Type-check
+        run: pnpm -r typecheck
 
-      - name: Smoke-test sdk dist
-        run: pnpm -C packages/sdk run smoke:dist
+      - name: Smoke-test dist
+        run: pnpm -r smoke:dist
 
-      - name: Verify sdk publish shape
-        run: cd packages/sdk && npm pack --dry-run --ignore-scripts
-
-      - name: Smoke-test swap dist
-        run: pnpm -C packages/swap run smoke:dist
-
-      - name: Verify swap publish shape
-        run: cd packages/swap && npm pack --dry-run --ignore-scripts
-
-      - name: Type-check spellbook
-        run: pnpm -C packages/spellbook run typecheck
-
-      - name: Verify spellbook publish shape
-        run: cd packages/spellbook && npm pack --dry-run --ignore-scripts
-
-      - name: Verify solver-discovery publish shape
-        run: cd packages/solver-discovery && npm pack --dry-run --ignore-scripts
+      - name: Verify publish shape
+        run: pnpm -r exec npm pack --dry-run --ignore-scripts
 
       - name: Unit tests
         run: pnpm run test:unit
