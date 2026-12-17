@@ -73,6 +73,7 @@ export const Vault = spell("lib/vault.ark");
 export const VaultControl = spell("lib/vault_control.ark");
 /** Pinned drand Quicknet verifier and round clock. */
 export const Quicknet = spell("lib/quicknet.ark");
+/** Pinned drand EVMnet verifier and round clock for test funds only (BN254). */
 export const Evmnet = spell("lib/evmnet.ark");
 /** Abstract fee-retaining, share-denominated vault for Arkade 0.3. */
 export const TokenVault = spell("lib/token_vault.ark");

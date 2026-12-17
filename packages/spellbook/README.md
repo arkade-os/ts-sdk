@@ -94,6 +94,20 @@ The `quicknet` and `evmnet` subpaths also expose `waitForQuicknetRound` and `wai
 
 Relay requests share a separate `timeoutMs` budget (2,500 ms by default). With publication retries enabled, HTTP 404 waits 200, 400 and 800 ms. HTTP 425 waits 800, 1,600 and 3,200 ms. Set a longer budget if all three retries must fit. Pass a caller `signal` to cancel. A custom `fetch` must honor the signal to release its own resources.
 
+### Check proof settlement on regtest
+
+Use a disposable regtest stack. From the repository root, build the SDK and Spellbook, then prepare the EVMnet fixture with the same compiler as CI.
+
+```sh
+pnpm -C packages/sdk build
+pnpm -C packages/spellbook build
+cargo install --locked --git https://github.com/arkade-os/compiler.git --rev e8a463b13e907c86359873f19dd9a1ebb0b1df5e --debug arkade-compiler
+node packages/spellbook/scripts/check-arkadec.mjs --write-fixture
+pnpm test:integration:spellbook
+```
+
+The last command resets the Spellbook stack. The funded test replays a recorded relay response through the client and spends to the committed recipient. The stock signer supports EVMnet. To also exercise Quicknet, use a signer with BLS12-381 support and run `SPELLBOOK_TEST_QUICKNET=1 pnpm regtest:test:spellbook` on that configured stack. A successful compile alone cannot establish signer support.
+
 ## Elastic vaults with a shared LP token
 
 Use the `ElasticBank` and `ElasticLiquidity` source bundles from the package root with an **Arkade 0.3** compiler. Their entries are `lib/beacon_elastic_bank.ark` and `lib/beacon_elastic_liquidity.ark`. Compile the bank with the sibling liquidity source. The npm 0.2 compiler used by the package's older fixtures cannot compile these sources. Pin the resulting artifacts, constructor parameters and signing mode at funding.

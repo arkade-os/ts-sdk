@@ -36,6 +36,7 @@ const protocols = {
     },
 };
 
+/** Use Quicknet for production. EVMnet (BN254) is for test funds only. */
 export function createDrandVerifier(chain: DrandChain, capacity?: number) {
     const { signatureBytes } = drandClock(chain);
     const { create, deriveDraw, randomness } = protocols[chain];

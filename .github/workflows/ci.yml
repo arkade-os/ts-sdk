@@ -49,11 +49,6 @@ jobs:
       - name: Build
         run: pnpm run build
 
-      - name: Compile Spellbook sources with Arkade 0.3
-        run: |
-          cargo install --locked --git https://github.com/arkade-os/compiler.git --rev e8a463b13e907c86359873f19dd9a1ebb0b1df5e --debug arkade-compiler
-          node packages/spellbook/scripts/check-arkadec.mjs
-
       # After the build: packages resolve each other's types from dist.
       - name: Type-check
         run: pnpm -r typecheck
@@ -156,6 +151,13 @@ jobs:
 
       - name: Build sdk
         run: pnpm -C packages/sdk build
+
+      - name: Compile Spellbook sources with Arkade 0.3
+        if: matrix.package == 'spellbook'
+        run: |
+          pnpm -C packages/spellbook build
+          cargo install --locked --git https://github.com/arkade-os/compiler.git --rev e8a463b13e907c86359873f19dd9a1ebb0b1df5e --debug arkade-compiler
+          node packages/spellbook/scripts/check-arkadec.mjs --write-fixture
 
       - name: Make regtest controller executable
         run: chmod +x scripts/regtest.sh

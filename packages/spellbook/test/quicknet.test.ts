@@ -14,21 +14,9 @@ import {
     waitForQuicknetRound,
 } from "../src/quicknet";
 import * as clock from "../src/quicknet-clock";
+import published from "./fixtures/drand.json";
 
-const rounds = [
-    {
-        round: 34739869,
-        signature:
-            "b4e8d7936bbd0a2b935855bc4bff29855c95ad2e4ec86d19474f959e518af12227cbf88be4cdd70c22d7752ed4e22438",
-        randomness: "b094366724aaa3f95d3d5ece2e7734615fed4a115bf3ba75510cdada9e30d6ce",
-    },
-    {
-        round: 34740468,
-        signature:
-            "8479b599b87c4313dce6768e8a04a84710a0f15091ef6f452790f39d43427cf3a088217f15c7a8dec98cd675747ccc35",
-        randomness: "45b4da8373d1efa946021d6d501f6896e3f0f0b16e8e098f7e70fbeae6824d7b",
-    },
-];
+const rounds = published.quicknet;
 const beacon = rounds[0];
 
 it("exposes the same pinned clock helpers through both Quicknet entries", () => {
