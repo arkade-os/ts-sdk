@@ -484,6 +484,23 @@ describe("WalletMessageHandler handleMessage", () => {
         expect(excluded.map((v: any) => v.script)).toEqual([SCRIPT_NORMAL]);
     });
 
+    it("answers GET_BOARDING_UTXOS with the selectable read only when asked", async () => {
+        const getBoardingUtxos = vi.fn().mockResolvedValue([{ txid: "all" }]);
+        const getSelectableBoardingUtxos = vi.fn().mockResolvedValue([{ txid: "pick" }]);
+        (updater as any).readonlyWallet = { getBoardingUtxos, getSelectableBoardingUtxos };
+        const request = { ...baseMessage(), type: "GET_BOARDING_UTXOS" };
+
+        const selectable = await dispatch(updater, {
+            ...request,
+            payload: { selectable: true },
+        } as any);
+        expect(selectable).toMatchObject({ payload: { utxos: [{ txid: "pick" }] } });
+        expect(getBoardingUtxos).not.toHaveBeenCalled();
+
+        const full = (await dispatch(updater, request as any)) as any;
+        expect(full.payload.utxos).toEqual([{ txid: "all" }]);
+    });
+
     it("handles GET_BOARDING_UTXOS messages by asking the provider", async () => {
         const utxos = [{ txid: "tx", vout: 0, value: 1, status: { confirmed: true } }];
         const getBoardingUtxos = vi.fn().mockResolvedValue(utxos);
