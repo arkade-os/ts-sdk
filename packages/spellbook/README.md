@@ -82,6 +82,8 @@ const proof = await verifier.readRound(round, { retryNotFound: true, timeoutMs: 
 console.log(proof.randomness);
 ```
 
+Each relay must return a streaming response of at most 4,096 bytes after decompression. Larger replies are discarded before JSON parsing. Another relay can still supply the same round.
+
 Use a single verifier across retries to reuse verified signatures. It caches 32 rounds by default. For recovery after restart, pass a `proofStore` to `readRound` and give each chain its own storage keys. Each asynchronous store operation has a 250 ms budget. A write may still finish later. `parseDrandProofRecord` checks the transport format. Use `verifyStoredDrandProof(chain, round, record)` to check a saved signature.
 
 For an application-specific draw, `verifier.deriveDraw` hashes the fixed domain, verified signature, exact committed ticket bytes and one unsigned byte for the slot. Keep boundaries unambiguous. Match the contract's outcome mapping exactly.

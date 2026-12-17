@@ -71,6 +71,41 @@ export function parseBeaconSignature(
     return proof;
 }
 
+// Both chains publish a few hundred bytes per round. Count bytes from the
+// decoded stream, even for compressed replies or a missing Content-Length.
+const MAX_PROOF_BYTES = 4096;
+
+async function readRelayProof(
+    reply: Response,
+    signal: AbortSignal,
+): Promise<Partial<BeaconProof> | null> {
+    if (!reply.body) throw new Error("Missing beacon response");
+    const reader = reply.body.getReader();
+    const cancel = () => {
+        void reader.cancel().catch(() => {});
+    };
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+        const bytes = new Uint8Array(MAX_PROOF_BYTES);
+        let length = 0;
+        for (;;) {
+            const { done, value } = await reader.read();
+            signal.throwIfAborted();
+            if (done) break;
+            if (value.byteLength > bytes.length - length) {
+                cancel();
+                throw new RangeError("Beacon response exceeds 4096 bytes");
+            }
+            bytes.set(value, length);
+            length += value.byteLength;
+        }
+        return JSON.parse(new TextDecoder().decode(bytes.subarray(0, length)));
+    } finally {
+        signal.removeEventListener("abort", cancel);
+        reader.releaseLock();
+    }
+}
+
 interface BeaconProtocol {
     name: string;
     chainHash: string;
@@ -175,8 +210,11 @@ export function createBeaconProtocol({
                             signal.throwIfAborted();
                         }
                     }
-                    if (!reply.ok) throw new Error(`${relay} returned HTTP ${reply.status}`);
-                    const body = (await reply.json()) as Partial<BeaconProof> | null;
+                    if (!reply.ok) {
+                        void reply.body?.cancel().catch(() => {});
+                        throw new Error(`${relay} returned HTTP ${reply.status}`);
+                    }
+                    const body = await readRelayProof(reply, signal);
                     signal.throwIfAborted();
                     if (
                         body?.round !== round ||
