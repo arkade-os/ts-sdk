@@ -141,14 +141,46 @@ describe("Quicknet publication", () => {
         expect(fetch).toHaveBeenCalledTimes(2);
     });
 
+    it("accepts a proof at the 4096-byte limit", async () => {
+        const fetch = async () => new Response(JSON.stringify(beacon).padEnd(4096));
+        await expect(fetchRound(beacon.round, { fetch, relays })).resolves.toMatchObject(beacon);
+    });
+
+    it("cancels oversized streams even when the advertised size is smaller", async () => {
+        const cancel = vi.fn();
+        const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+                controller.enqueue(new TextEncoder().encode(JSON.stringify(beacon).padEnd(4096)));
+                controller.enqueue(Uint8Array.of(32));
+            },
+            cancel,
+        });
+        const fetch = async () => new Response(stream, { headers: { "Content-Length": "256" } });
+        await expect(fetchRound(beacon.round, { fetch, relays })).rejects.toThrow(
+            QuicknetProofUnavailableError,
+        );
+        expect(cancel).toHaveBeenCalledOnce();
+    });
+
+    it("still verifies the same round from another relay after an oversized reply", async () => {
+        const fetch = vi
+            .fn<typeof globalThis.fetch>()
+            .mockResolvedValueOnce(new Response(JSON.stringify(beacon).padEnd(4097)))
+            .mockResolvedValueOnce(Response.json(beacon));
+        await expect(
+            fetchRound(beacon.round, { fetch, relays: ["a", "b"] }),
+        ).resolves.toMatchObject(beacon);
+        expect(fetch).toHaveBeenCalledTimes(2);
+    });
+
     it.each(["request", "body"] as const)("bounds an uncooperative relay %s", async (stage) => {
         const timeout = new AbortController();
         const caller = new AbortController();
         vi.spyOn(AbortSignal, "timeout").mockReturnValue(timeout.signal);
         const hanging = new Promise<never>(() => {});
-        const reply = Response.json(beacon);
-        vi.spyOn(reply, "json").mockReturnValue(hanging);
-        const fetch = async () => (stage === "request" ? hanging : reply);
+        const cancel = vi.fn();
+        const fetch = async () =>
+            stage === "request" ? hanging : new Response(new ReadableStream({ cancel }));
         const stopped = fetchRound(beacon.round, { fetch, relays, signal: caller.signal });
         await vi.advanceTimersByTimeAsync(0);
         caller.abort(new Error("Relay stopped"));
@@ -157,16 +189,24 @@ describe("Quicknet publication", () => {
         await vi.advanceTimersByTimeAsync(0);
         timeout.abort();
         await expect(expired).rejects.toThrow(QuicknetProofUnavailableError);
+        if (stage === "body") expect(cancel).toHaveBeenCalledTimes(2);
     });
 
     it("preserves caller cancellation racing with a verified response", async () => {
         const caller = new AbortController();
         const reason = new Error("Caller stopped waiting");
-        const reply = Response.json(beacon);
-        vi.spyOn(reply, "json").mockImplementation(() => {
-            Promise.resolve().then(() => Promise.resolve().then(() => caller.abort(reason)));
-            return Promise.resolve(beacon);
-        });
+        const reply = new Response(
+            new ReadableStream<Uint8Array>(
+                {
+                    pull(controller) {
+                        controller.enqueue(new TextEncoder().encode(JSON.stringify(beacon)));
+                        controller.close();
+                        queueMicrotask(() => caller.abort(reason));
+                    },
+                },
+                { highWaterMark: 0 },
+            ),
+        );
         await expect(
             fetchRound(beacon.round, {
                 fetch: async () => reply,
