@@ -107,6 +107,64 @@ describe("Executor renewal templates", () => {
         expect(executorRenewalArguments(artifact, args)).toEqual(encoded);
     });
 
+    it("binds x-only pubkeys, including array elements, as even compressed keys", () => {
+        const typed: RenewalArtifact = {
+            ...artifact,
+            constructorInputs: [
+                { name: "owner", type: "pubkey" },
+                { name: "oracles", type: "pubkey[2]" },
+                { name: "share", type: "AssetId" },
+                { name: "enabled", type: "bool" },
+            ],
+        };
+        const compressed = Uint8Array.of(3, ...bytes(7));
+        expect(
+            executorRenewalArguments(typed, {
+                ...args,
+                "oracles.0": bytes(5),
+                "oracles.1": compressed,
+            }),
+        ).toEqual({
+            ...encoded,
+            owner: `02${"21".repeat(32)}`,
+            "oracles.0": `02${"05".repeat(32)}`,
+            "oracles.1": `03${"07".repeat(32)}`,
+        });
+    });
+
+    it("routes required assets before the remainder so other coins are ineligible", () => {
+        const control = `${"ab".repeat(32)}0000`;
+        const options = { beforeExpirySeconds: 7200, packetTypes: [] };
+        const document = buildExecutorRenewalTemplate(artifact, id, args, {
+            ...options,
+            requiredAssets: [{ assetId: control, amount: 1n }],
+        });
+        expect(document.outputs[0].assets).toEqual([
+            { from: "funds", asset: control, amount: 1 },
+            { from: "funds" },
+        ]);
+        for (const requiredAssets of [
+            [{ assetId: control.slice(2), amount: 1n }],
+            [{ assetId: control.toUpperCase(), amount: 1n }],
+            [
+                { assetId: control, amount: 1n },
+                { assetId: control, amount: 2n },
+            ],
+        ]) {
+            expect(() =>
+                buildExecutorRenewalTemplate(artifact, id, args, { ...options, requiredAssets }),
+            ).toThrow(/Invalid or repeated required renewal asset/);
+        }
+        for (const amount of [0n, -1n, 2n ** 53n]) {
+            expect(() =>
+                buildExecutorRenewalTemplate(artifact, id, args, {
+                    ...options,
+                    requiredAssets: [{ assetId: control, amount }],
+                }),
+            ).toThrow(/positive safe integer/);
+        }
+    });
+
     it("keeps the existing proof template document and packet order", () => {
         const document = buildExecutorRenewalTemplate(artifact, id, args, {
             beforeExpirySeconds: 7200,
