@@ -47,7 +47,7 @@ export function renewalSchedule({
 }
 
 export interface RenewalArtifact {
-    constructorInputs: readonly { name: string }[];
+    constructorInputs: readonly { name: string; type?: string }[];
     functions: readonly {
         arkade?: { asm: readonly string[] };
         leaves: readonly { asm: readonly string[] }[];
@@ -61,6 +61,11 @@ export interface ExecutorRenewalOptions {
     packetGuard?: { type: number; value: Uint8Array };
     /** Additional packet checks must all match the same input. */
     packetGuards?: readonly { type: number; value: Uint8Array }[];
+    /**
+     * Renew only a coin holding these amounts. Another coin at the same script is ineligible,
+     * so it cannot count toward the failures that disable the template.
+     */
+    requiredAssets?: readonly { assetId: string; amount: bigint }[];
 }
 
 /** Convert the SDK's bound arguments to the names and scalar encodings Executor expects. */
@@ -69,6 +74,11 @@ export function executorRenewalArguments(
     args: Readonly<Record<string, unknown>>,
 ): Record<string, string | number | boolean> {
     const declared = new Set(artifact.constructorInputs.map((input) => input.name));
+    const pubkeys = new Set(
+        artifact.constructorInputs
+            .filter((input) => /^pubkey(\[\d+\])?$/.test(input.type ?? ""))
+            .map((input) => input.name),
+    );
     const bindings = new Map(
         Object.entries(args).filter(([name]) => declared.has(name.split(".")[0])),
     );
@@ -89,7 +99,11 @@ export function executorRenewalArguments(
         }
     }
     const result = Array.from(bindings, ([name, value]): [string, string | number | boolean] => {
-        if (value instanceof Uint8Array) return [name, bytesToHex(value)];
+        if (value instanceof Uint8Array) {
+            // Executor binds a compressed key. The leaf keeps the x-only key, so parity is arbitrary.
+            const xOnly = value.length === 32 && pubkeys.has(name.split(".")[0]);
+            return [name, (xOnly ? "02" : "") + bytesToHex(value)];
+        }
         if (
             typeof value === "boolean" ||
             (typeof value === "number" && Number.isSafeInteger(value))
@@ -113,11 +127,27 @@ export function buildExecutorRenewalTemplate(
     artifact: RenewalArtifact,
     artifactId: string,
     args: Readonly<Record<string, unknown>>,
-    { beforeExpirySeconds, packetTypes, packetGuard, packetGuards = [] }: ExecutorRenewalOptions,
+    {
+        beforeExpirySeconds,
+        packetTypes,
+        packetGuard,
+        packetGuards = [],
+        requiredAssets = [],
+    }: ExecutorRenewalOptions,
 ) {
     if (!/^[0-9a-f]{64}$/.test(artifactId)) throw new Error("Invalid Executor artifact ID");
     if (!Number.isSafeInteger(beforeExpirySeconds) || beforeExpirySeconds <= 0) {
         throw new RangeError("Renewal window must be a positive whole number of seconds");
+    }
+    const required = new Set<string>();
+    for (const { assetId, amount } of requiredAssets) {
+        if (!/^[0-9a-f]{68}$/.test(assetId) || required.has(assetId)) {
+            throw new Error("Invalid or repeated required renewal asset");
+        }
+        if (amount <= 0n || amount > BigInt(Number.MAX_SAFE_INTEGER)) {
+            throw new RangeError("Required renewal asset amount must be a positive safe integer");
+        }
+        required.add(assetId);
     }
 
     const unique = new Set<number>();
@@ -154,7 +184,14 @@ export function buildExecutorRenewalTemplate(
                 name: "renewed",
                 value: { from: "funds" },
                 locking: { from: "funds" },
-                assets: [{ from: "funds" }],
+                assets: [
+                    ...requiredAssets.map(({ assetId, amount }) => ({
+                        from: "funds",
+                        asset: assetId,
+                        amount: Number(amount),
+                    })),
+                    { from: "funds" },
+                ],
             },
         ],
         fees: { from: "funds", max: 0 },
