@@ -40,7 +40,8 @@ Quote(i) ==
 Process ==
     /\ cursor \in Orders
     /\ LET q == Quote(cursor) IN
-        /\ Break # "head" \/ q.locked = 0
+        \* Only inject head-of-line blocking when a later order could be paid.
+        /\ Break # "head" \/ cursor # 1 \/ q.locked = 0 \/ Quote(2).paid = 0
         /\ receipts' = [receipts EXCEPT ![cursor] = q]
         /\ nav' = nav - q.paid /\ cash' = cash - q.paid /\ supply' = supply - q.burned
     /\ cursor' = cursor + 1
