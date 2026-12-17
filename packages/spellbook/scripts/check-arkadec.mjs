@@ -9,7 +9,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { Evmnet } from "@arkade-os/spellbook";
+import * as spells from "@arkade-os/spellbook";
+import elasticHashes from "../test/fixtures/elastic-hashes.json" with { type: "json" };
 
 const dir = mkdtempDisposableSync(join(tmpdir(), "spellbook-"));
 
@@ -33,14 +34,23 @@ function check(entry, expected) {
 }
 
 try {
-    for (const [file, source] of Object.entries(Evmnet.files)) {
+    for (const [file, source] of Object.entries(spells.Evmnet.files)) {
         const path = join(dir.path, file);
         mkdirSync(dirname(path), { recursive: true });
         writeFileSync(path, source);
     }
-    const fixture = "evmnet.ark";
-    copyFileSync(new URL("../test/fixtures/" + fixture, import.meta.url), join(dir.path, fixture));
-    check(fixture, "sha256:6c33a66af1b6ba85fb6aa15eef4b412cdfc0a993899845dd7a72fcec69b5e6ea");
+    for (const [name, hash] of Object.entries(elasticHashes)) check(spells[name].path, hash);
+    for (const [fixture, hash] of Object.entries({
+        "evmnet.ark": "sha256:6c33a66af1b6ba85fb6aa15eef4b412cdfc0a993899845dd7a72fcec69b5e6ea",
+        "batch-vault.ark":
+            "sha256:6fe38c9803feb83d30283123ecc66415326def0f39a0345a1927c53541f6ca06",
+    })) {
+        copyFileSync(
+            new URL("../test/fixtures/" + fixture, import.meta.url),
+            join(dir.path, fixture),
+        );
+        check(fixture, hash);
+    }
 } finally {
     dir.remove();
 }

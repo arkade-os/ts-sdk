@@ -1,0 +1,6 @@
+{
+    "ElasticBank": "sha256:e59a95c67fe3c693c9605ba560fb712d16d8d2a0df8b0d1191d5c068bdabc80d",
+    "ElasticPartialBank": "sha256:56194e50232fe60d4ed17ee9f0664729acb129dbf450b5263992e891cf154354",
+    "ElasticLiquidity": "sha256:798d9cfd4deb19e007ddc3b5e76b97d61369b8df6ddf53cb888a15bbd2ab2e93",
+    "ElasticPartialLiquidity": "sha256:61ae1e0ca77a67c9ff2cf9b406b3575766ff4698206df931579e21b98d7da1a6"
+}

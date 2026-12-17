@@ -1,0 +1,15 @@
+pragma arkade ^0.3.0;
+import { BeaconBatch } from "@arkade-os/spellbook/lib/beacon_batch.ark";
+
+contract BatchVault(
+  AssetId controlId, AssetId shareId, ScriptPubKey reservePayout,
+  int depositFeeBps, int withdrawalFeeBps, int recoveryMargin
+) is BeaconBatch(controlId, shareId, reservePayout, depositFeeBps, withdrawalFeeBps, recoveryMargin) {
+  function renew() {
+    require(checkTime(this.expiry - recoveryMargin));
+    require(tx.numInputs == 1 && tx.outputs[0].value == tx.inputs[0].value);
+    control();
+    preserveBatch(0);
+    tail(1);
+  }
+}

@@ -1,0 +1,13 @@
+pragma arkade ^0.2.0;
+import { Vault } from "@arkade-os/spellbook/lib/vault.ark";
+
+contract ControlledVault(AssetId controlId) {
+  @allow(unsigned-spend-path, "anyone may renew the same script, value and control")
+  @allow(output-script-unchecked, "only the zero-value extension and anchor")
+  function renew() {
+    require(tx.numInputs == 1 && tx.numOutputs == 3 && tx.assetGroups.length == 1);
+    Vault.continueControl(controlId, 0, 0);
+    require(tx.outputs[0].value == tx.inputs[0].value);
+    require(tx.outputs[1].value == 0 && tx.outputs[2].value == 0);
+  }
+}

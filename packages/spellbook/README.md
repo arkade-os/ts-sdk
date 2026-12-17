@@ -6,6 +6,45 @@ Reusable Arkade Language spells to import into your own contracts. Each spell is
 
 Write `import { DIA } from "@arkade-os/spellbook/lib/dia.ark";` in your contract and compile with `...DIA.files` in `files`. With the command line compiler, resolve the same import line from disk: `arkadec --include-path node_modules my.ark`.
 
+## Composing a vault
+
+The `Vault` spell supplies Arkade 0.2 contract checks. It shares `lib/vault_control.ark` with the Arkade 0.3 vaults. Pass the entire `Vault.files` map to resolve that import. The `@arkade-os/spellbook/vault` subpath provides matching TypeScript accounting and transaction planning without loading a wallet, compiler or curve library. The application owns the keys, source of prices, durable journal and spending rules.
+
+| Component | What the application supplies | What the component checks |
+| --- | --- | --- |
+| `VaultControl` | Control ID and positions in the spend | `localInput` and `singleOutput` check the asset group. `soleInput` and `soleOutput` also exclude other assets at that position. Pair an input check with either an output check or `retired`. The caller must enforce the destination script, value and state. |
+| `Vault.continueControl` | Immutable control asset ID, input and successor indices | One local unit returns to the same script. Verify the issuing transaction and global singleton supply separately. |
+| `Vault.pairedDelta` | Distinct claim and counter IDs and a signed change | Both transaction groups have the requested delta. The contract still pins the counter destination. |
+| `Vault.residual`, `Vault.proRata` | Comparable integer units, senior liabilities, balance and supply | Zero residual after a shortfall, then one floor division. Bound operands to the product's arithmetic limits before calling. |
+| `assertVaultControl`, `assertVaultSupply` | Authenticated issuer, control and holding information | Singleton supply and holding, exact accounting for locked counters, or a ceiling for transferable claims whose holders can burn independently. |
+| `composeVaultTransitions` | Current verified heads and transaction-derived participation, scripts and predecessor references | Atomic multi-control updates and disjoint parallel actions. Missing participants, stale heads, aliased outputs, silent retirement and conflicting inputs fail. |
+| `advanceVaultSubmission` | Current persisted state and a reconciled observation for the same transaction | A timeout keeps the request pending. Only definitive rejection or indexed acceptance resolves an uncertain send. |
+
+```ts
+import { composeVaultTransitions, vaultBalance, vaultProRata } from "@arkade-os/spellbook/vault";
+
+const position = vaultBalance(12_000n, 2_000n);
+const payment = vaultProRata(position.residual, 1n, 3n); // 3,333
+
+// Each independently verified step can spend multiple controls together.
+const next = composeVaultTransitions(heads, [merge, independentSpend], [
+    step => !step.retire?.length,
+    step => checkCommittedPayouts(step),
+]);
+```
+
+Decode each step's `participants` from the spending transaction independently of the indexer's returned history. Each head tracks one control asset and one distinct outpoint. Use one canonical asset ID and script encoding throughout. A script address can receive stray coins. Check genesis, the control relationship, original terms, and each spend's conservation and authorization before trusting a head. Run synchronous policy predicates that return true only on success. A child spending a new output needs a subsequent call against the new snapshot. Only an explicit, authorized `retire` list can omit a successor.
+
+Reserve every input together in durable storage. Persist the transaction ID, signed request and `submit` transition before broadcasting. A missing reply or empty index query leaves those inputs reserved. Reconcile the exact spend, including all its controls, before committing an `indexed` or definitive `rejected` observation. Other disjoint jobs can continue. Check renewals against the same commitments and deadlines. These pure functions have no storage or locking side effects.
+
+### Choosing a redemption policy
+
+Use `quoteVaultDeposit` and `quoteVaultWithdrawal` for positive NAV and supply. Genesis issuance and restart after a full burn belong to the contract. For a senior claim and residual capital, use `vaultBalance` and `vaultProRata` in the same integer unit, even when residual value reaches zero. For an issuer-attested NAV with a separate reserve, `quoteReserveRedemption` enforces an open window, sufficient cash, a positive payment and the requested minimum. When the reserve continues as one coin, pass `floorSats`, such as the operator's 330-sat dust limit. The payment then leaves at least that many sats in the reserve. NAV excludes the floor.
+
+`planVaultRedemptions` is for fee-free programs that support partial fills at verified total NAV. Order IDs must identify distinct funded outputs. For a cash-limited fill, price the shares within the cash limit, then burn the fewest units that realize that whole-sat payment. With 7 sats of NAV, 3 liquid sats and 10 shares, a partial request for 8 burns 3 shares for 2 sats and returns 5. An expired request refunds in full. An unfillable request can wait while later requests fill. A 10,000-share request at 100,000 sats NAV and 100,000 supply with only 6,000 liquid sats can burn 6,000 shares for 6,000 sats and return 4,000 shares if authorized. A new request requires fresh authorization. On-chain checks must enforce the same pricing, signed terms, holder outputs, change and deadline. Pass `{ floorSats }` as the fourth argument to keep the same floor in the cash output. This planning API cannot change the existing Elastic cash-only covenant.
+
+The [bounded models](https://github.com/arkade-os/ts-sdk/tree/feat/coinflip-spellbook/spec/tla) exercise concurrent transitions, claims and fault cases. See `test/fixtures/vault-payout.ark` for an executable composed payout.
+
 ## Choosing and verifying a drand round
 
 Commit the chain, future round and application inputs in the funding transaction. The contract checks `requireFuture(round)` at admission, then `verify(round, proof)` against the same round at settlement. Each spell pins its own group key. A failed relay or an invalid signature leaves that round unresolved. Never switch chains or redraw on failure.
@@ -68,6 +107,286 @@ pnpm test:integration:spellbook
 ```
 
 The last command resets the Spellbook stack. The funded test replays a recorded relay response through the client and spends to the committed recipient. The stock signer supports EVMnet. To also exercise Quicknet, use a signer with BLS12-381 support and run `SPELLBOOK_TEST_QUICKNET=1 pnpm regtest:test:spellbook` on that configured stack. A successful compile alone cannot establish signer support.
+
+## Elastic vaults with a shared LP token
+
+Use the `ElasticBank` and `ElasticLiquidity` source bundles from the package root with an **Arkade 0.3** compiler. Their entries are `lib/beacon_elastic_bank.ark` and `lib/beacon_elastic_liquidity.ark`. Compile the bank with the sibling liquidity source. The npm 0.2 compiler used by the package's older fixtures cannot compile these sources. Pin the resulting artifacts, constructor parameters and signing mode at funding.
+
+One treasury tracks the share supply and the number of funded slots. Its constructor binds the treasury control, share asset, reserve recipient, fees, recovery margin and **four** independent slot control IDs. Each slot needs its own application contract enforcing activation, allocation authorization, local work, settlement, renewal, return and retirement. Check the original control issuance and slot scripts before trusting a deployment. The bank does not define the application's settlement rules.
+
+```ts
+import { planElasticVault, quoteElasticScale } from "@arkade-os/spellbook/elastic-vault";
+
+const treasury = { phase: "idle", navSats: 100_000n, supply: 100_000n, activeCount: 0 };
+const slots = Array.from({ length: 4 }, () => ({ phase: "idle", navSats: 0n, ready: true }));
+const plan = planElasticVault(treasury, slots, [true, true, true, true]);
+if (plan.action === "scale") {
+    const next = quoteElasticScale(treasury, slots[plan.lane]!, plan.amount);
+    // First split leaves 80,000 sats in the treasury and 20,000 in slot zero.
+    console.log(next.bankNav, next.slotNav, next.activeCount);
+}
+```
+
+Give the planner independently verified heads in control order. Use `undefined` for missing slots and `ready: false` for unspendable heads. Supply the desired capacity as a boolean per slot. Each step spends the bank and at most one slot for scaling. Read fresh heads after confirmation and plan again. Work inside funded slots proceeds independently. The planner never signs or submits a transaction.
+
+| Operation | Rule |
+| --- | --- |
+| Split or merge | Open a parked slot with 2,500 to 1,000,000 sats, at most half the treasury cash. Leave room to merge every slot at its cap. Merge returns an idle slot's full equity. Supply stays constant. |
+| Deposit | Park all slots first. Mint at the current price after the retained deposit fee. Resulting treasury equity cannot exceed 1,000,000 sats on deposit. |
+| Ordinary withdrawal | Park all slots first. Burn at full equity, up to 5,000,000 sats. The last burn waives the fee and requires all four parked controls. The five 330-sat carriers go to the configured reserve recipient. |
+| Partial cash-only withdrawal | Requires explicit consent in the order. Burn against treasury cash after available merges, subject to the signed minimum. The exiting shares give up their claim on the remaining slots. |
+
+`encodeLiquidityOrder` and `decodeLiquidityOrder` handle the 66 bytes of packet 46. To prioritize funded requests, pass `{ fees, orders, member }` as a fourth argument to `planElasticVault`. Each request carries an `order`. The member callback checks the request and returns its input value and shares, or undefined if ineligible. The planner quotes requests in order against projected cash after available merges. It skips a final redemption until it can collect all four controls. Check funding, destination, deadlines and signed terms again against the actual inputs on fill. An expired request can refund its original sats and shares.
+
+Use `orderElasticMoves(histories, coinFor, participantsFor)` to replay verified histories from a common activation. Decode the participating lane indices from each spending transaction in `participantsFor(txid, entry)`. A missing side of a shared move aborts replay. For a live quote, verify the full history, then reread the unspent outpoints from one consistent index view in treasury and slot order. Pass that independent read to `elasticEquity(treasuryHead, slotHeads, 4, unspent)`. If any outpoint differs or is missing, the result is `undefined`. Refresh the histories and quote again. Without the fourth argument the function only adds an already verified snapshot. Counts alone cannot detect two stale reads with offsetting changes. Exclude carriers and pending stakes from each head's NAV.
+
+### Withdraw against live game equity
+
+`ElasticPartialBank` and `ElasticPartialLiquidity` require four compatible game contracts. Activate a fresh series with these scripts. A kind 4 withdrawal authorizes a partial fill. `quoteElasticPartialFill(fees, bank, games, order, member)` expects the four verified game positions in control order. Set `partialFill: 1` in `planElasticVault`’s `queue.fees` and `quoteElasticLiquidityOrder`’s policy for this series. It rejects cash-only orders. Omit the flag for the original series, which rejects kind 4. The dedicated `quoteElasticPartialFill` takes the fee rates directly. The planner tries the current heads first, then checks each eligible idle refill. For a parked pool, use the ordinary liquidity quote. If the requested gross would exhaust cash, the bank chooses the largest affordable whole-sat gross that leaves one sat in treasury and burns the fewest units needed for that gross.
+
+The transaction spends the bank, LP order and four current game controls. Output 0 retains treasury cash and at least one sat of equity. Output 1 returns the carrier, payout and every unburned share to the holder. Outputs 2 through 5 preserve each game's value, control, script and pending ticket. Game contracts must bind each 62-byte record in packet 47 to the input's ticket and round or to the empty record. Packet 34 marks this layout. A renewal must preserve both packets.
+
+Pricing uses treasury cash plus all four game balances, excluding control carriers and player stakes. Gains and losses enter NAV on settlement. A published draw may already reveal a pending gain or loss. The quote is book value at the spend, with outstanding exposure staying with the remaining LPs. Anyone changing a game head invalidates the snapshot. Re-read all five heads and quote again. Respect the signed minimum for the fraction burned and keep the original deadline. Unfilled shares return to the wallet and need a new request to redeem later.
+
+A final burn produces no successor entries. If the last tips are spent, fetch the terminal transaction separately. Verify that it consumes the treasury and all four parked controls, burns the entire outstanding supply and pays the committed destinations before recording closure. Keep the pool unavailable for quotes while the final spend is unknown.
+
+### Refunds and contract versions
+
+A funding transaction may contain an asset output beside a plain deposit. The refund programs select the path from the refund transaction's asset packet. Arkade validates the input assets against that packet. A plain refund carries no assets. A share refund must preserve all shares and their owner.
+
+Recompiling these programs changes the addresses. Keep the original artifacts, linked children, keys and parameters for every funded position. The earlier refund programs inspect the funding transaction’s packet, so plain orders with an asset-bearing sibling can be unrefundable under those scripts. An SDK upgrade cannot change them.
+
+For funding compatible with either series, call `assertRefundableFunding(Extension.fromTx(built.arkTx).getAssetPacket(), vout, shares)` from `@arkade-os/spellbook/funding` before signing. Supply the expected share asset ID and amount for a withdrawal. For a plain deposit omit `shares` and use a separate funding transaction with no asset packet.
+
+## Token vault and batches
+
+| Import | Purpose |
+| --- | --- |
+| `lib/token_vault.ark` | `TokenVault` is an abstract vault with owner-authorized subscriptions and redemptions. It retains both fees for shareholders. |
+| `lib/beacon_batch.ark` | `BeaconBatch` extends the vault with helpers for control-asset continuity, zero-value tails and pending packet preservation. |
+| `contracts/beacon_member.ark` | `BeaconMember` stages a wallet contribution or share lot. A signed digest authorizes the transition or refund. |
+| `contracts/beacon_order.ark` | `BeaconOrder` stages a deadline-bound order. The control input must accept the identical ticket or the committed recipient can receive a refund after expiry. |
+
+Prefix these imports with `@arkade-os/spellbook/`. The Quicknet library and the two concrete contracts compile with Arkade 0.2 and 0.3. Inheritance requires **Arkade 0.3**. Compile the two base classes through a concrete application contract with a compatible compiler. A derived vault must constrain every asset and output of each additional transition. Use `requireRenewal` before `preserveBatch(this.activeInputIndex)`. Pin the operator signing mode and original artifact set for every funded address.
+
+Packet 32 holds outstanding integer share units. Packets 33 and 34 are reserved. Packet 35 is idle (00) or funded (01). Funded vaults preserve ordered tickets and round in packets 36 and 37. Member packets 42 and 43 bind the owner key and payout. Order packet 44 has 32 Taproot program bytes, four stake bytes, one application code, five expiry bytes and 16 identifier bytes. Numbers are little-endian. The member signature tags retain the original `coinflip/fresh-input/` protocol namespace for byte compatibility. The vault enforces a 330-sat carrier, NAV up to 1,000,000 sats, supply up to 1,000,000,000,000 units, and a 1,000-basis-point ceiling on each fee.
+
+## Off-chain helpers
+
+Each helper is available as an independent ES module or CommonJS import. These modules do not import the wallet, casino server, or UI.
+
+```ts
+import { quoteVaultDeposit, quoteVaultWithdrawal } from "@arkade-os/spellbook/token-vault";
+import { quoteFixedOdds, maxFixedOddsStake } from "@arkade-os/spellbook/odds";
+import { selectFunding } from "@arkade-os/spellbook/funding";
+
+const deposit = quoteVaultDeposit(100_000n, 100_000_000_000n, 10_000n, 50);
+const exit = quoteVaultWithdrawal(deposit.nextNavSats, deposit.nextSupply, deposit.mintedShares, 75);
+const odds = { outcomes: 8, wins: 1, edgeBps: 100 };
+const payout = quoteFixedOdds(500, odds);
+const limit = maxFixedOddsStake(odds, 20_000, 900_000);
+const inputs = selectFunding([{ value: 1000 }], 500, { maxInputs: 8, minChange: 330 });
+```
+
+### Estimating a share position
+
+Pass `quoteVaultPosition` the settled vault NAV, excluding pending stakes and the control carrier. It returns ownership in parts per million and the gross value at the current share price. It also estimates fees and proceeds by redeeming each lot in the given order, applying integer rounding each time and waiving the fee on the last share burn. The estimate assumes no intervening activity and covers pool fees only. Callers check transaction fees, spendability and maturity separately.
+
+```ts
+import { quoteVaultDeposit, quoteVaultPosition } from "@arkade-os/spellbook/token-vault";
+
+const first = quoteVaultDeposit(600_000n, 600_000_000_000n, 20_000n, 50);
+const second = quoteVaultDeposit(first.nextNavSats, first.nextSupply, 10_000n, 50);
+const position = quoteVaultPosition(second.nextNavSats, second.nextSupply, [
+    { shares: second.mintedShares, costSats: 10_000n },
+    { shares: first.mintedShares, costSats: 20_000n },
+], 75);
+// position.payoutSats === 29_632n and position.pnlSats === -368n
+```
+
+Omit `costSats` for any lot with unknown acquisition cost, such as a transfer with missing purchase history. The total cost and profit or loss remain undefined in that case. If any lot rounds down to zero proceeds, the fee and payout estimates for the full position remain undefined.
+
+### Reading vault activity
+
+Use `traceVaultLineage(coins, seed, head)` to order indexed control outputs from the bootstrap transaction through a requested head. Pre-filter to the vault's control output, with one output per transaction. Offchain links use `arkTxId`, while renewal links use the predecessor's `settledBy` commitment and the same output value. Verify each transaction and continuation separately, and check independently that the requested head is current when freshness matters.
+
+After verifying the transactions and checkpoints, use `const pin = pinVaultLineage(chain)` to retain the version 1 identity of the verified prefix in memory. On each new read, trace the latest index response first. `pin.matchesPrefix(nextChain)` checks the same transaction IDs, amounts and incoming spends or renewal commitments. The previous tip can acquire a new successor. A match permits reuse of previously verified states only under the same network, provider, script and policy. Always verify new transactions, check expiry and unspent state again and reconcile the displayed report. A pin alone cannot prove transaction validity or freshness.
+
+Pass `summarizeVaultActivity(states, fees)` from `@arkade-os/spellbook/token-vault` a complete sequence of verified consecutive vault positions, starting with the idle bootstrap. Each position has bigint `navSats`, `supply` and `lockedStakeSats`. NAV excludes the control carrier and stakes in a funded batch. Use zero locked stake for idle positions.
+
+The summary reports initial capital, gross deposits, net withdrawals, fees retained in the vault, and realized game profit or loss. The stake and payout totals count settled batches. Fees already enter NAV through gross deposits and net withdrawals, so add only game profit or loss when reconciling those flows to current equity. An identical consecutive state records a renewal. The helper validates the arithmetic and assumes callers have already verified transaction identity, ancestry, and contract rules for each position.
+
+For a remote summary, first match its transaction ID to the active vault output. Convert each decimal amount to bigint and call `assertVaultActivityTotals(totals, navSats)` from the same entry point. It checks the signed game result against settled stakes and payouts, then reconciles equity without adding fees or pending stakes twice. These aggregate checks cannot establish transaction ancestry, the individual fees or the locked amount.
+
+Use `vaultSharePerformance(opening, current, unitsPerShare)` from the same entry point to display share values and their change. Pass verified NAV and supply from the opening and active vault outputs, and the number of base units in one displayed share. The relative change follows equity per share, so a proportional deposit leaves it unchanged. It measures the vault share's performance from opening and does not account for an individual holder's entry price or redemption fee.
+
+### Finding feasible odds and equity
+
+Use `fixedOddsEquityRange` to find the inclusive equity bounds for a ticket. The lower bound covers the ticket's reserve at the given exposure rate in basis points. The upper bound leaves room for the incoming stake below the maximum equity. Use `minFixedOddsWins` to pick the highest-paying odds that fit a fixed stake, reserve budget and remaining capacity. Both return `undefined` when no safe whole-sat payout exceeds the stake under those constraints.
+
+```ts
+import { fixedOddsEquityRange, minFixedOddsWins } from "@arkade-os/spellbook/odds";
+
+const terms = { outcomes: 37, edgeBps: 100 };
+const range = fixedOddsEquityRange(500, { ...terms, wins: 1 }, 2000, 100_000);
+// { minEquitySats: 89_075, maxEquitySats: 99_500 }
+const wins = minFixedOddsWins(500, terms, 10_000, 50_000);
+// 2
+```
+
+### Selecting a batch
+
+Pass `selectWagerBatch` a queue in priority order, with a unique funding ID, the amount deposited by each order and the full liability calculated from its terms. Filter invalid, stale or unfunded entries first. The helper keeps the oldest individually eligible order, returns original objects in queue order and enforces both limits in whole sats.
+
+```ts
+import { quoteFixedOdds, selectWagerBatch } from "@arkade-os/spellbook/odds";
+
+const queue = [700, 1200, 800, 900].map((stakeSats, index) => {
+    const terms = { outcomes: index === 1 ? 8 : 2, wins: 1, edgeBps: 100 };
+    return { id: String(index), stakeSats, ...quoteFixedOdds(stakeSats, terms) };
+});
+const selected = selectWagerBatch(queue, {
+    maxOrders: 3, capacitySats: 3000, exposureSats: 9500,
+});
+// IDs 0, 2 and 3. Keep order 1 queued for the next turn.
+```
+
+A full queue-order pass returns immediately if it fills the slots. Otherwise the helper searches up to the first 16 individually eligible entries for the largest feasible batch containing the oldest. Equal-size choices favor earlier positions. It fills any gaps from the remaining queue and keeps the original queue-order pass if that pass admits at least as many orders. This bounds search work for long queues without guaranteeing a global optimum beyond the first 16. The application must recheck the selected amounts, funding and deadlines at admission.
+
+For a long queue, supply lazy pages from the same globally ordered snapshot. The paged selector returns the same objects as the array selector for a valid queue. It validates each page it consumes, tracks the IDs it has seen, and closes the iterator once the simple queue-order pass fills every slot. A full optimized group alone cannot stop the scan. A later order might let an earlier, higher-priority offer join a full group.
+
+```ts
+import { selectWagerBatchFromPages } from "@arkade-os/spellbook/odds";
+
+async function* pages() {
+    yield queue.slice(0, 2);
+    yield queue.slice(2);
+}
+const chosen = await selectWagerBatchFromPages(pages(), {
+    maxOrders: 3, capacitySats: 3000, exposureSats: 9500,
+});
+```
+
+Only fetched pages are checked for invalid or duplicate offers. Recheck deadlines and spendability before submitting a transaction. If an order expired during a slow scan, refresh the queue.
+
+Use `summarizeWagerBatch(selected, limits)` with trusted gross payout quotes to report the stake total and payout if every ticket wins. Maximum pool loss is that payout minus the stakes. The admission reserve sums the greater of each ticket's stake or its net win. The helper checks the slot, stake and reserve limits. Applications still need to verify admission and settlement proofs.
+
+### Order and renewal helpers
+
+Use `encodeBeaconBatch` and `decodeBeaconBatch` with the application's maximum number of tickets. The application supplies valid selections, spendable inputs, minimum amounts, capacities and risk limits. The quotes do not authorize a spend.
+
+Use `identifyBeaconAdmission` to locate an indexed order in a funded batch before settlement.
+
+```ts
+import { decodeBeaconBatch, identifyBeaconAdmission } from "@arkade-os/spellbook/beacon-order";
+
+const committedTickets = decodeBeaconBatch(batchBytes, 6);
+const { slot, stakeSats, code } = identifyBeaconAdmission(
+    committedTickets, orderTicketBytes, orderTxidBytes, orderScript, checkpointsInSlotOrder, orderVout,
+);
+```
+
+Pass the funding output index as `orderVout`. It defaults to zero. Two orders in one transaction can have identical ticket bytes and different output indices. Verify the indexed admission and match each checkpoint transaction ID to its admission input before passing those checkpoints in slot order. Use the same transaction ID byte order as the parsed checkpoint inputs. The helper checks each checkpoint's order outpoint, script and stake, and matches the original ticket to the slot that spent its outpoint. It throws for missing, ambiguous or inconsistent evidence. Proof and payout verification remain separate.
+
+Use the same committed slot order and verified payouts to build a settlement or check indexed outputs.
+
+```ts
+import { assertBeaconSettlement, planBeaconSettlement } from "@arkade-os/spellbook/beacon-order";
+
+const funded = { script: vaultScript, amount: fundedSats };
+const slots = committedTickets.map((ticket, i) => ({ ticket, payoutSats: verifiedPayouts[i] }));
+const planned = planBeaconSettlement(funded, slots, 6);
+assertBeaconSettlement(funded, slots, 6, indexedValueOutputs);
+```
+
+Amounts are bigint satoshis. The first output retains the funded script and the funded amount after payouts. Each positive payout has its own output to the script committed in the ticket. The assertion checks the exact count, script, amount and position of those outputs. Verify the proof, application rules, transaction inputs and any trailing metadata separately. Pass only the continuation and payout outputs to the assertion.
+
+Use `createTxidBatchReader` for vault history, receipts or other transaction lookups against one network and provider. The standalone `txid-reader` export requires no game or wallet code.
+
+```ts
+import { createTxidBatchReader } from "@arkade-os/spellbook/txid-reader";
+
+const read = createTxidBatchReader(fetchIndexedTransactions, (tx) => tx.id, 12, 4);
+const transactions = await Promise.all(orderIds.map(read));
+const [genesis, activation] = await read.requireAll([genesisId, activationId]);
+```
+
+Lookups queued before the next microtask share requests of up to the supplied batch size, which must be between 1 and 100. The fourth argument limits simultaneous provider calls across all lookups through this reader. It defaults to four and accepts integers from 1 to 16. Queued IDs are served in arrival order as earlier requests finish. A slow request occupies one slot. Failed requests release their slots and leave other batches independent. Pass lowercase 64-character hex IDs. Results are matched by ID. Missing rows yield `undefined`. A duplicate or unrequested row rejects the affected batch. Concurrent lookups of the same ID share a read. Calling the reader again after it completes fetches fresh data, including after a missing result or an error. Verify transaction inclusion and spent state in your receipt logic.
+
+For proofs that require every transaction, use `read.requireAll(ids)`. It snapshots and validates the entire list before requesting anything. IDs must be distinct. Rows come back in the requested order, even when the provider reverses them. Each window contains up to the batch size times the concurrency limit. A missing row or failed request rejects the operation before it queues the next window. No partial result is returned. A second call reads fresh data once outstanding requests have completed.
+
+For one read-only verification, `withTxidPrefetch` can start required lookups alongside independent work. The callback starts immediately. Its lookup reuses the selected rows across awaits and sends other IDs through the same reader. Up to 100 distinct IDs are allowed. A failed or missing required row rejects the whole check, even if the callback did not use that row. Keep side effects outside the callback.
+
+```ts
+import { withTxidPrefetch } from "@arkade-os/spellbook/txid-reader";
+
+const result = await withTxidPrefetch(read, [orderId, headId], async (lookup) => {
+    const order = await lookup(orderId);
+    const admissionId = await findIndexedSpend(order);
+    return verifyAdmission(order, await lookup(admissionId));
+});
+```
+
+Derive the spend from the index. The head ID is only a prediction of which transaction that spend will name. The lookup shares the head row only if the IDs match. Start a new check for each provider, authorization context and observation of mutable state. A transaction ID alone cannot establish the latest spent status or authenticate PSBT metadata. The retained set is cleared on exit.
+
+The `renewal` subpath provides `buildExecutorRenewalTemplate` for a zero-fee `renew` leaf that preserves the script, assets, amount and specified packets. Use a packet guard for state-dependent packet sets and verify both operator identity and the returned registration before relying on an Executor. A template alone provides no uptime guarantee.
+
+Use `renewalSchedule({ expiresAt, expiresAtHeight, beforeExpirySeconds, fallbackDelaySeconds })` with the expiry of a specific indexed output. For time-based expiry, it returns `expiresAt`, `opensAt` and `fallbackAt` in Unix milliseconds. Pass the renewal lead time and the delay from opening to fallback in whole seconds. A height-based expiry returns only the height. Missing, invalid or conflicting expiry values produce `kind: "unknown"`. Invalid policy values throw a `RangeError`. A schedule describes when renewal is eligible and when fallback can begin. Confirm actual renewal through the indexed successor.
+
+An operator can register a set of watches through the SDK providers. Each network request, including the operator identity check, has a ten-second deadline. Pass `signal: AbortSignal.timeout(45_000)` in the first argument of `registerExecutorRenewals` to limit the entire attempt to 45 seconds. A timeout ends the caller's wait and prevents subsequent writes. Earlier requests may already have reached the server. Retry the full idempotent set and only report registration after checking every returned delegation. Bind the contract locally and use the network and x-only key from the Arkade connection you already trust.
+
+```ts
+import { RestExecutorProvider } from "@arkade-os/sdk";
+import { registerExecutorRenewals } from "@arkade-os/spellbook/renewal";
+
+const network = client.network.name;
+if (!network) throw new Error("Cannot register renewal watches on an unidentified network");
+const watches = await registerExecutorRenewals(
+    {
+        network,
+        operatorKey: client.operatorKey,
+        registry: new RestExecutorProvider(adminUrl),
+        executor: new RestExecutorProvider(publicUrl),
+    },
+    {
+        subscription: {
+            artifact: subscriptionArtifact,
+            contract: subscription,
+            beforeExpirySeconds: 7200,
+            packetTypes: [40, 41],
+        },
+    },
+);
+console.log(watches.subscription.id);
+```
+
+Use the same provider instance for a combined endpoint. Both endpoints must report the expected network and operator before any uploads. Reusing the same artifact object for multiple watches uploads it once per call. Each returned watch matches a single input, script, address and active template. Registration requests a permanent delegation. It can partially succeed, so retry the entire set on failure and monitor actual renewed outputs separately. Keep registry access on the server.
+
+A constructor input typed `pubkey` or `pubkey[N]` is sent as a compressed key with an `02` prefix, because Executor rejects x-only keys. A 33-byte key is sent as given, so pass x-only keys rather than an odd `03` key. When a contract keeps its state in assets, pass `requiredAssets: [{ assetId: control, amount: 1n }]`. Executor then treats another coin at the same address, such as a direct send, as ineligible. Without it, each failed attempt on such a coin counts toward the consecutive failures that disable the template.
+
+Use `traceRenewalChain(original, history, verifyContinuation)` to find the current output of a staged contract. Supply the complete indexed history for its script and a callback that checks each output and its application packets against the original commitment. The helper filters by settlement batch, script, amount and assets, rejects ambiguous chains and cycles, and stops on an ordinary spend. If it returns `undefined`, keep the journal and refresh the index. Never infer a refund or spendable balance from a missing continuation.
+
+When indexing a settled contract from its latest output, call `traceRenewalOrigin(latest, history, isRenewal, verifyPredecessor)`. It returns the original action before any proof renewals. Supply a function that identifies proof inputs from the decoded transaction and a verifier for the predecessor's committed state. A batch commitment alone cannot establish that the transaction was a renewal. The helper accepts an original preconfirmed action, ignores ordinary Ark spends as predecessors, and preserves the same missing, ambiguous and cyclic history behavior as forward traversal.
+
+```ts
+import { traceRenewalChain, traceRenewalOrigin } from "@arkade-os/spellbook/renewal";
+
+// The app derives verifiedParent from a proof binding this specific output
+// to the spent outpoint. Leave it absent if that binding is unavailable.
+const continues = (next: StagedCoin, prev: StagedCoin) =>
+    next.verifiedParent?.txid === prev.txid &&
+    next.verifiedParent.vout === prev.vout &&
+    next.packetHex === prev.packetHex;
+const latest = await traceRenewalChain(staged, history, continues);
+if (latest) {
+    const original = await traceRenewalOrigin(
+        latest, history, coin => coin.hasProofInput, (prev, next) => continues(next, prev),
+    );
+    if (original) console.log(original.txid, original.vout);
+}
+```
+
+Both functions index the supplied snapshot once by settlement commitment. Two outputs can have the same script, value, assets and packet in one batch. Even a single visible match can be unrelated if the index is incomplete. Require proof of the specific link in both directions. Reuse an already verified origin when replaying a receipt from the original action.
 
 ## DIA
 
@@ -142,7 +461,7 @@ This proves what the pinned quorum signed. It cannot prove inclusion, finality, 
 
 Libraries are compiled into your contract. Spellbook versions follow semver for a library's functions and their meaning, never for the script they compile to. Compile your contracts once, commit the artifacts (with the child artifacts `compile()` returns in `contracts` for each `new`), and load them at runtime with `programFromArtifact`. Don't call `compile()` at runtime for contracts that hold funds.
 
-In CI, compare the recompiled `codeHash` with the committed one to catch artifact drift. The artifact file also carries an `updatedAt` timestamp. To verify address stability, pin the signing mode and compare the derived `pkScript` against a known fixture using the same constructor inputs and keys.
+In CI, compare the recompiled `codeHash` with the committed one to catch artifact drift. The compiler includes an `updatedAt` timestamp, which Spellbook removes before committing its artifacts. To verify address stability, pin the signing mode and compare the derived `pkScript` against a known fixture using the same constructor inputs and keys.
 
 ```ts
 import { compile } from "@arkade-os/sdk/compiler";

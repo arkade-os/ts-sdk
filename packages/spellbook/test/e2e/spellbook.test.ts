@@ -4,14 +4,27 @@ import { keccak_256 } from "@noble/hashes/sha3.js";
 import { compile } from "@arkade-os/sdk/compiler";
 import {
     arkade,
+    asset,
     networks,
     RestIndexerProvider,
     RestOperatorProvider,
     SingleKey,
+    UnknownPacket,
     type VirtualCoin,
 } from "@arkade-os/sdk";
 import { expect, it, vi } from "vitest";
-import { DIA, Evmnet, OCR2, Quicknet } from "../../src";
+import {
+    BeaconOrder,
+    DIA,
+    ElasticPartialLiquidity,
+    Evmnet,
+    OCR2,
+    Quicknet,
+    Vault,
+} from "../../src";
+import { encodeBeaconTicket } from "../../src/beacon-order";
+import { encodeLiquidityOrder, LIQUIDITY_ORDER_PACKET } from "../../src/elastic-vault";
+import elasticHashes from "../fixtures/elastic-hashes.json";
 import { createDrandVerifier, type DrandChain } from "../../src/drand";
 import rounds from "../fixtures/drand.json";
 import evmnetRelease from "../fixtures/evmnet.ark";
@@ -20,11 +33,14 @@ import apple from "../fixtures/aapl-ocr2.json";
 import diaRotation from "../fixtures/dia-rotation.ark";
 import ocr2Floor from "../fixtures/ocr2-floor.ark";
 import priceFloor from "../fixtures/price-floor.ark";
+import { vaultBalance, vaultProRata } from "../../src/vault";
+import vaultPayout from "../fixtures/vault-payout.ark";
 
 const operatorUrl = `http://localhost:${process.env.ARKD_PORT ?? "7070"}`;
 const indexer = new RestIndexerProvider(operatorUrl);
-const connect = () =>
+const connect = (identity?: SingleKey) =>
     arkade.Arkade.connect({
+        identity,
         arkade: new RestOperatorProvider(operatorUrl),
         indexer,
         network: networks.regtest,
@@ -227,6 +243,148 @@ it("spends only with a price DIA signed", { timeout: TIMEOUT }, async () => {
     expect(await vtxosAt(receiver)).toContainEqual(
         expect.objectContaining({ value: Number(AMOUNT) }),
     );
+});
+
+it("enforces composed senior and proportional claims on funded sats", {
+    timeout: TIMEOUT,
+}, async () => {
+    const entry = "vault-payout.ark";
+    const { program } = await compile(
+        { entry, files: { [entry]: vaultPayout, ...Vault.files } },
+        { singleOperatorKey: true },
+    );
+    const ark = await connect();
+    const holder = await randomP2TR();
+    const remainder = await randomP2TR();
+    const senior = 2_000n;
+    const units = 1n;
+    const supply = 3n;
+    const contract = ark.contract(program, {
+        holder: { version: 1n, program: holder.slice(2) },
+        remainder: { version: 1n, program: remainder.slice(2) },
+        senior,
+        units,
+        supply,
+    });
+    const [coin] = await fund(contract);
+    const payout = vaultProRata(vaultBalance(AMOUNT, senior).residual, units, supply);
+    const spend = (amount: bigint) =>
+        contract.functions
+            .distribute()
+            .from(coin)
+            .to(holder, amount)
+            .to(remainder, AMOUNT - amount)
+            .send();
+    await expect(spend(payout + 1n)).rejects.toMatchObject({ name: "INVALID_ARK_PSBT" });
+    await spend(payout);
+    const [paid, kept] = await Promise.all([vtxosAt(holder), vtxosAt(remainder)]);
+    expect(paid).toMatchObject([{ value: 3_333 }]);
+    expect(kept).toMatchObject([{ txid: paid[0].txid, value: 8_667 }]);
+});
+
+it("refunds plain siblings of an asset issuance and preserves every LP share", {
+    timeout: TIMEOUT,
+}, async () => {
+    const identity = SingleKey.fromRandomBytes();
+    const ark = await connect(identity);
+    const wallet = ark.contract(
+        {
+            version: 1,
+            params: [
+                { name: "user", type: "pubkey" },
+                { name: "operatorKey", type: "pubkey" },
+            ],
+            functions: { spend: { tapscript: { signers: ["$user", "$operatorKey"] } } },
+        },
+        { user: await identity.xOnlyPublicKey(), operatorKey: ark.operatorKey },
+    );
+    const options = { singleOperatorKey: true };
+    const { program } = await compile(
+        { entry: BeaconOrder.path, files: BeaconOrder.files },
+        options,
+    );
+    const entry = ElasticPartialLiquidity.path;
+    const source = ElasticPartialLiquidity.files[entry].replace("^0.3.0", "^0.2.0");
+    const gate = await compile({ entry, files: { [entry]: source } }, options);
+    expect(gate.artifact.codeHash).toBe(elasticHashes.ElasticPartialLiquidity);
+
+    const controlId = { txid: await randomOwner(), gidx: 0n };
+    const params = { controlId, recoveryMargin: 3600n };
+    const order = ark.contract(program, params);
+    const deposit = ark.contract(gate.program, { ...params, shareId: { ...controlId, gidx: 1n } });
+    const expires = 1_700_000_000;
+    const payout = await randomP2TR();
+    const terms = (kind: "deposit" | "withdraw") =>
+        new UnknownPacket(
+            LIQUIDITY_ORDER_PACKET,
+            encodeLiquidityOrder({
+                kind,
+                payout: payout.slice(2),
+                expires,
+                nonce: new Uint8Array(16),
+                amount: kind === "deposit" ? 3670n : 100n,
+                minimum: 1n,
+            }),
+        );
+    const ticket = encodeBeaconTicket(payout, 4000, 0, expires, new Uint8Array(16));
+    const issuance = asset.Packet.create([
+        asset.AssetGroup.create(null, null, [], [asset.AssetOutput.create(2, 100n)], []),
+    ]);
+    const [coin] = await fund(wallet);
+    const { txid } = await wallet.functions
+        .spend()
+        .from(coin)
+        .to(order.pkScript, 4000n)
+        .to(deposit.pkScript, 4000n)
+        .to(wallet.pkScript, 4000n)
+        .withPacket(issuance)
+        .withPacket(new UnknownPacket(44, ticket))
+        .withPacket(terms("deposit"))
+        .send();
+    for (const [vout, contract] of [order, deposit].entries()) {
+        const [plain] = await vtxosAt(contract.pkScript);
+        expect(plain).toMatchObject({ txid, vout });
+        expect(plain.assets ?? []).toEqual([]);
+        await contract.functions.refund().from(plain).to(payout, 4000n).send();
+    }
+    const [issued] = await vtxosAt(wallet.pkScript);
+    const id = asset.AssetId.create(txid, 0);
+    const assetId = id.toString();
+    expect(issued).toMatchObject({ txid, vout: 2, assets: [{ assetId, amount: 100n }] });
+    const withdrawal = ark.contract(gate.program, {
+        ...params,
+        shareId: { txid: Uint8Array.from(id.txid).reverse(), gidx: 0n },
+    });
+    const transfer = (amount: bigint) => ({
+        assetId,
+        inputs: [{ vin: 0, amount: 100n }],
+        outputs: [{ vout: 0, amount }],
+    });
+    await wallet.functions
+        .spend()
+        .from(issued)
+        .to(withdrawal.pkScript, 4000n)
+        .withAsset(transfer(100n))
+        .withPacket(terms("withdraw"))
+        .send();
+    const [locked] = await vtxosAt(withdrawal.pkScript);
+    const refund = (from: VirtualCoin) =>
+        withdrawal.functions.refund().from(from).to(payout, 4000n);
+    await expect(refund({ ...locked, assets: [] }).send()).rejects.toMatchObject({
+        name: "ASSET_VALIDATION_FAILED",
+    });
+    await expect(refund(locked).withAsset(transfer(99n)).send()).rejects.toMatchObject({
+        name: "INVALID_ARK_PSBT",
+    });
+    const returned = await refund(locked).withAsset(transfer(100n)).send();
+    await vi.waitFor(async () => {
+        const payments = await vtxosAt(payout);
+        expect(payments).toHaveLength(3);
+        expect(payments.every((p) => p.value === 4000)).toBe(true);
+        expect(payments.find((p) => p.txid === returned.txid)?.assets).toEqual([
+            { assetId, amount: 100n },
+        ]);
+    });
 });
 
 const randomOwner = () => SingleKey.fromRandomBytes().xOnlyPublicKey();
