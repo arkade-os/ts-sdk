@@ -174,6 +174,10 @@ describe("valuation and payout boundaries", () => {
         expect(
             quoteReserveRedemption({ ...order, burnShares: 100n, cashSats: 11000n }),
         ).toMatchObject({ payoutSats: 10001n, nextSupply: 0n, nextCashSats: 999n });
+        const floor = { ...order, floorSats: 330n };
+        expect(quoteReserveRedemption({ ...floor, cashSats: 3330n }).nextCashSats).toBe(330n);
+        expect(() => quoteReserveRedemption({ ...floor, cashSats: 3329n })).toThrow(/short/);
+        expect(() => quoteReserveRedemption({ ...order, floorSats: -1n })).toThrow(/floor/);
     });
 
     it("compiles both a payout and a separate composition of authority and supply checks", async () => {

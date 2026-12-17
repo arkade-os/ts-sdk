@@ -55,7 +55,10 @@ export function assertVaultControl({ supply, held }: { supply: bigint; held: big
     if (supply !== 1n || held !== 1n) throw new Error("Missing or non-singleton vault control");
 }
 
-/** The valuation may be attested. Never silently substitute the available reserve for NAV. */
+/**
+ * The valuation may be attested. Never silently substitute the available reserve for NAV.
+ * `floorSats` stays in the reserve, such as the operator's dust limit for its continuation.
+ */
 export function quoteReserveRedemption(order: {
     navSats: bigint;
     supply: bigint;
@@ -63,15 +66,25 @@ export function quoteReserveRedemption(order: {
     cashSats: bigint;
     windowOpen: boolean;
     minimumSats?: bigint;
+    floorSats?: bigint;
 }) {
-    const { navSats, supply, burnShares, cashSats, windowOpen, minimumSats = 0n } = order;
+    const {
+        navSats,
+        supply,
+        burnShares,
+        cashSats,
+        windowOpen,
+        minimumSats = 0n,
+        floorSats = 0n,
+    } = order;
     if (windowOpen !== true) throw new Error("Vault redemption window closed");
     unsigned(cashSats, "reserve");
     unsigned(burnShares, "burn");
     unsigned(minimumSats, "minimum");
+    unsigned(floorSats, "floor");
     const quote = quoteVaultWithdrawal(navSats, supply, burnShares);
     if (!quote.payoutSats || quote.payoutSats < minimumSats)
         throw new Error("Vault payout below minimum");
-    if (quote.payoutSats > cashSats) throw new Error("Vault reserve short");
+    if (quote.payoutSats + floorSats > cashSats) throw new Error("Vault reserve short");
     return { ...quote, nextCashSats: cashSats - quote.payoutSats };
 }
