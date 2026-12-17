@@ -148,6 +148,17 @@ describe("beacon admission", () => {
         ).toEqual({ slot: 1, stakeSats: 1000, code: 21 });
     });
 
+    it("matches sibling outputs from one transaction by their exact outpoints", () => {
+        const tickets = [first, first];
+        const inputs = [checkpoint(firstId, 1000n, { index: 1 }), checkpoint(firstId, 1000n)];
+        const find = (vout?: number) =>
+            identifyBeaconAdmission(tickets, first, firstId, orderScript, inputs, vout);
+        expect(find().slot).toBe(1);
+        expect(find(1).slot).toBe(0);
+        expect(() => find(2)).toThrow(/missing from beacon admission/);
+        expect(() => find(-1)).toThrow(/output index/);
+    });
+
     it("requires the original ticket bytes at the matched checkpoint", () => {
         expect(() =>
             identifyBeaconAdmission([first, second], first, secondId, orderScript, [
@@ -174,7 +185,9 @@ describe("beacon admission", () => {
         const valid = checkpoint(firstId, 1000n);
         const invalidCheckpoints = [
             checkpoint(secondId, 2000n, { inputsLength: 2 }),
-            checkpoint(secondId, 2000n, { index: 1 }),
+            checkpoint(secondId, 2000n, { index: -1 }),
+            checkpoint(secondId, 2000n, { index: 1.5 }),
+            checkpoint(secondId, 2000n, { index: 0x100000000 }),
             checkpoint(secondId, 2000n, { script }),
             checkpoint(secondId, 2001n),
             checkpoint(secondId.subarray(1), 2000n),

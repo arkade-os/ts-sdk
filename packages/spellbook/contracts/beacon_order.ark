@@ -16,7 +16,7 @@ contract BeaconOrder(AssetId controlId, int recoveryMargin) {
 
   @allow(output-script-unchecked, "only the zero value extension and anchor")
   function refund() {
-    require(tx.numInputs == 1 && tx.numOutputs == 3 && !tx.inputs[0].packet.has(0) && !tx.packet.has(0), "single refund");
+    require(tx.numInputs == 1 && tx.numOutputs == 3 && !tx.packet.has(0), "single refund");
     bytes ticket = tx.inputs[0].packet(44);
     require(size(ticket) == 58 && checkTime(bytes2int(substr(ticket, 37, 5))), "order closed");
     ScriptPubKey payout = {version: 1, program: substr(ticket, 0, 32)};

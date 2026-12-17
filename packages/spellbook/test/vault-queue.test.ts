@@ -63,6 +63,19 @@ it("tries the entire floored payout before sizing a partial fill", () => {
     expect(next.decisions[1]).toMatchObject({ burnShares: 2n, payoutSats: 2n });
 });
 
+it("returns excess units when the maximum partial burn pays the same floored amount", () => {
+    const state = { navSats: 7n, cashSats: 3n, supply: 10n };
+    const order = { ...request, shares: 8n, minimumSats: 5n };
+    const result = planVaultRedemptions(state, [order], 19);
+    expect(result.decisions[0]).toMatchObject({
+        action: "fill",
+        burnShares: 3n,
+        payoutSats: 2n,
+        returnShares: 5n,
+    });
+    expect(result.next).toEqual({ navSats: 5n, cashSats: 1n, supply: 7n });
+});
+
 it("never spends a duplicate funded request or more shares than exist", () => {
     expect(() => planVaultRedemptions(treasury, [request, request], 18)).toThrow(/Duplicate/);
     expect(() => planVaultRedemptions(treasury, [{ ...request, shares: 100001n }], 18)).toThrow(
@@ -91,6 +104,13 @@ it("conserves cash, equity and owner shares across small integer ledgers", () =>
                     expect(burnShares + returnShares).toBe(order.shares);
                     expect(payoutSats).toBeGreaterThan(0n);
                     expect(payoutSats).toBe((burnShares * (n - paid)) / (supply - burned));
+                    if (returnShares) {
+                        const nav = n - paid,
+                            units = supply - burned;
+                        const limit = ((cash - paid) * units) / nav;
+                        expect(payoutSats).toBe((limit * nav) / units);
+                        expect(((burnShares - 1n) * nav) / units).toBeLessThan(payoutSats);
+                    }
                     paid += payoutSats;
                     burned += burnShares;
                 }

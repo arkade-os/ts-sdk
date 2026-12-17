@@ -70,7 +70,9 @@ export function planVaultRedemptions<T extends VaultRedemption>(
         }
         let burnShares = shares;
         if ((shares * navSats) / supply > cashSats) {
-            burnShares = partial ? (cashSats * supply) / navSats : 0n;
+            const limit = partial ? (cashSats * supply) / navSats : 0n;
+            const gross = (limit * navSats) / supply;
+            burnShares = (gross * supply + navSats - 1n) / navSats;
         }
         const payoutSats = (burnShares * navSats) / supply;
         if (payoutSats === 0n || payoutSats * shares < minimumSats * burnShares) {

@@ -82,7 +82,7 @@ Fair service includes time advancing and a refund being submitted when due. It d
 
 ## Fee-free redemption queue
 
-`VaultRedemptions` models one pass of `planVaultRedemptions` over two distinct orders with verified total NAV, liquid cash and funded shares within supply. It reprices each fill against the previous projected balances. A full burn takes priority when its rounded payout fits. Otherwise a consenting holder may redeem up to `floor(cash × supply / NAV)` shares at the full portfolio price. The prorated minimum rounds up. All unburned shares go straight back to their owner. Selling those shares again requires another order.
+`VaultRedemptions` models one pass of `planVaultRedemptions` over two distinct orders with verified total NAV, liquid cash and funded shares within supply. It reprices each fill against the previous projected balances. A full burn takes priority when its rounded payout fits. Otherwise a consenting holder may redeem up to `floor(cash × supply / NAV)` shares at the full portfolio price. From that limit the planner computes the gross whole-sat payment, then burns the fewest units that produce it. The `Overburn` variant catches a planner that takes additional shares for the same payment. The prorated minimum rounds up. All unburned shares go straight back to their owner. Selling those shares again requires another order.
 
 ```mermaid
 stateDiagram-v2

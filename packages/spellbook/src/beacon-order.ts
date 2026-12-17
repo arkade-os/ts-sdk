@@ -147,11 +147,13 @@ export interface BeaconAdmissionCheckpoint {
     };
 }
 
+function validVout(index: number | undefined): index is number {
+    return index !== undefined && Number.isInteger(index) && index >= 0 && index <= 0xffffffff;
+}
+
 /**
- * Finds the order's slot in a decoded batch by its checkpoint input, then checks the
- * original ticket bytes at that slot. Pass checkpoints in committed slot order and
- * verify their transaction IDs against the indexed admission inputs before calling.
- * The result identifies an admission only.
+ * Match the original order outpoint (vout defaults to zero) and ticket bytes.
+ * Verify each checkpoint ID against the indexed admission and pass them in slot order.
  */
 export function identifyBeaconAdmission(
     tickets: readonly Uint8Array[],
@@ -159,11 +161,13 @@ export function identifyBeaconAdmission(
     orderTxid: Uint8Array,
     orderScript: Uint8Array,
     checkpoints: readonly BeaconAdmissionCheckpoint[],
+    orderVout = 0,
 ): { slot: number; stakeSats: number; code: number } {
     readFields(ticket);
     if (!(orderTxid instanceof Uint8Array) || orderTxid.length !== 32) {
         throw new TypeError("Invalid beacon order transaction ID");
     }
+    if (!validVout(orderVout)) throw new RangeError("Invalid beacon order output index");
     if (!(orderScript instanceof Uint8Array) || orderScript.length === 0) {
         throw new TypeError("Invalid beacon order script");
     }
@@ -183,17 +187,17 @@ export function identifyBeaconAdmission(
         if (
             !(txid instanceof Uint8Array) ||
             txid.length !== 32 ||
-            index !== 0 ||
+            !validVout(index) ||
             witnessUtxo?.amount !== BigInt(stakeSats) ||
             !(witnessUtxo.script instanceof Uint8Array) ||
             !equalBytes(witnessUtxo.script, orderScript)
         ) {
             throw new Error(`Invalid beacon order input at slot ${slot}`);
         }
-        const id = bytesToHex(txid);
+        const id = `${bytesToHex(txid)}:${index}`;
         if (seen.has(id)) throw new Error("Duplicate beacon order input");
         seen.add(id);
-        if (equalBytes(txid, orderTxid)) {
+        if (index === orderVout && equalBytes(txid, orderTxid)) {
             if (!equalBytes(committedTicket, ticket)) {
                 throw new Error("Ticket differs from the original order");
             }

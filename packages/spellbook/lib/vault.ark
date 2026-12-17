@@ -1,14 +1,13 @@
 pragma arkade ^0.2.0;
+import { VaultControl } from "./vault_control.ark";
 
 // Composable checks for a locally spent singleton and proportional claims.
 // The importing contract pins asset IDs and specifies the full output policy.
 library Vault {
   function continueControl(AssetId id, int vin, int vout) {
     require(tx.inputs[vin].assets.lookup(id) == 1, "control in");
-    let group = tx.assetGroups.lookup(id);
-    require(!group.isFresh && !group.hasControl && group.numInputs == 1 && group.sumInputs == 1, "singleton");
-    require(group.inputs[0].type == 1 && group.inputs[0].index == vin, "local control");
-    require(group.numOutputs == 1 && group.sumOutputs == 1 && group.outputs[0].index == vout, "control out");
+    VaultControl.localInput(id, vin);
+    VaultControl.singleOutput(id, vout);
     require(tx.outputs[vout].assets.lookup(id) == 1 && tx.outputs[vout].script == tx.inputs[vin].script, "continuation");
   }
 

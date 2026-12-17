@@ -1,4 +1,5 @@
 pragma arkade ^0.3.0;
+import { VaultControl } from "./vault_control.ark";
 import { BeaconElasticLiquidity } from "./beacon_elastic_liquidity.ark";
 
 contract BeaconElasticBank(
@@ -11,30 +12,17 @@ contract BeaconElasticBank(
     require(tx.numOutputs == n + 2 && tx.outputs[n].value == 0 && tx.outputs[n + 1].value == 0, "exact outputs");
   }
 
-  private function controlInput(int i, AssetId id) {
-    require(tx.inputs[i].assets.length == 1 && tx.inputs[i].assets.lookup(id) == 1, "vault input");
-    let token = tx.assetGroups.lookup(id);
-    require(!token.isFresh && !token.hasControl && token.numInputs == 1 && token.sumInputs == 1, "singleton");
-    require(token.inputs[0].type == 1 && token.inputs[0].index == i, "local control");
-  }
-
-  private function controlOutput(int i, AssetId id) {
-    let token = tx.assetGroups.lookup(id);
-    require(token.numOutputs == 1 && token.sumOutputs == 1 && token.outputs[0].index == i, "control returned");
-    require(tx.outputs[i].assets.length == 1 && tx.outputs[i].assets.lookup(id) == 1, "sole control");
-  }
-
   private function bank() {
     require(this.activeInputIndex == 0 && tx.inputs[0].packet(35) == 0x00, "bank at zero");
     require(!checkTime(this.expiry - max(6000, recoveryMargin + 3600)), "bank lifetime");
     require(!tx.packet.has(36) && !tx.packet.has(37) && !tx.packet.has(46), "clear orders");
-    controlInput(0, controlId);
+    VaultControl.soleInput(controlId, 0);
     tail(2);
   }
 
   private function continueBank() {
     require(tx.outputs[0].script == tx.inputs[0].script && tx.outputs[0].value > 330 && tx.outputs[0].value <= 5000330, "bank continuation");
-    controlOutput(0, controlId);
+    VaultControl.soleOutput(controlId, 0);
     require(tx.packet(34) == 0x00000000 && tx.packet(35) == 0x00, "idle bank");
   }
 
@@ -45,8 +33,8 @@ contract BeaconElasticBank(
     require(tx.inputs[1].packet(35) == 0x00 && tx.inputs[1].assets.length == 1, "idle slot");
     AssetId game = tx.inputs[1].assets[0].assetId;
     require(game == gameA || game == gameB || game == gameC || game == gameD, "known game");
-    controlInput(1, game);
-    controlOutput(1, game);
+    VaultControl.soleInput(game, 1);
+    VaultControl.soleOutput(game, 1);
     require(tx.outputs[1].script == tx.inputs[1].script && tx.packet(32) == tx.inputs[0].packet(32), "preserve script and supply");
     int count = bytes2uint(tx.inputs[0].packet(33));
     int cash = tx.inputs[0].value - 330;
@@ -66,9 +54,9 @@ contract BeaconElasticBank(
   }
 
   private function retire(int i, AssetId id) {
-    controlInput(i, id);
+    VaultControl.soleInput(id, i);
     require(tx.inputs[i].value == 330 && tx.inputs[i].packet(35) == 0x00, "parked");
-    require(tx.assetGroups.lookup(id).numOutputs == 0, "retired slot");
+    VaultControl.retired(id);
   }
 
   function liquidity() {
@@ -124,7 +112,7 @@ contract BeaconElasticBank(
       retire(3, gameB);
       retire(4, gameC);
       retire(5, gameD);
-      require(tx.assetGroups.lookup(controlId).numOutputs == 0, "retired bank");
+      VaultControl.retired(controlId);
       require(tx.outputs[0].script == reservePayout && tx.outputs[0].value == 1650 && tx.outputs[0].assets.length == 0, "return reserves");
       require(!tx.packet.has(32) && !tx.packet.has(33) && !tx.packet.has(34) && !tx.packet.has(35), "closed");
     } else {

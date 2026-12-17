@@ -1,3 +1,4 @@
+import { bn254 } from "@noble/curves/bn254.js";
 import { bytesToHex, hexToBytes } from "@noble/curves/utils.js";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -11,6 +12,7 @@ import {
     waitForEvmnetRound,
 } from "../src/evmnet";
 import { evmnetOrderTiming, futureRound, roundAt, timeOfRound } from "../src/evmnet-clock";
+import { mapToG1 } from "../src/evmnet-map";
 import { QUICKNET } from "../src/quicknet-clock";
 
 const draw = {
@@ -33,6 +35,15 @@ const record = {
 };
 
 describe("drand EVMnet", () => {
+    it("maps both field inputs with a zero SvdW denominator to opposite valid points", () => {
+        const { Fp } = bn254.fields;
+        const half = Fp.div(1n, 2n);
+        const point = mapToG1(half);
+        point.assertValidity();
+        expect(point.toAffine().y & 1n).toBe(half & 1n);
+        expect(mapToG1(Fp.neg(half)).equals(point.negate())).toBe(true);
+    });
+
     it.each([draw, next])(
         "verifies the published round $round",
         ({ round, signature, randomness }) => {

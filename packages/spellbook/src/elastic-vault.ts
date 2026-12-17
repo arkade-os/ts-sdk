@@ -48,33 +48,35 @@ export interface LiquidityOrder {
     nonce: Uint8Array;
 }
 
+class IneligibleOrder extends RangeError {}
+
 function bounded(value: bigint, min: bigint, max: bigint, field: string): void {
     if (typeof value !== "bigint" || value < min || value > max)
-        throw new RangeError(`Invalid liquidity order ${field}`);
+        throw new IneligibleOrder(`Invalid liquidity order ${field}`);
 }
 
 function validate(order: LiquidityOrder): void {
     if (!order || (order.kind !== "deposit" && order.kind !== "withdraw"))
-        throw new RangeError("Invalid liquidity order kind");
+        throw new IneligibleOrder("Invalid liquidity order kind");
     if (!(order.payout instanceof Uint8Array) || order.payout.length !== 32)
-        throw new RangeError("Invalid liquidity order payout");
+        throw new IneligibleOrder("Invalid liquidity order payout");
     if (!(order.nonce instanceof Uint8Array) || order.nonce.length !== 16)
-        throw new RangeError("Invalid liquidity order nonce");
+        throw new IneligibleOrder("Invalid liquidity order nonce");
     if (
         !Number.isInteger(order.expires) ||
         order.expires < MIN_EXPIRY ||
         order.expires > MAX_EXPIRY
     ) {
-        throw new RangeError("Invalid liquidity order expiry");
+        throw new IneligibleOrder("Invalid liquidity order expiry");
     }
     const deposit = order.kind === "deposit";
     if (order.cashOnly !== undefined && (deposit || order.cashOnly !== true))
-        throw new RangeError("Invalid cash-only liquidity order");
+        throw new IneligibleOrder("Invalid cash-only liquidity order");
     if (
         order.partialFill !== undefined &&
         (deposit || order.cashOnly || order.partialFill !== true)
     )
-        throw new RangeError("Invalid partial-fill liquidity order");
+        throw new IneligibleOrder("Invalid partial-fill liquidity order");
     bounded(order.amount, 1n, deposit ? MAX_NAV : MAX_SUPPLY, "amount");
     bounded(order.minimum, 1n, deposit ? MAX_SUPPLY : MAX_TREASURY, "minimum");
 }
@@ -158,7 +160,7 @@ function priceLiquidityOrder(
     bounded(member.shares, 0n, supply, "held shares");
     if (order.kind === "deposit") {
         if (member.shares !== 0n)
-            throw new Error("Liquidity deposit requires an input without shares");
+            throw new IneligibleOrder("Liquidity deposit requires an input without shares");
         const memberSats = member.value - order.amount;
         bounded(memberSats, CARRIER, MAX_MONEY, "deposit change");
         const { nextNavSats, nextSupply, feeSats, mintedShares } = quoteVaultDeposit(
@@ -170,7 +172,7 @@ function priceLiquidityOrder(
         bounded(nextNavSats, 1n, MAX_NAV, "resulting NAV");
         bounded(nextSupply, 1n, MAX_SUPPLY, "resulting supply");
         if (mintedShares < order.minimum)
-            throw new Error("Liquidity deposit mints fewer than the minimum shares");
+            throw new IneligibleOrder("Liquidity deposit mints fewer than the minimum shares");
         return { nextNavSats, nextSupply, feeSats, memberSats, memberShares: mintedShares };
     }
 
@@ -184,7 +186,7 @@ function priceLiquidityOrder(
         withdrawalFeeBps,
     );
     if (payoutSats < order.minimum)
-        throw new Error("Liquidity withdrawal pays fewer than the minimum sats");
+        throw new IneligibleOrder("Liquidity withdrawal pays fewer than the minimum sats");
     if (nextSupply > 0n) bounded(nextNavSats, 1n, maxNav, "remaining NAV");
     const memberSats = member.value + payoutSats;
     bounded(memberSats, CARRIER, MAX_MONEY, "withdrawal output");
@@ -218,6 +220,14 @@ function countAt(bank: ElasticCash) {
     return n;
 }
 
+function incompatibleSeries(policy: { partialFill?: 1 }, order: LiquidityOrder) {
+    if (policy.partialFill === 1 && order.cashOnly)
+        return "Partial series do not support cash-only exits";
+    if (policy.partialFill !== 1 && order.partialFill)
+        return "Partial fills require the partial-fill series";
+    return undefined;
+}
+
 /**
  * Price one funded order against treasury cash. Only an explicit partial cash-only
  * burn can leave funded slots outstanding. The payout minimum excludes the carrier.
@@ -230,12 +240,12 @@ export function quoteElasticLiquidityOrder(
     member: LiquidityMember,
 ) {
     const count = countAt(bank);
-    if (policy.partialFill === 1 && order.cashOnly)
-        throw new Error("Partial series do not support cash-only exits");
+    const mismatch = incompatibleSeries(policy, order);
+    if (mismatch) throw new IneligibleOrder(mismatch);
     if (!order.cashOnly && count !== 0)
         throw new Error("Full-value liquidity requires all slots to be parked");
     if (order.cashOnly && order.amount >= bank.supply)
-        throw new Error("A cash-only exit must leave shares outstanding");
+        throw new IneligibleOrder("A cash-only exit must leave shares outstanding");
     return priceLiquidityOrder(policy, bank, order, member, "elastic");
 }
 
@@ -270,7 +280,7 @@ export function quoteElasticPartialFill(
         const gross = (limit * totalNavSats) / bank.supply;
         burnShares = (gross * bank.supply + totalNavSats - 1n) / totalNavSats;
     }
-    if (!burnShares) throw new Error("Insufficient treasury cash for a partial fill");
+    if (!burnShares) throw new IneligibleOrder("Insufficient treasury cash for a partial fill");
     const minimum = (order.minimum * burnShares + order.amount - 1n) / order.amount;
     const fill = priceLiquidityOrder(
         policy,
@@ -377,6 +387,7 @@ export function planElasticVault<T extends { order: LiquidityOrder } = never>(
     let refillLane: number | undefined;
     const order = queue?.orders.find((request) => {
         const terms = request.order;
+        if (incompatibleSeries(queue.fees, terms)) return false;
         if (terms.partialFill && count) {
             const member = queue.member(request);
             if (!member) return false;
@@ -385,8 +396,8 @@ export function planElasticVault<T extends { order: LiquidityOrder } = never>(
                 try {
                     quoteElasticPartialFill(queue.fees, bank, slots, terms, member);
                     return true;
-                } catch {
-                    // A merge can free cash for the same order.
+                } catch (error) {
+                    if (!(error instanceof IneligibleOrder)) throw error;
                 }
             }
             for (const lane of movable) {
@@ -406,8 +417,8 @@ export function planElasticVault<T extends { order: LiquidityOrder } = never>(
                     }
                     refillLane = lane;
                     return true;
-                } catch {
-                    continue;
+                } catch (error) {
+                    if (!(error instanceof IneligibleOrder)) throw error;
                 }
             }
             return false;
@@ -421,8 +432,8 @@ export function planElasticVault<T extends { order: LiquidityOrder } = never>(
         try {
             quoteElasticLiquidityOrder(queue.fees, projected, terms, member);
             return true;
-        } catch {
-            // A single unfillable minimum or amount must not stall later orders.
+        } catch (error) {
+            if (!(error instanceof IneligibleOrder)) throw error;
             return false;
         }
     });

@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { compile as compileSource } from "@arkade-os/compiler";
 import { compile } from "@arkade-os/sdk/compiler";
 import { describe, expect, it } from "vitest";
+import continueControl from "./fixtures/continue-control.ark";
 import priceFloor from "./fixtures/price-floor.ark";
 import quicknetRelease from "./fixtures/quicknet.ark";
 import {
@@ -19,6 +19,7 @@ import {
     Quicknet,
     TokenVault,
     Vault,
+    VaultControl,
 } from "../src";
 
 const arkFiles = (dir: string) =>
@@ -66,6 +67,7 @@ describe("spellbook", () => {
             DIA,
             OCR2,
             Vault,
+            VaultControl,
             BeaconMember,
             BeaconOrder,
             Quicknet,
@@ -82,17 +84,14 @@ describe("spellbook", () => {
         }
     });
 
-    it("pins the Arkade 0.3 treasury and its relative liquidity import", () => {
-        expect(ElasticBank.path).toBe("@arkade-os/spellbook/lib/beacon_elastic_bank.ark");
-        expect(ElasticLiquidity.path).toBe("@arkade-os/spellbook/lib/beacon_elastic_liquidity.ark");
-        const digest = (path: string) =>
-            createHash("sha256").update(ElasticBank.files[path]).digest("hex");
-        expect(digest(ElasticBank.path)).toBe(
-            "6b850956f4afba56813c9c827e79158345281057c4a2487d27f3bc788ba829fa",
+    it("compiles a vault continuation with the shared control checks on Arkade 0.2", async () => {
+        const entry = "contracts/continue-control.ark";
+        const { program, diagnostics } = await compile(
+            { entry, files: { [entry]: continueControl, ...Vault.files } },
+            { singleOperatorKey: true },
         );
-        expect(digest(ElasticLiquidity.path)).toBe(
-            "36f7901c572b30a2b03348358a9e2dd11fbc4ae4af57db9c9a1948918f819ecd",
-        );
+        expect(diagnostics).toEqual([]);
+        expect(program.functions.renew).toBeDefined();
     });
 
     it("compiles an independent Quicknet consumer with one operator key", async () => {

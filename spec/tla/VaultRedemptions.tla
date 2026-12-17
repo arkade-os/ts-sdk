@@ -5,7 +5,7 @@ CONSTANTS Count, Break
 VARIABLES start, cursor, nav, supply, cash, receipts
 vars == <<start, cursor, nav, supply, cash, receipts>>
 Orders == 1..Count
-Units(i) == IF i = 1 THEN 4 ELSE 2
+Units(i) == IF i = 1 THEN start.first ELSE 2
 Minimum(i) == IF i = 1 THEN start.minimum ELSE 0
 Expired(i) == i = 1 /\ start.expired
 Permits(i) == i # 1 \/ start.partial
@@ -13,16 +13,22 @@ Wait(i) == [locked |-> Units(i), burned |-> 0, returned |-> 0, paid |-> 0]
 Refund(i) == [locked |-> 0, burned |-> 0, returned |-> Units(i), paid |-> 0]
 
 Init ==
-    /\ start \in [nav : {3,7,10}, supply : {2*Count+2,2*Count+3}, cash : {0,1,2,3,6,10},
+    /\ start \in [nav : {3,7,10}, first : {4,8}, supply : {2*Count+2,2*Count+3,2*Count+6},
+                   cash : {0,1,2,3,6,10},
                    minimum : {0,3,5,11}, expired : BOOLEAN, partial : BOOLEAN]
+    /\ Units(1) + 2*(Count-1) <= start.supply
     /\ start.cash <= start.nav
     /\ nav = start.nav /\ supply = start.supply /\ cash = start.cash
     /\ cursor = 1 /\ receipts = [i \in Orders |-> Wait(i)]
 
 Quote(i) ==
     LET whole == (Units(i) * nav) \div supply
+        cap == (cash * supply) \div nav
+        gross == (cap * nav) \div supply
+        partial == IF Break = "overburn" \/ (Break = "zero" /\ gross = 0) THEN cap
+                   ELSE (gross * supply + nav - 1) \div nav
         burn == IF whole < cash \/ (whole = cash /\ Break # "full") THEN Units(i)
-                ELSE IF Permits(i) \/ Break = "consent" THEN (cash * supply) \div nav ELSE 0
+                ELSE IF Permits(i) \/ Break = "consent" THEN partial ELSE 0
         pay == (burn * nav) \div supply
         enough == IF Break = "minimum" THEN pay >= (Minimum(i) * burn) \div Units(i)
                   ELSE pay * Units(i) >= Minimum(i) * burn
@@ -76,7 +82,8 @@ Price == \A i \in 1..(cursor-1) :
           /\ Units(i) * n >= Minimum(i) * s => r.burned = Units(i)
        /\ r.burned \notin {0,Units(i)} =>
           /\ Units(i) * n >= (c+1) * s
-          /\ r.burned * n <= c * s /\ c * s < (r.burned+1) * n
+          /\ r.burned * n <= c * s /\ (r.burned-1) * n < r.paid * s
+          /\ \A q \in 1..Units(i) : q * n <= c * s => q * n < (r.paid+1) * s
 Drained == <> (cursor > Count)
 Independent == (cursor = 1 /\ Quote(1).burned = 0 /\ Quote(2).paid > 0) ~> (receipts[2].paid > 0)
 =============================================================================

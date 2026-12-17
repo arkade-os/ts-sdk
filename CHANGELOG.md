@@ -68,47 +68,13 @@ style and have not been backfilled.
 
 ### Features
 
-- **Spellbook handles future drand rounds on HTTP 425.** Publication retries keep the selected round, deadline and request cap even if the relay clock lags behind the browser.
+- **`@arkade-os/spellbook/vault` composes vault controls and claims.** VaultControl checks the local singleton input separately from continuation and retirement. Vault, TokenVault, BeaconBatch and both Elastic series reuse these checks. TypeScript helpers project disjoint spends, track ambiguous submissions and plan partial redemptions with the minimum share burn for a cash-limited payout.
 
-- **`@arkade-os/spellbook/elastic-vault` adds full-NAV withdrawals while games are active.** The new ElasticPartialBank and ElasticPartialLiquidity contracts preserve funded tickets, pay against aggregate equity, enforce proportional minima and return unfilled shares. The original programs retain their addresses. Executor templates can match multiple packet guards.
-- **`@arkade-os/spellbook/vault` composes verified controls and holder claims.** The Vault spell checks singleton continuity, paired deltas and proportional claims. The TypeScript helpers project disjoint spends, track uncertain submissions and plan reserve-limited and partial redemptions. Replay now requires transaction-derived participants. Funding checks reject incompatible asset packets before signing.
-- **`@arkade-os/spellbook/elastic-vault` coordinates a treasury and four independent slots.** The ElasticBank and ElasticLiquidity sources, funded order codec, split and merge planner, share pricing and history helpers support one LP token. Partial cash-only exits require explicit consent.
+- **`@arkade-os/spellbook/elastic-vault` coordinates a treasury and four games under one LP asset.** The partial-fill series can redeem shares at full booked NAV while preserving pending tickets. The planner skips incompatible order kinds. Order receipts match the funding transaction and output index. New refund scripts support plain deposits alongside asset outputs and preserve share balances. Existing funded series retain their pinned artifacts.
 
-- **`@arkade-os/spellbook/drand` shares a chain-selected verifier for Quicknet and EVMnet.** The separate `drand-clock` entry point schedules funding and admission and parses relay records without loading the pairing code.
+- **`@arkade-os/spellbook/renewal` registers and verifies Executor watches.** The helper validates both endpoints, preserves required packets and traces indexed replacements. Vault and wager history helpers check transaction participation, share balances, fees and payouts using bounded transaction reads.
 
-- **`@arkade-os/spellbook/evmnet` verifies drand EVMnet rounds.** The BN254 verifier checks the pinned group key, derives randomness from the signature and isolates persisted proofs by chain. Contracts can use the EVMnet spell to verify the committed round.
-
-- **`@arkade-os/spellbook/txid-reader` can prefetch required transactions for a single verification.** `withTxidPrefetch` lets dependent lookups reuse the same indexed rows after requests finish. It checks every required ID, rejects incomplete responses and releases the rows when the check ends.
-
-- **`@arkade-os/spellbook/renewal` computes renewal and fallback times.** `renewalSchedule` gives clients the same Unix millisecond deadlines used by renewal coordinators. A block height stays a block height and missing or contradictory expiry fields yield an unknown schedule.
-
-- **`@arkade-os/spellbook/beacon-order` identifies a funded ticket before settlement.** `identifyBeaconAdmission` matches the order's checkpoint to its committed slot, so a second order copying the same ticket bytes cannot be mistaken for the original.
-
-- **`@arkade-os/spellbook/quicknet` waits for a committed draw.** `waitForQuicknetRound` bounds the scheduled wait separately from relay requests and verifies the requested proof.
-- **Executor registration supports cancellation.** `RestExecutorProvider.getInfo` accepts an optional abort signal. `@arkade-os/spellbook/renewal` bounds identity checks and each registration step and accepts a shared deadline for the full set, so a stalled provider cannot block a keeper indefinitely.
-
-- **`@arkade-os/spellbook/token-vault` checks history before reuse.** `pinVaultLineage` compares a verified prefix to a fresh chain, including the original renewal commitments. A change to a spend or renewal link invalidates reuse even if output IDs and amounts still match.
-
-- **`@arkade-os/spellbook/txid-reader` supports complete transaction proofs.** `createTxidBatchReader` bounds concurrent provider requests. Its `requireAll` method reads distinct transaction IDs in windows and rejects incomplete responses so consumers cannot mistake a partial history for a complete one.
-
-- **`@arkade-os/spellbook/quicknet` measures indexed orders.** `quicknetOrderTiming` separates admission, the scheduled draw and settlement, preserving missing observations.
-- **`@arkade-os/spellbook/token-vault` checks remote accounting.** `assertVaultActivityTotals` reconciles settled game earnings and cash flows against active vault equity.
-- **`@arkade-os/spellbook/token-vault` compares share values.** `vaultSharePerformance` calculates equity per share and its signed change since opening using exact integer arithmetic.
-- **`@arkade-os/spellbook/token-vault` estimates separate share lot redemptions.** `quoteVaultPosition` applies each lot's rounded fee to the evolving vault balance and estimates profit or loss when acquisition costs are known.
-- **`@arkade-os/spellbook/odds` summarizes fixed-odds batches.** `summarizeWagerBatch` checks batch limits and reports the stakes, maximum gross payout, maximum pool loss and conservative reserve.
-- **`@arkade-os/spellbook/token-vault` summarizes verified vault activity.** `summarizeVaultActivity` reconciles deposits, withdrawals, fees, locked stakes and realized game results from a chronological sequence of verified positions.
-- **`@arkade-os/spellbook/token-vault` tracks atomic liquidity and wager admission.** Apps can opt in for a verified vault that supports both changes in one transaction. Each mixed event reports the liquidity cash flow and pending stakes at the same history index. Game profit and loss is recognized at settlement.
-- **`@arkade-os/spellbook/token-vault` orders indexed vault history.** `traceVaultLineage` connects offchain spends and value-preserving renewals through a specified head for further transaction verification.
-
-- **`@arkade-os/spellbook/odds` calculates feasible equity ranges and winning outcome counts.** The helpers invert the rounded fixed-odds payout and reserve limits so callers can explain capacity or offer feasible odds for a fixed stake.
-
-- **`@arkade-os/spellbook/beacon-order` plans and checks settlement outputs.** Given the committed ticket order and verified payout amounts, the helpers reconcile the continuation and each payout against the funded balance and ticket scripts.
-
-- **`@arkade-os/spellbook/beacon-order` combines concurrent reads by transaction ID.** The reader groups lookups into bounded requests, shares reads for identical IDs and validates the returned IDs. A later lookup fetches fresh indexer data.
-
-- **`@arkade-os/spellbook/renewal` registers named proof watches.** `registerExecutorRenewals` checks both providers against the expected network and operator before uploading artifacts. It checks each active delegation against the bound contract and shares artifact uploads between guarded watches.
-
-- **`@arkade-os/spellbook` adds Quicknet draws, tokenized vaults and renewable orders.** Contracts can import the verifier, authenticated member and order stages, and Arkade 0.3 vault bases. Independent TypeScript entry points provide proof verification, ticket and batch encoding, vault quotes, fixed odds, funding selection, bounded wager batching over arrays or lazy pages, Executor templates and bidirectional renewal history.
+- **`@arkade-os/spellbook/drand` verifies Quicknet and EVMnet rounds.** Contracts can commit a future round and check the published signature against the pinned group key. The TypeScript verifiers retry the same round under one relay deadline, recheck saved proofs and derive randomness locally. EVMnet is for compatibility testing with test funds only.
 
 - **`OperatorConfig` takes `{ network }` for mutinynet and signet, not only mainnet.** `{ network: "mutinynet" }` and `{ network: "signet" }` connect to Arkade's hosted operator on that network, listed in the new `OPERATOR_URL`; mutinynet also gets its emulator, and signet has none. A network with no hosted operator, such as `regtest`, does not compile and throws before any request. `arkade.resolveOperatorUrl` is now exported, so an app that stores an operator URL can derive it from a network.
 
@@ -147,7 +113,7 @@ style and have not been backfilled.
   restore already in flight instead of joining it. The boot baseline and look-ahead stay pruned.
 - **ArkadeCash below dust can be minted and claimed.** `createCash` accepted only amounts at or above dust, because a smaller voucher sits at an OP_RETURN output that no sweep can spend, and `claimCash` could only report one. `createCash` now takes any positive whole number of sats. `claimCash` imports a subdust voucher for recovery, like one the operator swept, and lists it in `recovering` with `kind: "subdust"` (each entry there now carries `kind: "swept" | "subdust"`). The recovery pass settles it with some of the claiming wallet's own coins in the same intent, picking the smallest coin that clears dust; the top-up comes back in the same output. Transaction history shows the claim as a batch receive of what the wallet gained after fees, and the voucher's recovery record stores the same amount. While the wallet cannot clear dust, the voucher's contract and key are kept and the pass retries. An asset-bearing subdust voucher is still reported, now as `has-assets`. `readArkadeCash` counts subdust vouchers, which it reported as `unissued`, and reads an unspent one as `available`.
 
-- **New package `@arkade-os/spellbook`.** Reusable Arkade Language spells, each an object whose `files` hold every spell's source keyed by package path, imported by package path. It ships the `DIA` library, whose `verify` fails the spend unless a given signer signed DIA's EIP-712 OracleUpdate intent for a symbol, price, timestamp, nonce and expiry. The drand verifiers depend on @noble/curves and @noble/hashes.
+- **New package `@arkade-os/spellbook`.** Reusable Arkade Language spells, each an object whose `files` hold every spell's source keyed by package path, imported by package path. It ships the `DIA` library, whose `verify` fails the spend unless a given signer signed DIA's EIP-712 OracleUpdate intent for a symbol, price, timestamp, nonce and expiry. The package uses `@noble/curves` and `@noble/hashes`.
 
 - **`@arkade-os/spellbook` verifies published oracle reports in Arkade Script.** `OCR2.median4Witness` converts Chainlink OCR2 median calldata into inputs for `OCR2.verifyMedian4`, which checks four distinct signers and the signed price and timestamp. `DIA.keyring` and `DIA.verifyWithKeyring` support overlapping publisher lifetimes and enforce freshness and expiry. The existing `DIA.verify` remains available.
 
@@ -239,13 +205,6 @@ style and have not been backfilled.
 - **`@arkade-os/solver-discovery` declares `react` as an optional peer dependency.** The `/react` entry imports it, so a package manager can now check the app's version against `>=16.8.0`, and an app that skips the entry still needs no React.
 
 ### Performance
-
-- **`@arkade-os/spellbook/quicknet` can reuse a verified round during a relay outage.** A verifier's `readRound` returns the exact verified signature and locally derived randomness from its bounded cache. A miss queries the relays. `fetchRound` continues to request a fresh proof.
-- **`@arkade-os/spellbook/quicknet-clock` provides draw schedules without loading cryptography.** Browsers can display the pinned chain, relay links and indexed order timing before loading the verifier. The existing `quicknet` exports use the same clock.
-
-- **`@arkade-os/spellbook/quicknet` can retry a round during publication.** Set `retryNotFound: true` on `fetchRound` to retry a relay's HTTP 404 up to three times within the original timeout. A verified proof or caller cancellation stops the remaining attempts. Relay exhaustion raises `QuicknetProofUnavailableError` with the round and underlying cause.
-
-- **`@arkade-os/spellbook/quicknet` reuses verified round proofs.** `createQuicknetVerifier` lets relay reads, batch settlement and receipt checks share a bounded in-memory cache. Only a previously verified round and matching proof bytes can skip a BLS check. Standalone `verifyQuicknet` remains uncached.
 
 - **Concurrent asset lookups share one indexer request.** When several views ask the same `RestIndexerProvider` for the same asset at once, `getAssetDetails` now shares the pending read and decodes fresh metadata for each caller. Once it succeeds or fails, the next lookup fetches current supply again.
 

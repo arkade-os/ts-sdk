@@ -26,6 +26,7 @@ const exit: LiquidityOrder = {
 };
 
 describe("Full NAV withdrawals", () => {
+    const partialPolicy = { ...policy, partialFill: 1 as const };
     const request = { ...exit, partialFill: true as const, minimum: 9_925n };
     const cash = { ...bank, navSats: 20_000n, activeCount: 4 };
     const slots = targets.map((_, i) => ({
@@ -38,7 +39,7 @@ describe("Full NAV withdrawals", () => {
         const ready = slots.map((s) => ({ ...s, ready: true }));
         const item = { order: request };
         const queue = {
-            fees: policy,
+            fees: partialPolicy,
             orders: [item],
             member: () => ({ ...member, shares: 10_000n }),
         };
@@ -72,7 +73,9 @@ describe("Full NAV withdrawals", () => {
         expect(() => encodeLiquidityOrder({ ...request, kind: "deposit" })).toThrow(/partial/);
         expect(() => encodeLiquidityOrder({ ...request, cashOnly: true })).toThrow(/partial/);
         expect(() => quoteLiquidityOrder(policy, bank, request, member)).toThrow(/elastic/);
-        expect(() => quoteElasticLiquidityOrder(policy, cash, request, member)).toThrow(/parked/);
+        expect(() => quoteElasticLiquidityOrder(partialPolicy, cash, request, member)).toThrow(
+            /parked/,
+        );
         expect(() => quoteElasticPartialFill(policy, cash, slots, exit, member)).toThrow(/consent/);
     });
 
@@ -102,7 +105,7 @@ describe("Full NAV withdrawals", () => {
         expect(() =>
             quoteElasticPartialFill(policy, cash, slots, { ...all, minimum: 99_250n }, member),
         ).toThrow(/minimum/);
-        expect(quoteElasticLiquidityOrder(policy, bank, all, member)).toEqual({
+        expect(quoteElasticLiquidityOrder(partialPolicy, bank, all, member)).toEqual({
             memberSats: 100_330n,
             memberShares: 0n,
             feeSats: 0n,
@@ -123,14 +126,54 @@ describe("Full NAV withdrawals", () => {
             memberShares: 1n,
             memberSats: 331n,
         });
-        expect(() =>
-            quoteElasticLiquidityOrder(
-                { ...policy, partialFill: 1 },
-                bank,
-                { ...exit, cashOnly: true },
-                member,
-            ),
-        ).toThrow(/cash-only/);
+    });
+
+    it("skips an incompatible order before reading its funds or merging a lane", () => {
+        const cashOnly = { ...exit, cashOnly: true as const };
+        const ready = slots.map((s) => ({ ...s, ready: true }));
+        const valid = { order: exit };
+        for (const [fees, order] of [
+            [policy, request],
+            [partialPolicy, cashOnly],
+        ] as const) {
+            expect(() => quoteElasticLiquidityOrder(fees, bank, order, member)).toThrow(/series/);
+            const queue = {
+                fees,
+                orders: [{ order }],
+                member: (r: { order: LiquidityOrder }) => {
+                    if (r.order === order) throw new Error("Read incompatible order");
+                    return member;
+                },
+            };
+            expect(planElasticVault(cash, ready, targets, queue).action).toBe("wait");
+            const next = { ...queue, orders: [...queue.orders, valid] };
+            expect(
+                planElasticVault(
+                    bank,
+                    targets.map(() => parked),
+                    targets,
+                    next,
+                ),
+            ).toEqual({
+                action: "fill",
+                order: valid,
+            });
+        }
+    });
+
+    it("propagates unexpected quote errors instead of treating them as blocked orders", () => {
+        const ready = slots.map((s) => ({ ...s, ready: true }));
+        const queue = {
+            fees: partialPolicy,
+            orders: [{ order: request }],
+            member: () => ({
+                shares: member.shares,
+                get value(): bigint {
+                    throw new Error("Missing indexed value");
+                },
+            }),
+        };
+        expect(() => planElasticVault(cash, ready, targets, queue)).toThrow(/indexed value/);
     });
 
     it("checks other refill lanes and only requires the heads the next fill will spend", () => {

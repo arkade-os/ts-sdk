@@ -184,15 +184,6 @@
           "OP_ENDIF",
           "OP_IF",
           "0",
-          "0",
-          "OP_INSPECTINPUTPACKET",
-          "OP_NIP",
-          "OP_NOT",
-          "OP_ELSE",
-          "OP_0",
-          "OP_ENDIF",
-          "OP_IF",
-          "0",
           "OP_INSPECTPACKET",
           "OP_NIP",
           "OP_NOT",
@@ -342,11 +333,11 @@
       ]
     }
   ],
-  "codeHash": "sha256:583aaa19d6834632d79ce1d4ccddd5cd0abc18cf7027daf60aa7d731903d28a5",
+  "codeHash": "sha256:07ff0e08d3bc65a23153bd55791832bb406402d85a03facb0d079c9cb90f8598",
   "source": {
     "entry": "@arkade-os/spellbook/contracts/beacon_order.ark",
     "files": {
-      "@arkade-os/spellbook/contracts/beacon_order.ark": "pragma arkade >=0.2.0 <0.4.0;\n\ncontract BeaconOrder(AssetId controlId, int recoveryMargin) {\n  @allow(output-script-unchecked, \"only the zero value extension and anchor\")\n  function fill() {\n    int i = this.activeInputIndex;\n    require(i >= 1 && i <= 6 && tx.numInputs <= 7 && tx.numOutputs == 3, \"order slot\");\n    bytes ticket = tx.inputs[this.activeInputIndex].packet(44);\n    require(size(ticket) == 58 && !checkTime(bytes2int(substr(ticket, 37, 5))), \"open order\");\n    require(!checkTime(this.expiry - max(6000, recoveryMargin + 3600)), \"order lifetime\");\n    require(tx.inputs[0].assets.lookup(controlId) == 1 && tx.outputs[0].assets.lookup(controlId) == 1, \"unique pool\");\n    require(tx.inputs[0].script == tx.outputs[0].script && tx.packet(35) == 0x01, \"pool continuation\");\n    require(substr(tx.packet(36), (i - 1) * 58, 58) == ticket, \"accepted terms\");\n    require(tx.outputs[1].value == 0 && tx.outputs[2].value == 0, \"tail\");\n  }\n\n  @allow(output-script-unchecked, \"only the zero value extension and anchor\")\n  function refund() {\n    require(tx.numInputs == 1 && tx.numOutputs == 3 && !tx.inputs[0].packet.has(0) && !tx.packet.has(0), \"single refund\");\n    bytes ticket = tx.inputs[0].packet(44);\n    require(size(ticket) == 58 && checkTime(bytes2int(substr(ticket, 37, 5))), \"order closed\");\n    ScriptPubKey payout = {version: 1, program: substr(ticket, 0, 32)};\n    require(tx.outputs[0].value == tx.inputs[0].value && tx.outputs[0].script == payout, \"return stake\");\n    require(tx.outputs[1].value == 0 && tx.outputs[2].value == 0, \"tail\");\n  }\n\n  function renew() {\n    requireRenewal(max(7200, recoveryMargin + 4800));\n    require(tx.packet(44) == tx.inputs[this.activeInputIndex].packet(44), \"preserve order\");\n  }\n}\n"
+      "@arkade-os/spellbook/contracts/beacon_order.ark": "pragma arkade >=0.2.0 <0.4.0;\n\ncontract BeaconOrder(AssetId controlId, int recoveryMargin) {\n  @allow(output-script-unchecked, \"only the zero value extension and anchor\")\n  function fill() {\n    int i = this.activeInputIndex;\n    require(i >= 1 && i <= 6 && tx.numInputs <= 7 && tx.numOutputs == 3, \"order slot\");\n    bytes ticket = tx.inputs[this.activeInputIndex].packet(44);\n    require(size(ticket) == 58 && !checkTime(bytes2int(substr(ticket, 37, 5))), \"open order\");\n    require(!checkTime(this.expiry - max(6000, recoveryMargin + 3600)), \"order lifetime\");\n    require(tx.inputs[0].assets.lookup(controlId) == 1 && tx.outputs[0].assets.lookup(controlId) == 1, \"unique pool\");\n    require(tx.inputs[0].script == tx.outputs[0].script && tx.packet(35) == 0x01, \"pool continuation\");\n    require(substr(tx.packet(36), (i - 1) * 58, 58) == ticket, \"accepted terms\");\n    require(tx.outputs[1].value == 0 && tx.outputs[2].value == 0, \"tail\");\n  }\n\n  @allow(output-script-unchecked, \"only the zero value extension and anchor\")\n  function refund() {\n    require(tx.numInputs == 1 && tx.numOutputs == 3 && !tx.packet.has(0), \"single refund\");\n    bytes ticket = tx.inputs[0].packet(44);\n    require(size(ticket) == 58 && checkTime(bytes2int(substr(ticket, 37, 5))), \"order closed\");\n    ScriptPubKey payout = {version: 1, program: substr(ticket, 0, 32)};\n    require(tx.outputs[0].value == tx.inputs[0].value && tx.outputs[0].script == payout, \"return stake\");\n    require(tx.outputs[1].value == 0 && tx.outputs[2].value == 0, \"tail\");\n  }\n\n  function renew() {\n    requireRenewal(max(7200, recoveryMargin + 4800));\n    require(tx.packet(44) == tx.inputs[this.activeInputIndex].packet(44), \"preserve order\");\n  }\n}\n"
     }
   },
   "compiler": {
@@ -356,5 +347,5 @@
       "optimize": true
     }
   },
-  "fingerprint": "sha256:ac48e45c05a250491e0fd6d20ec4618516a2e08f7a6ed972079f77b912b4f2f8"
+  "fingerprint": "sha256:b59b3df7b005cd2647702805b1bd14eec292aceec25a701fb40ef741c8f37170"
 }

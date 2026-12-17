@@ -411,8 +411,7 @@
           "OP_ENDIF",
           "OP_VERIFY",
           "0",
-          "0",
-          "OP_INSPECTINPUTPACKET",
+          "OP_INSPECTPACKET",
           "OP_NIP",
           "OP_IF",
           "0",
@@ -427,12 +426,6 @@
           "OP_VERIFY",
           "0",
           "OP_GREATERTHAN",
-          "OP_VERIFY",
-          "OP_ELSE",
-          "0",
-          "OP_INSPECTPACKET",
-          "OP_NIP",
-          "OP_NOT",
           "OP_VERIFY",
           "OP_ENDIF",
           "0x636f696e666c69702f66726573682d696e7075742f726566756e642f7631",
@@ -542,11 +535,11 @@
       ]
     }
   ],
-  "codeHash": "sha256:ce7aece579755bbe59f4bcd491b70f89fc5ab2d3344cb00b1c444f819cd9a289",
+  "codeHash": "sha256:21151c7e7628e6f077574ab2d22b7aae2435fd1d8e9d7ca9bf661d85d4daaa1d",
   "source": {
     "entry": "@arkade-os/spellbook/contracts/beacon_member.ark",
     "files": {
-      "@arkade-os/spellbook/contracts/beacon_member.ark": "pragma arkade >=0.2.0 <0.4.0;\n\ncontract BeaconMember(AssetId controlId, AssetId shareId, int recoveryMargin) {\n  private function destination(pubkey owner, int validUntil) ScriptPubKey {\n    bytes payout = tx.inputs[this.activeInputIndex].packet(43);\n    require(tx.inputs[this.activeInputIndex].packet(42) == owner && size(payout) == 33 && substr(payout, 0, 1) == 0x01, \"member identity\");\n    require(validUntil >= 500000000 && validUntil <= 4294967295 && !checkTime(validUntil) && checkTime(validUntil - 86400), \"expiry\");\n    require(!tx.packet.has(42) && !tx.packet.has(43), \"clear stage\");\n    return ScriptPubKey {version: 1, program: substr(payout, 1, 32)};\n  }\n\n  @allow(output-script-unchecked, \"only the zero value extension and anchor\")\n  function authorize(pubkey owner, signature ownerSig, int validUntil, int minTTL) {\n    require(this.activeInputIndex == 1 && tx.numInputs == 2 && tx.numOutputs == 4, \"paired funding\");\n    let payout = destination(owner, validUntil);\n    require(payout != tx.inputs[0].script && payout != tx.inputs[1].script, \"member payout\");\n    require(tx.inputs[0].assets.length == 1 && tx.inputs[0].assets.lookup(controlId) == 1, \"pool control\");\n    require(minTTL >= max(6000, recoveryMargin + 3600) && minTTL <= 33557520 && !checkTime(this.expiry - minTTL), \"lifetime\");\n    require(tx.outputs[2].value == 0 && tx.outputs[3].value == 0, \"tail\");\n    bytes32 message = sha256(\"coinflip/fresh-input/authorize/v1\" + sighash(1) + int2bytes(validUntil, 5) + int2bytes(minTTL, 4));\n    require(checkSigFromStack(ownerSig, owner, message), \"member consent\");\n  }\n\n  @allow(output-script-unchecked, \"only the zero value extension and anchor\")\n  function refund(pubkey owner, signature ownerSig, int validUntil) {\n    require(this.activeInputIndex == 0 && tx.numInputs == 1 && tx.numOutputs == 3, \"single refund\");\n    let payout = destination(owner, validUntil);\n    require(tx.outputs[0].script == payout && tx.outputs[0].value == tx.inputs[0].value, \"member refund\");\n    require(tx.outputs[1].value == 0 && tx.outputs[2].value == 0, \"tail\");\n    if (tx.inputs[0].packet.has(0)) {\n      require(this.tunnel(0, {script: false, value: true, assets: true}), \"all assets\");\n      require(tx.inputs[0].assets.lookup(shareId) > 0, \"member shares\");\n    } else {\n      require(!tx.packet.has(0), \"plain refund\");\n    }\n    bytes32 message = sha256(\"coinflip/fresh-input/refund/v1\" + sighash(1) + int2bytes(validUntil, 5));\n    require(checkSigFromStack(ownerSig, owner, message), \"refund consent\");\n  }\n\n  function renew() {\n    requireRenewal(max(7200, recoveryMargin + 4800));\n    require(tx.packet(42) == tx.inputs[this.activeInputIndex].packet(42) && tx.packet(43) == tx.inputs[this.activeInputIndex].packet(43), \"preserve owner\");\n  }\n}\n"
+      "@arkade-os/spellbook/contracts/beacon_member.ark": "pragma arkade >=0.2.0 <0.4.0;\n\ncontract BeaconMember(AssetId controlId, AssetId shareId, int recoveryMargin) {\n  private function destination(pubkey owner, int validUntil) ScriptPubKey {\n    bytes payout = tx.inputs[this.activeInputIndex].packet(43);\n    require(tx.inputs[this.activeInputIndex].packet(42) == owner && size(payout) == 33 && substr(payout, 0, 1) == 0x01, \"member identity\");\n    require(validUntil >= 500000000 && validUntil <= 4294967295 && !checkTime(validUntil) && checkTime(validUntil - 86400), \"expiry\");\n    require(!tx.packet.has(42) && !tx.packet.has(43), \"clear stage\");\n    return ScriptPubKey {version: 1, program: substr(payout, 1, 32)};\n  }\n\n  @allow(output-script-unchecked, \"only the zero value extension and anchor\")\n  function authorize(pubkey owner, signature ownerSig, int validUntil, int minTTL) {\n    require(this.activeInputIndex == 1 && tx.numInputs == 2 && tx.numOutputs == 4, \"paired funding\");\n    let payout = destination(owner, validUntil);\n    require(payout != tx.inputs[0].script && payout != tx.inputs[1].script, \"member payout\");\n    require(tx.inputs[0].assets.length == 1 && tx.inputs[0].assets.lookup(controlId) == 1, \"pool control\");\n    require(minTTL >= max(6000, recoveryMargin + 3600) && minTTL <= 33557520 && !checkTime(this.expiry - minTTL), \"lifetime\");\n    require(tx.outputs[2].value == 0 && tx.outputs[3].value == 0, \"tail\");\n    bytes32 message = sha256(\"coinflip/fresh-input/authorize/v1\" + sighash(1) + int2bytes(validUntil, 5) + int2bytes(minTTL, 4));\n    require(checkSigFromStack(ownerSig, owner, message), \"member consent\");\n  }\n\n  @allow(output-script-unchecked, \"only the zero value extension and anchor\")\n  function refund(pubkey owner, signature ownerSig, int validUntil) {\n    require(this.activeInputIndex == 0 && tx.numInputs == 1 && tx.numOutputs == 3, \"single refund\");\n    let payout = destination(owner, validUntil);\n    require(tx.outputs[0].script == payout && tx.outputs[0].value == tx.inputs[0].value, \"member refund\");\n    require(tx.outputs[1].value == 0 && tx.outputs[2].value == 0, \"tail\");\n    if (tx.packet.has(0)) {\n      require(this.tunnel(0, {script: false, value: true, assets: true}), \"all assets\");\n      require(tx.inputs[0].assets.lookup(shareId) > 0, \"member shares\");\n    }\n    bytes32 message = sha256(\"coinflip/fresh-input/refund/v1\" + sighash(1) + int2bytes(validUntil, 5));\n    require(checkSigFromStack(ownerSig, owner, message), \"refund consent\");\n  }\n\n  function renew() {\n    requireRenewal(max(7200, recoveryMargin + 4800));\n    require(tx.packet(42) == tx.inputs[this.activeInputIndex].packet(42) && tx.packet(43) == tx.inputs[this.activeInputIndex].packet(43), \"preserve owner\");\n  }\n}\n"
     }
   },
   "compiler": {
@@ -556,5 +549,5 @@
       "optimize": true
     }
   },
-  "fingerprint": "sha256:b46d5cfb2f24709f53f466511701d6915c0c767a30e2e14bef90021d8bf965c3"
+  "fingerprint": "sha256:b6f10aa1f391f60239f5190309e0fe3ff8bac1c46135c00dba68aae5bc21975f"
 }

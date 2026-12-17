@@ -21,6 +21,7 @@ import { diaKeyring, median4Witness } from "./oracles";
 import ocr2 from "../lib/ocr2.ark";
 import dia from "../lib/dia.ark";
 import vault from "../lib/vault.ark";
+import vaultControl from "../lib/vault_control.ark";
 import evmnet from "../lib/evmnet.ark";
 import quicknet from "../lib/quicknet.ark";
 import tokenVault from "../lib/token_vault.ark";
@@ -34,6 +35,7 @@ import order from "../contracts/beacon_order.ark";
 
 const sources = {
     "lib/vault.ark": vault,
+    "lib/vault_control.ark": vaultControl,
     "lib/dia.ark": dia,
     "lib/ocr2.ark": ocr2,
     "lib/evmnet.ark": evmnet,
@@ -68,6 +70,7 @@ export const DIA = Object.freeze({ ...spell("lib/dia.ark"), keyring: diaKeyring 
 export const OCR2 = Object.freeze({ ...spell("lib/ocr2.ark"), median4Witness });
 /** Reusable singleton, supply and proportional-claim checks for Arkade 0.2. */
 export const Vault = spell("lib/vault.ark");
+export const VaultControl = spell("lib/vault_control.ark");
 /** Pinned drand Quicknet verifier and round clock. */
 export const Quicknet = spell("lib/quicknet.ark");
 export const Evmnet = spell("lib/evmnet.ark");

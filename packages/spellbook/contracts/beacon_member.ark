@@ -27,11 +27,9 @@ contract BeaconMember(AssetId controlId, AssetId shareId, int recoveryMargin) {
     let payout = destination(owner, validUntil);
     require(tx.outputs[0].script == payout && tx.outputs[0].value == tx.inputs[0].value, "member refund");
     require(tx.outputs[1].value == 0 && tx.outputs[2].value == 0, "tail");
-    if (tx.inputs[0].packet.has(0)) {
+    if (tx.packet.has(0)) {
       require(this.tunnel(0, {script: false, value: true, assets: true}), "all assets");
       require(tx.inputs[0].assets.lookup(shareId) > 0, "member shares");
-    } else {
-      require(!tx.packet.has(0), "plain refund");
     }
     bytes32 message = sha256("coinflip/fresh-input/refund/v1" + sighash(1) + int2bytes(validUntil, 5));
     require(checkSigFromStack(ownerSig, owner, message), "refund consent");
