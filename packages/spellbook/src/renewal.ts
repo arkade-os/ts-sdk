@@ -100,7 +100,7 @@ export function executorRenewalArguments(
     }
     const result = Array.from(bindings, ([name, value]): [string, string | number | boolean] => {
         if (value instanceof Uint8Array) {
-            // Executor binds a compressed key. The leaf keeps the x-only key, so parity is arbitrary.
+            // Executor binds a compressed key. 02 selects the even-Y point BIP340 lifts an x-only key to.
             const xOnly = value.length === 32 && pubkeys.has(name.split(".")[0]);
             return [name, (xOnly ? "02" : "") + bytesToHex(value)];
         }
