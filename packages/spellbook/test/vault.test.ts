@@ -166,6 +166,8 @@ describe("valuation and payout boundaries", () => {
             nextCashSats: 1000n,
         });
         expect(() => quoteReserveRedemption({ ...order, windowOpen: false })).toThrow(/closed/);
+        expect(() => quoteReserveRedemption({ ...order, navSats: 0n })).toThrow(/positive NAV/);
+        expect(() => quoteReserveRedemption({ ...order, supply: 0n })).toThrow(/positive NAV/);
         expect(() => quoteReserveRedemption({ ...order, cashSats: 2999n })).toThrow(/short/);
         expect(() => quoteReserveRedemption({ ...order, minimumSats: 3001n })).toThrow(/minimum/);
         expect(() => quoteReserveRedemption({ ...order, navSats: 1n })).toThrow(/minimum/);

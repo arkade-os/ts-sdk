@@ -106,6 +106,25 @@ describe("Quicknet publication", () => {
         expect(fetch).toHaveBeenCalledOnce();
     });
 
+    it("stops a persistent HTTP 425 at the default deadline before the last retry", async () => {
+        const timeout = new AbortController();
+        const deadline = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+            setTimeout(() => timeout.abort(), ms);
+            return timeout.signal;
+        });
+        const fetch = vi.fn<typeof globalThis.fetch>(
+            async () => new Response(null, { status: 425 }),
+        );
+        const result = expect(
+            fetchRound(beacon.round, { fetch, relays, retryNotFound }),
+        ).rejects.toThrow(QuicknetProofUnavailableError);
+        await vi.advanceTimersByTimeAsync(2500);
+        await result;
+        await vi.advanceTimersByTimeAsync(3200);
+        expect(deadline).toHaveBeenCalledExactlyOnceWith(2500);
+        expect(fetch).toHaveBeenCalledTimes(3);
+    });
+
     it("uses the original timeout across publication attempts", async () => {
         const timeout = new AbortController();
         const timeoutSignal = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {

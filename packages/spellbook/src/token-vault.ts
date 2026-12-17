@@ -302,6 +302,7 @@ export interface TokenVaultActivityState {
 export interface TokenVaultActivityEvent {
     index: number;
     kind: "seed" | "deposit" | "withdrawal" | "admission" | "settlement" | "renewal";
+    /** Settlement uses the signed change in pool equity. A pool loss is negative. */
     amountSats: bigint;
     feeSats: bigint;
     /** A liquidity event carries newly locked stakes if it also admitted a batch. */

@@ -13,10 +13,16 @@ export interface BeaconProof {
 
 export interface BeaconFetchOptions {
     relays?: readonly string[];
+    /** Honor the supplied signal to close outstanding requests and response streams. */
     fetch?: typeof globalThis.fetch;
+    /** Overall relay budget in milliseconds, including retries. Defaults to 2500. */
     timeoutMs?: number;
     signal?: AbortSignal;
-    /** Retry unpublished rounds (HTTP 404 and 425) within the original timeout. */
+    /**
+     * Retry the same unpublished round up to three times within the original budget.
+     * HTTP 404 waits total 1400 ms. HTTP 425 waits total 5600 ms, so allow that
+     * plus network time (for example 8500 ms) to reach the last attempt.
+     */
     retryNotFound?: boolean;
 }
 
@@ -159,7 +165,7 @@ export function createBeaconProtocol({
                             if (reply.status !== 404 && reply.status !== 425) break;
                             void reply.body?.cancel().catch(() => {});
                             // A relay reporting a future beacon may be several seconds
-                            // behind the caller. Back off without increasing request count.
+                            // behind the caller. Keep the same three-retry limit.
                             await waitForPublication(
                                 reply.status === 425 ? delay * 4 : delay,
                                 signal,
