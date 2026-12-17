@@ -12,6 +12,8 @@ import {
     DIA,
     ElasticBank,
     ElasticLiquidity,
+    ElasticPartialBank,
+    ElasticPartialLiquidity,
     Evmnet,
     Quicknet,
     TokenVault,
@@ -67,6 +69,8 @@ describe("spellbook", () => {
             TokenVault,
             ElasticBank,
             ElasticLiquidity,
+            ElasticPartialBank,
+            ElasticPartialLiquidity,
             BeaconBatch,
         ]) {
             expect(spell.files).toBe(DIA.files);

@@ -59,6 +59,8 @@ export interface ExecutorRenewalOptions {
     packetTypes: readonly number[];
     /** Renew only when this input packet equals these bytes, and carry the packet forward. */
     packetGuard?: { type: number; value: Uint8Array };
+    /** Additional packet checks must all match the same input. */
+    packetGuards?: readonly { type: number; value: Uint8Array }[];
 }
 
 /** Convert the SDK's bound arguments to the names and scalar encodings Executor expects. */
@@ -111,7 +113,7 @@ export function buildExecutorRenewalTemplate(
     artifact: RenewalArtifact,
     artifactId: string,
     args: Readonly<Record<string, unknown>>,
-    { beforeExpirySeconds, packetTypes, packetGuard }: ExecutorRenewalOptions,
+    { beforeExpirySeconds, packetTypes, packetGuard, packetGuards = [] }: ExecutorRenewalOptions,
 ) {
     if (!/^[0-9a-f]{64}$/.test(artifactId)) throw new Error("Invalid Executor artifact ID");
     if (!Number.isSafeInteger(beforeExpirySeconds) || beforeExpirySeconds <= 0) {
@@ -125,8 +127,13 @@ export function buildExecutorRenewalTemplate(
         }
         unique.add(type);
     }
-    if (packetGuard && (!unique.has(packetGuard.type) || packetGuard.value.length === 0)) {
-        throw new Error("Renewal guard needs a listed packet type and nonempty value");
+    const guards = new Map<number, string>();
+    for (const { type, value } of packetGuard ? [packetGuard, ...packetGuards] : packetGuards) {
+        if (!unique.has(type) || value.length === 0) {
+            throw new Error("Renewal guard needs a listed packet type and nonempty value");
+        }
+        if (guards.has(type)) throw new Error("Repeated renewal guard");
+        guards.set(type, bytesToHex(value));
     }
 
     return {
@@ -153,12 +160,12 @@ export function buildExecutorRenewalTemplate(
         fees: { from: "funds", max: 0 },
         packets: {
             rules: packetTypes.map((type) =>
-                type === packetGuard?.type
+                guards.has(type)
                     ? {
                           type,
                           action: "emit",
                           from: "funds",
-                          data: `$(${type} OP_PUSHCURRENTINPUTINDEX OP_INSPECTINPUTPACKET OP_VERIFY OP_DUP 0x${bytesToHex(packetGuard.value)} OP_EQUALVERIFY)`,
+                          data: `$(${type} OP_PUSHCURRENTINPUTINDEX OP_INSPECTINPUTPACKET OP_VERIFY OP_DUP 0x${guards.get(type)} OP_EQUALVERIFY)`,
                       }
                     : { type, action: "copy", from: "funds" },
             ),

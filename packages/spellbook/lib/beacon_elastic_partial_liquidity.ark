@@ -1,0 +1,64 @@
+pragma arkade ^0.3.0;
+
+contract BeaconElasticLiquidity(AssetId controlId, AssetId shareId, int recoveryMargin) {
+  @allow(output-script-unchecked, "treasury validates continuation and retirement")
+  function fill() {
+    require(this.activeInputIndex == 1 && (tx.numInputs == 2 || tx.numInputs == 6), "LP at input one");
+    bool carried = tx.numOutputs == 8;
+    require(tx.numOutputs == 4 || (carried && tx.numInputs == 6), "bank and LP");
+    require(tx.inputs[0].assets.lookup(controlId) == 1 && tx.inputs[0].packet(35) == 0x00, "idle bank");
+    let primary = tx.inputs[0].script;
+    if (tx.numInputs == 2 || carried) {
+      require(tx.outputs[0].assets.lookup(controlId) == 1 && primary == tx.outputs[0].script, "same pool");
+    } else {
+      require(tx.assetGroups.lookup(controlId).numOutputs == 0, "retire pool");
+    }
+    require(!checkTime(this.expiry - max(6000, recoveryMargin + 3600)), "LP lifetime");
+    bytes terms = tx.inputs[1].packet(46);
+    require(size(terms) == 66 && !tx.packet.has(46), "LP terms");
+    int expires = bytes2uint(substr(terms, 45, 5));
+    require(expires >= 500000000 && expires <= 4294967295 && !checkTime(expires), "open request");
+    ScriptPubKey payout = {version: 1, program: substr(terms, 1, 32)};
+    require(payout != primary && payout != tx.inputs[1].script && tx.outputs[1].script == payout, "owner");
+    int amount = bytes2uint(substr(terms, 33, 6));
+    int minimum = bytes2uint(substr(terms, 39, 6));
+    require(amount > 0 && minimum > 0 && tx.outputs[1].value >= 330, "limits");
+    if (left(terms, 1) == 0x01) {
+      require(tx.numInputs == 2 && amount <= 1000000 && tx.inputs[1].value == amount + tx.outputs[1].value, "deposit amount");
+      require(tx.outputs[1].assets.lookup(shareId) >= minimum, "minimum shares");
+    } else {
+      int held = tx.inputs[1].assets.lookup(shareId);
+      bytes kind = left(terms, 1);
+      require((kind == 0x02 || kind == 0x04) && amount <= held && held <= 1000000000000, "withdrawal");
+      int burn = held - tx.assetGroups.lookup(shareId).sumOutputs;
+      require(burn > 0 && burn <= amount && (burn == amount || (carried && kind == 0x04)), "burn amount");
+      int paid = tx.outputs[1].value - tx.inputs[1].value;
+      require(minimum <= 5000000 && paid > 0 && paid <= 5000000, "sats bounds");
+      require(paid * amount >= minimum * burn, "minimum sats");
+    }
+    int tail = tx.numOutputs - 2;
+    int anchor = tail + 1;
+    require(tx.outputs[tail].value == 0 && tx.outputs[anchor].value == 0, "tail");
+  }
+
+  @allow(output-script-unchecked, "only zero extension and anchor")
+  function refund() {
+    require(tx.numInputs == 1 && tx.numOutputs == 3 && !tx.packet.has(46), "single refund");
+    bytes terms = tx.inputs[0].packet(46);
+    require(size(terms) == 66 && checkTime(bytes2uint(substr(terms, 45, 5))), "expired request");
+    ScriptPubKey payout = {version: 1, program: substr(terms, 1, 32)};
+    require(tx.outputs[0].script == payout && tx.outputs[0].value == tx.inputs[0].value, "return sats");
+    if (tx.inputs[0].packet.has(0)) {
+      require(this.tunnel(0, {script: false, value: true, assets: true}), "return all shares");
+      require(tx.inputs[0].assets.lookup(shareId) > 0, "share refund");
+    } else {
+      require(!tx.packet.has(0), "plain refund");
+    }
+    require(tx.outputs[1].value == 0 && tx.outputs[2].value == 0, "tail");
+  }
+
+  function renew() {
+    requireRenewal(max(7200, recoveryMargin + 4800));
+    require(tx.packet(46) == tx.inputs[this.activeInputIndex].packet(46), "preserve LP request");
+  }
+}

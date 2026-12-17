@@ -105,6 +105,26 @@ describe("elastic vault history", () => {
         expect(steps[1][0].after).toBe(first[2]);
     });
 
+    it("carries four game heads in one treasury move before a game settles", () => {
+        const participants = [0, 1, 2, 3, 4];
+        const histories = [0, 2, 3, 4, 5].map((vout) => [output(1, vout), output(3, vout)]);
+        histories[4].splice(1, 0, output(2, 0, 500));
+        histories[4].push(output(4, 0));
+        const read = () =>
+            orderElasticMoves(
+                histories,
+                (r) => r.coin,
+                (txid) => (txid === coin(3, 0).txid ? participants : [4]),
+            );
+        expect(read().map((moves) => moves.map(({ lane }) => lane))).toEqual([
+            [4],
+            participants,
+            [4],
+        ]);
+        histories[3].pop();
+        expect(read).toThrow(/participants/);
+    });
+
     it("orders independent transactions by time then transaction ID", () => {
         const steps = replay([
             [output(1, 0), output(2, 0, 5)],

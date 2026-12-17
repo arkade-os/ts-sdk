@@ -165,6 +165,24 @@ describe("Executor renewal templates", () => {
         expect(document.packets.rules[0]).toHaveProperty("data", expect.stringContaining("0x00"));
     });
 
+    it("guards independent packet fields and preserves the remaining records", () => {
+        const marker = { type: 34, value: Uint8Array.of(1, 0, 0, 0) };
+        const options = {
+            beforeExpirySeconds: 7200,
+            packetTypes: [34, 35, 47],
+            packetGuards: [marker, { type: 35, value: Uint8Array.of(0) }],
+        };
+        const { rules } = buildExecutorRenewalTemplate(artifact, id, args, options).packets;
+        expect(rules).toMatchObject([
+            { type: 34, action: "emit", data: expect.stringContaining("0x01000000") },
+            { type: 35, action: "emit", data: expect.stringContaining("0x00") },
+            { type: 47, action: "copy", from: "funds" },
+        ]);
+        expect(() =>
+            buildExecutorRenewalTemplate(artifact, id, args, { ...options, packetGuard: marker }),
+        ).toThrow(/Repeated renewal guard/);
+    });
+
     it("requires bound 32-byte child programs", () => {
         expect(() =>
             executorRenewalArguments(artifact, {

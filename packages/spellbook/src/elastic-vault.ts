@@ -39,6 +39,8 @@ export interface LiquidityOrder {
     kind: "deposit" | "withdraw";
     /** Explicit consent to redeem against liquid treasury cash only. */
     cashOnly?: true;
+    /** Burn only the shares affordable at full pool NAV and return the balance. */
+    partialFill?: true;
     payout: Uint8Array;
     amount: bigint;
     minimum: bigint;
@@ -68,6 +70,11 @@ function validate(order: LiquidityOrder): void {
     const deposit = order.kind === "deposit";
     if (order.cashOnly !== undefined && (deposit || order.cashOnly !== true))
         throw new RangeError("Invalid cash-only liquidity order");
+    if (
+        order.partialFill !== undefined &&
+        (deposit || order.cashOnly || order.partialFill !== true)
+    )
+        throw new RangeError("Invalid partial-fill liquidity order");
     bounded(order.amount, 1n, deposit ? MAX_NAV : MAX_SUPPLY, "amount");
     bounded(order.minimum, 1n, deposit ? MAX_SUPPLY : MAX_TREASURY, "minimum");
 }
@@ -85,7 +92,7 @@ function readLE(bytes: Uint8Array, from: number, to: number): bigint {
 export function encodeLiquidityOrder(order: LiquidityOrder): Uint8Array {
     validate(order);
     const bytes = new Uint8Array(LIQUIDITY_ORDER_SIZE);
-    bytes[0] = order.kind === "deposit" ? 1 : order.cashOnly ? 3 : 2;
+    bytes[0] = order.kind === "deposit" ? 1 : order.cashOnly ? 3 : order.partialFill ? 4 : 2;
     bytes.set(order.payout, PAYOUT);
     writeLE(bytes, AMOUNT, MINIMUM, order.amount);
     writeLE(bytes, MINIMUM, EXPIRY, order.minimum);
@@ -97,11 +104,12 @@ export function encodeLiquidityOrder(order: LiquidityOrder): Uint8Array {
 export function decodeLiquidityOrder(bytes: Uint8Array): LiquidityOrder {
     if (!(bytes instanceof Uint8Array) || bytes.length !== LIQUIDITY_ORDER_SIZE)
         throw new RangeError("Invalid liquidity order size");
-    if (bytes[0] !== 1 && bytes[0] !== 2 && bytes[0] !== 3)
+    if (bytes[0] !== 1 && bytes[0] !== 2 && bytes[0] !== 3 && bytes[0] !== 4)
         throw new RangeError("Invalid liquidity order kind");
     const order: LiquidityOrder = {
         kind: bytes[0] === 1 ? "deposit" : "withdraw",
         ...(bytes[0] === 3 && { cashOnly: true }),
+        ...(bytes[0] === 4 && { partialFill: true }),
         payout: Uint8Array.from(bytes.subarray(PAYOUT, AMOUNT)),
         amount: readLE(bytes, AMOUNT, MINIMUM),
         minimum: readLE(bytes, MINIMUM, EXPIRY),
@@ -129,6 +137,7 @@ export function quoteLiquidityOrder(
     member: LiquidityMember,
 ) {
     if (order?.cashOnly) throw new Error("Cash-only exits require an elastic pool");
+    if (order?.partialFill) throw new Error("Partial fills require an elastic pool");
     return priceLiquidityOrder(policy, state, order, member, "single");
 }
 
@@ -228,6 +237,47 @@ export function quoteElasticLiquidityOrder(
     return priceLiquidityOrder(policy, bank, order, member, "elastic");
 }
 
+/** Quote the same four game inputs the fill will carry. Slot NAV excludes reserves and stakes. */
+export function quoteElasticPartialFill(
+    policy: TokenVaultFees,
+    bank: LiquidityEquity & { activeCount?: number; phase?: string },
+    slots: readonly { navSats: bigint }[],
+    order: LiquidityOrder,
+    member: LiquidityMember,
+) {
+    validate(order);
+    if (!order.partialFill) throw new Error("Missing partial-fill consent");
+    const count = countAt({ phase: "idle", ...bank });
+    if (!count || slots.length !== SLOT_COUNT)
+        throw new Error("Partial fills require four slots with active equity");
+    let active = 0;
+    let deployed = 0n;
+    for (const slot of slots) {
+        bounded(slot.navSats, 0n, MAX_NAV, "slot equity");
+        if (slot.navSats) active++;
+        deployed += slot.navSats;
+    }
+    if (active !== count) throw new Error("Active slot count disagrees with treasury");
+    bounded(bank.supply, 1n, MAX_SUPPLY, "supply");
+    bounded(order.amount, 1n, member.shares, "share burn");
+    const totalNavSats = bank.navSats + deployed;
+    const budget = bank.navSats - 1n;
+    const burnShares =
+        (order.amount * totalNavSats) / bank.supply <= budget
+            ? order.amount
+            : (budget * bank.supply) / totalNavSats;
+    if (!burnShares) throw new Error("Insufficient treasury cash for a partial fill");
+    const minimum = (order.minimum * burnShares + order.amount - 1n) / order.amount;
+    const fill = priceLiquidityOrder(
+        policy,
+        { navSats: totalNavSats, supply: bank.supply },
+        { ...order, amount: burnShares, minimum },
+        member,
+        "elastic",
+    );
+    return { ...fill, nextNavSats: fill.nextNavSats - deployed, burnShares, totalNavSats };
+}
+
 /** Split only into a parked slot. A zero target returns its entire idle equity. */
 export function quoteElasticScale(
     bank: ElasticCash,
@@ -275,7 +325,8 @@ export interface ElasticQueue<T extends { order: LiquidityOrder }> {
 /**
  * Plan one spend. Re-read the heads and plan again after each transaction.
  * The queue supplies verified funded orders. Price each request at the projected
- * cash balance after all movable slots merge. Blocked slots remain in activeCount.
+ * cash balance after movable slots merge. A partial withdrawal first uses the
+ * current heads and only requests one idle merge if cash cannot cover a fill.
  * This projection is for scheduling only. Revalidate the chosen order on the
  * actual treasury input before filling it. Slot indexes are zero-based.
  */
@@ -319,8 +370,37 @@ export function planElasticVault<T extends { order: LiquidityOrder } = never>(
         return { action: "wait", reason: "inconsistent" };
     const projected = { ...bank, navSats: free, activeCount: count - movable.length };
     if (queue) validateTokenVaultFees(queue.fees);
+    let needsRefill = false;
     const order = queue?.orders.find((request) => {
         const terms = request.order;
+        if (terms.partialFill && count) {
+            if (!slots.every((s): s is ElasticSlot => !!s?.ready)) return false;
+            const member = queue.member(request);
+            if (!member) return false;
+            try {
+                quoteElasticPartialFill(queue.fees, bank, slots, terms, member);
+                return true;
+            } catch {
+                // Check one possible refill before moving funds for an unfillable order.
+                const lane = movable[0];
+                if (lane === undefined) return false;
+                const refill = {
+                    ...bank,
+                    navSats: bank.navSats + slots[lane].navSats,
+                    activeCount: count - 1,
+                };
+                try {
+                    if (refill.activeCount) {
+                        const next = slots.map((s, i) => (i === lane ? { navSats: 0n } : s));
+                        quoteElasticPartialFill(queue.fees, refill, next, terms, member);
+                    } else quoteElasticLiquidityOrder(queue.fees, refill, terms, member);
+                    needsRefill = true;
+                    return true;
+                } catch {
+                    return false;
+                }
+            }
+        }
         if (projected.activeCount && !terms.cashOnly) return false;
         // Retirement needs every control input, even those parked before this order.
         if (terms.kind === "withdraw" && terms.amount === bank.supply && ready !== SLOT_COUNT)
@@ -335,7 +415,8 @@ export function planElasticVault<T extends { order: LiquidityOrder } = never>(
             return false;
         }
     });
-    if (order !== undefined && !movable.length) return { action: "fill", order };
+    if (order !== undefined && (!movable.length || (order.order.partialFill && !needsRefill)))
+        return { action: "fill", order };
     const closing = movable.find((lane) => order !== undefined || !targets[lane]);
     if (closing !== undefined)
         return { action: "scale", lane: closing, amount: 0n, draining: order !== undefined };

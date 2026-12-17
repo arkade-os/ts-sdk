@@ -4,7 +4,9 @@ import {
     encodeLiquidityOrder,
     planElasticVault,
     quoteElasticLiquidityOrder,
+    quoteElasticPartialFill,
     quoteElasticScale,
+    quoteLiquidityOrder,
     type ElasticSlot,
     type LiquidityOrder,
 } from "../src/elastic-vault";
@@ -22,6 +24,120 @@ const exit: LiquidityOrder = {
     payout: new Uint8Array(32).fill(1),
     nonce: new Uint8Array(16).fill(2),
 };
+
+describe("Full NAV withdrawals", () => {
+    const request = { ...exit, partialFill: true as const, minimum: 9_925n };
+    const cash = { ...bank, navSats: 20_000n, activeCount: 4 };
+    const slots = targets.map((_, i) => ({
+        phase: i === 3 ? "funded" : "idle",
+        navSats: 20_000n,
+        lockedStakeSats: i === 3 ? 500n : 0n,
+    }));
+
+    it("carries active and stalled games without draining idle slots", () => {
+        const ready = slots.map((s) => ({ ...s, ready: true }));
+        const item = { order: request };
+        const queue = {
+            fees: policy,
+            orders: [item],
+            member: () => ({ ...member, shares: 10_000n }),
+        };
+        const fill = { action: "fill", order: item };
+        expect(planElasticVault(cash, ready, targets, queue)).toEqual(fill);
+        const busy = ready.map((s) => ({ ...s, phase: "funded" }));
+        expect(planElasticVault(cash, busy, targets, queue)).toEqual(fill);
+        expect(planElasticVault(cash, [undefined, ...ready.slice(1)], targets, queue).action).toBe(
+            "wait",
+        );
+        const low = { ...cash, navSats: 1n, supply: 80_001n };
+        expect(planElasticVault(low, ready, targets, queue)).toEqual({
+            action: "scale",
+            lane: 0,
+            amount: 0n,
+            draining: true,
+        });
+        expect(planElasticVault(low, busy, targets, queue).action).toBe("wait");
+        const high = { order: { ...request, minimum: 10_001n } };
+        expect(planElasticVault(cash, ready, targets, { ...queue, orders: [high] }).action).toBe(
+            "wait",
+        );
+    });
+
+    it("binds partial-fill consent separately from ordinary and cash-only burns", () => {
+        const bytes = encodeLiquidityOrder(request);
+        expect(bytes[0]).toBe(4);
+        expect(decodeLiquidityOrder(bytes)).toEqual(request);
+        bytes[0] = 5;
+        expect(() => decodeLiquidityOrder(bytes)).toThrow(/kind/);
+        expect(() => encodeLiquidityOrder({ ...request, kind: "deposit" })).toThrow(/partial/);
+        expect(() => encodeLiquidityOrder({ ...request, cashOnly: true })).toThrow(/partial/);
+        expect(() => quoteLiquidityOrder(policy, bank, request, member)).toThrow(/elastic/);
+        expect(() => quoteElasticLiquidityOrder(policy, cash, request, member)).toThrow(/parked/);
+        expect(() => quoteElasticPartialFill(policy, cash, slots, exit, member)).toThrow(/consent/);
+    });
+
+    it("pays full NAV with a locked stake and returns shares held beyond the request", () => {
+        expect(quoteElasticPartialFill(policy, cash, slots, request, member)).toEqual({
+            totalNavSats: 100_000n,
+            burnShares: 10_000n,
+            memberSats: 10_255n,
+            memberShares: 90_000n,
+            feeSats: 75n,
+            nextNavSats: 10_075n,
+            nextSupply: 90_000n,
+        });
+    });
+
+    it("rounds the signed minimum up and refuses even a fractional shortfall", () => {
+        const all = { ...request, amount: bank.supply, minimum: 99_249n };
+        expect(quoteElasticPartialFill(policy, cash, slots, all, member)).toEqual({
+            totalNavSats: 100_000n,
+            burnShares: 19_999n,
+            memberSats: 20_179n,
+            memberShares: 80_001n,
+            feeSats: 150n,
+            nextNavSats: 151n,
+            nextSupply: 80_001n,
+        });
+        expect(() =>
+            quoteElasticPartialFill(policy, cash, slots, { ...all, minimum: 99_250n }, member),
+        ).toThrow(/minimum/);
+        expect(quoteElasticLiquidityOrder(policy, bank, all, member)).toEqual({
+            memberSats: 100_330n,
+            memberShares: 0n,
+            feeSats: 0n,
+            nextNavSats: 0n,
+            nextSupply: 0n,
+        });
+    });
+
+    it("keeps all requested units when the floored gross fits exactly", () => {
+        const state = { navSats: 5n, supply: 10n, activeCount: 1 };
+        const heads = [{ navSats: 3n }, parked, parked, parked];
+        const terms = { ...request, amount: 6n, minimum: 4n };
+        const fees = { ...policy, withdrawalFeeBps: 0 };
+        const lp = { ...member, shares: 8n };
+        expect(quoteElasticPartialFill(fees, state, heads, terms, lp)).toMatchObject({
+            burnShares: 6n,
+            nextNavSats: 1n,
+            memberShares: 2n,
+            memberSats: 334n,
+        });
+    });
+
+    it("refuses incomplete inputs, unaffordable burns and unfunded requested amounts", () => {
+        const all = { ...request, amount: bank.supply, minimum: 1n };
+        const quote = (state = cash, heads = slots, lp = member) =>
+            quoteElasticPartialFill(policy, state, heads, all, lp);
+        expect(() => quote(cash, slots.slice(1))).toThrow(/four/);
+        expect(() => quote({ ...cash, activeCount: 0 })).toThrow(/active/);
+        expect(() => quote({ ...cash, activeCount: 3 })).toThrow(/count/);
+        expect(() => quote({ ...cash, supply: 0n })).toThrow(/supply/);
+        expect(() => quote({ ...cash, navSats: 1n })).toThrow(/cash/);
+        expect(() => quote({ ...cash, navSats: 2n })).toThrow(/minimum/);
+        expect(() => quote(cash, slots, { ...member, shares: 99_999n })).toThrow(/burn/);
+    });
+});
 
 describe("Elastic treasury", () => {
     it("binds pricing consent and recipient to the exact 66-byte order", () => {

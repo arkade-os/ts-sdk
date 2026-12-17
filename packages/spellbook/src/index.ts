@@ -23,6 +23,8 @@ import evmnet from "../lib/evmnet.ark";
 import quicknet from "../lib/quicknet.ark";
 import tokenVault from "../lib/token_vault.ark";
 import beaconBatch from "../lib/beacon_batch.ark";
+import partialBank from "../lib/beacon_elastic_partial_bank.ark";
+import partialLiquidity from "../lib/beacon_elastic_partial_liquidity.ark";
 import elasticBank from "../lib/beacon_elastic_bank.ark";
 import elasticLiquidity from "../lib/beacon_elastic_liquidity.ark";
 import member from "../contracts/beacon_member.ark";
@@ -35,6 +37,8 @@ const sources = {
     "lib/quicknet.ark": quicknet,
     "lib/token_vault.ark": tokenVault,
     "lib/beacon_batch.ark": beaconBatch,
+    "lib/beacon_elastic_partial_bank.ark": partialBank,
+    "lib/beacon_elastic_partial_liquidity.ark": partialLiquidity,
     "lib/beacon_elastic_bank.ark": elasticBank,
     "lib/beacon_elastic_liquidity.ark": elasticLiquidity,
     "contracts/beacon_member.ark": member,
@@ -68,6 +72,8 @@ export const TokenVault = spell("lib/token_vault.ark");
 export const ElasticBank = spell("lib/beacon_elastic_bank.ark");
 /** Arkade 0.3 liquidity orders for deposits, redemptions and partial cash exits. */
 export const ElasticLiquidity = spell("lib/beacon_elastic_liquidity.ark");
+export const ElasticPartialBank = spell("lib/beacon_elastic_partial_bank.ark");
+export const ElasticPartialLiquidity = spell("lib/beacon_elastic_partial_liquidity.ark");
 /** Control-token and renewal helpers for a batched TokenVault. */
 export const BeaconBatch = spell("lib/beacon_batch.ark");
 /** A member's authenticated subscription, redemption or refund stage. */

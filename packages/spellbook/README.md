@@ -191,6 +191,14 @@ Give the planner independently verified heads in control order. Use `undefined` 
 
 Use `orderElasticMoves(histories, coinFor, participantsFor)` to replay verified histories from a common activation. Decode the participating lane indices from each spending transaction in `participantsFor(txid, entry)`. A missing side of a shared move aborts replay. Before using `elasticEquity(treasuryHead, slotHeads, 4)`, verify the full history and reread the unspent tips as a coherent snapshot. Counts alone cannot detect two stale reads with offsetting changes. Exclude carriers and pending stakes from each head's NAV.
 
+### Withdraw against live game equity
+
+`ElasticPartialBank` and `ElasticPartialLiquidity` require four compatible game contracts. Activate a fresh series with these scripts. A kind 4 withdrawal authorizes a partial fill. `quoteElasticPartialFill(fees, bank, games, order, member)` expects the four verified game positions in control order. Use it before the ordinary drain planner when games are active. For a parked pool, use the ordinary liquidity quote.
+
+The transaction spends the bank, LP order and four current game controls. Output 0 retains treasury cash and at least one sat of equity. Output 1 returns the carrier, payout and every unburned share to the holder. Outputs 2 through 5 preserve each game's value, control, script and pending ticket. Game contracts must bind each 62-byte record in packet 47 to the input's ticket and round or to the empty record. Packet 34 marks this layout. A renewal must preserve both packets.
+
+Pricing uses treasury cash plus all four game balances, excluding control carriers and player stakes. Gains and losses enter NAV on settlement. A published draw may already reveal a pending gain or loss. The quote is book value at the spend, with outstanding exposure staying with the remaining LPs. Anyone changing a game head invalidates the snapshot. Re-read all five heads and quote again. Respect the signed minimum for the fraction burned and keep the original deadline. Unfilled shares return to the wallet and need a new request to redeem later.
+
 A final burn produces no successor entries. If the last tips are spent, fetch the terminal transaction separately. Verify that it consumes the treasury and all four parked controls, burns the entire outstanding supply and pays the committed destinations before recording closure. Keep the pool unavailable for quotes while the final spend is unknown.
 
 Before signing a member, wager order or liquidity request call `assertRefundableFunding(Extension.fromTx(built.arkTx).getAssetPacket(), vout, shares)` from `@arkade-os/spellbook/funding`. Use `undefined` for plain sats and the expected asset ID and amount for shares. The refund leaves inspect packet 0 for the entire funding transaction. Even an unrelated sibling asset output makes a plain refund ineligible. Use dedicated plain funding transactions.

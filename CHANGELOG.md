@@ -70,6 +70,7 @@ style and have not been backfilled.
 
 - **Spellbook handles future drand rounds on HTTP 425.** Publication retries keep the selected round, deadline and request cap even if the relay clock lags behind the browser.
 
+- **`@arkade-os/spellbook/elastic-vault` adds full-NAV withdrawals while games are active.** The new ElasticPartialBank and ElasticPartialLiquidity contracts preserve funded tickets, pay against aggregate equity, enforce proportional minima and return unfilled shares. The original programs retain their addresses. Executor templates can match multiple packet guards.
 - **`@arkade-os/spellbook/vault` composes verified controls and holder claims.** The Vault spell checks singleton continuity, paired deltas and proportional claims. The TypeScript helpers project disjoint spends, track uncertain submissions and plan reserve-limited and partial redemptions. Replay now requires transaction-derived participants. Funding checks reject incompatible asset packets before signing.
 - **`@arkade-os/spellbook/elastic-vault` coordinates a treasury and four independent slots.** The ElasticBank and ElasticLiquidity sources, funded order codec, split and merge planner, share pricing and history helpers support one LP token. Partial cash-only exits require explicit consent.
 
