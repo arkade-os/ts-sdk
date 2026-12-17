@@ -126,28 +126,45 @@ it("conserves cash, equity and owner shares across small integer ledgers", () =>
 it("plans the same fills above a reserve floor and keeps the floor in cash", () => {
     for (let n = 1n; n <= 13n; n++)
         for (let supply = 1n; supply <= 9n; supply++)
-            for (let cash = 0n; cash <= n; cash++) {
-                const half = supply / 2n;
-                const orders = [half, supply - half]
-                    .filter(Boolean)
-                    .map((shares, i) => ({ ...request, id: String(i), shares, minimumSats: 0n }));
-                const plain = planVaultRedemptions(
-                    { supply, navSats: n, cashSats: cash },
-                    orders,
-                    10,
-                );
-                const floored = planVaultRedemptions(
-                    { supply, navSats: n, cashSats: cash + 330n },
-                    orders,
-                    10,
-                    { floorSats: 330n },
-                );
-                expect(floored.decisions).toEqual(plain.decisions);
-                expect(floored.next).toEqual({
-                    ...plain.next,
-                    cashSats: plain.next.cashSats + 330n,
-                });
-            }
+            for (let cash = 0n; cash <= n; cash++)
+                for (let minimumSats = 0n; minimumSats <= n; minimumSats++)
+                    for (const partial of [true, false]) {
+                        const half = supply / 2n;
+                        const orders = [half, supply - half].filter(Boolean).map((shares, i) => ({
+                            ...request,
+                            id: String(i),
+                            shares,
+                            minimumSats,
+                            partial,
+                        }));
+                        const plain = planVaultRedemptions(
+                            { supply, navSats: n, cashSats: cash },
+                            orders,
+                            10,
+                        );
+                        const floored = planVaultRedemptions(
+                            { supply, navSats: n, cashSats: cash + 330n },
+                            orders,
+                            10,
+                            { floorSats: 330n },
+                        );
+                        expect(floored.decisions).toEqual(plain.decisions);
+                        expect(floored.next).toEqual({
+                            ...plain.next,
+                            cashSats: plain.next.cashSats + 330n,
+                        });
+                    }
+});
+
+it("waits every order while the reserve holds only its floor", () => {
+    const floorOnly = { navSats: 1000n, supply: 1000n, cashSats: 330n };
+    const orders = [
+        { ...request, shares: 500n },
+        { ...request, id: "b", shares: 500n, minimumSats: 0n },
+    ];
+    const { decisions, next } = planVaultRedemptions(floorOnly, orders, 19, { floorSats: 330n });
+    expect(decisions.map((d) => d.action)).toEqual(["wait", "wait"]);
+    expect(next).toEqual(floorOnly);
 });
 
 it("pays the last holders full NAV from a reserve of NAV plus the floor", () => {
