@@ -86,7 +86,7 @@ export class ExecutorRequestError extends Error {
 }
 
 export interface ExecutorProvider {
-    getInfo(): Promise<ExecutorInfo>;
+    getInfo(options?: { signal?: AbortSignal }): Promise<ExecutorInfo>;
     listTemplates(): Promise<ExecutorTemplate[]>;
     registerDelegation(
         templateId: string,
@@ -123,14 +123,31 @@ export class RestExecutorProvider implements ExecutorProvider {
         return `${this.url.replace(/\/+$/, "")}${path}`;
     }
 
-    async getInfo(): Promise<ExecutorInfo> {
+    async getInfo({ signal }: { signal?: AbortSignal } = {}): Promise<ExecutorInfo> {
         const url = this.endpoint("/v1/info");
-        const response = await rateGate.runHttp(url, () => baseFetch(url));
-        if (!response.ok) {
-            throw await failure(response, "get executor info");
-        }
+        const read = async () => {
+            const response = await rateGate.runHttp(url, () => {
+                if (signal?.aborted) throw signal.reason;
+                return signal ? baseFetch(url, { signal }) : baseFetch(url);
+            });
+            if (!response.ok) {
+                throw await failure(response, "get executor info");
+            }
+            return parseExecutorInfo(await response.json());
+        };
+        if (!signal) return read();
+        if (signal.aborted) throw signal.reason;
 
-        return parseExecutorInfo(await response.json());
+        let onAbort!: () => void;
+        const aborted = new Promise<never>((_, reject) => {
+            onAbort = () => reject(signal.reason);
+            signal.addEventListener("abort", onAbort, { once: true });
+        });
+        try {
+            return await Promise.race([read(), aborted]);
+        } finally {
+            signal.removeEventListener("abort", onAbort);
+        }
     }
 
     async listTemplates(): Promise<ExecutorTemplate[]> {
