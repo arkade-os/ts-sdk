@@ -20,6 +20,66 @@
                 "types": "./dist/index.d.cts",
                 "default": "./dist/index.cjs"
             }
+        },
+        "./quicknet": {
+            "import": {
+                "types": "./dist/quicknet.d.ts",
+                "default": "./dist/quicknet.js"
+            },
+            "require": {
+                "types": "./dist/quicknet.d.cts",
+                "default": "./dist/quicknet.cjs"
+            }
+        },
+        "./quicknet-clock": {
+            "import": {
+                "types": "./dist/quicknet-clock.d.ts",
+                "default": "./dist/quicknet-clock.js"
+            },
+            "require": {
+                "types": "./dist/quicknet-clock.d.cts",
+                "default": "./dist/quicknet-clock.cjs"
+            }
+        },
+        "./evmnet": {
+            "import": {
+                "types": "./dist/evmnet.d.ts",
+                "default": "./dist/evmnet.js"
+            },
+            "require": {
+                "types": "./dist/evmnet.d.cts",
+                "default": "./dist/evmnet.cjs"
+            }
+        },
+        "./evmnet-clock": {
+            "import": {
+                "types": "./dist/evmnet-clock.d.ts",
+                "default": "./dist/evmnet-clock.js"
+            },
+            "require": {
+                "types": "./dist/evmnet-clock.d.cts",
+                "default": "./dist/evmnet-clock.cjs"
+            }
+        },
+        "./drand-clock": {
+            "import": {
+                "types": "./dist/drand-clock.d.ts",
+                "default": "./dist/drand-clock.js"
+            },
+            "require": {
+                "types": "./dist/drand-clock.d.cts",
+                "default": "./dist/drand-clock.cjs"
+            }
+        },
+        "./drand": {
+            "import": {
+                "types": "./dist/drand.d.ts",
+                "default": "./dist/drand.js"
+            },
+            "require": {
+                "types": "./dist/drand.d.cts",
+                "default": "./dist/drand.cjs"
+            }
         }
     },
     "files": [
@@ -28,7 +88,7 @@
         "contracts"
     ],
     "scripts": {
-        "build": "tsup src/index.ts --format esm,cjs --dts --clean --loader .ark=text",
+        "build": "tsup src/index.ts src/quicknet.ts src/quicknet-clock.ts src/evmnet.ts src/evmnet-clock.ts src/drand-clock.ts src/drand.ts --format esm,cjs --dts --clean --loader .ark=text",
         "compile": "node scripts/compile.mjs",
         "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
         "format": "biome format --write src test scripts",
@@ -61,5 +121,27 @@
     "devDependencies": {
         "@arkade-os/compiler": "0.2.0",
         "@arkade-os/sdk": "workspace:*"
+    },
+    "typesVersions": {
+        "*": {
+            "quicknet": [
+                "dist/quicknet.d.ts"
+            ],
+            "quicknet-clock": [
+                "dist/quicknet-clock.d.ts"
+            ],
+            "evmnet": [
+                "dist/evmnet.d.ts"
+            ],
+            "evmnet-clock": [
+                "dist/evmnet-clock.d.ts"
+            ],
+            "drand-clock": [
+                "dist/drand-clock.d.ts"
+            ],
+            "drand": [
+                "dist/drand.d.ts"
+            ]
+        }
     }
 }
