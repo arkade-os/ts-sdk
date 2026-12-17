@@ -780,11 +780,11 @@ describe("a collab exit the Executor does not process", () => {
         });
 
         it.each([
-            ["an unspent coin", {}, 0],
-            ["an expired coin", { expiresAt: new Date(Date.now() - 1_000) }, 0],
-            ["a swept coin", { isSwept: true }, 0],
-            ["an unrolled coin", { isUnrolled: true }, 0],
-        ])("keeps watching a row with %s", async (_name, overrides, _) => {
+            ["an unspent coin", {}],
+            ["an expired coin", { expiresAt: new Date(Date.now() - 1_000) }],
+            ["a swept coin", { isSwept: true }],
+            ["an unrolled coin", { isUnrolled: true }],
+        ])("keeps watching a row with %s", async (_name, overrides) => {
             vi.useFakeTimers({ toFake: ["Date"] });
             const { wallet, contract } = await withExitContract();
             await freshSync(wallet, (script) => [
@@ -912,20 +912,16 @@ describe("a collab exit the Executor does not process", () => {
             await wallet.dispose();
         });
 
-        it("retires a row when the registration came first, in the other order", async () => {
+        it("retires a row whose last registration is older than the grace", async () => {
             vi.useFakeTimers({ toFake: ["Date"] });
             const { wallet, contract } = await withExitContract();
             const manager = await wallet.getContractManager();
             await freshSync(wallet, () => []);
-            pastGrace();
-            // the stale registration is older than the grace, so the retirement runs after it
-            await withCollabExitRows(async () => {
-                await manager.updateContract(contract.script, {
-                    metadata: {
-                        ...contract.metadata,
-                        [COLLAB_EXIT_REGISTERED_KEY]: Date.now() - 2 * COLLAB_EXIT_WATCH_GRACE_MS,
-                    },
-                });
+            await manager.updateContract(contract.script, {
+                metadata: {
+                    ...contract.metadata,
+                    [COLLAB_EXIT_REGISTERED_KEY]: Date.now() - 2 * COLLAB_EXIT_WATCH_GRACE_MS,
+                },
             });
 
             await wallet.reclaimCollabExits();
