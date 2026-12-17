@@ -17,6 +17,8 @@ import {
     type Contract,
     type ExecutorProvider,
     type ExtendedVirtualCoin,
+    ESPLORA_URL,
+    EsploraProvider,
 } from "../src";
 import { collectContracts, type ContractFilter } from "../src/repositories/contractRepository";
 import { saveVtxosForContract } from "../src/contracts/vtxoOwnership";
@@ -124,6 +126,7 @@ async function walletWith(options: { executor: boolean; rows: boolean }) {
     const wallet = await Wallet.create({
         identity,
         arkProvider: new RestArkProvider("http://localhost:7070"),
+        onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         storage: { walletRepository: new InMemoryWalletRepository(), contractRepository },
         settlementConfig: false,
         ...(options.executor ? { executorProvider } : {}),
@@ -272,6 +275,7 @@ async function hdWalletWithWatch({
         identity: hd,
         ...(stat ? {} : { walletMode: "hd" as const }),
         arkProvider: new RestArkProvider("http://localhost:7070"),
+        onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         storage: { walletRepository, contractRepository },
         settlementConfig: false,
         ...(lazy ? { lazyInitialization: true } : {}),
