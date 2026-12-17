@@ -1,0 +1,13 @@
+pragma arkade ^0.2.0;
+import { Quicknet } from "@arkade-os/spellbook/lib/quicknet.ark";
+
+contract RoundRelease(int round, ScriptPubKey recipient) {
+  @allow(unsigned-spend-path, "anyone may deliver the entire output to the fixed recipient with a verified round")
+  @allow(output-script-unchecked, "the only unchecked outputs are the zero-value extension and anchor")
+  function release(bytes proof) {
+    Quicknet.verify(round, proof);
+    require(tx.numInputs == 1 && tx.numOutputs == 3);
+    require(tx.outputs[0].script == recipient && tx.outputs[0].value == tx.inputs[0].value);
+    require(tx.outputs[1].value == 0 && tx.outputs[2].value == 0);
+  }
+}

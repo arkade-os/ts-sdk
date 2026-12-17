@@ -1,4 +1,5 @@
 import { execSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { keccak_256 } from "@noble/hashes/sha3.js";
 import { compile } from "@arkade-os/sdk/compiler";
 import {
@@ -10,7 +11,11 @@ import {
     type VirtualCoin,
 } from "@arkade-os/sdk";
 import { expect, it, vi } from "vitest";
-import { DIA, OCR2 } from "../../src";
+import { DIA, Evmnet, OCR2, Quicknet } from "../../src";
+import { createDrandVerifier, type DrandChain } from "../../src/drand";
+import rounds from "../fixtures/drand.json";
+import evmnetRelease from "../fixtures/evmnet.ark";
+import quicknetRelease from "../fixtures/quicknet.ark";
 import apple from "../fixtures/aapl-ocr2.json";
 import diaRotation from "../fixtures/dia-rotation.ark";
 import ocr2Floor from "../fixtures/ocr2-floor.ark";
@@ -65,6 +70,61 @@ const OTHER_SIGNER = {
         "hex",
     ),
 };
+
+async function releaseProgram(chain: DrandChain) {
+    if (chain === "quicknet") {
+        const entry = "quicknet.ark";
+        const { program } = await compile(
+            { entry, files: { [entry]: quicknetRelease, ...Quicknet.files } },
+            { singleOperatorKey: true },
+        );
+        return program;
+    }
+    const path = new URL("../../node_modules/.cache/evmnet.json", import.meta.url);
+    const prepare =
+        "Build Spellbook and run node packages/spellbook/scripts/check-arkadec.mjs --write-fixture with arkadec 0.3.0";
+    if (!existsSync(path)) throw new Error(prepare);
+    const artifact = JSON.parse(readFileSync(path, "utf8"));
+    for (const [file, source] of Object.entries({
+        [Evmnet.path]: Evmnet.files[Evmnet.path],
+        "evmnet.ark": evmnetRelease,
+    })) {
+        expect(artifact.source.files[file]?.replaceAll("\r\n", "\n"), prepare).toBe(
+            source.replaceAll("\r\n", "\n"),
+        );
+    }
+    return arkade.programFromArtifact(artifact, { singleOperatorKey: true });
+}
+
+// The stock v0.9.27 signer predates Quicknet BLS support.
+const chains: DrandChain[] = ["evmnet"];
+if (process.env.SPELLBOOK_TEST_QUICKNET === "1") chains.push("quicknet");
+
+it.each(chains)("releases only the committed %s round", { timeout: TIMEOUT }, async (chain) => {
+    const [draw, other] = rounds[chain];
+    const verifier = createDrandVerifier(chain);
+    const proof = await verifier.fetchRound(draw.round, { fetch: async () => Response.json(draw) });
+    expect(proof).toEqual(draw);
+    expect(verifier.verify(other.round, other.signature)).toBe(true);
+    expect(verifier.verify(draw.round, other.signature)).toBe(false);
+
+    const receiver = await randomP2TR();
+    const program = await releaseProgram(chain);
+    const contract = (await connect()).contract(program, {
+        round: BigInt(draw.round),
+        recipient: { version: 1n, program: receiver.slice(2) },
+    });
+    const [coin] = await fund(contract);
+    const spend = (signature: string) =>
+        contract.functions
+            .release({ arkadeScript: [Buffer.from(signature, "hex")] })
+            .from(coin)
+            .to(receiver, AMOUNT)
+            .send();
+    await expect(spend(other.signature)).rejects.toMatchObject({ name: "INVALID_ARK_PSBT" });
+    await spend(proof.signature);
+    expect(await vtxosAt(receiver)).toMatchObject([{ value: Number(AMOUNT) }]);
+});
 
 async function fundedSpend(
     source: string,

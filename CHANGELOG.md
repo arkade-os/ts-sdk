@@ -68,6 +68,8 @@ style and have not been backfilled.
 
 ### Features
 
+- **`@arkade-os/spellbook/drand` verifies Quicknet and EVMnet rounds.** Contracts can commit a future round and check the published signature against the pinned group key. The TypeScript verifiers retry the same round under one relay deadline, recheck saved proofs and derive randomness locally. EVMnet is for compatibility testing with test funds only.
+
 - **`OperatorConfig` takes `{ network }` for mutinynet and signet, not only mainnet.** `{ network: "mutinynet" }` and `{ network: "signet" }` connect to Arkade's hosted operator on that network, listed in the new `OPERATOR_URL`; mutinynet also gets its emulator, and signet has none. A network with no hosted operator, such as `regtest`, does not compile and throws before any request. `arkade.resolveOperatorUrl` is now exported, so an app that stores an operator URL can derive it from a network.
 
 - **Repository helpers are exported for custom backends.** A custom `WalletRepository` or `ContractRepository` can now share the SDK's ordering, filter and default rules instead of copying them, including the synchronous-updater rule of the optional `atomicWalletState`. The root exports `compareOutpoints`, `compareHistoryCursors`, `assertHistoryPageFilter`, `utxoEntries`, `applyWalletStateUpdate`, `contractFilterMatchesNothing`, `watchStateOf`, `scopeOf` and the types `WalletState` and `ContractWatchState`. A backend that keeps rows in memory answers each paged read with one call to `pageOutpoints`, `pageTransactionHistory` or `pageContracts`; the in-memory repositories now call the same functions. `assertHistoryPageFilter` accepts any object with a `since`.

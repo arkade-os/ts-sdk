@@ -6,6 +6,69 @@ Reusable Arkade Language spells to import into your own contracts. Each spell is
 
 Write `import { DIA } from "@arkade-os/spellbook/lib/dia.ark";` in your contract and compile with `...DIA.files` in `files`. With the command line compiler, resolve the same import line from disk: `arkadec --include-path node_modules my.ark`.
 
+## Choosing and verifying a drand round
+
+Commit the chain, future round and application inputs in the funding transaction. The contract checks `requireFuture(round)` at admission, then `verify(round, proof)` against the same round at settlement. Each spell pins its own group key. A failed relay or an invalid signature leaves that round unresolved. Never switch chains or redraw on failure.
+
+| Chain | Spell | Proof | Compiler | Example |
+|---|---|---|---|---|
+| Quicknet | `Quicknet` | 48 bytes, BLS12-381 | Arkade 0.2 or 0.3 | [Fixed recipient](test/fixtures/quicknet.ark) |
+| EVMnet | `Evmnet` | 64 bytes, BN254 | Arkade 0.3 | [Timed release](test/fixtures/evmnet.ark) |
+
+Use EVMnet for compatibility testing with test funds only. See the [BN254 security warning](https://blog.ethereum.org/en/2026/12/06/bn254-security-warning). The EVMnet spell follows the [Arkade Heroes beacon](https://github.com/Kukks/Arkade-Heroes/tree/2085b0491125616b007b511ddabd83534e138f88/packages/beacon).
+
+```ts
+import { drandFundingWindow, drandAdmissionWindow } from "@arkade-os/spellbook/drand-clock";
+
+const chain = "quicknet";
+const { round, minExpiryMs } = drandFundingWindow(chain, Date.now(), {
+    leadMs: 3000,
+    minLifetimeSeconds: 7200,
+});
+const admission = drandAdmissionWindow(chain, round, Date.now(), {
+    minLeadMs: 1000,
+    maxLeadMs: 9000,
+});
+```
+
+Check the input expiry against `minExpiryMs` and recheck `admission.open` before signing. Times ending in `Ms` use Unix milliseconds. The opening time is inclusive and the cutoff is exclusive. Both chains accept rounds 1 through 2,147,483,647. Import `drand-clock`, `quicknet-clock` or `evmnet-clock` for scheduling without pairing code.
+
+After the scheduled draw, read the chain and round from the accepted transaction. The verifier checks the signature and derives the randomness locally from its SHA-256 digest. It does not authenticate the transaction or verify a payout.
+
+```ts
+import { createDrandVerifier } from "@arkade-os/spellbook/drand";
+
+const verifier = createDrandVerifier(chain);
+const proof = await verifier.readRound(round, { retryNotFound: true, timeoutMs: 8500 });
+console.log(proof.randomness);
+```
+
+Each relay must return a streaming response of at most 4,096 bytes after decompression. Larger replies are discarded before JSON parsing. Another relay can still supply the same round.
+
+Use a single verifier across retries to reuse verified signatures. It caches 32 rounds by default. For recovery after restart, pass a `proofStore` to `readRound` and give each chain its own storage keys. Each asynchronous store operation has a 250 ms budget. A write may still finish later. `parseDrandProofRecord` checks the transport format. Use `verifyStoredDrandProof(chain, round, record)` to check a saved signature.
+
+For an application-specific draw, `verifier.deriveDraw` hashes the fixed domain, verified signature, exact committed ticket bytes and one unsigned byte for the slot. Keep boundaries unambiguous. Match the contract's outcome mapping exactly.
+
+### Publication and cancellation
+
+The `quicknet` and `evmnet` subpaths also expose `waitForQuicknetRound` and `waitForEvmnetRound` respectively. They wait up to `maxWaitMs` (30 seconds by default) for the scheduled time before checking an optional saved `proofRecord` and reaching out to relays.
+
+Relay requests share a separate `timeoutMs` budget (2,500 ms by default). With publication retries enabled, HTTP 404 waits 200, 400 and 800 ms. HTTP 425 waits 800, 1,600 and 3,200 ms. Set a longer budget if all three retries must fit. Pass a caller `signal` to cancel. A custom `fetch` must honor the signal to release its own resources.
+
+### Check proof settlement on regtest
+
+Use a disposable regtest stack. From the repository root, build the SDK and Spellbook, then prepare the EVMnet fixture with the same compiler as CI.
+
+```sh
+pnpm -C packages/sdk build
+pnpm -C packages/spellbook build
+cargo install --locked --git https://github.com/arkade-os/compiler.git --rev e8a463b13e907c86359873f19dd9a1ebb0b1df5e --debug arkade-compiler
+node packages/spellbook/scripts/check-arkadec.mjs --write-fixture
+pnpm test:integration:spellbook
+```
+
+The last command resets the Spellbook stack. The funded test replays a recorded relay response through the client and spends to the committed recipient. The stock signer supports EVMnet. To also exercise Quicknet, use a signer with BLS12-381 support and run `SPELLBOOK_TEST_QUICKNET=1 pnpm regtest:test:spellbook` on that configured stack. A successful compile alone cannot establish signer support.
+
 ## DIA
 
 `DIA.verify(signer, symbol, price, timestamp, nonce, expiry, sig)` fails the spend unless `signer` signed DIA's OracleUpdate intent for `symbol` with these fields. It rebuilds the intent's EIP-712 digest the way DIA's intent registry (`0x5612599CF48032d7428399d5Fcb99eDcc75c06A7` on DIA's chain 1050) hashes it, and checks the ECDSA signature.

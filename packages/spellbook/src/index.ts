@@ -17,23 +17,38 @@
  * @module spellbook
  */
 
-import diaSource from "../lib/dia.ark";
-import ocr2Source from "../lib/ocr2.ark";
 import { diaKeyring, median4Witness } from "./oracles";
+import ocr2 from "../lib/ocr2.ark";
+import dia from "../lib/dia.ark";
+import evmnet from "../lib/evmnet.ark";
+import quicknet from "../lib/quicknet.ark";
 
-const DIA_PATH = "@arkade-os/spellbook/lib/dia.ark";
-const OCR2_PATH = "@arkade-os/spellbook/lib/ocr2.ark";
-
-// ponytail: every spell's `files` is the whole book, as the compiler reads only what imports reach
-// and the artifact stays the same. Ceiling: each compile input carries every spell's source.
-const BOOK: Record<string, string> = { [DIA_PATH]: diaSource, [OCR2_PATH]: ocr2Source };
-
-/** Library verifying DIA's signed OracleUpdate intents: see `lib/dia.ark` and the README. */
-export const DIA = {
-    path: DIA_PATH,
-    files: BOOK,
-    keyring: diaKeyring,
+const sources = {
+    "lib/dia.ark": dia,
+    "lib/ocr2.ark": ocr2,
+    "lib/evmnet.ark": evmnet,
+    "lib/quicknet.ark": quicknet,
 };
 
-/** Chainlink OCR2 median reports with four signatures. See `lib/ocr2.ark` and the README. */
-export const OCR2 = { path: OCR2_PATH, files: BOOK, median4Witness };
+const prefix = "@arkade-os/spellbook/";
+const files = Object.freeze(
+    Object.fromEntries(
+        Object.entries(sources).map(([name, text]) => [
+            prefix + name,
+            text.replaceAll("\r\n", "\n"),
+        ]),
+    ),
+);
+
+function spell(name: keyof typeof sources) {
+    return Object.freeze({ path: prefix + name, files });
+}
+
+/** Signed DIA OracleUpdate intents. */
+export const DIA = Object.freeze({ ...spell("lib/dia.ark"), keyring: diaKeyring });
+/** Chainlink OCR2 median reports with four signatures. */
+export const OCR2 = Object.freeze({ ...spell("lib/ocr2.ark"), median4Witness });
+/** Pinned drand Quicknet verifier and round clock. */
+export const Quicknet = spell("lib/quicknet.ark");
+/** Pinned drand EVMnet verifier and round clock for test funds only (BN254). */
+export const Evmnet = spell("lib/evmnet.ark");
