@@ -96,6 +96,28 @@ describe("RestExecutorProvider", () => {
         }
     });
 
+    it("rejects an in-flight info request with the abort reason before the transport fails", async () => {
+        const controller = new AbortController();
+        const reason = new Error("cancelled");
+        let failFetch!: (error: Error) => void;
+        const pending = new Promise<Response>((_, reject) => {
+            failFetch = reject;
+        });
+        const started = new Promise<AbortSignal>((resolve) => {
+            mockFetch.mockImplementationOnce((_, init) => {
+                resolve(init.signal);
+                return pending;
+            });
+        });
+
+        const provider = new RestExecutorProvider("https://executor.test");
+        const reading = provider.getInfo({ signal: controller.signal });
+        expect(await started).toBe(controller.signal);
+        controller.abort(reason);
+        await expect(reading).rejects.toBe(reason);
+        failFetch(new Error("late transport failure"));
+    });
+
     it("rejects info with a non-compressed key", async () => {
         respond({ ...makeInfo(), batchCosignerPubkey: hex.encode(ownerKey) });
         await expect(new RestExecutorProvider("https://executor.test").getInfo()).rejects.toThrow(
@@ -487,6 +509,14 @@ describe("RestExecutorProvider", () => {
             await expect(call()).rejects.toThrow(error);
         }
     });
+});
+
+it("forwards the wallet's info cancellation signal to the executor provider", async () => {
+    const provider = makeProvider();
+    const manager = new ExecutorManagerImpl(provider, wallet);
+    const { signal } = new AbortController();
+    await manager.getInfo({ signal });
+    expect(provider.getInfo).toHaveBeenCalledWith({ signal });
 });
 
 describe("ExecutorManagerImpl.register", () => {

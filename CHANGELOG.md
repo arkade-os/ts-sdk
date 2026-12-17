@@ -68,7 +68,7 @@ style and have not been backfilled.
 
 ### Features
 
-- **Executor identity checks support cancellation.** Pass an optional `AbortSignal` to `RestExecutorProvider.getInfo` to stop waiting for a queued request, an in-flight response or a stalled response body.
+- **Executor identity checks support cancellation.** Pass an optional `AbortSignal` to `RestExecutorProvider.getInfo` or `IExecutorManager.getInfo` to stop waiting for a queued request, an in-flight response or a stalled response body.
 
 - **`OperatorConfig` takes `{ network }` for mutinynet and signet, not only mainnet.** `{ network: "mutinynet" }` and `{ network: "signet" }` connect to Arkade's hosted operator on that network, listed in the new `OPERATOR_URL`; mutinynet also gets its emulator, and signet has none. A network with no hosted operator, such as `regtest`, does not compile and throws before any request. `arkade.resolveOperatorUrl` is now exported, so an app that stores an operator URL can derive it from a network.
 

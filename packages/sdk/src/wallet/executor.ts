@@ -529,7 +529,7 @@ function resolveParams(
  * offline; boarding moves onchain deposits into the corresponding renewal contract.
  */
 export interface IExecutorManager {
-    getInfo(): Promise<ExecutorInfo>;
+    getInfo(options?: { signal?: AbortSignal }): Promise<ExecutorInfo>;
     /** The default template ids; throws unless the service lists them as active. */
     defaultTemplates(): Promise<Record<ExecutorDefault, string>>;
     /**
@@ -628,8 +628,8 @@ export class ExecutorManagerImpl implements IExecutorManager {
         readonly wallet: DelegatedWallet,
     ) {}
 
-    getInfo(): Promise<ExecutorInfo> {
-        return this.executorProvider.getInfo();
+    getInfo(options?: { signal?: AbortSignal }): Promise<ExecutorInfo> {
+        return this.executorProvider.getInfo(options);
     }
 
     async defaultTemplates(): Promise<Record<ExecutorDefault, string>> {
