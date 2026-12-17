@@ -34,6 +34,25 @@ describe("Quicknet publication", () => {
         expect(times).toEqual([0, 200, 600, 1400]);
     });
 
+    it("waits for the same future beacon on HTTP 425 without extra requests", async () => {
+        const times: number[] = [];
+        const fetch = vi.fn<typeof globalThis.fetch>(async (url) => {
+            expect(String(url)).toMatch(new RegExp("/public/" + beacon.round + "$"));
+            times.push(Date.now());
+            return times.length === 4 ? Response.json(beacon) : new Response(null, { status: 425 });
+        });
+        const result = expect(
+            fetchRound(beacon.round, {
+                fetch,
+                relays,
+                retryNotFound,
+                timeoutMs: 8500,
+            }),
+        ).resolves.toEqual(beacon);
+        await Promise.all([result, vi.advanceTimersByTimeAsync(5600)]);
+        expect(times).toEqual([0, 800, 2400, 5600]);
+    });
+
     it("caps attempts for an unpublished round", async () => {
         const fetch = vi.fn<typeof globalThis.fetch>(async () => missing());
         const failure = createQuicknetVerifier()

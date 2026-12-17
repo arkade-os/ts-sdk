@@ -84,7 +84,7 @@ const proof = await verifier.readRound(round, { retryNotFound: true });
 const retry = await verifier.readRound(round);
 ```
 
-At publication time, a relay can return HTTP 404 while it waits for the proof. Set `retryNotFound: true` to retry that same round on that relay after delays of 200, 400 and 800 ms. The first verified reply cancels the other requests and timers. All attempts share the original timeout (2,500 ms by default) and caller signal. Other HTTP errors and invalid proofs receive no retry. Without this option, each relay receives one request.
+At publication time, a relay can return HTTP 404 while it waits for the proof. Set `retryNotFound: true` to retry that same round on that relay after delays of 200, 400 and 800 ms. HTTP 425 means the relay still considers this a future round. It uses longer delays of 800, 1,600 and 3,200 ms within the same request limit. The first verified reply cancels the other requests and timers. All attempts share the original timeout (2,500 ms by default) and caller signal. Other HTTP errors and invalid proofs receive no retry. Without this option, each relay receives one request.
 
 Pages that display the schedule or relay links can import `QUICKNET`, `QUICKNET_RELAYS`, `timeOfRound`, `roundAt`, `futureRound` and `quicknetOrderTiming` from `@arkade-os/spellbook/quicknet-clock`. This entry has no cryptography dependencies and performs no network requests. Import `@arkade-os/spellbook/quicknet` when you need to verify a proof.
 

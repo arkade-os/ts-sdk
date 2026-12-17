@@ -16,7 +16,7 @@ export interface BeaconFetchOptions {
     fetch?: typeof globalThis.fetch;
     timeoutMs?: number;
     signal?: AbortSignal;
-    /** Retry HTTP 404 within the original timeout. */
+    /** Retry unpublished rounds (HTTP 404 and 425) within the original timeout. */
     retryNotFound?: boolean;
 }
 
@@ -156,9 +156,14 @@ export function createBeaconProtocol({
                     signal.throwIfAborted();
                     if (options.retryNotFound) {
                         for (const delay of [200, 400, 800]) {
-                            if (reply.status !== 404) break;
+                            if (reply.status !== 404 && reply.status !== 425) break;
                             void reply.body?.cancel().catch(() => {});
-                            await waitForPublication(delay, signal);
+                            // A relay reporting a future beacon may be several seconds
+                            // behind the caller. Back off without increasing request count.
+                            await waitForPublication(
+                                reply.status === 425 ? delay * 4 : delay,
+                                signal,
+                            );
                             signal.throwIfAborted();
                             reply = await request(url, { signal, cache: "no-store" });
                             signal.throwIfAborted();
