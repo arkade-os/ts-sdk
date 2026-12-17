@@ -17,6 +17,8 @@
  * @module spellbook
  */
 
+import { diaKeyring, median4Witness } from "./oracles";
+import ocr2 from "../lib/ocr2.ark";
 import dia from "../lib/dia.ark";
 import vault from "../lib/vault.ark";
 import evmnet from "../lib/evmnet.ark";
@@ -33,6 +35,7 @@ import order from "../contracts/beacon_order.ark";
 const sources = {
     "lib/vault.ark": vault,
     "lib/dia.ark": dia,
+    "lib/ocr2.ark": ocr2,
     "lib/evmnet.ark": evmnet,
     "lib/quicknet.ark": quicknet,
     "lib/token_vault.ark": tokenVault,
@@ -60,7 +63,9 @@ function spell(name: keyof typeof sources) {
 }
 
 /** Signed DIA OracleUpdate intents. */
-export const DIA = spell("lib/dia.ark");
+export const DIA = Object.freeze({ ...spell("lib/dia.ark"), keyring: diaKeyring });
+/** Chainlink OCR2 median reports with four signatures. */
+export const OCR2 = Object.freeze({ ...spell("lib/ocr2.ark"), median4Witness });
 /** Reusable singleton, supply and proportional-claim checks for Arkade 0.2. */
 export const Vault = spell("lib/vault.ark");
 /** Pinned drand Quicknet verifier and round clock. */

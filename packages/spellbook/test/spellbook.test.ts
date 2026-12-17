@@ -15,8 +15,10 @@ import {
     ElasticPartialBank,
     ElasticPartialLiquidity,
     Evmnet,
+    OCR2,
     Quicknet,
     TokenVault,
+    Vault,
 } from "../src";
 
 const arkFiles = (dir: string) =>
@@ -62,6 +64,8 @@ describe("spellbook", () => {
     it("loads every spell with its imported sources", () => {
         for (const spell of [
             DIA,
+            OCR2,
+            Vault,
             BeaconMember,
             BeaconOrder,
             Quicknet,

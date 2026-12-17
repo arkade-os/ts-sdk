@@ -15,6 +15,8 @@ import {
 import { jsonResponse } from "./helpers/response";
 import { DefaultVtxo } from "../src/script/default";
 import { timelockToSequence } from "../src/utils/timelock";
+import { toOnchainCoinRow } from "../src/contracts/onchainCoins";
+import { saveVtxosForContract } from "../src/contracts/vtxoOwnership";
 
 /**
  * Per-derivation boarding rotation (plan §6-II).
@@ -86,9 +88,11 @@ afterEach(() => {
 function makeHdWallet(
     walletRepo?: InMemoryWalletRepository,
     contractRepo?: InMemoryContractRepository,
+    boardingTimelock?: { type: "blocks"; value: bigint },
 ) {
     return Wallet.create({
         identity: MnemonicIdentity.fromMnemonic(MNEMONIC, { isMainnet: false }),
+        boardingTimelock,
         walletMode: "hd",
         arkProvider: new RestOperatorProvider("http://localhost:7070"),
         onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
@@ -486,6 +490,196 @@ describe("Wallet boarding rotation", () => {
 
             expect(getCoins).toHaveBeenCalledWith(baseline.onchainAddress(wallet.network));
             await wallet.dispose();
+        });
+
+        describe("current-signer default rows", () => {
+            const OLD_CSV = { type: "blocks", value: 288n } as const;
+
+            async function saveDefaultRow(
+                wallet: Awaited<ReturnType<typeof makeHdWallet>>,
+                contractRepo: InMemoryContractRepository,
+                opts: {
+                    pubKey?: Uint8Array;
+                    scope?: "both";
+                    csv?: { type: "blocks"; value: bigint };
+                },
+            ) {
+                const csv = opts.csv ?? OLD_CSV;
+                const script = new DefaultVtxo.Script({
+                    pubKey: opts.pubKey ?? (await wallet.identity.xOnlyPublicKey()),
+                    serverPubKey: wallet.boardingTapscript.options.serverPubKey,
+                    csvTimelock: csv,
+                });
+                await contractRepo.saveContract({
+                    type: "default",
+                    params: {
+                        pubKey: hexEncode(script.options.pubKey),
+                        serverPubKey: hexEncode(script.options.serverPubKey),
+                        csvTimelock: String(timelockToSequence(csv)),
+                    },
+                    script: hexEncode(script.pkScript),
+                    address: script
+                        .address(wallet.network.hrp, script.options.serverPubKey)
+                        .encode(),
+                    state: "active",
+                    createdAt: 1,
+                    ...(opts.scope ? { scope: opts.scope } : {}),
+                });
+                return script;
+            }
+
+            it("reads a coalesced (`both`) row whose delay differs from the current boarding delay", async () => {
+                const contractRepo = new InMemoryContractRepository();
+                const wallet = await makeHdWallet(new InMemoryWalletRepository(), contractRepo);
+                const script = await saveDefaultRow(wallet, contractRepo, { scope: "both" });
+                const getCoins = vi.spyOn(wallet.onchainProvider, "getCoins");
+
+                expect(await wallet.getBoardingAddresses()).toContain(
+                    script.onchainAddress(wallet.network),
+                );
+                await wallet.getBoardingUtxos();
+                expect(getCoins).toHaveBeenCalledWith(script.onchainAddress(wallet.network));
+                await wallet.dispose();
+            });
+
+            it("reads a coalesced row under a non-baseline key", async () => {
+                const contractRepo = new InMemoryContractRepository();
+                const wallet = await makeHdWallet(new InMemoryWalletRepository(), contractRepo);
+                const script = await saveDefaultRow(wallet, contractRepo, {
+                    pubKey: hex.decode(SINGLEKEY_HEX),
+                    scope: "both",
+                });
+
+                expect(await wallet.getBoardingAddresses()).toContain(
+                    script.onchainAddress(wallet.network),
+                );
+                await wallet.dispose();
+            });
+
+            // arkd refuses a settle input whose exit delay is below its current boardingExitDelay,
+            // so one such coin would fail every settle that includes it.
+            it.each([
+                { name: "shorter", csv: { type: "blocks", value: 72n } as const, short: true },
+                { name: "longer", csv: { type: "blocks", value: 288n } as const, short: false },
+            ])(
+                "settles a coalesced row coin only when its delay is not $name",
+                async ({ csv, short }) => {
+                    const contractRepo = new InMemoryContractRepository();
+                    const wallet = await makeHdWallet(new InMemoryWalletRepository(), contractRepo);
+                    const script = await saveDefaultRow(wallet, contractRepo, {
+                        scope: "both",
+                        csv,
+                    });
+                    const address = script.onchainAddress(wallet.network);
+                    vi.spyOn(wallet.onchainProvider, "getCoins").mockImplementation(async (a) =>
+                        a === address
+                            ? [
+                                  {
+                                      txid: "aa".repeat(32),
+                                      vout: 0,
+                                      value: 10_000,
+                                      status: { confirmed: true, block_height: 1, block_time: 1 },
+                                  },
+                              ]
+                            : [],
+                    );
+
+                    // Balance and history still see it.
+                    expect(await wallet.getBoardingUtxos()).toHaveLength(1);
+                    expect(await wallet.getSelectableBoardingUtxos()).toHaveLength(short ? 0 : 1);
+                    const group = (await wallet.getSelectableBoardingUtxoGroups()).find(
+                        (g) => g.coins.length > 0,
+                    );
+                    expect(group?.shortDelay).toBe(short ? true : undefined);
+                    await wallet.dispose();
+                },
+            );
+
+            it("measures a short delay against the operator's, not a longer `boardingTimelock`", async () => {
+                const contractRepo = new InMemoryContractRepository();
+                const wallet = await makeHdWallet(new InMemoryWalletRepository(), contractRepo, {
+                    type: "blocks",
+                    value: 288n,
+                });
+                // The operator's 144 blocks: arkd accepts it.
+                const script = await saveDefaultRow(wallet, contractRepo, {
+                    scope: "both",
+                    csv: { type: "blocks", value: 144n },
+                });
+                vi.spyOn(wallet.onchainProvider, "getCoins").mockImplementation(async (a) =>
+                    a === script.onchainAddress(wallet.network)
+                        ? [
+                              {
+                                  txid: "aa".repeat(32),
+                                  vout: 0,
+                                  value: 10_000,
+                                  status: { confirmed: true, block_height: 1, block_time: 1 },
+                              },
+                          ]
+                        : [],
+                );
+
+                expect(await wallet.getSelectableBoardingUtxos()).toHaveLength(1);
+                await wallet.dispose();
+            });
+
+            it("does not read a unilateral exit at a coalesced row's address as a deposit", async () => {
+                const contractRepo = new InMemoryContractRepository();
+                const walletRepo = new InMemoryWalletRepository();
+                const wallet = await makeHdWallet(walletRepo, contractRepo);
+                const script = await saveDefaultRow(wallet, contractRepo, { scope: "both" });
+                const [contract] = await collectContracts(contractRepo, {
+                    script: hexEncode(script.pkScript),
+                });
+                const coin = (txid: string) => ({
+                    txid,
+                    vout: 0,
+                    value: 10_000,
+                    status: { confirmed: true, block_height: 1, block_time: 1 },
+                });
+                const exit = coin("aa".repeat(32));
+                const deposit = coin("bb".repeat(32));
+                // The indexer's unrolled VTXO: the row an exit leaves, without `fromExplorer`.
+                const row = toOnchainCoinRow(exit, contract, script);
+                await saveVtxosForContract(walletRepo, contract, [
+                    { ...row, status: { ...row.status, fromExplorer: undefined } },
+                ]);
+                vi.spyOn(wallet.onchainProvider, "getCoins").mockImplementation(async (a) =>
+                    a === script.onchainAddress(wallet.network) ? [exit, deposit] : [],
+                );
+
+                expect((await wallet.getBoardingUtxos()).map((u) => u.txid)).toEqual([
+                    deposit.txid,
+                ]);
+
+                const address = script.onchainAddress(wallet.network);
+                const tx = (txid: string) => ({
+                    txid,
+                    vin: [],
+                    vout: [{ scriptpubkey_address: address, value: 10_000 }],
+                    status: { confirmed: true, block_height: 1, block_time: 1 },
+                });
+                vi.spyOn(wallet.onchainProvider, "getTransactions").mockImplementation(async (a) =>
+                    a === address ? ([tx(exit.txid), tx(deposit.txid)] as never) : [],
+                );
+                vi.spyOn(wallet.onchainProvider, "getTxOutspends").mockResolvedValue([
+                    { spent: false },
+                ] as never);
+                const { boardingTxs } = await wallet.getBoardingTxs();
+                expect(boardingTxs.map((t) => t.key.boardingTxid)).toEqual([deposit.txid]);
+                await wallet.dispose();
+            });
+
+            it("skips a plain offchain default row", async () => {
+                const contractRepo = new InMemoryContractRepository();
+                const wallet = await makeHdWallet(new InMemoryWalletRepository(), contractRepo);
+                const script = await saveDefaultRow(wallet, contractRepo, {});
+
+                expect(await wallet.getBoardingAddresses()).not.toContain(
+                    script.onchainAddress(wallet.network),
+                );
+                await wallet.dispose();
+            });
         });
     });
 });

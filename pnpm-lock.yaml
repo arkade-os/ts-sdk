@@ -177,10 +177,10 @@ importers:
   packages/spellbook:
     dependencies:
       '@noble/curves':
-        specifier: ^2.4.0
+        specifier: 2.4.0
         version: 2.4.0
       '@noble/hashes':
-        specifier: ^2.4.0
+        specifier: 2.4.0
         version: 2.4.0
     devDependencies:
       '@arkade-os/compiler':

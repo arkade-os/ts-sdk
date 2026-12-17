@@ -29,6 +29,24 @@ library DIA {
     require(checkSigFromStack(sig, 0x10 + signer, message), "DIA signature");
   }
 
+  // The caller pins the keyring, symbol and maximum age. The witness selects an entry.
+  function verifyWithKeyring(
+    bytes keyring, int index, bytes symbol, int maxAge,
+    int price, int timestamp, int nonce, int expiry, signature sig
+  ) {
+    require(size(keyring) <= 520 && size(keyring) % 41 == 0 && index >= 0 && index < size(keyring) / 41, "DIA key index");
+    let offset = index * 41;
+    let signer = substr(keyring, offset, 33);
+    let validFrom = bytes2uint(substr(keyring, offset + 33, 4));
+    let validUntil = bytes2uint(substr(keyring, offset + 37, 4));
+    require(maxAge > 0, "DIA maximum age");
+    require(timestamp >= validFrom && timestamp < validUntil, "DIA observation outside key window");
+    require(checkTime(timestamp) && !checkTime(validUntil), "DIA key inactive or future observation");
+    require(expiry > timestamp && !checkTime(expiry), "DIA intent expired");
+    require(!checkTime(timestamp + maxAge), "DIA observation stale");
+    verify(signer, symbol, price, timestamp, nonce, expiry, sig);
+  }
+
   // The uint256 ABI word of n: 32 bytes, big-endian. n from 2^255 up fails the spend.
   private function word(int n) bytes {
     require(n >= 0, "uint256");
