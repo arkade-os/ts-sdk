@@ -25,6 +25,20 @@ describe("elastic vault equity", () => {
         expect(elasticEquity(treasury, [parked], 1)).toEqual({ navSats, supply: 123n });
     });
 
+    it("rejects stale treasury and game tips even when the active count is unchanged", () => {
+        const unspent = [bank.outpoint, active.outpoint, parked.outpoint];
+        const heads = [active, parked];
+        expect(elasticEquity(bank, heads, 2, unspent)).toEqual({ navSats: 100n, supply: 123n });
+        const moved = { ...active, outpoint: coin(3, 0), navSats: 50n };
+        expect(elasticEquity(bank, [moved, parked], 2, unspent)).toBeUndefined();
+        expect(elasticEquity({ ...bank, outpoint: coin(1, 1) }, heads, 2, unspent)).toBeUndefined();
+        expect(
+            elasticEquity(bank, heads, 2, [bank.outpoint, parked.outpoint, active.outpoint]),
+        ).toBeUndefined();
+        expect(elasticEquity(bank, heads, 2, unspent.slice(1))).toBeUndefined();
+        expect(elasticEquity(bank, heads, 2, [...unspent, coin(4, 0)])).toBeUndefined();
+    });
+
     it("requires the full control set, including parked slots and the treasury", () => {
         expect(elasticEquity(undefined, [active, parked], 2)).toBeUndefined();
         expect(elasticEquity(bank, [active], 2)).toBeUndefined();

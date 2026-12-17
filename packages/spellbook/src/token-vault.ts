@@ -1,3 +1,5 @@
+import { isTransactionId } from "./outpoint";
+
 /** Vault fees charged in whole basis points. Both fees stay in the vault. */
 export interface TokenVaultFees {
     depositFeeBps: number;
@@ -173,8 +175,6 @@ export interface IndexedVaultOutput {
     commitmentTxIds?: readonly string[];
 }
 
-const isTransactionId = (id: unknown): id is string =>
-    typeof id === "string" && /^[0-9a-f]{64}$/.test(id);
 const isOptionalLink = (id: unknown) => id === undefined || id === "" || isTransactionId(id);
 const renewalKey = (commitment: string, value: number) => `${commitment}:${value}`;
 

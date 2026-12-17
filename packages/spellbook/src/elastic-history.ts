@@ -1,18 +1,10 @@
 import { assertVaultParticipants } from "./vault-transition";
+import { isTransactionId, type Outpoint, sameOutpoint, validVout } from "./outpoint";
 
-type Outpoint = { txid: string; vout: number };
 type Head = { outpoint: Outpoint; navSats: bigint };
 
 function uniqueOutput(seen: Set<string>, point: Outpoint): boolean {
-    if (
-        !point ||
-        typeof point.txid !== "string" ||
-        !/^[0-9a-f]{64}$/.test(point.txid) ||
-        !Number.isInteger(point.vout) ||
-        point.vout < 0 ||
-        point.vout > 0xffffffff
-    )
-        return false;
+    if (!point || !isTransactionId(point.txid) || !validVout(point.vout)) return false;
     const key = `${point.txid}:${point.vout}`;
     if (seen.has(key)) return false;
     seen.add(key);
@@ -23,13 +15,15 @@ function uniqueOutput(seen: Set<string>, point: Outpoint): boolean {
  * Aggregate verified control heads, including parked slots. Supply belongs to the treasury.
  * Pass each head's committed NAV excluding its carrier and any unsettled inputs. The expected
  * slot count comes from the vault policy, independently of the heads returned by the index.
- * This is arithmetic on a coherent snapshot. Counts cannot establish freshness.
- * Verify the complete history and reread the unspent tips before quoting to a user.
+ * Pass a verified snapshot for arithmetic alone. For a live quote, supply a fresh read of
+ * the unspent outpoints in control order (treasury first) to reject stale history tips.
+ * The caller must verify lineage and read the complete set from one consistent view.
  */
 export function elasticEquity(
     treasury: (Head & { supply: bigint; activeCount?: number }) | null | undefined,
     slots: readonly (Head | null | undefined)[],
     slotCount: number,
+    unspent?: readonly Outpoint[],
 ) {
     const seen = new Set<string>();
     if (
@@ -41,17 +35,22 @@ export function elasticEquity(
         !uniqueOutput(seen, treasury.outpoint) ||
         !Number.isSafeInteger(slotCount) ||
         slotCount < 1 ||
-        slots.length !== slotCount
+        slots.length !== slotCount ||
+        (unspent !== undefined &&
+            (!Array.isArray(unspent) ||
+                unspent.length !== slotCount + 1 ||
+                !sameOutpoint(treasury.outpoint, unspent[0])))
     )
         return;
     let active = 0;
     let navSats = treasury.navSats;
-    for (const slot of slots) {
+    for (const [index, slot] of slots.entries()) {
         if (
             !slot ||
             typeof slot.navSats !== "bigint" ||
             slot.navSats < 0n ||
-            !uniqueOutput(seen, slot.outpoint)
+            !uniqueOutput(seen, slot.outpoint) ||
+            (unspent !== undefined && !sameOutpoint(slot.outpoint, unspent[index + 1]))
         )
             return;
         if (slot.navSats > 0n) active++;

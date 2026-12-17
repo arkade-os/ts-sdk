@@ -1,5 +1,7 @@
 import { bytesToHex, equalBytes } from "@noble/curves/utils.js";
 
+import { validVout } from "./outpoint";
+
 export { createTxidBatchReader } from "./txid-reader";
 
 export const BEACON_TICKET_SIZE = 58;
@@ -145,10 +147,6 @@ export interface BeaconAdmissionCheckpoint {
         index?: number;
         witnessUtxo?: { amount: bigint; script: Uint8Array };
     };
-}
-
-function validVout(index: number | undefined): index is number {
-    return index !== undefined && Number.isInteger(index) && index >= 0 && index <= 0xffffffff;
 }
 
 /**

@@ -1,3 +1,5 @@
+import { isTransactionId, sameOutpoint, validVout } from "./outpoint";
+
 /** A verified, script-bound control. IDs use the application's canonical asset notation. */
 export interface VaultHead {
     readonly controlId: string;
@@ -16,10 +18,8 @@ export interface VaultTransition {
     readonly retire?: readonly string[];
 }
 
-const txidPattern = /^[0-9a-f]{64}$/;
 function validTxid(txid: string) {
-    if (typeof txid !== "string" || !txidPattern.test(txid))
-        throw new Error("Invalid vault transaction ID");
+    if (!isTransactionId(txid)) throw new Error("Invalid vault transaction ID");
 }
 
 function indexHeads(heads: readonly VaultHead[]) {
@@ -30,9 +30,7 @@ function indexHeads(heads: readonly VaultHead[]) {
         validTxid(txid);
         const point = txid + ":" + vout;
         if (
-            !Number.isInteger(vout) ||
-            vout < 0 ||
-            vout > 0xffffffff ||
+            !validVout(vout) ||
             typeof controlId !== "string" ||
             !controlId.trim() ||
             typeof script !== "string" ||
@@ -89,12 +87,7 @@ export function composeVaultTransitions(
         assertVaultParticipants(step.participants, [...outputs.keys(), ...(step.retire ?? [])]);
         for (const [id, before] of inputs) {
             const known = heads.get(id);
-            if (
-                !known ||
-                known.txid !== before.txid ||
-                known.vout !== before.vout ||
-                known.script !== before.script
-            )
+            if (!known || !sameOutpoint(known, before) || known.script !== before.script)
                 throw new Error("Stale or unknown vault input");
             if (spent.has(id)) throw new Error("Conflicting vault inputs");
             spent.add(id);
