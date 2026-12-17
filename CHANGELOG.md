@@ -70,6 +70,8 @@ style and have not been backfilled.
 
 - **`@arkade-os/spellbook/vault` composes vault controls and claims.** VaultControl checks the local singleton input separately from continuation and retirement. Vault, TokenVault, BeaconBatch and both Elastic series reuse these checks. TypeScript helpers project disjoint spends, track ambiguous submissions and plan partial redemptions with the minimum share burn for a cash-limited payout.
 
+- **`@arkade-os/spellbook/vault` keeps a floor in a continuing reserve.** `quoteReserveRedemption` takes `floorSats` and `planVaultRedemptions` takes `{ floorSats }` as a fourth argument. A payment must leave that many sats in the reserve. A reserve that continues as one coin then stays at or above the operator's dust limit, which refuses a smaller continuation with `AMOUNT_TOO_LOW`. NAV excludes the floor, so a reserve of NAV plus the floor pays the last holders the full NAV. Both default to zero.
+
 - **`@arkade-os/spellbook/elastic-vault` coordinates a treasury and four games under one LP asset.** The partial-fill series can redeem shares at full booked NAV while preserving pending tickets. The planner skips incompatible order kinds. Order receipts match the funding transaction and output index. New refund scripts support plain deposits alongside asset outputs and preserve share balances. Existing funded series retain their pinned artifacts.
 
 - **`@arkade-os/spellbook/renewal` registers and verifies Executor watches.** The helper validates both endpoints, preserves required packets and traces indexed replacements. Vault and wager history helpers check transaction participation, share balances, fees and payouts using bounded transaction reads.

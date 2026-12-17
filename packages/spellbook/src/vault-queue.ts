@@ -24,21 +24,26 @@ export type VaultDecision<T extends VaultRedemption> =
  * Partial fills return all unburned shares to their original owner. Neither
  * expiry nor an unreachable minimum blocks later independent orders.
  * Time is Unix seconds. This does not sign, submit, or authorize a spend.
+ * `floorSats` stays in the cash output, such as the operator's dust limit for a
+ * reserve that continues as one coin. NAV excludes it.
  */
 export function planVaultRedemptions<T extends VaultRedemption>(
     initial: VaultLiquidity,
     orders: readonly T[],
     now: number,
+    { floorSats = 0n }: { floorSats?: bigint } = {},
 ): { decisions: VaultDecision<T>[]; next: VaultLiquidity } {
     let { navSats, cashSats, supply } = initial;
     if (
         typeof navSats !== "bigint" ||
         typeof cashSats !== "bigint" ||
         typeof supply !== "bigint" ||
+        typeof floorSats !== "bigint" ||
         navSats <= 0n ||
         supply <= 0n ||
-        cashSats < 0n ||
-        cashSats > navSats ||
+        floorSats < 0n ||
+        cashSats < floorSats ||
+        cashSats - floorSats > navSats ||
         !Number.isSafeInteger(now) ||
         now < 0
     )
@@ -69,8 +74,9 @@ export function planVaultRedemptions<T extends VaultRedemption>(
             continue;
         }
         let burnShares = shares;
-        if ((shares * navSats) / supply > cashSats) {
-            const limit = partial ? (cashSats * supply) / navSats : 0n;
+        const payable = cashSats - floorSats;
+        if ((shares * navSats) / supply > payable) {
+            const limit = partial ? (payable * supply) / navSats : 0n;
             const gross = (limit * navSats) / supply;
             burnShares = (gross * supply + navSats - 1n) / navSats;
         }
