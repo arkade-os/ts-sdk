@@ -59,8 +59,8 @@ const EMULATOR_TEMPLATES: Record<ExecutorDefault, object> = {
 
 /** The artifacts the bundled templates reference, by the id the service computes for them. */
 const EXECUTOR_ARTIFACTS: Record<string, CompilerArtifact> = {
-    "5b5dbca392888e75dd9de2b026afc0eaaac4af5bbc1c7261b700626f2a828f1a": delegatedVtxo,
-    "05625281cbcda523124a69245c7b484be207b8fb889c0d5ceda6eac007f15261": delegatedBoarding,
+    "99c6dcb6cf489d19d220eeb5c45237ac17d955c2f6c686f2f3d309cabeffce95": delegatedVtxo,
+    "3dd58f7fe029c502d792ee0676af2641821e29e387e3e46838bd0fbe02c71d9d": delegatedBoarding,
     faa3249b8a28e999963994e4020e832285351eb7ce3b4821bcb3b4498f5b8ef3: emulatorDelegatedVtxo,
     e3c0fa053fbb529a252a1025e3453a41f01949f4e49d50de7dfe5d3510470ed3: emulatorDelegatedBoarding,
     f132858ec8e3307b3eee8adef29a18ad32f38aac24df32012187bc1308685762:
@@ -79,8 +79,8 @@ export const DELEGATED_BOARDING_PROGRAM: Program = programFromArtifact(delegated
 
 /** The ids the service computes for the bundled documents; they change with the bundle. */
 export const DEFAULT_TEMPLATE_IDS: Readonly<Record<ExecutorDefault, string>> = {
-    renewal: "5751418553ab6f12f3996981da51436148c81a366f3b2e94deac7d66f51ce4e2",
-    boarding: "60b756080319b9abc2bb45f1644e3e88ac5be33f0179cc3c39fd6207f62e2b61",
+    renewal: "c5ddd38b46ed6291f7936a75bb8e228dfaceda4e0929d4af3d71b8bf9470ac6d",
+    boarding: "da76a9155c5e29919b83d099062d176bf416e3c2449148ca8b13c09268f30fe2",
 };
 
 const EMULATOR_TEMPLATE_IDS: Readonly<Record<ExecutorDefault, string>> = {

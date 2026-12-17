@@ -9,6 +9,8 @@ import {
     InMemoryContractRepository,
     RestOperatorProvider,
     toXOnlySignerHex,
+    ESPLORA_URL,
+    EsploraProvider,
 } from "../src";
 import { jsonResponse } from "./helpers/response";
 import { DefaultVtxo } from "../src/script/default";
@@ -93,6 +95,7 @@ function makeHdWallet(
         boardingTimelock,
         walletMode: "hd",
         arkProvider: new RestOperatorProvider("http://localhost:7070"),
+        onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         storage: {
             walletRepository: walletRepo ?? new InMemoryWalletRepository(),
             contractRepository: contractRepo ?? new InMemoryContractRepository(),
@@ -108,6 +111,7 @@ describe("Wallet boarding rotation", () => {
                 identity: SingleKey.fromHex(SINGLEKEY_HEX),
                 walletMode: "static",
                 arkProvider: new RestOperatorProvider("http://localhost:7070"),
+                onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
                 storage: {
                     walletRepository: walletRepo,
                     contractRepository: new InMemoryContractRepository(),
@@ -279,6 +283,7 @@ describe("Wallet boarding rotation", () => {
                 identity: SingleKey.fromHex(SINGLEKEY_HEX),
                 walletMode: "static",
                 arkProvider: new RestOperatorProvider("http://localhost:7070"),
+                onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
                 storage: {
                     walletRepository: walletRepo,
                     contractRepository: new InMemoryContractRepository(),
