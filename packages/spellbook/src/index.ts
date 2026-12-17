@@ -50,4 +50,5 @@ export const DIA = Object.freeze({ ...spell("lib/dia.ark"), keyring: diaKeyring 
 export const OCR2 = Object.freeze({ ...spell("lib/ocr2.ark"), median4Witness });
 /** Pinned drand Quicknet verifier and round clock. */
 export const Quicknet = spell("lib/quicknet.ark");
+/** Pinned drand EVMnet verifier and round clock for test funds only (BN254). */
 export const Evmnet = spell("lib/evmnet.ark");

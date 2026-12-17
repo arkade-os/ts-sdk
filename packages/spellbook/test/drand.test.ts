@@ -7,20 +7,17 @@ import {
     verifyStoredDrandProof,
 } from "../src/drand";
 import { drandClock, parseDrandProofRecord } from "../src/drand-clock";
+import published from "./fixtures/drand.json";
 
 const draws = [
     {
         chain: "quicknet",
-        round: 34739869,
-        signature:
-            "b4e8d7936bbd0a2b935855bc4bff29855c95ad2e4ec86d19474f959e518af12227cbf88be4cdd70c22d7752ed4e22438",
+        ...published.quicknet[0],
         unavailable: QuicknetProofUnavailableError,
     },
     {
         chain: "evmnet",
-        round: 22936000,
-        signature:
-            "0da66d02924dc2a9ae06fe60b5239afba88d0d839fab40c57f40d0f56336fa220d4619940f87043a239eb80bc266c12606cbc158fc34f2d46f685f393f595f32",
+        ...published.evmnet[0],
         unavailable: EvmnetProofUnavailableError,
     },
 ] as const;

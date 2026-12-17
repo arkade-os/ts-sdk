@@ -14,19 +14,9 @@ import {
 import { evmnetOrderTiming, futureRound, roundAt, timeOfRound } from "../src/evmnet-clock";
 import { mapToG1 } from "../src/evmnet-map";
 import { QUICKNET } from "../src/quicknet-clock";
+import published from "./fixtures/drand.json";
 
-const draw = {
-    round: 22936000,
-    signature:
-        "0da66d02924dc2a9ae06fe60b5239afba88d0d839fab40c57f40d0f56336fa220d4619940f87043a239eb80bc266c12606cbc158fc34f2d46f685f393f595f32",
-    randomness: "41253a3690000c41f24d91ccd8918c299638b51971831d0c5d5a89b8b9f794a1",
-};
-const next = {
-    round: 22936001,
-    signature:
-        "283a18ff6478bc340f3d8c80ae3d58b638b5e8b41d822a0c8b0c98b25140d8fa03a040fb491af56a84fd8acd3f0382db6b1d73f36e3bcfedc00f4fd175091201",
-    randomness: "5ad52de025db883ffef9c72a6ae63868cfd0492afa34de299e4588db0f1a6e17",
-};
+const [draw, next] = published.evmnet;
 const record = {
     version: 1 as const,
     chainHash: EVMNET.chainHash,

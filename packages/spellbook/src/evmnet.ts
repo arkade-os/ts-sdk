@@ -34,6 +34,7 @@ const publicKey = G2.Point.fromAffine({
     x: Fp2.create({ c1: coordinate(key, 0), c0: coordinate(key, 32) }),
     y: Fp2.create({ c1: coordinate(key, 64), c0: coordinate(key, 96) }),
 });
+publicKey.assertValidity();
 const negativeGenerator = G2.Point.BASE.negate();
 const hashSuite = {
     DST: "BLS_SIG_BN254G1_XMD:KECCAK-256_SVDW_RO_NUL_",
@@ -64,6 +65,7 @@ export class EvmnetProofUnavailableError extends Error {
     }
 }
 
+/** EVMnet uses BN254. Use only with test funds. */
 export function verifyEvmnet(round: number, signature: string | Uint8Array): boolean {
     if (!isRound(round) || round > EVMNET.maximumRound) return false;
     try {

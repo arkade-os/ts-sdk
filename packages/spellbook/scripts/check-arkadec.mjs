@@ -25,6 +25,11 @@ function check(entry, expected) {
     const artifact = JSON.parse(readFileSync(join(dir.path, "out.json"), "utf8"));
     assert.equal(artifact.compiler.version, "0.3.0");
     assert.equal(artifact.codeHash, expected, entry);
+    if (entry === "evmnet.ark" && process.argv.includes("--write-fixture")) {
+        const cache = new URL("../node_modules/.cache/", import.meta.url);
+        mkdirSync(cache, { recursive: true });
+        writeFileSync(new URL("evmnet.json", cache), JSON.stringify(artifact));
+    }
 }
 
 try {
