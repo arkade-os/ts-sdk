@@ -521,6 +521,13 @@ export interface IContractManager extends Disposable {
     onContractEvent(callback: ContractEventCallback): () => void;
 
     /**
+     * Whether the manager was disposed. Background work that outlives a call checks it before it
+     * asks the wallet for its manager, which would start a new one. Optional so existing
+     * implementers keep compiling.
+     */
+    readonly isDisposed?: boolean;
+
+    /**
      * Force a virtual output refresh from the indexer: all contracts from scratch, or narrowed to
      * scripts and/or a time window.
      */
@@ -855,6 +862,11 @@ export class ContractManager implements IContractManager {
     /** Set by {@link dispose}, cleared by a re-`initialize`. A drain outlives the synchronous
      * `dispose()`, so it re-checks this at every await rather than run on a torn-down watcher. */
     private disposed = false;
+
+    /** @see IContractManager.isDisposed */
+    get isDisposed(): boolean {
+        return this.disposed;
+    }
     private onchainWatcher?: OnchainContractWatcher;
     /** Serializes onchain read-modify-writes so a pending spender is never overwritten. */
     private onchainChain: Promise<void> = Promise.resolve();

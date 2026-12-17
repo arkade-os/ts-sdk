@@ -372,6 +372,85 @@ describe("collabExitRail", () => {
             expect(ex.collabExitStatus).toHaveBeenCalledTimes(2);
         });
 
+        describe("without an event", () => {
+            const MINUTE = 60 * 1000;
+            const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+            const withTimers = async (body: () => Promise<void>) => {
+                vi.useFakeTimers();
+                try {
+                    await body();
+                } finally {
+                    vi.useRealTimers();
+                }
+            };
+
+            it("reads again every minute and settles an exit no event announced", async () => {
+                await withTimers(async () => {
+                    const { ex, handle } = await paying({ status: "pending" }, exited);
+                    await tick(0);
+                    expect(handle.status).toBe("sent");
+                    await tick(MINUTE);
+                    expect(handle.status).toBe("settled");
+                    expect(ex.collabExitStatus).toHaveBeenCalledTimes(2);
+                });
+            });
+
+            it("fails a payment whose coin came back without an event", async () => {
+                await withTimers(async () => {
+                    const { handle } = await paying(
+                        { status: "pending" },
+                        { status: "returned", txid: "txBACK" },
+                    );
+                    const settled = handle.settled().catch((e) => e);
+                    await tick(MINUTE);
+                    expect(await settled).toBeInstanceOf(CollabExitReturnedError);
+                });
+            });
+
+            it("stops reading once the payment ended", async () => {
+                await withTimers(async () => {
+                    const { ex, handle } = await paying({ status: "pending" }, exited);
+                    await tick(MINUTE);
+                    await handle.settled();
+                    const reads = ex.collabExitStatus.mock.calls.length;
+                    await tick(10 * MINUTE);
+                    expect(ex.collabExitStatus.mock.calls.length).toBe(reads);
+                });
+            });
+
+            it("stops reading once the wallet is disposed", async () => {
+                await withTimers(async () => {
+                    const { ex, world } = await paying({ status: "pending" });
+                    await tick(MINUTE);
+                    const reads = ex.collabExitStatus.mock.calls.length;
+                    Object.assign(world.manager, { isDisposed: true });
+                    await tick(10 * MINUTE);
+                    expect(ex.collabExitStatus.mock.calls.length).toBe(reads);
+                });
+            });
+
+            it("still reads after an app was suspended for hours", async () => {
+                await withTimers(async () => {
+                    const { handle } = await paying({ status: "pending" }, exited);
+                    await tick(0);
+                    // the clock moves, the timers do not
+                    vi.setSystemTime(Date.now() + 24 * 60 * MINUTE);
+                    await tick(MINUTE);
+                    expect(handle.status).toBe("settled");
+                });
+            });
+
+            it("stops reading after three hours", async () => {
+                await withTimers(async () => {
+                    const { ex } = await paying({ status: "pending" });
+                    await tick(3 * 60 * MINUTE);
+                    const reads = ex.collabExitStatus.mock.calls.length;
+                    await tick(10 * MINUTE);
+                    expect(ex.collabExitStatus.mock.calls.length).toBe(reads);
+                });
+            });
+        });
+
         it("does not fail a payment whose status could not be read", async () => {
             const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
             try {

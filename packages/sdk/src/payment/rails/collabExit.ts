@@ -64,11 +64,25 @@ export class CollabExitReturnedError extends Error {
 }
 
 /**
+ * How often a waiting payment reads its exit again whatever the events say: the contract's events
+ * can stop for good. A wallet without an event stream has none, the pass that sends a coin back
+ * also stops watching its contract, and a recovery's spend event can arrive before its txid is
+ * recorded.
+ */
+const EXIT_REREAD_INTERVAL_MS = 60 * 1000;
+
+/**
+ * How many timed reads a payment gets: three hours of them, where the wallet takes the coin back
+ * after one. Counted, not timed, so an app that was suspended does not come back to none left.
+ */
+const EXIT_REREADS = 3 * 60;
+
+/**
  * Resolves with the exit's status once the Executor exits the coin `fundingTxid` paid to
  * `address`, and rejects with {@link CollabExitReturnedError} once the wallet takes it back. Reads
- * the status right after subscribing, in case the exit was faster, and again on any event for the
- * contract and on `connection_reset`. A read that fails is logged and waits for the next event.
- * Stays pending if the wallet is disposed first.
+ * the status right after subscribing, in case the exit was faster, again on any event for the
+ * contract and on `connection_reset`, and every minute for three hours. A read that fails is
+ * logged and waits for the next one. Stops, and stays pending, if the wallet is disposed first.
  */
 async function untilExitLands(
     wallet: RouterContext["wallet"],
@@ -83,13 +97,20 @@ async function untilExitLands(
         let reading = false;
         let again = false;
         let unsubscribe: (() => void) | undefined;
+        let timer: ReturnType<typeof setInterval> | undefined;
+        const stop = (): void => {
+            unsubscribe?.();
+            clearInterval(timer);
+        };
         const finish = (settle: () => void): void => {
             finished = true;
-            unsubscribe?.();
+            stop();
             settle();
         };
         // One read at a time; an event during a read asks for one more after it.
         const read = async (): Promise<void> => {
+            // The status comes from the wallet's contract manager, which a read would start again.
+            if (manager.isDisposed) return stop();
             if (reading) {
                 again = true;
                 return;
@@ -121,6 +142,13 @@ async function untilExitLands(
             if (event.type === "connection_reset" || event.contractScript === script) void read();
         });
         void read();
+        let left = EXIT_REREADS;
+        timer = setInterval(() => {
+            if (--left === 0) clearInterval(timer);
+            void read();
+        }, EXIT_REREAD_INTERVAL_MS);
+        // A pending payment must not keep a process alive.
+        (timer as { unref?: () => void }).unref?.();
     });
 }
 
