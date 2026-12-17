@@ -129,7 +129,9 @@ contract BeaconElasticBank(
         equity = nav + a + b + c + d;
         require(equity <= 5000000, "total NAV");
         if (amount * equity / supply >= nav) {
-          amount = (nav - 1) * supply / equity;
+          int limit = (nav * supply - 1) / equity;
+          int affordable = limit * equity / supply;
+          amount = (affordable * supply + equity - 1) / equity;
         }
         require(amount > 0 && amount < supply, "partial burn");
       }

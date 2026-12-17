@@ -193,7 +193,7 @@ Use `orderElasticMoves(histories, coinFor, participantsFor)` to replay verified 
 
 ### Withdraw against live game equity
 
-`ElasticPartialBank` and `ElasticPartialLiquidity` require four compatible game contracts. Activate a fresh series with these scripts. A kind 4 withdrawal authorizes a partial fill. `quoteElasticPartialFill(fees, bank, games, order, member)` expects the four verified game positions in control order. Use it before the ordinary drain planner when games are active. For a parked pool, use the ordinary liquidity quote.
+`ElasticPartialBank` and `ElasticPartialLiquidity` require four compatible game contracts. Activate a fresh series with these scripts. A kind 4 withdrawal authorizes a partial fill. `quoteElasticPartialFill(fees, bank, games, order, member)` expects the four verified game positions in control order. Pass `partialFill: 1` alongside the fees when quoting the new series so that cash-only orders are rejected. The planner tries the current heads first, then checks each eligible idle refill. For a parked pool, use the ordinary liquidity quote. If the requested gross would exhaust cash, the bank chooses the largest affordable whole-sat gross that leaves one sat in treasury and burns the fewest units needed for that gross.
 
 The transaction spends the bank, LP order and four current game controls. Output 0 retains treasury cash and at least one sat of equity. Output 1 returns the carrier, payout and every unburned share to the holder. Outputs 2 through 5 preserve each game's value, control, script and pending ticket. Game contracts must bind each 62-byte record in packet 47 to the input's ticket and round or to the empty record. Packet 34 marks this layout. A renewal must preserve both packets.
 

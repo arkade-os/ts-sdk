@@ -224,12 +224,14 @@ function countAt(bank: ElasticCash) {
  * Check expiry, input ownership and destination separately at transaction time.
  */
 export function quoteElasticLiquidityOrder(
-    policy: TokenVaultFees,
+    policy: TokenVaultFees & { partialFill?: 1 },
     bank: ElasticCash & { supply: bigint },
     order: LiquidityOrder,
     member: LiquidityMember,
 ) {
     const count = countAt(bank);
+    if (policy.partialFill === 1 && order.cashOnly)
+        throw new Error("Partial series do not support cash-only exits");
     if (!order.cashOnly && count !== 0)
         throw new Error("Full-value liquidity requires all slots to be parked");
     if (order.cashOnly && order.amount >= bank.supply)
@@ -261,11 +263,13 @@ export function quoteElasticPartialFill(
     bounded(bank.supply, 1n, MAX_SUPPLY, "supply");
     bounded(order.amount, 1n, member.shares, "share burn");
     const totalNavSats = bank.navSats + deployed;
-    const budget = bank.navSats - 1n;
-    const burnShares =
-        (order.amount * totalNavSats) / bank.supply <= budget
-            ? order.amount
-            : (budget * bank.supply) / totalNavSats;
+    let burnShares = order.amount;
+    if ((burnShares * totalNavSats) / bank.supply >= bank.navSats) {
+        // Find the greatest affordable gross, then burn the fewest units that realize it.
+        const limit = (bank.navSats * bank.supply - 1n) / totalNavSats;
+        const gross = (limit * totalNavSats) / bank.supply;
+        burnShares = (gross * bank.supply + totalNavSats - 1n) / totalNavSats;
+    }
     if (!burnShares) throw new Error("Insufficient treasury cash for a partial fill");
     const minimum = (order.minimum * burnShares + order.amount - 1n) / order.amount;
     const fill = priceLiquidityOrder(
@@ -316,7 +320,7 @@ export type ElasticPlan<T> =
     | { action: "scale"; lane: number; amount: bigint; draining: boolean };
 
 export interface ElasticQueue<T extends { order: LiquidityOrder }> {
-    fees: TokenVaultFees;
+    fees: TokenVaultFees & { partialFill?: 1 };
     /** In priority order. Return undefined from member for an ineligible request. */
     orders: readonly T[];
     member: (request: T) => LiquidityMember | undefined;
@@ -370,36 +374,43 @@ export function planElasticVault<T extends { order: LiquidityOrder } = never>(
         return { action: "wait", reason: "inconsistent" };
     const projected = { ...bank, navSats: free, activeCount: count - movable.length };
     if (queue) validateTokenVaultFees(queue.fees);
-    let needsRefill = false;
+    let refillLane: number | undefined;
     const order = queue?.orders.find((request) => {
         const terms = request.order;
         if (terms.partialFill && count) {
-            if (!slots.every((s): s is ElasticSlot => !!s?.ready)) return false;
             const member = queue.member(request);
             if (!member) return false;
-            try {
-                quoteElasticPartialFill(queue.fees, bank, slots, terms, member);
-                return true;
-            } catch {
-                // Check one possible refill before moving funds for an unfillable order.
-                const lane = movable[0];
-                if (lane === undefined) return false;
+            const carry = slots.every((s): s is ElasticSlot => !!s?.ready);
+            if (carry) {
+                try {
+                    quoteElasticPartialFill(queue.fees, bank, slots, terms, member);
+                    return true;
+                } catch {
+                    // A merge can free cash for the same order.
+                }
+            }
+            for (const lane of movable) {
                 const refill = {
                     ...bank,
-                    navSats: bank.navSats + slots[lane].navSats,
+                    navSats: bank.navSats + slots[lane]!.navSats,
                     activeCount: count - 1,
                 };
                 try {
                     if (refill.activeCount) {
+                        if (!carry) continue;
                         const next = slots.map((s, i) => (i === lane ? { navSats: 0n } : s));
                         quoteElasticPartialFill(queue.fees, refill, next, terms, member);
-                    } else quoteElasticLiquidityOrder(queue.fees, refill, terms, member);
-                    needsRefill = true;
+                    } else {
+                        if (terms.amount === bank.supply && ready !== SLOT_COUNT) continue;
+                        quoteElasticLiquidityOrder(queue.fees, refill, terms, member);
+                    }
+                    refillLane = lane;
                     return true;
                 } catch {
-                    return false;
+                    continue;
                 }
             }
+            return false;
         }
         if (projected.activeCount && !terms.cashOnly) return false;
         // Retirement needs every control input, even those parked before this order.
@@ -415,7 +426,9 @@ export function planElasticVault<T extends { order: LiquidityOrder } = never>(
             return false;
         }
     });
-    if (order !== undefined && (!movable.length || (order.order.partialFill && !needsRefill)))
+    if (refillLane !== undefined)
+        return { action: "scale", lane: refillLane, amount: 0n, draining: true };
+    if (order !== undefined && (!movable.length || order.order.partialFill))
         return { action: "fill", order };
     const closing = movable.find((lane) => order !== undefined || !targets[lane]);
     if (closing !== undefined)

@@ -111,6 +111,52 @@ describe("Full NAV withdrawals", () => {
         });
     });
 
+    it("maximizes affordable gross without burning spare fractional units", () => {
+        const fees = { ...policy, withdrawalFeeBps: 0 };
+        const terms = { ...request, amount: 2n, minimum: 2n };
+        const state = { navSats: 2n, supply: 2n, activeCount: 1 };
+        const heads = [{ navSats: 1n }, parked, parked, parked];
+        const lp = { ...member, shares: 2n };
+        expect(quoteElasticPartialFill(fees, state, heads, terms, lp)).toMatchObject({
+            burnShares: 1n,
+            nextNavSats: 1n,
+            memberShares: 1n,
+            memberSats: 331n,
+        });
+        expect(() =>
+            quoteElasticLiquidityOrder(
+                { ...policy, partialFill: 1 },
+                bank,
+                { ...exit, cashOnly: true },
+                member,
+            ),
+        ).toThrow(/cash-only/);
+    });
+
+    it("checks other refill lanes and only requires the heads the next fill will spend", () => {
+        const fees = { ...policy, withdrawalFeeBps: 0, partialFill: 1 as const };
+        const terms = { ...request, amount: 10n, minimum: 500n };
+        const low = { ...bank, navSats: 1n, supply: 100n, activeCount: 2 };
+        const queue = {
+            fees,
+            orders: [{ order: terms }],
+            member: () => ({ ...member, shares: 100n }),
+        };
+        const a = { ...parked, navSats: 1n };
+        const b = { ...parked, navSats: 9_998n };
+        const cold = { ...parked, ready: false };
+        const want = [true, true, false, false];
+        const merge = { action: "scale", lane: 1, amount: 0n, draining: true };
+        expect(planElasticVault(low, [a, b, parked, parked], want, queue)).toEqual(merge);
+        const one = { ...low, activeCount: 1 };
+        expect(planElasticVault(one, [parked, b, cold, parked], want, queue)).toEqual(merge);
+        const final = { ...queue, orders: [{ order: { ...terms, amount: 100n } }] };
+        expect(
+            planElasticVault(one, [parked, b, cold, parked], [false, true, false, false], final)
+                .action,
+        ).toBe("wait");
+    });
+
     it("keeps all requested units when the floored gross fits exactly", () => {
         const state = { navSats: 5n, supply: 10n, activeCount: 1 };
         const heads = [{ navSats: 3n }, parked, parked, parked];
