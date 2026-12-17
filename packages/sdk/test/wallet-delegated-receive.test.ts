@@ -6,6 +6,7 @@ import {
     InMemoryWalletRepository,
     MnemonicIdentity,
     RestArkProvider,
+    RestIndexerProvider,
     Wallet,
     type Contract,
     type ExtendedVirtualCoin,
@@ -15,7 +16,12 @@ import {
 import { serializeArkadeContractParams } from "../src/arkade/program";
 import { RETIRED_EMULATOR_PUBKEYS } from "../src/networks";
 import { collabExitContract, DEFAULT_TEMPLATE_IDS } from "../src/script/executor/executorTemplate";
-import { COLLAB_EXIT_DESTINATION_KEY } from "../src/wallet/executor";
+import {
+    COLLAB_EXIT_DESTINATION_KEY,
+    COLLAB_EXIT_REGISTERED_KEY,
+    COLLAB_EXIT_WATCH_GRACE_MS,
+    withCollabExitRows,
+} from "../src/wallet/executor";
 import { saveVtxosForContract } from "../src/contracts/vtxoOwnership";
 import { collectContracts } from "../src/repositories/contractRepository";
 import { HDDescriptorProvider } from "../src/wallet/hdDescriptorProvider";
@@ -452,19 +458,18 @@ describe("an HD wallet's receive address under an Executor", () => {
 describe("a collab exit the Executor does not process", () => {
     const HOUR_MS = 60 * 60 * 1000;
 
-    /** A wallet holding a collab-exit contract, and a way to give it coins. */
-    async function withExitContract(options?: Parameters<typeof hdWallet>[0]) {
-        const { wallet } = await hdWallet({ opted: false, ...options });
+    /** A collab-exit contract paying `program` (a 20-byte hex key hash), watched by `wallet`. */
+    async function addExit(wallet: Wallet, program = "751e76e8199196d454941c45d1b3a323f1433bd6") {
         const { script } = collabExitContract(
             {
                 batchCosignerPubkey: vectors.batchCosignerPubkey,
                 operatorPubkey: vectors.operatorPubkey,
             },
             await wallet.identity.compressedPublicKey(),
-            hex.decode("0014751e76e8199196d454941c45d1b3a323f1433bd6"),
+            hex.decode(`0014${program}`),
             { exitDelay: 144, maxFee: 1000 },
         );
-        const contract = await (await wallet.getContractManager()).createContract({
+        return (await wallet.getContractManager()).createContract({
             type: "arkade",
             params: serializeArkadeContractParams({
                 program: script.program,
@@ -477,6 +482,12 @@ describe("a collab exit the Executor does not process", () => {
                 [COLLAB_EXIT_DESTINATION_KEY]: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx",
             },
         });
+    }
+
+    /** A wallet holding a collab-exit contract, and a way to give it coins. */
+    async function withExitContract(options?: Parameters<typeof hdWallet>[0]) {
+        const { wallet } = await hdWallet({ opted: false, ...options });
+        const contract = await addExit(wallet);
         const coin = (fill: string, age: number, overrides: Partial<ExtendedVirtualCoin> = {}) =>
             createMockExtendedVtxo({
                 txid: fill.repeat(32),
@@ -663,6 +674,217 @@ describe("a collab exit the Executor does not process", () => {
             expect(pass).not.toHaveBeenCalled();
             await wallet.reclaimCollabExits();
             expect(pass).not.toHaveBeenCalled();
+        });
+    });
+
+    describe("the retirement of finished exits", () => {
+        const MINUTE_MS = 60_000;
+        const pastGrace = () =>
+            vi.setSystemTime(Date.now() + COLLAB_EXIT_WATCH_GRACE_MS + MINUTE_MS);
+
+        /** The wallet's contracts that are watched, by script. */
+        async function watched(wallet: Wallet) {
+            const manager = await wallet.getContractManager();
+            return new Set(
+                (await manager.getContracts({ watch: ["watched"] })).map((c) => c.script),
+            );
+        }
+
+        /** What a fresh sync finds: `coins(script)` for each row asked about, or a failure. */
+        async function freshSync(
+            wallet: Wallet,
+            coins: (script: string) => ExtendedVirtualCoin[] | Error,
+        ) {
+            const manager = await wallet.getContractManager();
+            return vi.spyOn(manager, "getContractsWithVtxos").mockImplementation(async (filter) => {
+                const rows = await manager.getContracts(filter);
+                return rows.map((contract) => {
+                    const found = coins(contract.script);
+                    if (found instanceof Error) throw found;
+                    return { contract, vtxos: found as never };
+                });
+            });
+        }
+
+        it("stops watching 20 spent exits, and subscribes to the wallet's own scripts again", async () => {
+            vi.useFakeTimers({ toFake: ["Date"] });
+            const { wallet } = await hdWallet({ opted: false });
+            const subscribe = vi.spyOn(RestIndexerProvider.prototype, "subscribeForScripts");
+            const before = await watched(wallet);
+            const exits = [];
+            for (let i = 0; i < 20; i++) {
+                exits.push(await addExit(wallet, i.toString(16).padStart(2, "0").repeat(20)));
+            }
+            expect(await watched(wallet)).toEqual(
+                new Set([...before, ...exits.map((e) => e.script)]),
+            );
+            await freshSync(wallet, (script) => [
+                createMockExtendedVtxo({ script, isSpent: true, spentBy: "ee".repeat(32) }),
+            ]);
+            pastGrace();
+
+            await wallet.reclaimCollabExits();
+
+            expect(await watched(wallet)).toEqual(before);
+            const last = subscribe.mock.calls.at(-1)?.[0] ?? [];
+            for (const { script } of exits) expect(last).not.toContain(script);
+            for (const script of before) expect(last).toContain(script);
+            await wallet.dispose();
+        });
+
+        it.each([
+            ["an unspent coin", {}, 0],
+            ["an expired coin", { expiresAt: new Date(Date.now() - 1_000) }, 0],
+            ["a swept coin", { isSwept: true }, 0],
+            ["an unrolled coin", { isUnrolled: true }, 0],
+        ])("keeps watching a row with %s", async (_name, overrides, _) => {
+            vi.useFakeTimers({ toFake: ["Date"] });
+            const { wallet, contract } = await withExitContract();
+            await freshSync(wallet, (script) => [
+                createMockExtendedVtxo({ script, txid: "aa".repeat(32), ...overrides }),
+            ]);
+            pastGrace();
+
+            await wallet.reclaimCollabExits();
+
+            expect(await watched(wallet)).toContain(contract.script);
+            await wallet.dispose();
+        });
+
+        it("keeps watching a row registered five minutes ago, and syncs nothing for it", async () => {
+            vi.useFakeTimers({ toFake: ["Date"] });
+            const { wallet, contract } = await withExitContract();
+            const sync = await freshSync(wallet, () => []);
+            vi.setSystemTime(Date.now() + 5 * MINUTE_MS);
+
+            await wallet.reclaimCollabExits();
+
+            expect(await watched(wallet)).toContain(contract.script);
+            expect(sync).not.toHaveBeenCalled();
+            await wallet.dispose();
+        });
+
+        it("keeps watching after a failed sync, and retires at the next pass", async () => {
+            vi.useFakeTimers({ toFake: ["Date"] });
+            const { wallet, contract } = await withExitContract();
+            const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+            let offline = true;
+            await freshSync(wallet, () => (offline ? new Error("offline") : []));
+            pastGrace();
+
+            await wallet.reclaimCollabExits();
+            expect(await watched(wallet)).toContain(contract.script);
+            expect(warn).toHaveBeenCalled();
+
+            offline = false;
+            await wallet.reclaimCollabExits();
+            expect(await watched(wallet)).not.toContain(contract.script);
+            await wallet.dispose();
+        });
+
+        it("keeps watching a row whose coin only the fresh sync reveals", async () => {
+            vi.useFakeTimers({ toFake: ["Date"] });
+            const { wallet, contract } = await withExitContract();
+            // nothing stored; the indexer has a coin the repository has not seen
+            await freshSync(wallet, (script) => [createMockExtendedVtxo({ script })]);
+            const retire = vi.spyOn(await wallet.getContractManager(), "setContractWatchState");
+            pastGrace();
+
+            await wallet.reclaimCollabExits();
+
+            expect(retire).not.toHaveBeenCalled();
+            expect(await watched(wallet)).toContain(contract.script);
+            await wallet.dispose();
+        });
+
+        it("stops watching a registration that was never funded after ten minutes", async () => {
+            vi.useFakeTimers({ toFake: ["Date"] });
+            const { wallet, contract } = await withExitContract();
+            pastGrace();
+
+            await wallet.reclaimCollabExits();
+
+            expect(await watched(wallet)).not.toContain(contract.script);
+            await wallet.dispose();
+        });
+
+        it("keeps the coins and the row, so history and getVtxos read the same", async () => {
+            vi.useFakeTimers({ toFake: ["Date"] });
+            const { wallet, contract, coin, give } = await withExitContract();
+            const spent = coin("aa", 30 * MINUTE_MS, { isSpent: true, spentBy: "ee".repeat(32) });
+            await give(spent);
+            const manager = await wallet.getContractManager();
+            const read = async () => ({
+                vtxos: await wallet.getVtxos({ withRecoverable: true, withUnrolled: true }),
+                stored: (await manager.getStoredContractsWithVtxos({ script: contract.script }))[0]
+                    .vtxos,
+                history: await wallet.getTransactionHistory(),
+            });
+            const before = await read();
+            await freshSync(wallet, () => [spent]);
+            pastGrace();
+
+            await wallet.reclaimCollabExits();
+
+            const [row] = await manager.getContracts({ script: contract.script });
+            expect(row.watch).toBe("retained");
+            expect(await read()).toEqual(before);
+            await wallet.dispose();
+        });
+
+        it("does not retire a row registered while the pass waits on the lock", async () => {
+            vi.useFakeTimers({ toFake: ["Date"] });
+            const { wallet, contract } = await withExitContract();
+            const manager = await wallet.getContractManager();
+            const sync = await freshSync(wallet, () => []);
+            pastGrace();
+            // a registration holds the rows; the pass reaches its retirement and queues behind it
+            let release!: () => void;
+            const registering = withCollabExitRows(
+                () =>
+                    new Promise<void>((resolve) => {
+                        release = resolve;
+                    }),
+            );
+            const pass = wallet.reclaimCollabExits();
+            await vi.waitFor(() => expect(release).toBeDefined());
+            // the pass has synced, so its next step is the lock
+            await vi.waitFor(() => expect(sync).toHaveBeenCalled());
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            await manager.updateContract(contract.script, {
+                metadata: {
+                    ...contract.metadata,
+                    [COLLAB_EXIT_REGISTERED_KEY]: Date.now(),
+                },
+            });
+            release();
+            await registering;
+            await pass;
+
+            expect(await watched(wallet)).toContain(contract.script);
+            await wallet.dispose();
+        });
+
+        it("retires a row when the registration came first, in the other order", async () => {
+            vi.useFakeTimers({ toFake: ["Date"] });
+            const { wallet, contract } = await withExitContract();
+            const manager = await wallet.getContractManager();
+            await freshSync(wallet, () => []);
+            pastGrace();
+            // the stale registration is older than the grace, so the retirement runs after it
+            await withCollabExitRows(async () => {
+                await manager.updateContract(contract.script, {
+                    metadata: {
+                        ...contract.metadata,
+                        [COLLAB_EXIT_REGISTERED_KEY]: Date.now() - 2 * COLLAB_EXIT_WATCH_GRACE_MS,
+                    },
+                });
+            });
+
+            await wallet.reclaimCollabExits();
+
+            expect(await watched(wallet)).not.toContain(contract.script);
+            await wallet.dispose();
         });
     });
 

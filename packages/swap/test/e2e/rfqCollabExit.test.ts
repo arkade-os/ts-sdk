@@ -622,7 +622,24 @@ describe("an address paid more than once (regtest)", () => {
         expect(balance).toBe(FAUCET_SATS - 2 * EXIT_SATS);
         await pollAt(wallet, Date.now() + RECLAIM_AFTER_MS + 60_000);
         expect((await wallet.getBalance()).available).toBe(balance);
-    }, 480_000);
+
+        // Both exits went through, so the pass stops watching their contract...
+        const manager = await wallet.getContractManager();
+        const rows = (await manager.getContracts({ type: "arkade" })).filter(
+            (c) => typeof c.metadata?.collabExitDestination === "string",
+        );
+        expect(rows).toHaveLength(1);
+        expect(rows[0].watch).toBe("retained");
+
+        // ...and a payment to the same address watches it again, and is exited.
+        const third = await router.route({ raw: destination, amount: EXIT_SATS });
+        expect(third.railId).toBe(COLLAB_EXIT_RAIL);
+        await (await third.send()).settled({ timeoutMs: 180_000 });
+        await waitFor("exit 3", async () => (await paidTo(destination)).length === 3, {
+            timeout: 180_000,
+        });
+        expect(await paidTo(destination)).toEqual([EXIT_SATS, EXIT_SATS, EXIT_SATS]);
+    }, 720_000);
 });
 
 describe("an operator that charges for the exit (regtest)", () => {
