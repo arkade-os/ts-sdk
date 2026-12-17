@@ -26,8 +26,10 @@ import type { Wallet } from "../index";
  * `ark` and `ark-asset` never compete — the amount decides which is
  * available — so their order between themselves is immaterial. `collab-exit`
  * drops itself for what the executor cannot take, a wallet without one included,
- * and `onchain` takes it. Its handle ends at `sent`, not `settled`, and its
- * payout is short of the amount when the executor's fee rose since the quote:
+ * and for an amount outside the operator's limits; `onchain` takes it. Its handle
+ * ends at `sent`, not `settled`, and its payout is short of the amount when the
+ * executor's fee rose since the quote (by up to the quoted fee, or 500 sats if
+ * that is more):
  * `remove(COLLAB_EXIT_RAIL)` keeps every exit interactive.
  */
 export function createDefaultPaymentRouter(wallet: Wallet): PaymentRouter {

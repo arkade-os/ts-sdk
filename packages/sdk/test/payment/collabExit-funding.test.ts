@@ -24,6 +24,11 @@ const walletHolding = (coins: ReturnType<typeof coin>[]) => {
         dustAmount: 330n,
         arkProvider: { getInfo: async () => ({ fees: { intentFee: {}, txFeeRate: "1" } }) },
         getAddress: async () => ARK_ADDR,
+        getOperatorInfo: async () => ({
+            utxoMinAmount: 0n,
+            utxoMaxAmount: -1n,
+            vtxoMaxAmount: -1n,
+        }),
         getSpendableVtxos,
         send: vi.fn(async ({ amount }: { amount: number }) => {
             selectVirtualCoins(

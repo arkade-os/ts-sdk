@@ -13,6 +13,11 @@ const wallet = (executor?: { supportsCollabExit: () => Promise<boolean> }) =>
         },
         getExecutorManager: vi.fn().mockResolvedValue(executor),
         getSpendableVtxos: vi.fn().mockResolvedValue([{ value: 100_000 }]),
+        getOperatorInfo: async () => ({
+            utxoMinAmount: 0n,
+            utxoMaxAmount: -1n,
+            vtxoMaxAmount: -1n,
+        }),
     }) as any;
 
 describe("createDefaultPaymentRouter(wallet)", () => {

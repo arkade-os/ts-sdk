@@ -2044,6 +2044,7 @@ export class ServiceWorkerWallet
     private readonly hasDelegate: boolean;
     private readonly _restores = new RestoreQueue();
     private readonly executorServiceUrl?: string;
+    private _executorManager?: ExecutorManagerImpl;
     private _concurrentSpending = false;
 
     /** @see WalletConfig.concurrentSpending */
@@ -2601,7 +2602,12 @@ export class ServiceWorkerWallet
     /** Runs on the page: it talks to the service over REST and records watches through this wallet. */
     async getExecutorManager(): Promise<IExecutorManager | undefined> {
         if (!this.executorServiceUrl) return undefined;
-        return new ExecutorManagerImpl(new RestExecutorProvider(this.executorServiceUrl), this);
+        // One per wallet: the manager caches whether the Executor takes a collab exit.
+        this._executorManager ??= new ExecutorManagerImpl(
+            new RestExecutorProvider(this.executorServiceUrl),
+            this,
+        );
+        return this._executorManager;
     }
 
     async getVtxoManager(): Promise<IVtxoManager> {

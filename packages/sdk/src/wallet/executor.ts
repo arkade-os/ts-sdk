@@ -51,6 +51,9 @@ export const EXECUTOR_REQUEST_TIMEOUT_MS = 30_000;
 /** `supportsCollabExit` runs on every onchain route: a dead executor must not hold it for long. */
 const COLLAB_EXIT_PROBE_TIMEOUT_MS = 5_000;
 
+/** How long a yes from `supportsCollabExit` is believed before the executor is asked again. */
+export const COLLAB_EXIT_SUPPORT_TTL_MS = 5 * 60_000;
+
 /** Metadata key: the service's status of a delegated watch. */
 export const DELEGATION_STATUS_KEY = "delegationStatus";
 /** Metadata key: the watch's expiry, in unix seconds; 0 or absent when it has none. */
@@ -639,7 +642,10 @@ export interface IExecutorManager {
         params: DelegationOptions,
         options?: RegistrationOptions,
     ): Promise<ExecutorWatchRegistration>;
-    /** Whether the executor lists the `collab_exit` template active. A `true` is cached. */
+    /**
+     * Whether the executor lists the `collab_exit` template active. A `true` is cached for
+     * {@link COLLAB_EXIT_SUPPORT_TTL_MS}, or until a registration fails.
+     */
     supportsCollabExit(): Promise<boolean>;
     /**
      * Register a collaborative exit to `destination`, a segwit address, that the executor runs in
@@ -701,21 +707,39 @@ export class ExecutorManagerImpl implements IExecutorManager {
         return this.registerBoardingAt(undefined, options, registration);
     }
 
-    // Safe to keep: an executor that drops the template refuses the registration, before funding.
-    private collabExitSupported = false;
+    // Safe to keep for funds: an executor that drops the template refuses the registration, before
+    // funding. Not for the payment: a yes that outlives an outage routes a send that then fails, so
+    // it expires and a failed registration clears it.
+    private collabExitSupportedAt: number | undefined;
 
     async supportsCollabExit(): Promise<boolean> {
-        if (this.collabExitSupported) return true;
+        const at = this.collabExitSupportedAt;
+        if (at !== undefined && Date.now() - at < COLLAB_EXIT_SUPPORT_TTL_MS) return true;
+        this.collabExitSupportedAt = undefined;
         const templates = await this.executorProvider.listTemplates({
             signal: timeoutSignal(COLLAB_EXIT_PROBE_TIMEOUT_MS),
         });
-        this.collabExitSupported = templates.some(
+        const supported = templates.some(
             (t) => t.id === COLLAB_EXIT_TEMPLATE_ID && t.status === "active",
         );
-        return this.collabExitSupported;
+        if (supported) this.collabExitSupportedAt = Date.now();
+        return supported;
     }
 
     async registerCollabExit(
+        destination: string,
+        options: { maxFee: number; exitDelay?: number },
+    ): Promise<CollabExitRegistration> {
+        try {
+            return await this.registerCollabExitOnce(destination, options);
+        } catch (e) {
+            // the next route asks the executor again, and falls to `onchain` if it stays silent
+            this.collabExitSupportedAt = undefined;
+            throw e;
+        }
+    }
+
+    private async registerCollabExitOnce(
         destination: string,
         options: { maxFee: number; exitDelay?: number },
     ): Promise<CollabExitRegistration> {

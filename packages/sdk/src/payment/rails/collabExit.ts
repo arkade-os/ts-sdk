@@ -22,7 +22,41 @@ export const COLLAB_EXIT_RAIL = "collab-exit";
 /** The executor's bound (`maxFeeRounds`): fewer would refuse a fee it can price. */
 const MAX_FEE_ROUNDS = 32;
 
+/**
+ * What the executor may charge above a quote of nothing, in sats: about one P2TR output (43 vB) at
+ * 11 sat/vB. The payout absorbs a fee that moves before the batch, down to the operator's floor.
+ */
+const MIN_FEE_HEADROOM = 500;
+
 type CollabExitExecutor = Pick<IExecutorManager, "supportsCollabExit" | "registerCollabExit">;
+
+/** What the operator takes of the payout, as numbers; `-1` is no limit. */
+interface PayoutLimits {
+    minPayout: number;
+    maxPayout: number;
+    maxFunding: number;
+}
+
+async function payoutLimits(wallet: RouterContext["wallet"]): Promise<PayoutLimits> {
+    const info = await wallet.getOperatorInfo();
+    return {
+        minPayout: Math.max(DUST_AMOUNT, Number(info.utxoMinAmount)),
+        maxPayout: Number(info.utxoMaxAmount),
+        maxFunding: Number(info.vtxoMaxAmount),
+    };
+}
+
+/** Why the operator would refuse the exit of `amount`, or undefined. `fee` is known once priced. */
+function limitViolation(limits: PayoutLimits, amount: number, fee?: number): string | undefined {
+    if (amount < limits.minPayout) return `${amount} sats is under the ${limits.minPayout} minimum`;
+    if (limits.maxPayout >= 0 && amount > limits.maxPayout) {
+        return `${amount} sats is over the ${limits.maxPayout} maximum`;
+    }
+    if (fee !== undefined && limits.maxFunding >= 0 && amount + fee > limits.maxFunding) {
+        return `${amount + fee} sats funded is over the ${limits.maxFunding} coin maximum`;
+    }
+    return undefined;
+}
 
 function segwitScript(address: string): Uint8Array | undefined {
     try {
@@ -86,8 +120,10 @@ function exitFee(fees: FeeInfo, amount: number, script: Uint8Array, expiry?: Dat
  * contract offchain and the executor exits it in its next batch, without the wallet online.
  *
  * The contract is funded with the amount plus the quoted fee and the executor pays out what its
- * own fee leaves, up to twice the quote: the recipient gets exactly `quote.amount` only when the
- * executor charges the quoted fee.
+ * own fee leaves. It may charge up to twice the quote, or the quote plus 500 sats when that is
+ * more, and never so much that the payout falls under the operator's minimum: the recipient gets
+ * exactly `quote.amount` only when the executor charges the quoted fee. The rail drops itself for
+ * an amount the operator would not take as an onchain output, or fund as one coin.
  *
  * Sends to one destination at one fee share a contract: the executor exits its coins one at a
  * time, so a second payment waits for the first one's batch.
@@ -108,14 +144,16 @@ export function collabExitRail(deps: {
             const script = address === undefined ? undefined : segwitScript(address);
             if (!script) return false;
             const amount = tryResolveSendAmount(req.raw, req.amount);
-            if (amount === undefined || amount < DUST_AMOUNT) return false;
+            if (amount === undefined) return false;
+            const limits = await payoutLimits(ctx.wallet);
+            if (limitViolation(limits, amount)) return false;
             const executor = await deps.executor();
             if (!executor || !(await executor.supportsCollabExit())) return false;
             const coins = await fundingCoins(ctx.wallet, selectionOf(req));
             const balance = coins.reduce((sum, coin) => sum + coin.value, 0);
             if (balance < amount) return false;
             const fee = exitFee(await deps.feeInfo(), amount, script, fundingExpiry(coins));
-            return balance >= amount + fee;
+            return balance >= amount + fee && !limitViolation(limits, amount, fee);
         },
         quote: async (req, ctx: RouterContext) => {
             assertNoAssets(COLLAB_EXIT_RAIL, req);
@@ -123,6 +161,9 @@ export function collabExitRail(deps: {
             const script = segwitScript(address);
             if (!script) throw new Error(`${COLLAB_EXIT_RAIL}: ${address} is not a segwit address`);
             const amount = resolveSendAmount(COLLAB_EXIT_RAIL, req.raw, req.amount);
+            const limits = await payoutLimits(ctx.wallet);
+            const early = limitViolation(limits, amount);
+            if (early) throw new Error(`${COLLAB_EXIT_RAIL}: ${early}`);
             const executor = await deps.executor();
             if (!executor) throw new Error(`${COLLAB_EXIT_RAIL}: the wallet has no executor`);
             const selectedVtxos = selectionOf(req);
@@ -132,7 +173,14 @@ export function collabExitRail(deps: {
                 script,
                 fundingExpiry(selectedVtxos ?? (await fundingCoins(ctx.wallet, undefined))),
             );
+            const late = limitViolation(limits, amount, fee);
+            if (late) throw new Error(`${COLLAB_EXIT_RAIL}: ${late}`);
             const total = amount + fee;
+            // `amount >= minPayout`, so the cap is never under the quoted fee
+            const maxFee = Math.min(
+                Math.max(fee * 2, MIN_FEE_HEADROOM),
+                amount + fee - limits.minPayout,
+            );
             return {
                 railId: COLLAB_EXIT_RAIL,
                 amount,
@@ -141,7 +189,7 @@ export function collabExitRail(deps: {
                 send: async () =>
                     makeHandle(COLLAB_EXIT_RAIL, async (emit) => {
                         const { address: contract } = await executor.registerCollabExit(address, {
-                            maxFee: fee * 2,
+                            maxFee,
                         });
                         const txid = selectedVtxos
                             ? await ctx.wallet.send({

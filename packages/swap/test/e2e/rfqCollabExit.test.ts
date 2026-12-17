@@ -383,6 +383,15 @@ describe("an executor that fails or cheats (regtest)", () => {
         expect(handle.status).toBe("failed");
         expect((await wallet.getBalance()).available).toBe(FAUCET_SATS);
         expect(await exitCoins(wallet)).toHaveLength(0);
+
+        // the failed registration forgot the executor's yes: the next payment is interactive
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            const next = await routerOf(wallet).route({ raw: destination, amount: EXIT_SATS });
+            expect(next.railId).toBe("onchain");
+        } finally {
+            warn.mockRestore();
+        }
     }, 240_000);
 
     it("funds nothing at an address the executor made up", async () => {
@@ -562,7 +571,7 @@ describe("an operator that charges for the exit (regtest)", () => {
         expect((await wallet.getBalance()).available).toBe(FAUCET_SATS - EXIT_SATS - FEE);
     }, 480_000);
 
-    it("takes a fee raised before the batch out of the payout, up to twice the quote", async () => {
+    it("takes a fee raised before the batch out of the payout, up to the contract's cap", async () => {
         setOnchainOutputFee(FEE);
         const wallet = await createWallet({ executorProvider: dyingAfterRegistering() });
         await fund(wallet);
@@ -581,7 +590,26 @@ describe("an operator that charges for the exit (regtest)", () => {
         expect(await paidTo(destination)).toEqual([EXIT_SATS + FEE - 350]);
     }, 480_000);
 
-    it("leaves the coin to the wallet when the fee is raised past twice the quote", async () => {
+    it("takes a fee that was free at the quote out of the payout, up to the 500 sats of headroom", async () => {
+        setOnchainOutputFee(0);
+        const wallet = await createWallet({ executorProvider: dyingAfterRegistering() });
+        await fund(wallet);
+        const destination = bitcoin("getnewaddress", "", "bech32");
+        const quote = await routerOf(wallet).route({ raw: destination, amount: EXIT_SATS });
+        expect(quote).toMatchObject({ railId: COLLAB_EXIT_RAIL, fee: 0, total: EXIT_SATS });
+        await (await quote.send()).settled({ timeoutMs: 60_000 });
+        expect(await executorUp()).toBe(false);
+
+        setOnchainOutputFee(FEE);
+        await startExecutor();
+
+        await waitFor("the exit", async () => (await paidTo(destination)).length > 0, {
+            timeout: 180_000,
+        });
+        expect(await paidTo(destination)).toEqual([EXIT_SATS - FEE]);
+    }, 480_000);
+
+    it("leaves the coin to the wallet when the fee is raised past the contract's cap", async () => {
         setOnchainOutputFee(FEE);
         const wallet = await createWallet({ executorProvider: dyingAfterRegistering() });
         await fund(wallet);
@@ -591,9 +619,10 @@ describe("an operator that charges for the exit (regtest)", () => {
         await (await quote.send()).settled({ timeoutMs: 60_000 });
         const fundedAt = Date.now();
 
-        setOnchainOutputFee(500);
+        // The cap is max(2 * FEE, 500) = 500: one sat more is refused.
+        setOnchainOutputFee(600);
         await startExecutor();
-        // Three batches the executor could have joined, at 2 * FEE sats of fee at most.
+        // Three batches the executor could have joined, at 500 sats of fee at most.
         await new Promise((r) => setTimeout(r, 3 * BATCH_MS));
         expect(await paidTo(destination)).toEqual([]);
         expect((await exitCoins(wallet)).map((c) => c.value)).toEqual([EXIT_SATS + FEE]);

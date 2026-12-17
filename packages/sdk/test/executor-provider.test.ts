@@ -9,9 +9,11 @@ import {
 } from "../src/script/executor/executorTemplate";
 import {
     delegatedContracts,
+    COLLAB_EXIT_SUPPORT_TTL_MS,
     ExecutorManagerImpl,
     watchExecutorContracts,
 } from "../src/wallet/executor";
+import { createDefaultPaymentRouter } from "../src/payment";
 import { ExecutorContractHandler } from "../src/contracts/handlers/executor";
 import { ArkadeContractHandler } from "../src/contracts/handlers/arkade";
 import { WALLET_RECEIVE_SOURCE } from "../src/contracts/metadata";
@@ -1563,6 +1565,75 @@ describe("ExecutorManagerImpl.supportsCollabExit", () => {
         expect(await manager.supportsCollabExit()).toBe(true);
         expect(provider.listTemplates).toHaveBeenCalledTimes(2);
         expect(provider.listTemplates).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) });
+    });
+
+    it("asks again once a yes is older than the TTL", async () => {
+        vi.useFakeTimers();
+        try {
+            const provider = makeProvider();
+            provider.listTemplates.mockResolvedValue([
+                { id: COLLAB_EXIT_TEMPLATE_ID, status: "active" },
+            ]);
+            const manager = new ExecutorManagerImpl(provider, wallet);
+            expect(await manager.supportsCollabExit()).toBe(true);
+            vi.advanceTimersByTime(COLLAB_EXIT_SUPPORT_TTL_MS - 1);
+            expect(await manager.supportsCollabExit()).toBe(true);
+            expect(provider.listTemplates).toHaveBeenCalledTimes(1);
+            vi.advanceTimersByTime(1);
+            expect(await manager.supportsCollabExit()).toBe(true);
+            expect(provider.listTemplates).toHaveBeenCalledTimes(2);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("forgets a yes when a registration fails, so the next call asks again", async () => {
+        const provider = makeProvider({ inputs: [] });
+        provider.listTemplates.mockResolvedValue([
+            { id: COLLAB_EXIT_TEMPLATE_ID, status: "active" },
+        ]);
+        provider.registerDelegation.mockRejectedValueOnce(new Error("executor down"));
+        const manager = new ExecutorManagerImpl(provider, wallet);
+        expect(await manager.supportsCollabExit()).toBe(true);
+        await expect(
+            manager.registerCollabExit("bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080", {
+                maxFee: 1000,
+            }),
+        ).rejects.toThrow("executor down");
+        provider.listTemplates.mockRejectedValueOnce(new Error("executor down"));
+        await expect(manager.supportsCollabExit()).rejects.toThrow("executor down");
+        expect(provider.listTemplates).toHaveBeenCalledTimes(2);
+    });
+
+    it("routes the next payment to onchain after a send fails against a dead executor", async () => {
+        const provider = makeProvider({ inputs: [] });
+        provider.listTemplates.mockResolvedValue([
+            { id: COLLAB_EXIT_TEMPLATE_ID, status: "active" },
+        ]);
+        provider.registerDelegation.mockRejectedValue(new Error("executor down"));
+        const manager = new ExecutorManagerImpl(provider, wallet);
+        const send = vi.fn();
+        const router = createDefaultPaymentRouter({
+            arkProvider: { getInfo: async () => ({ fees: { intentFee: {}, txFeeRate: "1" } }) },
+            getSpendableVtxos: async () => [{ value: 100_000 }],
+            getOperatorInfo: async () => ({
+                utxoMinAmount: 0n,
+                utxoMaxAmount: -1n,
+                vtxoMaxAmount: -1n,
+            }),
+            getExecutorManager: async () => manager,
+            send,
+        } as any);
+        const request = { raw: "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080", amount: 10_000 };
+
+        const first = await router.route(request);
+        expect(first.railId).toBe("collab-exit");
+        // the executor dies after the route was chosen
+        provider.listTemplates.mockRejectedValue(new Error("executor down"));
+        await expect((await first.send()).settled()).rejects.toThrow("executor down");
+        expect(send).not.toHaveBeenCalled();
+
+        expect((await router.route(request)).railId).toBe("onchain");
     });
 });
 

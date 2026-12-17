@@ -12,17 +12,32 @@ const fees = { intentFee: { onchainOutput: "200.0", offchainInput: "amount * 0.0
 
 const executor = (supported = true) => ({
     supportsCollabExit: vi.fn(async () => supported),
-    registerCollabExit: vi.fn(async () => ({ address: contract }) as never),
+    registerCollabExit: vi.fn(
+        async (_destination: string, _options: { maxFee: number }) =>
+            ({ address: contract }) as never,
+    ),
 });
 
 const rail = (ex: ReturnType<typeof executor> | null = executor()) =>
     collabExitRail({ feeInfo: async () => fees as never, executor: async () => ex ?? undefined });
 
+/** What the operator advertises; `-1` is unlimited. */
+const limits = (l: { utxoMin?: bigint; utxoMax?: bigint; vtxoMax?: bigint } = {}) => ({
+    utxoMinAmount: l.utxoMin ?? 0n,
+    utxoMaxAmount: l.utxoMax ?? -1n,
+    vtxoMaxAmount: l.vtxoMax ?? -1n,
+});
+
 const ctx = (
     send = vi.fn(async () => "txFUND"),
     coins: unknown[] = [{ value: 100_000 }],
+    operator = limits(),
 ): RouterContext => ({
-    wallet: { send, getSpendableVtxos: async () => coins } as never,
+    wallet: {
+        send,
+        getSpendableVtxos: async () => coins,
+        getOperatorInfo: async () => operator,
+    } as never,
     prefs: {},
 });
 
@@ -102,6 +117,88 @@ describe("collabExitRail", () => {
         const quote = await rail(ex).quote({ raw: segwit, amount: 10_000 }, ctx(send));
         await expect((await quote.send()).settled()).rejects.toThrow("refused");
         expect(send).not.toHaveBeenCalled();
+    });
+
+    describe("the operator's limits", () => {
+        const req = { raw: segwit, amount: 10_000 };
+        const under = (operator: ReturnType<typeof limits>) => ctx(undefined, undefined, operator);
+
+        it("drops itself under the payout floor, the larger of dust and utxoMinAmount", async () => {
+            expect(await rail().available!(req, under(limits({ utxoMin: 10_000n })))).toBe(true);
+            expect(await rail().available!(req, under(limits({ utxoMin: 10_001n })))).toBe(false);
+            expect(await rail().available!({ ...req, amount: 546 }, under(limits()))).toBe(true);
+            expect(await rail().available!({ ...req, amount: 545 }, under(limits()))).toBe(false);
+        });
+
+        it("drops itself over utxoMaxAmount, and takes any amount with -1", async () => {
+            expect(await rail().available!(req, under(limits({ utxoMax: 10_000n })))).toBe(true);
+            expect(await rail().available!(req, under(limits({ utxoMax: 9_999n })))).toBe(false);
+            expect(await rail().available!(req, under(limits({ utxoMax: 0n })))).toBe(false);
+            expect(
+                await rail().available!(
+                    { ...req, amount: 99_000 },
+                    ctx(undefined, [{ value: 1_000_000 }], limits({ utxoMax: -1n })),
+                ),
+            ).toBe(true);
+        });
+
+        it("drops itself when amount plus fee is more than one coin may hold", async () => {
+            // fee 304 at 10,000
+            expect(await rail().available!(req, under(limits({ vtxoMax: 10_304n })))).toBe(true);
+            expect(await rail().available!(req, under(limits({ vtxoMax: 10_303n })))).toBe(false);
+        });
+
+        it("makes quote() throw on the same conditions", async () => {
+            await expect(rail().quote(req, under(limits({ utxoMin: 10_001n })))).rejects.toThrow(
+                "minimum",
+            );
+            await expect(rail().quote(req, under(limits({ utxoMax: 9_999n })))).rejects.toThrow(
+                "maximum",
+            );
+            await expect(rail().quote(req, under(limits({ vtxoMax: 10_303n })))).rejects.toThrow(
+                "coin maximum",
+            );
+        });
+    });
+
+    describe("the fee headroom", () => {
+        const registered = async (
+            amount: number,
+            schedule: { onchainOutput?: string } = {},
+            operator = limits(),
+        ) => {
+            const ex = executor();
+            const r = collabExitRail({
+                feeInfo: async () =>
+                    ({ intentFee: { onchainOutput: schedule.onchainOutput ?? "0.0" } }) as never,
+                executor: async () => ex,
+            });
+            const quote = await r.quote(
+                { raw: segwit, amount },
+                ctx(undefined, undefined, operator),
+            );
+            await (await quote.send()).settled();
+            return { fee: quote.fee, maxFee: ex.registerCollabExit.mock.calls[0][1].maxFee };
+        };
+
+        it("allows 500 sats over a quote of nothing", async () => {
+            expect(await registered(10_000)).toEqual({ fee: 0, maxFee: 500 });
+        });
+
+        it("caps it so the payout stays at the operator's minimum", async () => {
+            // 600 sats can lose only 54 before it is under the 546 floor
+            expect(await registered(600)).toEqual({ fee: 0, maxFee: 54 });
+            expect(await registered(546)).toEqual({ fee: 0, maxFee: 0 });
+            const floor = limits({ utxoMin: 1_000n });
+            expect(await registered(1_200, {}, floor)).toEqual({ fee: 0, maxFee: 200 });
+        });
+
+        it("still allows twice a fee that doubles to more than 500", async () => {
+            expect(await registered(10_000, { onchainOutput: "304.0" })).toEqual({
+                fee: 304,
+                maxFee: 608,
+            });
+        });
     });
 
     it("leaves an Arkade address to the ark rail", () => {

@@ -271,7 +271,10 @@ describe("the quote a rail hands the router", () => {
 });
 
 const executor = { supportsCollabExit: async () => true, registerCollabExit: vi.fn() };
-const funded = { getSpendableVtxos: async () => [{ value: 200_000_000_000 }] };
+const funded = {
+    getSpendableVtxos: async () => [{ value: 200_000_000_000 }],
+    getOperatorInfo: async () => ({ utxoMinAmount: 0n, utxoMaxAmount: -1n, vtxoMaxAmount: -1n }),
+};
 
 describe("ranking against core's rails", () => {
     // The exits are never quoted here: `options()` only runs `match`/`available`, so a
