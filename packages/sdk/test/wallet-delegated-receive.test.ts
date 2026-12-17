@@ -8,6 +8,8 @@ import {
     RestArkProvider,
     Wallet,
     type Contract,
+    ESPLORA_URL,
+    EsploraProvider,
 } from "../src";
 import { RETIRED_EMULATOR_PUBKEYS } from "../src/networks";
 import { DEFAULT_TEMPLATE_IDS } from "../src/script/executor/executorTemplate";
@@ -84,6 +86,7 @@ async function hdWallet({ opted = true }: { opted?: boolean } = {}) {
         identity: hd,
         walletMode: "hd",
         arkProvider: new RestArkProvider("http://localhost:7070"),
+        onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         storage: { walletRepository: new InMemoryWalletRepository(), contractRepository },
         settlementConfig: false,
         executorProvider: executor.provider,

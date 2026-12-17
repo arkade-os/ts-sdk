@@ -17,6 +17,8 @@ import {
     ArkAddress,
     CSVMultisigTapscript,
     DescriptorIdentity,
+    ESPLORA_URL,
+    ElectrumOnchainProvider,
     EsploraProvider,
     HDDescriptorProvider,
     InMemoryWalletRepository,
@@ -305,10 +307,20 @@ export const pointedSolver = (
     };
 };
 
-/** Answers the default L1 chain's fee estimate without a network, as unavailable until a
- * test gives it a rate: a regtest stack on this host must not price a unit quote. */
-export const stubFeeEstimate = () =>
+/** Answers the L1 chain's fee estimate, Electrum's or Esplora's, without a network, as unavailable
+ * until a test gives it a rate: a regtest stack on this host must not price a unit quote. Returns
+ * the default Electrum provider's. */
+export const stubFeeEstimate = () => {
     vi.spyOn(EsploraProvider.prototype, "getFeeRate").mockClear().mockResolvedValue(undefined);
+    return vi
+        .spyOn(ElectrumOnchainProvider.prototype, "getFeeRate")
+        .mockClear()
+        .mockResolvedValue(undefined);
+};
+
+/** The chain the onchain corridor defaulted to before Electrum. With no stack on this host its reads
+ * fail at once, where Electrum's wait for a connection outlasts a test. */
+export const regtestEsplora = { esploraUrl: ESPLORA_URL.regtest };
 
 /** A feed answering a fixed price, and a count of how often it was asked. */
 export const feedServing = (price = 100_000): { fetch: typeof fetch; calls: () => number } => {

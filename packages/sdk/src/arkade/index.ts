@@ -142,4 +142,4 @@ export {
     type PartialOperatorProvider,
     type ArkadeServerProvider,
 } from "./contract";
-export { resolveArkadeService, resolveOperator } from "./service";
+export { resolveArkadeService, resolveOperator, resolveOperatorUrl } from "./service";

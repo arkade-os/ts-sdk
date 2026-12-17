@@ -27,6 +27,8 @@ import {
     type OperatorProvider,
     type OnchainProvider,
     DelegateProvider,
+    ESPLORA_URL,
+    EsploraProvider,
 } from "../src";
 import { TEST_PUB_KEY, TEST_DELEGATE_PUB_KEY, TEST_SERVER_PUB_KEY } from "./contracts/helpers";
 import type { ExtendedCoin, ExtendedVirtualCoin } from "../src/wallet";
@@ -68,6 +70,8 @@ describe("Wallet", () => {
     // X-only pubkey (without the 02/03 prefix)
     const mockServerKeyHex = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
     const mockIdentity = SingleKey.fromHex(mockPrivKeyHex);
+    const mutinynetOnchainWallet = () =>
+        OnchainWallet.create(mockIdentity, "mutinynet", new EsploraProvider(ESPLORA_URL.mutinynet));
 
     beforeEach(async () => {
         mockFetch.mockReset();
@@ -88,6 +92,7 @@ describe("Wallet", () => {
             // never seen this wallet's VTXOs: phantom coins and missed receipts, no error.
             await expect(
                 Wallet.create({
+                    onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
                     identity: mockIdentity,
                     arkProvider: {
                         getInfo: vi.fn(),
@@ -168,7 +173,7 @@ describe("Wallet", () => {
         it("should calculate balance from coins", async () => {
             mockFetch.mockResolvedValueOnce(jsonResponse(mockUTXOs));
 
-            const wallet = await OnchainWallet.create(mockIdentity, "mutinynet");
+            const wallet = await mutinynetOnchainWallet();
 
             const balance = await wallet.getBalance();
             expect(balance).toBe(100000);
@@ -258,6 +263,7 @@ describe("Wallet", () => {
             const wallet = await Wallet.create({
                 identity: mockIdentity,
                 arkProvider: new RestOperatorProvider("http://localhost:7070"),
+                onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
             });
             await (await wallet.getContractManager()).whenBooted?.();
 
@@ -289,7 +295,7 @@ describe("Wallet", () => {
         it("should return coins from provider", async () => {
             mockFetch.mockResolvedValueOnce(jsonResponse(mockUTXOs));
 
-            const wallet = await OnchainWallet.create(mockIdentity, "mutinynet");
+            const wallet = await mutinynetOnchainWallet();
 
             const coins = await wallet.getCoins();
             expect(coins).toEqual(mockUTXOs);
@@ -373,7 +379,7 @@ describe("Wallet", () => {
         });
 
         it("should throw error when amount is negative", async () => {
-            const wallet = await OnchainWallet.create(mockIdentity, "mutinynet");
+            const wallet = await mutinynetOnchainWallet();
 
             await expect(
                 wallet.send({
@@ -389,7 +395,7 @@ describe("Wallet", () => {
             mockFetch.mockResolvedValueOnce(jsonResponse(mockUTXOs));
             mockFetch.mockResolvedValueOnce(jsonResponse({ "1": mockFeeRate }));
 
-            const wallet = await OnchainWallet.create(mockIdentity, "mutinynet");
+            const wallet = await mutinynetOnchainWallet();
 
             await expect(
                 wallet.send({
@@ -400,7 +406,7 @@ describe("Wallet", () => {
         });
 
         it("should throw when amount is below dust", async () => {
-            const wallet = await OnchainWallet.create(mockIdentity, "mutinynet");
+            const wallet = await mutinynetOnchainWallet();
             await expect(
                 wallet.send({
                     address: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx",
@@ -410,7 +416,7 @@ describe("Wallet", () => {
         });
 
         it("should send funds when change amount is below dust", async () => {
-            const wallet = await OnchainWallet.create(mockIdentity, "mutinynet");
+            const wallet = await mutinynetOnchainWallet();
 
             mockFetch.mockResolvedValueOnce(jsonResponse(mockUTXOs));
             mockFetch.mockResolvedValueOnce(jsonResponse({ "1": mockFeeRate }));
@@ -425,7 +431,7 @@ describe("Wallet", () => {
         });
 
         it("should calculate different tx sizes for Segwit vs Taproot", async () => {
-            const wallet = await OnchainWallet.create(mockIdentity, "mutinynet");
+            const wallet = await mutinynetOnchainWallet();
 
             const coins: Coin[] = [
                 {
@@ -473,7 +479,7 @@ describe("Wallet", () => {
         });
 
         it("should resolve oscillation when change is near dust limit", async () => {
-            const wallet = await OnchainWallet.create(mockIdentity, "mutinynet");
+            const wallet = await mutinynetOnchainWallet();
 
             const feeRate = 10;
             // Tx with 1 input, 1 output (no change) ≈ 111 vBytes. Fee ≈ 1110.
@@ -777,6 +783,7 @@ describe("Wallet", () => {
             const wallet = await Wallet.create({
                 identity: mockIdentity,
                 arkProvider: new RestOperatorProvider("http://localhost:7070"),
+                onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
             });
 
             const readonlyWallet = await wallet.toReadonly();
@@ -804,6 +811,7 @@ describe("Wallet", () => {
             const wallet = await Wallet.create({
                 identity: mockIdentity,
                 arkProvider: new RestOperatorProvider("http://localhost:7070"),
+                onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
             });
 
             const readonlyWallet = await wallet.toReadonly();
@@ -858,6 +866,7 @@ describe("Wallet", () => {
             const wallet = await Wallet.create({
                 identity: mockIdentity,
                 arkProvider: new RestOperatorProvider("http://localhost:7070"),
+                onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
             });
 
             const readonlyWallet = await wallet.toReadonly();
@@ -1843,6 +1852,7 @@ describe("ReadonlyWallet", () => {
         mockFetch.mockResolvedValueOnce(jsonResponse(mockArkInfo));
 
         const readonlyWallet = await ReadonlyWallet.create({
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
             identity: readonlyIdentity,
             storage: {
                 walletRepository: new InMemoryWalletRepository(),
@@ -1990,6 +2000,7 @@ describe("ReadonlyWallet", () => {
         const readonlyWallet = await ReadonlyWallet.create({
             identity: readonlyIdentity,
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         });
 
         const balance = await readonlyWallet.getBalance();
@@ -2009,6 +2020,7 @@ describe("ReadonlyWallet", () => {
         const readonlyWallet = await ReadonlyWallet.create({
             identity: readonlyIdentity,
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         });
 
         // Should not have transaction methods
