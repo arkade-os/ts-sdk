@@ -74,6 +74,13 @@ describe("Quicknet verifier", () => {
         expect(fetch).toHaveBeenCalledTimes(2);
     });
 
+    it("rejects rounds outside the contract range before signature verification", () => {
+        const round = QUICKNET.maximumRound + 1;
+        expect(verifyQuicknet(round, first.signature)).toBe(false);
+        expect(createQuicknetVerifier().verify(round, first.signature)).toBe(false);
+        expect(check).not.toHaveBeenCalled();
+    });
+
     it("does not alias caller memory or remember failed checks", () => {
         const { verify } = createQuicknetVerifier(1);
         const input = Buffer.from(first.signature, "hex");

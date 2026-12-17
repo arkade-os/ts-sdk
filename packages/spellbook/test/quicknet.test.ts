@@ -69,8 +69,28 @@ describe("Quicknet order timing", () => {
         });
     });
 
+    it("keeps millisecond dates and checks ordering before rounding to whole seconds", () => {
+        expect(
+            quicknetOrderTiming(round, {
+                order: at(-0.25),
+                admission: at(-0.5),
+                settlement: at(1.5),
+            }),
+        ).toEqual({
+            orderedAt: drawAt - 1,
+            admittedAt: drawAt - 1,
+            settledAt: drawAt + 1,
+            drawAt,
+            orderToAdmissionSec: null,
+            admissionToDrawSec: 0,
+            drawToSettlementSec: 1,
+            orderToSettlementSec: 1,
+        });
+        expect(quicknetOrderTiming(round, { admission: at(0.5) }).admissionToDrawSec).toBeNull();
+    });
+
     it("omits unavailable and reversed intervals without inferring timestamps", () => {
-        for (const order of [new Date(0), new Date(NaN), at(-0.5), null, undefined])
+        for (const order of [new Date(0), new Date(NaN), new Date(-1), null, undefined])
             expect(quicknetOrderTiming(round, { order, admission: at(-1) })).toMatchObject({
                 orderedAt: null,
                 orderToAdmissionSec: null,

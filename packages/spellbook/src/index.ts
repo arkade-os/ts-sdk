@@ -18,6 +18,7 @@
  */
 
 import dia from "../lib/dia.ark";
+import vault from "../lib/vault.ark";
 import evmnet from "../lib/evmnet.ark";
 import quicknet from "../lib/quicknet.ark";
 import tokenVault from "../lib/token_vault.ark";
@@ -28,6 +29,7 @@ import member from "../contracts/beacon_member.ark";
 import order from "../contracts/beacon_order.ark";
 
 const sources = {
+    "lib/vault.ark": vault,
     "lib/dia.ark": dia,
     "lib/evmnet.ark": evmnet,
     "lib/quicknet.ark": quicknet,
@@ -55,6 +57,8 @@ function spell(name: keyof typeof sources) {
 
 /** Signed DIA OracleUpdate intents. */
 export const DIA = spell("lib/dia.ark");
+/** Reusable singleton, supply and proportional-claim checks for Arkade 0.2. */
+export const Vault = spell("lib/vault.ark");
 /** Pinned drand Quicknet verifier and round clock. */
 export const Quicknet = spell("lib/quicknet.ark");
 export const Evmnet = spell("lib/evmnet.ark");

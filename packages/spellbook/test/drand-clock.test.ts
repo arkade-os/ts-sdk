@@ -79,6 +79,19 @@ it.each(["quicknet", "evmnet"] as const)(
     },
 );
 
+it.each(["quicknet", "evmnet"] as const)("respects the %s contract round limit", (chain) => {
+    const clock = drandClock(chain);
+    const last = 0x7fff_ffff;
+    const scheduled = clock.timeOfRound(last);
+    expect(clock.roundAt(scheduled)).toBe(last);
+    expect(clock.futureRound(scheduled - 1, 0)).toBe(last);
+    expect(() => clock.timeOfRound(last + 1)).toThrow(RangeError);
+    expect(() => clock.roundAt(scheduled + clock.period)).toThrow(RangeError);
+    expect(() =>
+        drandFundingWindow(chain, scheduled * 1000, { leadMs: 0, minLifetimeSeconds: 0 }),
+    ).toThrow(RangeError);
+});
+
 it("rejects unknown chains, invalid timing policies and times outside the safe clock", () => {
     expect(() => drandClock("other" as "quicknet")).toThrow(RangeError);
     expect(() => drandProofUrl("evmnet", EVMNET.maximumRound + 1)).toThrow(RangeError);

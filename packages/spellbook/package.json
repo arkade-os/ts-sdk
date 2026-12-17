@@ -152,6 +152,16 @@
                 "types": "./dist/elastic-vault.d.cts",
                 "default": "./dist/elastic-vault.cjs"
             }
+        },
+        "./vault": {
+            "import": {
+                "types": "./dist/vault.d.ts",
+                "default": "./dist/vault.js"
+            },
+            "require": {
+                "types": "./dist/vault.d.cts",
+                "default": "./dist/vault.cjs"
+            }
         }
     },
     "files": [
@@ -160,7 +170,7 @@
         "contracts"
     ],
     "scripts": {
-        "build": "tsup src/index.ts src/quicknet.ts src/quicknet-clock.ts src/evmnet.ts src/evmnet-clock.ts src/token-vault.ts src/beacon-order.ts src/renewal.ts src/funding.ts src/odds.ts src/txid-reader.ts src/drand-clock.ts src/drand.ts src/elastic-vault.ts --format esm,cjs --dts --clean --loader .ark=text",
+        "build": "tsup src/index.ts src/quicknet.ts src/quicknet-clock.ts src/evmnet.ts src/evmnet-clock.ts src/token-vault.ts src/beacon-order.ts src/renewal.ts src/funding.ts src/odds.ts src/txid-reader.ts src/drand-clock.ts src/drand.ts src/elastic-vault.ts src/vault.ts --format esm,cjs --dts --clean --loader .ark=text",
         "compile": "node scripts/compile.mjs",
         "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
         "format": "biome format --write src test scripts",
@@ -230,6 +240,9 @@
             ],
             "elastic-vault": [
                 "dist/elastic-vault.d.ts"
+            ],
+            "vault": [
+                "dist/vault.d.ts"
             ]
         }
     },

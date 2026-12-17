@@ -103,6 +103,24 @@ describe("Quicknet publication", () => {
         expect(fetch).toHaveBeenCalledTimes(2);
     });
 
+    it.each(["request", "body"] as const)("bounds an uncooperative relay %s", async (stage) => {
+        const timeout = new AbortController();
+        const caller = new AbortController();
+        vi.spyOn(AbortSignal, "timeout").mockReturnValue(timeout.signal);
+        const hanging = new Promise<never>(() => {});
+        const reply = Response.json(beacon);
+        vi.spyOn(reply, "json").mockReturnValue(hanging);
+        const fetch = async () => (stage === "request" ? hanging : reply);
+        const stopped = fetchRound(beacon.round, { fetch, relays, signal: caller.signal });
+        await vi.advanceTimersByTimeAsync(0);
+        caller.abort(new Error("Relay stopped"));
+        await expect(stopped).rejects.toBe(caller.signal.reason);
+        const expired = fetchRound(beacon.round, { fetch, relays });
+        await vi.advanceTimersByTimeAsync(0);
+        timeout.abort();
+        await expect(expired).rejects.toThrow(QuicknetProofUnavailableError);
+    });
+
     it("preserves caller cancellation racing with a verified response", async () => {
         const caller = new AbortController();
         const reason = new Error("Caller stopped waiting");

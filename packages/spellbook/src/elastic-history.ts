@@ -1,3 +1,5 @@
+import { assertVaultParticipants } from "./vault-transition";
+
 type Outpoint = { txid: string; vout: number };
 type Head = { outpoint: Outpoint; navSats: bigint };
 
@@ -21,6 +23,8 @@ function uniqueOutput(seen: Set<string>, point: Outpoint): boolean {
  * Aggregate verified control heads, including parked slots. Supply belongs to the treasury.
  * Pass each head's committed NAV excluding its carrier and any unsettled inputs. The expected
  * slot count comes from the vault policy, independently of the heads returned by the index.
+ * This is arithmetic on a coherent snapshot. Counts cannot establish freshness.
+ * Verify the complete history and reread the unspent tips before quoting to a user.
  */
 export function elasticEquity(
     treasury: (Head & { supply: bigint; activeCount?: number }) | null | undefined,
@@ -69,10 +73,13 @@ type Step<T> = { txid: string; time: number; moves: ElasticMove<T>[] };
  * Replay verified lineages from a common activation, in caller-supplied control order.
  * A shared transaction advances all its controls together. Timestamps only break ties
  * between independent transactions whose predecessors have all been replayed.
+ * Decode the participating lane indices from the actual spending transaction.
+ * Inferring them from the histories would silently accept one half of a split.
  */
 export function orderElasticMoves<T>(
     histories: readonly (readonly T[])[],
     coinFor: (entry: T) => Outpoint & { createdAt?: Date },
+    participantsFor: (txid: string, entry: T) => readonly number[],
 ): ElasticMove<T>[][] {
     if (!histories.length) throw new Error("Missing vault histories");
     const seen = new Set<string>();
@@ -102,6 +109,18 @@ export function orderElasticMoves<T>(
             step.moves.push({ lane, before: history[i - 1], after });
             path.push(step);
         }
+    }
+    for (const step of steps.values()) {
+        const participants = participantsFor(step.txid, step.moves[0].after);
+        if (
+            !Array.isArray(participants) ||
+            participants.some((i) => !Number.isSafeInteger(i) || i < 0 || i >= paths.length)
+        )
+            throw new Error("Invalid vault participants");
+        assertVaultParticipants(
+            participants.map(String),
+            step.moves.map((m) => String(m.lane)),
+        );
     }
     const cursor = paths.map(() => 0);
     const ordered: ElasticMove<T>[][] = [];

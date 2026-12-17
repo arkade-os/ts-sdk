@@ -42,7 +42,7 @@ export class QuicknetProofUnavailableError extends Error {
 }
 
 export function verifyQuicknet(round: number, signature: string | Uint8Array): boolean {
-    if (!isRound(round)) return false;
+    if (!isRound(round) || round > QUICKNET.maximumRound) return false;
     try {
         const proof = signatureBytes(signature);
         const point = bls12_381.G1.Point.fromBytes(proof);

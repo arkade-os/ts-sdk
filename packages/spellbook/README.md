@@ -6,6 +6,44 @@ Reusable Arkade Language spells to import into your own contracts. Each spell is
 
 Write `import { DIA } from "@arkade-os/spellbook/lib/dia.ark";` in your contract and compile with `...DIA.files` in `files`. With the command line compiler, resolve the same import line from disk: `arkadec --include-path node_modules my.ark`.
 
+## Composing a vault
+
+The `Vault` spell supplies Arkade 0.2 contract checks. The `@arkade-os/spellbook/vault` subpath provides matching TypeScript accounting and transaction planning without loading a wallet, compiler or curve library. The application owns the keys, source of prices, durable journal and spending rules.
+
+| Component | What the application supplies | What the component checks |
+| --- | --- | --- |
+| `Vault.continueControl` | Immutable control asset ID, input and successor indices | One local unit returns to the same script. Verify the issuing transaction and global singleton supply separately. |
+| `Vault.pairedDelta` | Distinct claim and counter IDs and a signed change | Both transaction groups have the requested delta. The contract still pins the counter destination. |
+| `Vault.residual`, `Vault.proRata` | Comparable integer units, senior liabilities, balance and supply | Zero residual after a shortfall, then one floor division. Bound operands to the product's arithmetic limits before calling. |
+| `assertVaultControl`, `assertVaultSupply` | Authenticated issuer, control and holding information | Singleton supply and holding, exact accounting for locked counters, or a ceiling for transferable claims whose holders can burn independently. |
+| `composeVaultTransitions` | Current verified heads and transaction-derived participation, scripts and predecessor references | Atomic multi-control updates and disjoint parallel actions. Missing participants, stale heads, aliased outputs, silent retirement and conflicting inputs fail. |
+| `advanceVaultSubmission` | Current persisted state and a reconciled observation for the same transaction | A timeout keeps the request pending. Only definitive rejection or indexed acceptance resolves an uncertain send. |
+
+```ts
+import { composeVaultTransitions, vaultBalance, vaultProRata } from "@arkade-os/spellbook/vault";
+
+const position = vaultBalance(12_000n, 2_000n);
+const payment = vaultProRata(position.residual, 1n, 3n); // 3,333
+
+// Each independently verified step can spend multiple controls together.
+const next = composeVaultTransitions(heads, [merge, independentSpend], [
+    step => !step.retire?.length,
+    step => checkCommittedPayouts(step),
+]);
+```
+
+Decode each step's `participants` from the spending transaction independently of the indexer's returned history. Each head tracks one control asset and one distinct outpoint. Use one canonical asset ID and script encoding throughout. A script address can receive stray coins. Check genesis, the control relationship, original terms, and each spend's conservation and authorization before trusting a head. Run synchronous policy predicates that return true only on success. A child spending a new output needs a subsequent call against the new snapshot. Only an explicit, authorized `retire` list can omit a successor.
+
+Reserve every input together in durable storage. Persist the transaction ID, signed request and `submit` transition before broadcasting. A missing reply or empty index query leaves those inputs reserved. Reconcile the exact spend, including all its controls, before committing an `indexed` or definitive `rejected` observation. Other disjoint jobs can continue. Check renewals against the same commitments and deadlines. These pure functions have no storage or locking side effects.
+
+### Choosing a redemption policy
+
+Use `quoteVaultDeposit` and `quoteVaultWithdrawal` for positive NAV and supply. Genesis issuance and restart after a full burn belong to the contract. For a senior claim and residual capital, use `vaultBalance` and `vaultProRata` in the same integer unit, even when residual value reaches zero. For an issuer-attested NAV with a separate reserve, `quoteReserveRedemption` enforces an open window, sufficient cash, a positive payment and the requested minimum.
+
+`planVaultRedemptions` is for fee-free programs that support partial fills at verified total NAV. Order IDs must identify distinct funded outputs. Each payment burns only the paid units and returns the unburned shares to their owner. An expired request refunds in full. An unfillable request can wait while later requests fill. A 10,000-share request at 100,000 sats NAV and 100,000 supply with only 6,000 liquid sats can burn 6,000 shares for 6,000 sats and return 4,000 shares if authorized. A new request requires fresh authorization. On-chain checks must enforce the same pricing, signed terms, holder outputs, change and deadline. This planning API cannot change the existing Elastic cash-only covenant.
+
+The [bounded models](https://github.com/arkade-os/ts-sdk/tree/feat/coinflip-spellbook/spec/tla) exercise concurrent transitions, claims and fault cases. See `test/fixtures/vault-payout.ark` for an executable composed payout.
+
 ## Quicknet
 
 The `Quicknet` spell pins the drand Quicknet group key. Fix a future round and an ordered set of tickets in a prior spend. Use `Quicknet.requireFuture(round)` at admission, then `Quicknet.verify(round, proof)` at settlement with that same committed round. The contract checks a compressed 48-byte G1 proof. The operator clock and the beacon's publication and threshold assumptions remain part of the application.
@@ -151,7 +189,9 @@ Give the planner independently verified heads in control order. Use `undefined` 
 
 `encodeLiquidityOrder` and `decodeLiquidityOrder` handle the 66 bytes of packet 46. To prioritize funded requests, pass `{ fees, orders, member }` as a fourth argument to `planElasticVault`. Each request carries an `order`. The member callback checks the request and returns its input value and shares, or undefined if ineligible. The planner quotes requests in order against projected cash after available merges. It skips a final redemption until it can collect all four controls. Check funding, destination, deadlines and signed terms again against the actual inputs on fill. An expired request can refund its original sats and shares.
 
-Use `orderElasticMoves` to replay verified histories from a common activation, advancing shared transactions atomically. Use `elasticEquity(treasuryHead, slotHeads, 4)` for the combined NAV and the treasury's share supply. Exclude carriers and pending stakes from each head's NAV. Incomplete or contradictory heads yield no valuation. Pass the result to the `token-vault` share and position helpers below. Only transaction verification can establish that the heads are genuine and current.
+Use `orderElasticMoves(histories, coinFor, participantsFor)` to replay verified histories from a common activation. Decode the participating lane indices from each spending transaction in `participantsFor(txid, entry)`. A missing side of a shared move aborts replay. Before using `elasticEquity(treasuryHead, slotHeads, 4)`, verify the full history and reread the unspent tips as a coherent snapshot. Counts alone cannot detect two stale reads with offsetting changes. Exclude carriers and pending stakes from each head's NAV.
+
+Before signing a member, wager order or liquidity request call `assertRefundableFunding(Extension.fromTx(built.arkTx).getAssetPacket(), vout, shares)` from `@arkade-os/spellbook/funding`. Use `undefined` for plain sats and the expected asset ID and amount for shares. The refund leaves inspect packet 0 for the entire funding transaction. Even an unrelated sibling asset output makes a plain refund ineligible. Use dedicated plain funding transactions.
 
 ## Token vault and batches
 

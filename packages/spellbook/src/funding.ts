@@ -3,6 +3,46 @@ export interface FundingPolicy {
     readonly minChange: number;
 }
 
+interface FundingAssetPacket {
+    readonly groups: readonly {
+        readonly assetId: { toString(): string } | null;
+        readonly outputs: readonly { vout: number; amount: bigint }[];
+    }[];
+}
+
+/** Check the funding transaction before signing. Packet 0 covers all outputs, including siblings. */
+export function assertRefundableFunding(
+    packet: FundingAssetPacket | null,
+    vout: number,
+    shares?: { assetId: string; amount: bigint },
+): void {
+    if (!Number.isSafeInteger(vout) || vout < 0 || vout > 0xffff_ffff)
+        throw new RangeError("Invalid funding output index");
+    if (shares === undefined) {
+        if (packet !== null)
+            throw new Error("Plain refund requires funding without an asset packet");
+        return;
+    }
+
+    let matched = false;
+    for (const group of packet?.groups ?? []) {
+        for (const output of group.outputs) {
+            if (output.vout !== vout) continue;
+            if (
+                matched ||
+                !group.assetId ||
+                group.assetId.toString() !== shares.assetId ||
+                typeof shares.amount !== "bigint" ||
+                shares.amount <= 0n ||
+                output.amount !== shares.amount
+            )
+                throw new Error("Invalid refund share allocation");
+            matched = true;
+        }
+    }
+    if (!matched) throw new Error("Missing refund shares");
+}
+
 function assertSats(value: number, minimum: number, name: string): void {
     if (!Number.isSafeInteger(value) || value < minimum) {
         throw new RangeError(`${name} must be a safe integer of at least ${minimum}`);

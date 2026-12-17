@@ -149,10 +149,11 @@ export function createBeaconProtocol({
         );
         signal.throwIfAborted();
         try {
-            const beacon = await Promise.any(
+            const requests = Promise.any(
                 relays.map(async (relay) => {
                     const url = `${relay.replace(/\/+$/, "")}/${chainHash}/public/${round}`;
                     let reply = await request(url, { signal });
+                    signal.throwIfAborted();
                     if (options.retryNotFound) {
                         for (const delay of [200, 400, 800]) {
                             if (reply.status !== 404) break;
@@ -160,6 +161,7 @@ export function createBeaconProtocol({
                             await waitForPublication(delay, signal);
                             signal.throwIfAborted();
                             reply = await request(url, { signal, cache: "no-store" });
+                            signal.throwIfAborted();
                         }
                     }
                     if (!reply.ok) throw new Error(`${relay} returned HTTP ${reply.status}`);
@@ -177,7 +179,12 @@ export function createBeaconProtocol({
                     return asProof(round, body.signature);
                 }),
             );
-            options.signal?.throwIfAborted();
+            const aborted = new Promise<never>((_, reject) => {
+                signal.throwIfAborted();
+                signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+            });
+            const beacon = await Promise.race([requests, aborted]);
+            signal.throwIfAborted();
             return beacon;
         } catch (cause) {
             options.signal?.throwIfAborted();

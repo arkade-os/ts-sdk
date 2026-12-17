@@ -1,5 +1,42 @@
+import { asset, Extension, UnknownPacket } from "@arkade-os/sdk";
 import { describe, expect, it } from "vitest";
-import { maxFundingAmount, selectFunding } from "../src/funding";
+import { assertRefundableFunding, maxFundingAmount, selectFunding } from "../src/funding";
+
+describe("refund-compatible funding", () => {
+    const id = asset.AssetId.create("11".repeat(32), 0);
+    const shares = { assetId: id.toString(), amount: 100n };
+    const transfer = (assetId: asset.AssetId, vout: number) =>
+        asset.AssetGroup.create(
+            assetId,
+            null,
+            [asset.AssetInput.create(0, shares.amount)],
+            [asset.AssetOutput.create(vout, shares.amount)],
+            [],
+        );
+
+    it("requires the whole funding transaction to be plain for a sats-only refund", () => {
+        const plain = Extension.create([new UnknownPacket(44, new Uint8Array(58))]);
+        expect(() => assertRefundableFunding(plain.getAssetPacket(), 0)).not.toThrow();
+        const sibling = asset.Packet.create([transfer(id, 1)]);
+        expect(() => assertRefundableFunding(sibling, 0)).toThrow("asset packet");
+        expect(() => assertRefundableFunding(sibling, 1)).toThrow("asset packet");
+        expect(() => assertRefundableFunding(null, -1)).toThrow("output index");
+    });
+
+    it("checks the exact share allocation at the funded output", () => {
+        const other = asset.AssetId.create("22".repeat(32), 1);
+        const packet = asset.Packet.create([transfer(id, 0), transfer(other, 1)]);
+        expect(() => assertRefundableFunding(packet, 0, shares)).not.toThrow();
+        expect(() => assertRefundableFunding(null, 0, shares)).toThrow("share");
+        expect(() => assertRefundableFunding(packet, 1, shares)).toThrow("share");
+        expect(() => assertRefundableFunding(packet, 2, shares)).toThrow("share");
+        expect(() => assertRefundableFunding(packet, 0, { ...shares, amount: 1n })).toThrow(
+            "share",
+        );
+        const mixed = asset.Packet.create([transfer(id, 0), transfer(other, 0)]);
+        expect(() => assertRefundableFunding(mixed, 0, shares)).toThrow("share");
+    });
+});
 
 const policy = { maxInputs: 2, minChange: 330 };
 const coins = (...values: number[]) =>

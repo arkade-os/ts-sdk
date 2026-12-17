@@ -7,6 +7,7 @@ export const QUICKNET = Object.freeze({
     scheme: "bls-unchained-g1-rfc9380",
     genesis: 1692803367,
     period: 3,
+    maximumRound: 0x7fff_ffff,
 });
 
 export const QUICKNET_RELAYS = DRAND_RELAYS;

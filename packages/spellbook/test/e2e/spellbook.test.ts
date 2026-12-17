@@ -10,7 +10,9 @@ import {
 } from "@arkade-os/sdk";
 import { expect, it, vi } from "vitest";
 import priceFloor from "../fixtures/price-floor.ark";
-import { DIA } from "../../src";
+import { DIA, Vault } from "../../src";
+import { vaultBalance, vaultProRata } from "../../src/vault";
+import vaultPayout from "../fixtures/vault-payout.ark";
 
 const operatorUrl = `http://localhost:${process.env.ARKD_PORT ?? "7070"}`;
 const indexer = new RestIndexerProvider(operatorUrl);
@@ -109,6 +111,43 @@ it("spends only with a price DIA signed", { timeout: TIMEOUT }, async () => {
     expect(await vtxosAt(receiver)).toContainEqual(
         expect.objectContaining({ value: Number(AMOUNT) }),
     );
+});
+
+it("enforces composed senior and proportional claims on funded sats", {
+    timeout: TIMEOUT,
+}, async () => {
+    const entry = "vault-payout.ark";
+    const { program } = await compile(
+        { entry, files: { [entry]: vaultPayout, ...Vault.files } },
+        { singleOperatorKey: true },
+    );
+    const ark = await connect();
+    const holder = await randomP2TR();
+    const remainder = await randomP2TR();
+    const senior = 2_000n;
+    const units = 1n;
+    const supply = 3n;
+    const contract = ark.contract(program, {
+        holder: { version: 1n, program: holder.slice(2) },
+        remainder: { version: 1n, program: remainder.slice(2) },
+        senior,
+        units,
+        supply,
+    });
+    const [coin] = await fund(contract);
+    const payout = vaultProRata(vaultBalance(AMOUNT, senior).residual, units, supply);
+    const spend = (amount: bigint) =>
+        contract.functions
+            .distribute()
+            .from(coin)
+            .to(holder, amount)
+            .to(remainder, AMOUNT - amount)
+            .send();
+    await expect(spend(payout + 1n)).rejects.toMatchObject({ name: "INVALID_ARK_PSBT" });
+    await spend(payout);
+    const [paid, kept] = await Promise.all([vtxosAt(holder), vtxosAt(remainder)]);
+    expect(paid).toMatchObject([{ value: 3_333 }]);
+    expect(kept).toMatchObject([{ txid: paid[0].txid, value: 8_667 }]);
 });
 
 const randomOwner = () => SingleKey.fromRandomBytes().xOnlyPublicKey();

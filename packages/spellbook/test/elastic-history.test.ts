@@ -47,7 +47,48 @@ describe("elastic vault equity", () => {
 describe("elastic vault history", () => {
     const output = (id: number, vout: number, time = 0) => ({ coin: coin(id, vout, time) });
     type Entry = ReturnType<typeof output>;
-    const replay = (lanes: Entry[][]) => orderElasticMoves(lanes, (row) => row.coin);
+    const replay = (lanes: Entry[][]) =>
+        orderElasticMoves(
+            lanes,
+            (row) => row.coin,
+            (txid) =>
+                lanes.flatMap((entries, i) =>
+                    entries.some((e) => e.coin.txid === txid) ? [i] : [],
+                ),
+        );
+
+    it("rejects a stale slot or treasury even if both histories have a valid activation", () => {
+        const bank = [output(1, 0), output(2, 0)];
+        const slot = [output(1, 2), output(2, 1)];
+        for (const lanes of [
+            [bank, slot.slice(0, 1)],
+            [bank.slice(0, 1), slot],
+        ]) {
+            expect(() =>
+                orderElasticMoves(
+                    lanes,
+                    (r) => r.coin,
+                    () => [0, 1],
+                ),
+            ).toThrow(/participants/);
+        }
+        for (const bad of [[], [1, 1], [0, 2], [0.5], [NaN]]) {
+            expect(() =>
+                orderElasticMoves(
+                    [bank, slot],
+                    (r) => r.coin,
+                    () => bad,
+                ),
+            ).toThrow(/participants/);
+        }
+        expect(
+            orderElasticMoves(
+                [bank, slot],
+                (r) => r.coin,
+                () => [1, 0],
+            ),
+        ).toHaveLength(1);
+    });
 
     it("waits for every predecessor of a shared transaction even when timestamps regress", () => {
         const bank = [output(1, 0), output(4, 0, 100), output(2, 0, 1)];
