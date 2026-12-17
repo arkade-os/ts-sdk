@@ -13,7 +13,7 @@ import { Estimator } from "../../arkfee";
 import type { FeeInfo } from "../../providers/ark";
 import { offboardDestinationScript } from "../../wallet/ramps";
 import { DUST_AMOUNT } from "../../wallet/utils";
-import type { NormalizedExtendedVirtualCoin } from "../../wallet/vtxo";
+import { canSpendOffchain, type NormalizedExtendedVirtualCoin } from "../../wallet/vtxo";
 import { segwitProgram } from "../../script/executor/executorTemplate";
 import type { IExecutorManager } from "../../wallet/executor";
 
@@ -33,20 +33,23 @@ function segwitScript(address: string): Uint8Array | undefined {
     }
 }
 
+/** The coins `send` can fund the contract with: the named ones, else those it would pick from. */
+async function fundingCoins(
+    wallet: RouterContext["wallet"],
+    selected: NormalizedExtendedVirtualCoin[] | undefined,
+): Promise<NormalizedExtendedVirtualCoin[]> {
+    if (selected) {
+        const now = { timestamp: new Date() };
+        return selected.every((coin) => canSpendOffchain(coin, now)) ? selected : [];
+    }
+    return wallet.getSpendableVtxos({ withRecoverable: false, genericallySpendableOnly: true });
+}
+
 /**
  * When the funded contract's coin expires: with its earliest input. Unselected, that is the
  * wallet's earliest-expiring spendable coin, which generic selection spends first.
  */
-async function fundingExpiry(
-    wallet: RouterContext["wallet"],
-    selected: NormalizedExtendedVirtualCoin[] | undefined,
-): Promise<Date | undefined> {
-    const coins =
-        selected ??
-        (await wallet.getSpendableVtxos({
-            withRecoverable: false,
-            genericallySpendableOnly: true,
-        }));
+function fundingExpiry(coins: readonly NormalizedExtendedVirtualCoin[]): Date | undefined {
     let earliest: Date | undefined;
     for (const { expiresAt } of coins) {
         if (expiresAt && (!earliest || expiresAt < earliest)) earliest = expiresAt;
@@ -99,14 +102,20 @@ export function collabExitRail(deps: {
     return {
         id: COLLAB_EXIT_RAIL,
         match: (req) => btcTarget(req.raw) !== undefined,
-        available: async (req) => {
+        available: async (req, ctx: RouterContext) => {
             if (assetsOf(req).length > 0) return false;
             const address = btcTarget(req.raw);
-            if (address === undefined || !segwitScript(address)) return false;
+            const script = address === undefined ? undefined : segwitScript(address);
+            if (!script) return false;
             const amount = tryResolveSendAmount(req.raw, req.amount);
             if (amount === undefined || amount < DUST_AMOUNT) return false;
             const executor = await deps.executor();
-            return executor !== undefined && (await executor.supportsCollabExit());
+            if (!executor || !(await executor.supportsCollabExit())) return false;
+            const coins = await fundingCoins(ctx.wallet, selectionOf(req));
+            const balance = coins.reduce((sum, coin) => sum + coin.value, 0);
+            if (balance < amount) return false;
+            const fee = exitFee(await deps.feeInfo(), amount, script, fundingExpiry(coins));
+            return balance >= amount + fee;
         },
         quote: async (req, ctx: RouterContext) => {
             assertNoAssets(COLLAB_EXIT_RAIL, req);
@@ -121,7 +130,7 @@ export function collabExitRail(deps: {
                 await deps.feeInfo(),
                 amount,
                 script,
-                await fundingExpiry(ctx.wallet, selectedVtxos),
+                fundingExpiry(selectedVtxos ?? (await fundingCoins(ctx.wallet, undefined))),
             );
             const total = amount + fee;
             return {

@@ -276,6 +276,7 @@ afterAll(async () => {
 describe("an onchain send the solver cannot take (regtest)", () => {
     it("ranks the executor's exit after the swap and ahead of the interactive offboard", async () => {
         const wallet = await createWallet();
+        await fund(wallet);
         const router = routerOf(wallet);
         const destination = bitcoin("getnewaddress", "", "bech32");
 
@@ -351,6 +352,7 @@ describe("what the executor cannot take (regtest)", () => {
 
     it("drops the rail, not the router, while the executor is down", async () => {
         const wallet = await createWallet();
+        await fund(wallet);
         const router = routerOf(wallet);
         const destination = bitcoin("getnewaddress", "", "bech32");
         const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

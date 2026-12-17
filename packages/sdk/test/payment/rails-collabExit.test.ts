@@ -18,7 +18,10 @@ const executor = (supported = true) => ({
 const rail = (ex: ReturnType<typeof executor> | null = executor()) =>
     collabExitRail({ feeInfo: async () => fees as never, executor: async () => ex ?? undefined });
 
-const ctx = (send = vi.fn(async () => "txFUND"), coins: unknown[] = []): RouterContext => ({
+const ctx = (
+    send = vi.fn(async () => "txFUND"),
+    coins: unknown[] = [{ value: 100_000 }],
+): RouterContext => ({
     wallet: { send, getSpendableVtxos: async () => coins } as never,
     prefs: {},
 });
@@ -40,6 +43,24 @@ describe("collabExitRail", () => {
         ],
     ])("drops itself for %s", async (_, r, req) => {
         expect(await r.available!(req, ctx())).toBe(false);
+    });
+
+    it("needs coins that cover the fee on top of the amount", async () => {
+        const req = { raw: segwit, amount: 10_000 };
+        const holding = (value: number) => ctx(undefined, [{ value }]);
+        expect(await rail().available!(req, holding(10_303))).toBe(false);
+        expect(await rail().available!(req, holding(10_304))).toBe(true);
+    });
+
+    it("counts only the named coins, and none when one cannot be spent offchain", async () => {
+        const named = (...coins: unknown[]) =>
+            rail().available!(
+                { raw: segwit, amount: 10_000, selectedVtxos: coins as never },
+                ctx(),
+            );
+        expect(await named({ value: 20_000 })).toBe(true);
+        expect(await named({ value: 5_000 })).toBe(false);
+        expect(await named({ value: 20_000 }, { value: 20_000, isSwept: true })).toBe(false);
     });
 
     it("quotes the executor's intent fee, then funds the contract with it after registering", async () => {

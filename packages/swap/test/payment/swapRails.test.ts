@@ -271,12 +271,16 @@ describe("the quote a rail hands the router", () => {
 });
 
 const executor = { supportsCollabExit: async () => true, registerCollabExit: vi.fn() };
+const funded = { getSpendableVtxos: async () => [{ value: 200_000_000_000 }] };
 
 describe("ranking against core's rails", () => {
-    // The collaborative exit is never quoted here — `options()` only runs
-    // `match`/`available`, both fee-free — so the fee source stays a stub.
+    // The exits are never quoted here: `options()` only runs `match`/`available`, so a
+    // schedule that charges nothing is enough.
     const router = (client: SwapRailClient, withExecutor = true): PaymentRouter =>
-        new PaymentRouter({ wallet: ctxWallet, prefs: { priority: [...SWAP_ROUTER_PRIORITY] } })
+        new PaymentRouter({
+            wallet: funded as never,
+            prefs: { priority: [...SWAP_ROUTER_PRIORITY] },
+        })
             .use(arkRail())
             .use(onchainRail({ feeInfo: async () => ({}) as never }))
             .use(
@@ -330,7 +334,11 @@ describe("ranking against core's rails", () => {
     });
 
     it("registers its rails in its order", async () => {
-        const wallet = { getExecutorManager: async () => executor } as never;
+        const wallet = {
+            ...funded,
+            getExecutorManager: async () => executor,
+            arkProvider: { getInfo: async () => ({ fees: {} }) },
+        } as never;
         const built = createSwapPaymentRouter(wallet, double(), {
             claimFeeRateSatVb: CLAIM_RATE,
         });

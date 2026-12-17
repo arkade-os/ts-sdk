@@ -12,6 +12,7 @@ const wallet = (executor?: { supportsCollabExit: () => Promise<boolean> }) =>
             getInfo: vi.fn().mockResolvedValue({ fees: { intentFee: {}, txFeeRate: "1" } }),
         },
         getExecutorManager: vi.fn().mockResolvedValue(executor),
+        getSpendableVtxos: vi.fn().mockResolvedValue([{ value: 100_000 }]),
     }) as any;
 
 describe("createDefaultPaymentRouter(wallet)", () => {
