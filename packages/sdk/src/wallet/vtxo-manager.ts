@@ -62,8 +62,9 @@ import {
     markSdkPicked,
 } from "./utils";
 import { providerFeeRate } from "./onchain";
+import { runWithCrossInstanceLock } from "../utils/webLock";
 import { logExcludedVtxos, outpointExclusion, outpointReasons } from "../contracts/spendability";
-import { delegatedContracts } from "./executor";
+import { COLLAB_EXIT_RECOVERY_KEY, delegatedContracts } from "./executor";
 
 /**
  * Outpoints (`txid:vout`) of VTXOs whose contract signer is past its cutoff (`EXPIRED`) and that
@@ -163,26 +164,6 @@ const IMPORTED_RECOVERY_LOCK_NAME = "arkade-imported-recovery";
 
 /** Web Locks name for the executor watch refresh: one context per origin asks the executor. */
 const EXECUTOR_REFRESH_LOCK_NAME = "arkade-executor-refresh";
-
-/**
- * Run `fn` under an exclusive Web Lock when `navigator.locks` exists, else (Node, React Native)
- * uncoordinated. `ifAvailable`: if another context holds the lock, skip this cycle rather than
- * queue — that context does the work and the next poll re-checks.
- */
-async function runWithCrossInstanceLock(name: string, fn: () => Promise<void>): Promise<void> {
-    const locks =
-        typeof globalThis !== "undefined" && typeof globalThis.navigator !== "undefined"
-            ? globalThis.navigator.locks
-            : undefined;
-    if (!locks) {
-        await fn();
-        return;
-    }
-    await locks.request(name, { ifAvailable: true, mode: "exclusive" }, async (lock) => {
-        if (lock === null) return;
-        await fn();
-    });
-}
 
 /**
  * Maximum number of VTXOs in a single settlement intent; the overflow waits for the next cycle.
@@ -1618,6 +1599,61 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
             // being non-throwing.
             console.error("Imported arkcash recovery pass failed:", error);
         }
+    }
+
+    /**
+     * Take back, through a batch of its own, one coin of a collab-exit contract that expired or was
+     * swept before the Executor exited it: an offchain send cannot spend such a coin, a batch can.
+     * It is settled alone to {@link IWallet.getAddress}, net of the intent and output fees; a coin
+     * that cannot pay them, or leaves under dust, is skipped with a warning.
+     *
+     * The outpoint goes on the contract row before the settle and the commitment txid after it,
+     * so a later reader tells this recovery from the Executor's exit: both spend the coin in a
+     * batch. A failed settle leaves the empty marker, and a retry writes it again.
+     *
+     * @returns The settlement's txid, or undefined for a skipped coin.
+     */
+    async recoverCollabExitCoin(coin: NormalizedExtendedVirtualCoin): Promise<string | undefined> {
+        const wallet = this.wallet;
+        const outpoint = `${coin.txid}:${coin.vout}`;
+        const info = await this.getInfoProvider()?.getInfo();
+        const estimator = new Estimator(info?.fees.intentFee ?? {});
+        const { payable, net } = priceSettlementInputs([coin], estimator);
+        const address = await wallet.getAddress();
+        const amount =
+            payable.length > 0
+                ? deductOffchainOutputFee(subtotalOf(payable, net), estimator, address)
+                : undefined;
+        if (amount === undefined || amount < getDustAmount(wallet)) {
+            console.warn(
+                `The collab exit coin ${outpoint} is worth less than its fees, left in place`,
+            );
+            return undefined;
+        }
+        const manager = await wallet.getContractManager();
+        const recorded = async (txid: string): Promise<void> => {
+            const [row] = await manager.getContracts({ script: coin.script });
+            if (!row) return;
+            const marks = row.metadata?.[COLLAB_EXIT_RECOVERY_KEY];
+            await manager.updateContract(row.script, {
+                metadata: {
+                    ...row.metadata,
+                    [COLLAB_EXIT_RECOVERY_KEY]: {
+                        ...(typeof marks === "object" && marks !== null ? marks : {}),
+                        [outpoint]: txid,
+                    },
+                },
+            });
+        };
+        await recorded("");
+        const txid = await wallet.settle(
+            markSdkPicked({ inputs: [coin], outputs: [{ address, amount }] }),
+        );
+        // Bookkeeping only: the coin is back, so a failed write must not fail the recovery.
+        await recorded(txid).catch((e) =>
+            console.warn(`Failed to record the recovery ${txid} of ${outpoint}`, e),
+        );
+        return txid;
     }
 
     /**

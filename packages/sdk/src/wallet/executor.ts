@@ -67,6 +67,12 @@ export const DELEGATION_REGISTERED_KEY = "delegationRegisteredAt";
 export const DELEGATION_LOCAL_STATUS = "local";
 /** Metadata key: the onchain address a collab-exit contract pays, which marks its row. */
 export const COLLAB_EXIT_DESTINATION_KEY = "collabExitDestination";
+/**
+ * Metadata key: the coins the wallet took back from a collab-exit contract through a batch, as
+ * `{ [outpoint]: commitmentTxid }`. The txid is empty until the batch ends, so a coin that is
+ * listed and spent by a batch is a recovery, not the Executor's exit.
+ */
+export const COLLAB_EXIT_RECOVERY_KEY = "collabExitRecovery";
 
 /** How a delegated watch was registered, persisted on its contract row. */
 export interface ExecutorWatchMetadata {
@@ -647,7 +653,9 @@ export interface IExecutorManager {
     /**
      * Register a collaborative exit to `destination`, a segwit address, that the executor runs in
      * its next batch. The contract is persisted, not generically spendable, so the wallet sends
-     * back to itself a coin the executor has not exited after an hour.
+     * back to itself a coin the executor has not exited: with the wallet open, 60 to 70 minutes
+     * after it was funded, or at its next start. A coin that expired or was swept meanwhile is
+     * taken back through a batch of its own, unless `settlementConfig` is `false`.
      */
     registerCollabExit(
         destination: string,

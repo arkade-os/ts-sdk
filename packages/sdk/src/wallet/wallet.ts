@@ -230,6 +230,7 @@ import {
 } from "./executor";
 import { timelockToSequence } from "../utils/timelock";
 import { clearSyncCursor, updateWalletState } from "../utils/syncCursors";
+import { runWithCrossInstanceLock } from "../utils/webLock";
 import {
     validateVtxosForScript,
     saveVtxosForContract,
@@ -401,6 +402,10 @@ const EXECUTOR_REFRESHED_KEY = "executorRefreshedAt";
 const EXECUTOR_RECEIVE_RETRY_MS = 10 * 60 * 1000;
 /** The executor exits a collab-exit coin in its next batch: one older than this, it is failing to. */
 const COLLAB_EXIT_RECLAIM_AFTER_MS = 60 * 60 * 1000;
+/** How often the reclaim loop looks again, after its pass at startup. */
+const COLLAB_EXIT_PASS_INTERVAL_MS = 10 * 60 * 1000;
+/** Web Locks name for a reclaim pass: one context per origin sends the coins back. */
+const COLLAB_EXIT_RECLAIM_LOCK_NAME = "arkade-collab-exit-reclaim";
 
 function dedupeTimelocks(timelocks: RelativeTimelock[]): RelativeTimelock[] {
     const seen = new Set<string>();
@@ -2967,6 +2972,12 @@ export class Wallet
     private _executorRefreshedAt = 0;
     private _executorBoot?: Promise<void>;
     private _executorRefreshing?: Promise<void>;
+    private _collabExitTimer?: ReturnType<typeof setTimeout>;
+    private _collabExitPass?: Promise<void>;
+    /** Ends with the sends of the running pass, which is all `dispose` waits for. */
+    private _collabExitSent?: Promise<void>;
+    /** Coins already warned about, so a pass every ten minutes does not repeat itself. */
+    private readonly _collabExitWarned = new Set<string>();
     /**
      * Set by dispose: a refresh stops between watches, and its queued writes do nothing. Rotations
      * still drain.
@@ -3351,8 +3362,11 @@ export class Wallet
             }
             // First: a rotation then extends from watches that are still held.
             await this.refreshExecutorWatches();
+            // Until its sends are over, not its settles: dispose waits for this boot.
+            void this.reclaimCollabExits();
+            await this._collabExitSent;
             if (rotates) await this.onBoardChain(() => this.rotateForExecutorCoinAtBoot());
-        })();
+        })().finally(() => this.scheduleCollabExitPass());
     }
 
     /**
@@ -3366,45 +3380,113 @@ export class Wallet
     refreshExecutorWatches(): Promise<void> {
         this._executorRefreshing ??= this.refreshExecutorWatchesNow()
             .then(() => this.syncReceiveDelegation())
-            .then(() => this.reclaimCollabExits())
             .finally(() => {
                 this._executorRefreshing = undefined;
             });
         return this._executorRefreshing;
     }
 
-    private async reclaimCollabExits(): Promise<void> {
-        if (!this._executorManager) return;
-        try {
-            const manager = await this.getContractManager();
-            const scripts = new Set(
-                (await manager.getContracts({ type: "arkade" }))
-                    .filter((c) => typeof c.metadata?.[COLLAB_EXIT_DESTINATION_KEY] === "string")
-                    .map((c) => c.script),
-            );
-            if (scripts.size === 0) return;
-            const overdue = Date.now() - COLLAB_EXIT_RECLAIM_AFTER_MS;
-            const stuck = (await this.getStoredVtxos({ withRecoverable: false })).filter(
-                (vtxo) => scripts.has(vtxo.script) && vtxo.createdAt.getTime() <= overdue,
-            );
-            if (stuck.length === 0) return;
-            const address = await this.getAddress();
-            for (const vtxo of stuck) {
-                if (this._executorStopping) return;
-                try {
-                    await this.send({
-                        recipients: [{ address, amount: vtxo.value }],
-                        selectedVtxos: [vtxo],
-                    });
-                } catch (e) {
+    /** Looks again {@link COLLAB_EXIT_PASS_INTERVAL_MS} after the last pass ended, until `dispose`. */
+    private scheduleCollabExitPass(): void {
+        if (this._executorStopping || this._collabExitTimer) return;
+        const timer = setTimeout(() => {
+            this._collabExitTimer = undefined;
+            void this.reclaimCollabExits().finally(() => this.scheduleCollabExitPass());
+        }, COLLAB_EXIT_PASS_INTERVAL_MS);
+        // Never what keeps a process alive.
+        (timer as { unref?: () => void }).unref?.();
+        this._collabExitTimer = timer;
+    }
+
+    /**
+     * @internal One pass of the reclaim loop, run at startup and every ten minutes for a wallet
+     * with an executor: takes back each coin a collab-exit contract still holds an hour after it
+     * was funded, which the Executor has not exited. Concurrent calls share one run, and a second
+     * tab skips while another holds the lock. Never throws.
+     *
+     * A coin the operator still lets the wallet spend goes back offchain. One that expired or was
+     * swept, which only a batch can spend, is settled alone, unless `settlementConfig` is
+     * `false`: that setting turns automatic settlement off, so the coin is only named in a
+     * warning. A coin held by {@link reserveVtxos} is left alone.
+     */
+    reclaimCollabExits(): Promise<void> {
+        if (!this._executorManager || this._executorStopping) return Promise.resolve();
+        if (this._collabExitPass) return this._collabExitPass;
+        let sendsDone!: () => void;
+        this._collabExitSent = new Promise<void>((resolve) => (sendsDone = resolve));
+        this._collabExitPass = runWithCrossInstanceLock(COLLAB_EXIT_RECLAIM_LOCK_NAME, () =>
+            this.collabExitPass(sendsDone),
+        )
+            .catch((e) =>
+                console.warn(
+                    "Failed to send back the collab exits the executor did not process",
+                    e,
+                ),
+            )
+            .finally(() => {
+                sendsDone();
+                this._collabExitPass = undefined;
+            });
+        return this._collabExitPass;
+    }
+
+    /** `sendsDone` is called once the offchain sends are over: a batch to settle may take long. */
+    private async collabExitPass(sendsDone: () => void): Promise<void> {
+        const manager = await this.getContractManager();
+        const scripts = new Set(
+            (await manager.getContracts({ type: "arkade" }))
+                .filter((c) => typeof c.metadata?.[COLLAB_EXIT_DESTINATION_KEY] === "string")
+                .map((c) => c.script),
+        );
+        if (scripts.size === 0) return;
+        const overdue = Date.now() - COLLAB_EXIT_RECLAIM_AFTER_MS;
+        const stuck = (await this.getStoredVtxos({ withRecoverable: true })).filter(
+            (vtxo) => scripts.has(vtxo.script) && vtxo.createdAt.getTime() <= overdue,
+        );
+        if (stuck.length === 0) return;
+        const now = await resolveTimeHeight(this.onchainProvider);
+        const isHeld = (vtxo: { txid: string; vout: number }) =>
+            this._heldOutpoints.has(`${vtxo.txid}:${vtxo.vout}`);
+        const unheld = stuck.filter((vtxo) => !isHeld(vtxo));
+        const address = await this.getAddress();
+        for (const vtxo of unheld.filter((v) => canSpendOffchain(v, now))) {
+            if (this._executorStopping) return;
+            // Naming a coin skips the hold check of the send: a reservation made since the read
+            // above has to be seen here.
+            if (isHeld(vtxo)) continue;
+            try {
+                await this.send({
+                    recipients: [{ address, amount: vtxo.value }],
+                    selectedVtxos: [vtxo],
+                });
+            } catch (e) {
+                console.warn(
+                    `Failed to send back the collab exit coin ${vtxo.txid}:${vtxo.vout}`,
+                    e,
+                );
+            }
+        }
+        sendsDone();
+        for (const vtxo of unheld.filter((v) => canRecoverOnchain(v, now))) {
+            if (this._executorStopping) return;
+            const outpoint = `${vtxo.txid}:${vtxo.vout}`;
+            if (this.settlementConfig === false) {
+                if (!this._collabExitWarned.has(outpoint)) {
+                    this._collabExitWarned.add(outpoint);
                     console.warn(
-                        `Failed to send back the collab exit coin ${vtxo.txid}:${vtxo.vout}`,
-                        e,
+                        `The collab exit coin ${outpoint} expired or was swept before the executor ` +
+                            "exited it, and settlement is off for this wallet: take it back with " +
+                            "settle({ inputs }).",
                     );
                 }
+                continue;
             }
-        } catch (e) {
-            console.warn("Failed to send back the collab exits the executor did not process", e);
+            if (isHeld(vtxo)) continue;
+            try {
+                await (await this.getVtxoManager()).recoverCollabExitCoin(vtxo);
+            } catch (e) {
+                console.warn(`Failed to recover the collab exit coin ${outpoint}`, e);
+            }
         }
     }
 
@@ -4531,6 +4613,8 @@ export class Wallet
     override async dispose(): Promise<void> {
         // First: the VtxoManager's dispose below waits for a poll, which may be refreshing.
         this._executorStopping = true;
+        clearTimeout(this._collabExitTimer);
+        this._collabExitTimer = undefined;
         await Promise.allSettled([...this.reservationWrites]);
         // Drain an in-flight restore so it can't hit torn-down managers (deadlock-free:
         // _runRestore never calls dispose()).
@@ -4572,6 +4656,8 @@ export class Wallet
             // They queue on the chain until they end; never reject.
             await this._executorBoot;
             await this._executorRefreshing;
+            // The sends only: a recovery waits for a batch and must not hold the teardown.
+            await this._collabExitSent;
             this._executorBoot = undefined;
             // A task can queue another while it runs: drain until the chain stops moving. Never
             // rejects, and before the contract manager goes, which a drained rotation writes to.

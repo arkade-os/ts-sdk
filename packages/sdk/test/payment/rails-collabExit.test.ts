@@ -37,7 +37,7 @@ const limits = (l: { utxoMin?: bigint; utxoMax?: bigint; vtxoMax?: bigint } = {}
 
 const ctx = (
     send = vi.fn(async () => "txFUND"),
-    coins: unknown[] = [{ value: 100_000 }],
+    coins: unknown[] = [lasting(100_000)],
     operator = limits(),
 ): RouterContext => ({
     wallet: {
@@ -124,7 +124,7 @@ describe("collabExitRail", () => {
 
     it("needs coins that cover the fee on top of the amount", async () => {
         const req = { raw: segwit, amount: 10_000 };
-        const holding = (value: number) => ctx(undefined, [{ value }]);
+        const holding = (value: number) => ctx(undefined, [lasting(value)]);
         expect(await rail().available!(req, holding(10_303))).toBe(false);
         expect(await rail().available!(req, holding(10_304))).toBe(true);
     });
@@ -146,9 +146,71 @@ describe("collabExitRail", () => {
                 { raw: segwit, amount: 10_000, selectedVtxos: coins as never },
                 ctx(),
             );
-        expect(await named({ value: 20_000 })).toBe(true);
-        expect(await named({ value: 5_000 })).toBe(false);
-        expect(await named({ value: 20_000 }, { value: 20_000, isSwept: true })).toBe(false);
+        expect(await named(lasting(20_000))).toBe(true);
+        expect(await named(lasting(5_000))).toBe(false);
+        expect(await named(lasting(20_000), lasting(20_000, { isSwept: true }))).toBe(false);
+    });
+
+    describe("the funding coins' expiry", () => {
+        const req = { raw: segwit, amount: 10_000 };
+        const inMinutes = (minutes: number) => new Date(Date.now() + minutes * 60_000);
+        const expiring = (minutes: number, value = 100_000) => ({
+            value,
+            expiresAt: inMinutes(minutes),
+        });
+
+        it("leaves a coin that expires within 75 minutes out of the balance", async () => {
+            const r = rail();
+            expect(await r.available!(req, ctx(undefined, [expiring(70)]))).toBe(false);
+            expect(await r.available!(req, ctx(undefined, [expiring(80)]))).toBe(true);
+            // 5,000 + 100,000 would cover it; only the 5,000 that lasts counts
+            expect(
+                await r.available!(req, ctx(undefined, [expiring(70), expiring(80, 5_000)])),
+            ).toBe(false);
+        });
+
+        it("refuses a coin whose expiry is a height or unknown", async () => {
+            const r = rail();
+            expect(
+                await r.available!(
+                    req,
+                    ctx(undefined, [{ value: 100_000, expiresAtHeight: 9_999 }]),
+                ),
+            ).toBe(false);
+            expect(await r.available!(req, ctx(undefined, [{ value: 100_000 }]))).toBe(false);
+        });
+
+        it("drops itself for a named coin under the floor, whatever else is named", async () => {
+            const named = (...coins: unknown[]) =>
+                rail().available!({ ...req, selectedVtxos: coins as never }, ctx());
+            expect(await named(expiring(80), expiring(70))).toBe(false);
+            expect(await named(expiring(80))).toBe(true);
+        });
+
+        it("passes the floor to send, for the named coins and the unselected alike", async () => {
+            const floor = { kind: "time", value: expect.any(BigInt) };
+            const before = BigInt(Math.floor(Date.now() / 1000) + 75 * 60);
+            const send = vi.fn(async () => "txFUND");
+            const quote = await rail().quote(req, ctx(send));
+            await (await quote.send()).settled();
+            const [[params]] = send.mock.calls as unknown as [
+                [{ inputExpiryFloor: { value: bigint } }],
+            ];
+            expect(params).toEqual({
+                recipients: [{ address: contract, amount: 10_304 }],
+                inputExpiryFloor: floor,
+            });
+            expect(params.inputExpiryFloor.value >= before).toBe(true);
+
+            const coin = lasting(20_000);
+            const named = await rail().quote({ ...req, selectedVtxos: [coin] as never }, ctx(send));
+            await (await named.send()).settled();
+            expect(send).toHaveBeenLastCalledWith({
+                recipients: [{ address: contract, amount: 10_304 }],
+                selectedVtxos: [coin],
+                inputExpiryFloor: floor,
+            });
+        });
     });
 
     it("quotes the executor's intent fee, then funds the contract with it after registering", async () => {
@@ -161,19 +223,22 @@ describe("collabExitRail", () => {
         expect(await handle.settled()).toEqual({ railId: "collab-exit", txid: "txFUND" });
         expect(handle.status).toBe("sent");
         expect(ex.registerCollabExit).toHaveBeenCalledWith(segwit, { maxFee: 608 });
-        expect(send).toHaveBeenCalledWith({ address: contract, amount: 10_304 });
+        expect(send).toHaveBeenCalledWith({
+            recipients: [{ address: contract, amount: 10_304 }],
+            inputExpiryFloor: { kind: "time", value: expect.any(BigInt) },
+        });
         expect(ex.registerCollabExit.mock.invocationCallOrder[0]).toBeLessThan(
             send.mock.invocationCallOrder[0],
         );
     });
 
     it("prices an expiry-based fee program on the funding's earliest input", async () => {
-        const soon = { expiresAt: new Date(Date.now() + 60_000) };
-        const late = { expiresAt: new Date(Date.now() + 86_400_000) };
+        const soon = { value: 100_000, expiresAt: new Date(Date.now() + 80 * 60_000) };
+        const late = { value: 100_000, expiresAt: new Date(Date.now() + 86_400_000) };
         const r = collabExitRail({
             feeInfo: async () =>
                 ({
-                    intentFee: { offchainInput: "expiry - now() < 3600.0 ? 50.0 : 10.0" },
+                    intentFee: { offchainInput: "expiry - now() < 7200.0 ? 50.0 : 10.0" },
                 }) as never,
             executor: async () => executor(),
         });
@@ -218,7 +283,7 @@ describe("collabExitRail", () => {
             expect(
                 await rail().available!(
                     { ...req, amount: 99_000 },
-                    ctx(undefined, [{ value: 1_000_000 }], limits({ utxoMax: -1n })),
+                    ctx(undefined, [lasting(1_000_000)], limits({ utxoMax: -1n })),
                 ),
             ).toBe(true);
         });

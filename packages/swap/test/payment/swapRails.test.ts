@@ -272,7 +272,9 @@ describe("the quote a rail hands the router", () => {
 
 const executor = { supportsCollabExit: async () => true, registerCollabExit: vi.fn() };
 const funded = {
-    getSpendableVtxos: async () => [{ value: 200_000_000_000 }],
+    getSpendableVtxos: async () => [
+        { value: 200_000_000_000, expiresAt: new Date(Date.now() + 2 * 3_600_000) },
+    ],
     getOperatorInfo: async () => ({ utxoMinAmount: 0n, utxoMaxAmount: -1n, vtxoMaxAmount: -1n }),
 };
 
