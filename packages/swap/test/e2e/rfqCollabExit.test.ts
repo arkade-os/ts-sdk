@@ -37,6 +37,7 @@ import {
     type CollabExitStatus,
     type PaymentHandle,
     type RouteResult,
+    type SettlementConfig,
     type WalletRepository,
 } from "@arkade-os/sdk";
 import type { DiscoveredMarket } from "@arkade-os/solver-discovery";
@@ -175,6 +176,9 @@ const createWallet = async (
         identity?: SingleKey;
         storage?: Storage;
         executorProvider?: ExecutorProvider | null;
+        settlementConfig?: SettlementConfig | false;
+        /** For a stack whose batches are shorter than the wallet's own floor. */
+        minBatchExpirySeconds?: bigint;
     } = {},
 ): Promise<Wallet> => {
     const wallet = await Wallet.create({
@@ -185,7 +189,10 @@ const createWallet = async (
             pollingInterval: 2000,
         }),
         storage: opts.storage ?? newStorage(),
-        settlementConfig: false,
+        settlementConfig: opts.settlementConfig ?? false,
+        ...(opts.minBatchExpirySeconds
+            ? { minBatchExpirySeconds: opts.minBatchExpirySeconds }
+            : {}),
         ...(opts.executorProvider === null
             ? {}
             : {
@@ -288,12 +295,12 @@ const exitStatus = async (
     return (await wallet.getExecutorManager())!.collabExitStatus(row.address!, fundingTxid);
 };
 
-/** One poll of the wallet's executor upkeep with its clock at `at`: the VtxoManager's, each cycle. */
+/** One pass of the wallet's reclaim loop with its clock at `at`: every ten minutes, and at startup. */
 const pollAt = async (wallet: Wallet, at: number): Promise<void> => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(at);
     try {
-        await wallet.refreshExecutorWatches();
+        await wallet.reclaimCollabExits();
     } finally {
         vi.useRealTimers();
     }
@@ -751,5 +758,43 @@ describe("an executor that never exits the coin (regtest)", () => {
         mine();
         expect(await paidTo(destination)).toEqual([]);
         expect((await reopened.getBalance()).available).toBe(FAUCET_SATS);
+    }, 480_000);
+
+    it("settles a coin of the contract through a batch, which a send cannot do once it expires", async () => {
+        const wallet = await createWallet({
+            executorProvider: dyingAfterRegistering(),
+            settlementConfig: {},
+            // The SDK's executor stack runs 1024 s batches: shorter than the wallet's floor.
+            minBatchExpirySeconds: 1024n,
+        });
+        await fund(wallet);
+        const destination = bitcoin("getnewaddress", "", "bech32");
+        // Funded without the rail, so no stack's batch length decides whether the coin qualifies.
+        const manager = (await wallet.getExecutorManager())!;
+        const { address } = await manager.registerCollabExit(destination, { maxFee: 500 });
+        expect(await executorUp()).toBe(false);
+        await wallet.send({ address, amount: EXIT_SATS });
+        await waitFor("the contract's coin", async () => (await exitCoins(wallet)).length === 1);
+        const [coin] = await exitCoins(wallet);
+        expect((await wallet.getBalance()).available).toBe(FAUCET_SATS - EXIT_SATS);
+
+        // The coin is live, not expired: a batch takes both.
+        const txid = await (await wallet.getVtxoManager()).recoverCollabExitCoin(coin);
+        expect(txid).toMatch(/^[0-9a-f]{64}$/);
+
+        await waitFor("the coin to come back", async () => {
+            return (await wallet.getBalance()).available === FAUCET_SATS;
+        });
+        expect(await exitCoins(wallet)).toHaveLength(0);
+        const [row] = await (await wallet.getContractManager()).getContracts({
+            script: coin.script,
+        });
+        expect(row.metadata?.collabExitRecovery).toEqual({ [`${coin.txid}:${coin.vout}`]: txid });
+
+        // The operator signed that spend, so the executor has nothing left to exit.
+        await startExecutor();
+        await new Promise((r) => setTimeout(r, 3 * BATCH_MS));
+        mine();
+        expect(await paidTo(destination)).toEqual([]);
     }, 480_000);
 });

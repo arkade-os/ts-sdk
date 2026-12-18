@@ -62,6 +62,7 @@ import {
     markSdkPicked,
 } from "./utils";
 import { providerFeeRate } from "./onchain";
+import { runWithCrossInstanceLock } from "../utils/webLock";
 import { logExcludedVtxos, outpointExclusion, outpointReasons } from "../contracts/spendability";
 import { delegatedContracts } from "./executor";
 
@@ -163,26 +164,6 @@ const IMPORTED_RECOVERY_LOCK_NAME = "arkade-imported-recovery";
 
 /** Web Locks name for the executor watch refresh: one context per origin asks the executor. */
 const EXECUTOR_REFRESH_LOCK_NAME = "arkade-executor-refresh";
-
-/**
- * Run `fn` under an exclusive Web Lock when `navigator.locks` exists, else (Node, React Native)
- * uncoordinated. `ifAvailable`: if another context holds the lock, skip this cycle rather than
- * queue — that context does the work and the next poll re-checks.
- */
-async function runWithCrossInstanceLock(name: string, fn: () => Promise<void>): Promise<void> {
-    const locks =
-        typeof globalThis !== "undefined" && typeof globalThis.navigator !== "undefined"
-            ? globalThis.navigator.locks
-            : undefined;
-    if (!locks) {
-        await fn();
-        return;
-    }
-    await locks.request(name, { ifAvailable: true, mode: "exclusive" }, async (lock) => {
-        if (lock === null) return;
-        await fn();
-    });
-}
 
 /**
  * Maximum number of VTXOs in a single settlement intent; the overflow waits for the next cycle.
@@ -1618,6 +1599,32 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
             // being non-throwing.
             console.error("Imported arkcash recovery pass failed:", error);
         }
+    }
+
+    /**
+     * Take back one collab-exit coin that expired or was swept, which only a batch can spend. It is
+     * settled alone to {@link IWallet.getAddress}, or skipped when it leaves under dust after fees.
+     *
+     * @returns The settlement's txid, or undefined for a skipped coin.
+     */
+    async recoverCollabExitCoin(coin: NormalizedExtendedVirtualCoin): Promise<string | undefined> {
+        const wallet = this.wallet;
+        const outpoint = `${coin.txid}:${coin.vout}`;
+        const info = await this.getInfoProvider()?.getInfo();
+        const estimator = new Estimator(info?.fees.intentFee ?? {});
+        const { payable, net } = priceSettlementInputs([coin], estimator);
+        const address = await wallet.getAddress();
+        const amount =
+            payable.length > 0
+                ? deductOffchainOutputFee(subtotalOf(payable, net), estimator, address)
+                : undefined;
+        if (amount === undefined || amount < getDustAmount(wallet)) {
+            console.warn(
+                `The collab exit coin ${outpoint} is worth less than its fees, left in place`,
+            );
+            return undefined;
+        }
+        return wallet.settle(markSdkPicked({ inputs: [coin], outputs: [{ address, amount }] }));
     }
 
     /**

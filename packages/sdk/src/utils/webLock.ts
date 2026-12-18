@@ -21,3 +21,26 @@ export async function withWebLock<T>(name: string, fn: () => Promise<T>): Promis
     if (!locks) return fn();
     return locks.request(name, { mode: "exclusive" }, () => fn());
 }
+
+/**
+ * Run `fn` under an exclusive Web Lock when `navigator.locks` exists, else (Node, React Native)
+ * uncoordinated. `ifAvailable`: if another context holds the lock, skip this cycle rather than
+ * queue — that context does the work and the next poll re-checks.
+ */
+export async function runWithCrossInstanceLock(
+    name: string,
+    fn: () => Promise<void>,
+): Promise<void> {
+    const locks =
+        typeof globalThis !== "undefined" && typeof globalThis.navigator !== "undefined"
+            ? globalThis.navigator.locks
+            : undefined;
+    if (!locks) {
+        await fn();
+        return;
+    }
+    await locks.request(name, { ifAvailable: true, mode: "exclusive" }, async (lock) => {
+        if (lock === null) return;
+        await fn();
+    });
+}
