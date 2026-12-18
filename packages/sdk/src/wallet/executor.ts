@@ -1,7 +1,7 @@
 import { hex } from "@scure/base";
 import { Address, OutScript } from "@scure/btc-signer";
 import { equalBytes } from "@scure/btc-signer/utils.js";
-import type { IWallet } from ".";
+import type { IWallet, VirtualCoin } from ".";
 import {
     ExecutorRequestError,
     type ExecutorContractKeys,
@@ -38,6 +38,7 @@ import {
 } from "../script/executor/executorTemplate";
 import { timeoutSignal } from "../utils/fetch";
 import { timelockToSequence } from "../utils/timelock";
+import { withWebLock } from "../utils/webLock";
 import { newestWalletReceiveContract } from "./walletReceiveRotator";
 import { toXOnlySignerHex } from "./signerRotation";
 import { isVtxoSpent } from "./vtxo";
@@ -67,6 +68,67 @@ export const DELEGATION_REGISTERED_KEY = "delegationRegisteredAt";
 export const DELEGATION_LOCAL_STATUS = "local";
 /** Metadata key: the onchain address a collab-exit contract pays, which marks its row. */
 export const COLLAB_EXIT_DESTINATION_KEY = "collabExitDestination";
+/**
+ * Metadata key: the coins a batch of the wallet's own spent, as `{ [outpoint]: commitmentTxid }`.
+ * The txid is empty until the batch ends.
+ */
+export const COLLAB_EXIT_RECOVERY_KEY = "collabExitRecovery";
+const COLLAB_EXIT_ROWS_LOCK_NAME = "arkade-collab-exit-rows";
+
+let collabExitRowsChain: Promise<unknown> = Promise.resolve();
+
+/**
+ * Run `fn` alone among the read-modify-writes of the collab-exit rows. The Web Lock covers tabs
+ * and workers; the promise chain covers Node and React Native, which have none.
+ */
+export function withCollabExitRows<T>(fn: () => Promise<T>): Promise<T> {
+    // `.then(task, task)`: a failed predecessor must not cancel its successors
+    const result = collabExitRowsChain.then(
+        () => withWebLock(COLLAB_EXIT_ROWS_LOCK_NAME, fn),
+        () => withWebLock(COLLAB_EXIT_ROWS_LOCK_NAME, fn),
+    );
+    collabExitRowsChain = result.then(
+        () => undefined,
+        () => undefined,
+    );
+    return result;
+}
+
+/**
+ * `exited`: the executor paid the destination. `returned`: the wallet took the coin back.
+ * `pending`: the coin is unspent, or its spend cannot be told apart.
+ */
+export type CollabExitOutcome = "pending" | "exited" | "returned";
+
+/** The outcome of an exit and the txid that ended it: the batch for `exited`, the return for `returned`. */
+export interface CollabExitStatus {
+    status: CollabExitOutcome;
+    txid?: string;
+}
+
+/**
+ * The outcome of the coin a payment funded. Offchain, only the wallet's `collabSpend` can spend it.
+ * The executor's exit and the wallet's recovery both spend it in a batch, so the row's recovery
+ * record tells them apart. An incomplete record reads as `pending`: a wrong `returned` invites
+ * paying twice.
+ */
+export function collabExitOutcome(
+    coin: Pick<VirtualCoin, "txid" | "vout" | "settledBy" | "arkTxId">,
+    contract: Pick<Contract, "metadata">,
+): CollabExitStatus {
+    if (!coin.settledBy) {
+        return coin.arkTxId ? { status: "returned", txid: coin.arkTxId } : { status: "pending" };
+    }
+    const marks = contract.metadata?.[COLLAB_EXIT_RECOVERY_KEY];
+    const recorded: unknown =
+        typeof marks === "object" && marks !== null
+            ? (marks as Record<string, unknown>)[`${coin.txid}:${coin.vout}`]
+            : undefined;
+    if (recorded === undefined) return { status: "exited", txid: coin.settledBy };
+    return recorded === coin.settledBy
+        ? { status: "returned", txid: coin.settledBy }
+        : { status: "pending" };
+}
 
 /** How a delegated watch was registered, persisted on its contract row. */
 export interface ExecutorWatchMetadata {
@@ -653,6 +715,12 @@ export interface IExecutorManager {
         destination: string,
         options: { maxFee: number; exitDelay?: number },
     ): Promise<CollabExitRegistration>;
+    /**
+     * What became of the coin `fundingTxid` paid to the collab-exit contract at `address`, for an
+     * app that lost the payment's handle. `txid` is the batch that exited the coin, or the
+     * transaction that took it back. Throws when the wallet holds no such contract.
+     */
+    collabExitStatus(address: string, fundingTxid: string): Promise<CollabExitStatus>;
 }
 
 /** What a public call reads once, however many keys it registers, and only when it needs it. */
@@ -732,6 +800,17 @@ export class ExecutorManagerImpl implements IExecutorManager {
             this.collabExitSupportedAt = undefined;
             throw e;
         }
+    }
+
+    async collabExitStatus(address: string, fundingTxid: string): Promise<CollabExitStatus> {
+        const script = hex.encode(ArkAddress.decode(address).pkScript);
+        const manager = await this.wallet.getContractManager();
+        const [row] = await manager.getStoredContractsWithVtxos({ script });
+        if (typeof row?.contract.metadata?.[COLLAB_EXIT_DESTINATION_KEY] !== "string") {
+            throw new Error(`the wallet holds no collab exit contract at ${address}`);
+        }
+        const coin = row.vtxos.find((v) => v.txid === fundingTxid && v.script === script);
+        return coin ? collabExitOutcome(coin, row.contract) : { status: "pending" };
     }
 
     private async registerCollabExitOnce(

@@ -8,7 +8,9 @@ import {
     DEFAULT_TEMPLATE_IDS,
 } from "../src/script/executor/executorTemplate";
 import {
+    collabExitOutcome,
     delegatedContracts,
+    COLLAB_EXIT_RECOVERY_KEY,
     COLLAB_EXIT_SUPPORT_TTL_MS,
     ExecutorManagerImpl,
     watchExecutorContracts,
@@ -1802,6 +1804,110 @@ describe("ExecutorManagerImpl.registerCollabExit", () => {
     });
 });
 
+describe("collabExitOutcome", () => {
+    const coin = { txid: "ff".repeat(32), vout: 1 };
+    const outpoint = `${coin.txid}:${coin.vout}`;
+    const marked = (marks: Record<string, string>) => ({
+        metadata: { [COLLAB_EXIT_RECOVERY_KEY]: marks },
+    });
+
+    it.each([
+        ["an unspent coin", {}, {}, { status: "pending" }],
+        [
+            "a coin spent offchain",
+            { arkTxId: "txBACK" },
+            {},
+            { status: "returned", txid: "txBACK" },
+        ],
+        [
+            "a coin spent offchain, whatever the row records",
+            { arkTxId: "txBACK" },
+            marked({ [outpoint]: "txOTHER" }),
+            { status: "returned", txid: "txBACK" },
+        ],
+        [
+            "a coin the wallet recovered in the batch it recorded",
+            { settledBy: "txBATCH" },
+            marked({ [outpoint]: "txBATCH" }),
+            { status: "returned", txid: "txBATCH" },
+        ],
+        [
+            "a batch spend of a coin the row does not list",
+            { settledBy: "txBATCH" },
+            {},
+            { status: "exited", txid: "txBATCH" },
+        ],
+        [
+            "a batch spend where the row lists only other coins",
+            { settledBy: "txBATCH" },
+            marked({ "aa:0": "txBATCH" }),
+            { status: "exited", txid: "txBATCH" },
+        ],
+        [
+            "a batch spend of a coin the row lists under another txid",
+            { settledBy: "txBATCH" },
+            marked({ [outpoint]: "txOTHER" }),
+            { status: "pending" },
+        ],
+        [
+            "a batch spend of a coin the row lists before its recovery ended",
+            { settledBy: "txBATCH" },
+            marked({ [outpoint]: "" }),
+            { status: "pending" },
+        ],
+    ])("reads %s", (_, spent, contract, expected) => {
+        expect(collabExitOutcome({ ...coin, ...spent }, contract)).toEqual(expected);
+    });
+});
+
+describe("ExecutorManagerImpl.collabExitStatus", () => {
+    const pkScript = "5120647ad92253fd1010d064557238c82898ba2dbe9bf47e02c39dfb58b369cdc578";
+    const address = new ArkAddress(
+        hex.decode(vectors.operatorPubkey).subarray(1),
+        hex.decode(pkScript).subarray(2),
+        "tark",
+    ).encode();
+    const row = (metadata: Record<string, unknown>, vtxos: object[]) => ({
+        contract: { script: pkScript, metadata },
+        vtxos,
+    });
+    const exit = { collabExitDestination: "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080" };
+    const coin = (txid: string, extra: object = {}) => ({
+        txid,
+        vout: 0,
+        script: pkScript,
+        ...extra,
+    });
+    const statusOf = (rows: object[], fundingTxid: string) => {
+        contractManager.getStoredContractsWithVtxos.mockResolvedValueOnce(rows);
+        return new ExecutorManagerImpl({} as never, wallet).collabExitStatus(address, fundingTxid);
+    };
+
+    it("reads the coin the payment funded from the stored row", async () => {
+        const rows = [row(exit, [coin("aa"), coin("bb", { settledBy: "txBATCH" })])];
+        expect(await statusOf(rows, "bb")).toEqual({ status: "exited", txid: "txBATCH" });
+        expect(contractManager.getStoredContractsWithVtxos).toHaveBeenLastCalledWith({
+            script: pkScript,
+        });
+    });
+
+    it("does not settle one payment with another's exit, though they share the contract", async () => {
+        const rows = [row(exit, [coin("aa"), coin("bb", { settledBy: "txBATCH" })])];
+        expect(await statusOf(rows, "aa")).toEqual({ status: "pending" });
+    });
+
+    it("says pending for a coin that is not synced yet", async () => {
+        expect(await statusOf([row(exit, [])], "aa")).toEqual({ status: "pending" });
+    });
+
+    it("throws for an address that is not a collab-exit contract of the wallet", async () => {
+        await expect(statusOf([], "aa")).rejects.toThrow("no collab exit contract");
+        await expect(statusOf([row({}, [coin("aa")])], "aa")).rejects.toThrow(
+            "no collab exit contract",
+        );
+    });
+});
+
 // the variables of the vectors: 512 s and 1024 s in BIP 68, a day, 500 sats
 const params = {
     exitDelay: 0x400001,
@@ -1859,6 +1965,7 @@ const contractManager = {
         createdAt: 0,
     })),
     updateContract: vi.fn(),
+    getStoredContractsWithVtxos: vi.fn(async (): Promise<unknown[]> => []),
 };
 const wallet = {
     identity,
