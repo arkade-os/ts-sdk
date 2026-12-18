@@ -1,7 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { hex } from "@scure/base";
 import { Script } from "@scure/btc-signer";
-import { Wallet, SingleKey, RestOperatorProvider, type Recipient } from "../src";
+import {
+    Wallet,
+    SingleKey,
+    RestOperatorProvider,
+    type Recipient,
+    ESPLORA_URL,
+    EsploraProvider,
+} from "../src";
 import { VtxoScript } from "../src/script/base";
 import { ArkAddress } from "../src/script/address";
 import {
@@ -271,6 +278,7 @@ describe("Wallet recipient address binding", () => {
         const wallet = await Wallet.create({
             identity: mockIdentity,
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         });
         const fetchCallsAfterCreate = mockFetch.mock.calls.length;
 
@@ -284,6 +292,7 @@ describe("Wallet recipient address binding", () => {
         const wallet = await Wallet.create({
             identity: mockIdentity,
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         });
 
         await expect(
@@ -309,6 +318,7 @@ describe("Wallet recipient address binding", () => {
         const wallet = await Wallet.create({
             identity: mockIdentity,
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         });
 
         const context = (
@@ -326,6 +336,7 @@ describe("Wallet recipient address binding", () => {
         const wallet = await Wallet.create({
             identity: mockIdentity,
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         });
 
         await expect(
@@ -374,6 +385,7 @@ describe("send with caller-selected vtxos", () => {
         Wallet.create({
             identity: mockIdentity,
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         });
 
     beforeEach(() => {
@@ -509,6 +521,7 @@ describe("send automatic asset selection", () => {
         const wallet = await Wallet.create({
             identity,
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         });
         vi.spyOn(wallet.arkProvider, "getInfo").mockResolvedValue({ vtxoMinAmount: 330n } as never);
         const assetA = "aa".repeat(34);
@@ -566,6 +579,7 @@ describe("send argument dispatch", () => {
         Wallet.create({
             identity: mockIdentity,
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         });
 
     beforeEach(() => {

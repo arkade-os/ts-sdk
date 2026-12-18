@@ -225,6 +225,12 @@ describe("the parsing matrix", () => {
             expect(() => claimOn("regtest", uri)).toThrow(/arkade and onchain/);
         });
 
+        it("answers a testnet URI naming two corridors the same way, with no chain source", () => {
+            // Classifying builds the onchain corridor, and so its default chain source.
+            const uri = `bitcoin:${TB1}?ark=${arkAddressFor("testnet")}`;
+            expect(() => claimOn("testnet", uri)).toThrow(/arkade and onchain/);
+        });
+
         it("refuses a string nothing classifies", () => {
             expect(() => claimOn("regtest", "0xdac17f958d2ee523a2206206994597c13d831ec7")).toThrow(
                 AmbiguousDestination,

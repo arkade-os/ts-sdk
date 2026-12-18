@@ -55,6 +55,7 @@ import {
     acceptWallet,
     clockAt,
     feedServing,
+    regtestEsplora,
     invoiceFor,
     key,
     lightningCard,
@@ -91,6 +92,7 @@ const setup = async (
         emulatorPubkey: EMULATOR_PUBKEY_HEX,
         transportFor: () => solverTransport(solverFor(over.solverClock ?? CLOCK)),
         fetchImpl: feedServing().fetch,
+        corridors: { onchain: { chain: regtestEsplora } },
     });
     return { client, repository, wallet };
 };
