@@ -521,9 +521,8 @@ export interface IContractManager extends Disposable {
     onContractEvent(callback: ContractEventCallback): () => void;
 
     /**
-     * Whether the manager was disposed. Background work that outlives a call checks it before it
-     * asks the wallet for its manager, which would start a new one. Optional so existing
-     * implementers keep compiling.
+     * Whether the manager was disposed: asking the wallet for it again would start a new one.
+     * Optional so existing implementers keep compiling.
      */
     readonly isDisposed?: boolean;
 

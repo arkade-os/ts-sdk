@@ -69,20 +69,13 @@ export const DELEGATION_LOCAL_STATUS = "local";
 /** Metadata key: the onchain address a collab-exit contract pays, which marks its row. */
 export const COLLAB_EXIT_DESTINATION_KEY = "collabExitDestination";
 /**
- * Metadata key: the coins the wallet took back from a collab-exit contract through a batch, as
- * `{ [outpoint]: commitmentTxid }`. The txid is empty until the batch ends, so a coin that is
- * listed and spent by a batch is a recovery, not the Executor's exit.
+ * Metadata key: the coins a batch of the wallet's own spent, as `{ [outpoint]: commitmentTxid }`.
+ * The txid is empty until the batch ends.
  */
 export const COLLAB_EXIT_RECOVERY_KEY = "collabExitRecovery";
-/**
- * Metadata key: when the wallet last registered the contract for a payment, in unix
- * milliseconds. Rows written before it existed count from `createdAt`.
- */
+/** Metadata key: when the contract was last registered, in unix ms. Absent: `createdAt`. */
 export const COLLAB_EXIT_REGISTERED_KEY = "collabExitRegisteredAt";
-/**
- * How long a registration is kept watched whatever the contract holds: it covers the gap between
- * registering and funding, which no lock does.
- */
+/** How long a registration stays watched while unfunded: no lock covers that gap. */
 export const COLLAB_EXIT_WATCH_GRACE_MS = 10 * 60 * 1000;
 const COLLAB_EXIT_ROWS_LOCK_NAME = "arkade-collab-exit-rows";
 
@@ -95,11 +88,8 @@ export function collabExitRegisteredAt(contract: Pick<Contract, "metadata" | "cr
 let collabExitRowsChain: Promise<unknown> = Promise.resolve();
 
 /**
- * Run `fn` alone among every write to the watch state and registration time of the collab-exit
- * rows: a registration and a retirement each read a row and write it back, so one must not
- * overwrite the other. Takes turns across tabs and workers through a Web Lock (which queues, so
- * no registration is dropped) and, since that lock does nothing in Node and React Native, across
- * calls in one process through a promise chain.
+ * Run `fn` alone among the read-modify-writes of the collab-exit rows. The Web Lock covers tabs
+ * and workers; the promise chain covers Node and React Native, which have none.
  */
 export function withCollabExitRows<T>(fn: () => Promise<T>): Promise<T> {
     // `.then(task, task)`: a failed predecessor must not cancel its successors
@@ -115,9 +105,8 @@ export function withCollabExitRows<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /**
- * What became of one coin that funded a collab exit: `exited` when the Executor paid the
- * destination, `returned` when the wallet took the coin back, `pending` while it is unspent, and
- * whenever the coin's spend cannot be told apart from the other.
+ * `exited`: the executor paid the destination. `returned`: the wallet took the coin back.
+ * `pending`: the coin is unspent, or its spend cannot be told apart.
  */
 export type CollabExitOutcome = "pending" | "exited" | "returned";
 
@@ -128,17 +117,10 @@ export interface CollabExitStatus {
 }
 
 /**
- * The outcome of the coin a payment funded at a collab-exit contract, read from the coin alone:
- *
- * - unspent: `pending`;
- * - spent offchain, which only the wallet's `collabSpend` can do: `returned`, by the Ark txid;
- * - spent by a batch the contract row records as the wallet's recovery: `returned`;
- * - spent by a batch the row records nothing for: `exited`;
- * - spent by a batch while the row lists the coin under another txid, or none yet: `pending`.
- *
- * The last case is deliberate: the Executor may have exited the coin while the wallet was
- * recovering it, or the app may have died before it stored the txid. A wrong `returned` invites
- * paying twice, so when unsure this says nothing.
+ * The outcome of the coin a payment funded. Offchain, only the wallet's `collabSpend` can spend it.
+ * The executor's exit and the wallet's recovery both spend it in a batch, so the row's recovery
+ * record tells them apart. An incomplete record reads as `pending`: a wrong `returned` invites
+ * paying twice.
  */
 export function collabExitOutcome(
     coin: Pick<VirtualCoin, "txid" | "vout" | "settledBy" | "arkTxId">,
@@ -736,25 +718,20 @@ export interface IExecutorManager {
     supportsCollabExit(): Promise<boolean>;
     /**
      * Register a collaborative exit to `destination`, a segwit address, that the executor runs in
-     * its next batch. The contract is persisted, not generically spendable, so the wallet sends
-     * back to itself a coin the executor has not exited: with the wallet open, 60 to 70 minutes
-     * after it was funded, or at its next start. A coin that expired or was swept meanwhile is
-     * taken back through a batch of its own, unless `settlementConfig` is `false`.
+     * its next batch. The wallet takes back a coin the executor has not exited an hour after it was
+     * funded, or at its next start; one that expired or was swept needs a batch, so that is skipped
+     * when `settlementConfig` is `false`.
      *
-     * Call it before every funding, even to the same destination at the same fee: they share a
-     * contract, and one that the wallet stopped watching after an earlier exit is watched again
-     * only here. An address kept from an earlier call may no longer be watched.
+     * Call it before every funding: an address from an earlier call may no longer be watched.
      */
     registerCollabExit(
         destination: string,
         options: { maxFee: number; exitDelay?: number },
     ): Promise<CollabExitRegistration>;
     /**
-     * What became of the coin that `fundingTxid` paid to the collab-exit contract at `address`
-     * (see {@link collabExitOutcome}), read from the stored row and coin: an app calls it after a
-     * restart to learn what happened to a payment whose handle it lost. `txid` is the batch that
-     * exited the coin, or the transaction that took it back. A coin the wallet has not synced yet
-     * is `pending`. Throws when the wallet holds no collab-exit contract at `address`.
+     * What became of the coin `fundingTxid` paid to the collab-exit contract at `address`, for an
+     * app that lost the payment's handle. `txid` is the batch that exited the coin, or the
+     * transaction that took it back. Throws when the wallet holds no such contract.
      */
     collabExitStatus(address: string, fundingTxid: string): Promise<CollabExitStatus>;
 }

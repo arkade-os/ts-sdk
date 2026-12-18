@@ -3405,15 +3405,9 @@ export class Wallet
     }
 
     /**
-     * @internal One pass of the reclaim loop, run at startup and every ten minutes for a wallet
-     * with an executor: takes back each coin a collab-exit contract still holds an hour after it
-     * was funded, which the Executor has not exited. Concurrent calls share one run, and a second
-     * tab skips while another holds the lock. Never throws.
-     *
-     * A coin the operator still lets the wallet spend goes back offchain. One that expired or was
-     * swept, which only a batch can spend, is settled alone, unless `settlementConfig` is
-     * `false`: that setting turns automatic settlement off, so the coin is only named in a
-     * warning. A coin held by {@link reserveVtxos} is left alone.
+     * @internal One pass of the reclaim loop: takes back each coin a collab-exit contract holds an
+     * hour after funding, unless {@link reserveVtxos} holds it. A live coin goes back offchain. An
+     * expired or swept one needs a batch, so `settlementConfig: false` only warns. Never throws.
      */
     reclaimCollabExits(): Promise<void> {
         if (!this._executorManager || this._executorStopping) return Promise.resolve();
@@ -3455,13 +3449,9 @@ export class Wallet
     }
 
     /**
-     * Stop watching the collab exits that are over, so the watched set grows with the exits still
-     * open and not with every exit ever made. A row is retired once it was registered more than
-     * {@link COLLAB_EXIT_WATCH_GRACE_MS} ago and, after a fresh sync, holds no unspent coin: the
-     * exit went through, the wallet took the coin back, or the contract was never funded. An
-     * expired, swept or unrolled coin is unspent, and keeps its row watched. The row stays, with
-     * its coins, so history and `collabExitStatus` still read it. Offline, or when a retirement
-     * fails, the next pass tries again: that costs polling, not money.
+     * Stop watching the exits that are over: registered {@link COLLAB_EXIT_WATCH_GRACE_MS} ago and,
+     * after a fresh sync, with no unspent coin (an expired, swept or unrolled one is unspent). The
+     * row and its coins stay, for history and `collabExitStatus`.
      */
     private async retireFinishedCollabExits(manager: IContractManager): Promise<void> {
         const settled = () => Date.now() - COLLAB_EXIT_WATCH_GRACE_MS;
@@ -5031,11 +5021,9 @@ export class Wallet
     }
 
     /**
-     * Records, on the contract row of every collab-exit coin among `coins`, that a batch of the
-     * wallet's own spends it: the commitment txid once known, an empty one before the batch. The
-     * Executor's exit spends the coin in a batch too, and `collabExitOutcome` tells the two apart
-     * by this record alone, so every way the wallet can take such a coin through a batch writes
-     * it here, the manual `settle({ inputs })` included.
+     * Records on the contract row that a batch of the wallet's own spends these collab-exit coins:
+     * an empty txid before the batch, then the commitment. `collabExitOutcome` relies on it, so
+     * every settle writes it, a manual one included.
      *
      * @returns The coins this call listed first, for {@link unmarkCollabExitRecovery}.
      */
@@ -5053,9 +5041,9 @@ export class Wallet
     }
 
     /**
-     * Takes back the empty records of a settle that failed, or an exit that follows would read as
-     * `pending` for good. Only for `coins` that settle listed itself: an older empty record may be
-     * of a batch that went through before its txid was stored.
+     * Takes back the empty records of a failed settle, or a later exit would read as `pending` for
+     * good. Only for coins that settle listed itself: an older empty record may be of a batch that
+     * committed.
      */
     private async unmarkCollabExitRecovery(coins: readonly ExtendedVirtualCoin[]): Promise<void> {
         await this.editCollabExitRecovery(coins, (marks, outpoint) => {
@@ -5063,10 +5051,7 @@ export class Wallet
         });
     }
 
-    /**
-     * Runs `edit` for each collab-exit coin among `coins` on the recovery record of its contract
-     * row, and saves it. Takes turns with registrations and retirements, which write the same row.
-     */
+    /** Runs `edit` on the recovery record of each collab-exit coin's contract row, and saves it. */
     private async editCollabExitRecovery(
         coins: readonly ExtendedVirtualCoin[],
         edit: (marks: Record<string, unknown>, outpoint: string, coin: ExtendedVirtualCoin) => void,

@@ -1602,14 +1602,8 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
     }
 
     /**
-     * Take back, through a batch of its own, one coin of a collab-exit contract that expired or was
-     * swept before the Executor exited it: an offchain send cannot spend such a coin, a batch can.
-     * It is settled alone to {@link IWallet.getAddress}, net of the intent and output fees; a coin
-     * that cannot pay them, or leaves under dust, is skipped with a warning.
-     *
-     * `settle` puts the outpoint on the contract row before the batch and the commitment txid
-     * after it, so a later reader tells this recovery from the Executor's exit: both spend the
-     * coin in a batch.
+     * Take back one collab-exit coin that expired or was swept, which only a batch can spend. It is
+     * settled alone to {@link IWallet.getAddress}, or skipped when it leaves under dust after fees.
      *
      * @returns The settlement's txid, or undefined for a skipped coin.
      */
@@ -1630,8 +1624,6 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
             );
             return undefined;
         }
-        // `settle` records the recovery on the contract row, as it does for every wallet spend of
-        // a collab-exit coin.
         return wallet.settle(markSdkPicked({ inputs: [coin], outputs: [{ address, amount }] }));
     }
 

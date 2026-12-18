@@ -29,9 +29,8 @@ const MAX_FEE_ROUNDS = 32;
 const MIN_FEE_HEADROOM = 500;
 
 /**
- * How long a funding coin must outlive the quote, in minutes: the wallet takes back a coin the
- * Executor has not exited after 60, its reclaim loop runs every 10, and 5 are margin. A coin that
- * lives that long can always be sent back offchain by a wallet that stays open.
+ * Minutes a funding coin must outlive the quote, so it can still be sent back offchain: the
+ * reclaim takes it after 60, its loop runs every 10, and 5 are margin.
  */
 const FUNDING_EXPIRY_MARGIN_MINUTES = 60 + 10 + 5;
 
@@ -46,10 +45,7 @@ type CollabExitExecutor = Pick<
     "supportsCollabExit" | "registerCollabExit" | "collabExitStatus"
 >;
 
-/**
- * Why a collab-exit payment failed: the Executor did not exit the coin and the wallet took it
- * back, so the money is in the wallet and the recipient was not paid.
- */
+/** The executor did not exit the coin and the wallet took it back: the recipient was not paid. */
 export class CollabExitReturnedError extends Error {
     constructor(
         /** The transaction that took the coin back, when the wallet recorded it. */
@@ -64,25 +60,18 @@ export class CollabExitReturnedError extends Error {
 }
 
 /**
- * How often a waiting payment reads its exit again whatever the events say: the contract's events
- * can stop for good. A wallet without an event stream has none, the pass that sends a coin back
- * also stops watching its contract, and a recovery's spend event can arrive before its txid is
- * recorded.
+ * How often a waiting payment reads its exit again without an event: a wallet may have no event
+ * stream, and a contract that is no longer watched sends none.
  */
 const EXIT_REREAD_INTERVAL_MS = 60 * 1000;
 
-/**
- * How many timed reads a payment gets: three hours of them, where the wallet takes the coin back
- * after one. Counted, not timed, so an app that was suspended does not come back to none left.
- */
+/** Timed reads per payment: three hours. Counted, so a suspended app still has some left. */
 const EXIT_REREADS = 3 * 60;
 
 /**
- * Resolves with the exit's status once the Executor exits the coin `fundingTxid` paid to
- * `address`, and rejects with {@link CollabExitReturnedError} once the wallet takes it back. Reads
- * the status right after subscribing, in case the exit was faster, again on any event for the
- * contract and on `connection_reset`, and every minute for three hours. A read that fails is
- * logged and waits for the next one. Stops, and stays pending, if the wallet is disposed first.
+ * Resolves once the executor exits the coin `fundingTxid` paid to `address`, and rejects with
+ * {@link CollabExitReturnedError} once the wallet takes it back. Stays pending if the wallet is
+ * disposed first.
  */
 async function untilExitLands(
     wallet: RouterContext["wallet"],
@@ -208,9 +197,8 @@ function segwitScript(address: string): Uint8Array | undefined {
 }
 
 /**
- * The coins `send` can fund the contract with: the named ones, else those it would pick from, and
- * only coins that outlive `floor`, since the contract's coin takes its earliest input's expiry. One
- * named coin under it leaves none. A coin whose expiry is a height or unknown never passes.
+ * The coins `send` can fund the contract with. All must outlive `floor`, since the contract's coin
+ * takes its earliest input's expiry: one named coin under it leaves none.
  */
 async function fundingCoins(
     wallet: RouterContext["wallet"],

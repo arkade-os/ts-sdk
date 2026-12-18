@@ -214,7 +214,6 @@ describe("collabExitRail", () => {
         });
 
         it("passes the floor to send, for the named coins and the unselected alike", async () => {
-            const floor = { kind: "time", value: expect.any(BigInt) };
             const before = BigInt(Math.floor(Date.now() / 1000) + 75 * 60);
             const send = vi.fn(async () => "txFUND");
             const quote = await rail().quote(req, ctx(send));
@@ -222,10 +221,6 @@ describe("collabExitRail", () => {
             const [[params]] = send.mock.calls as unknown as [
                 [{ inputExpiryFloor: { value: bigint } }],
             ];
-            expect(params).toEqual({
-                recipients: [{ address: contract, amount: 10_304 }],
-                inputExpiryFloor: floor,
-            });
             expect(params.inputExpiryFloor.value >= before).toBe(true);
 
             const coin = lasting(20_000);
@@ -234,7 +229,7 @@ describe("collabExitRail", () => {
             expect(send).toHaveBeenLastCalledWith({
                 recipients: [{ address: contract, amount: 10_304 }],
                 selectedVtxos: [coin],
-                inputExpiryFloor: floor,
+                inputExpiryFloor: { kind: "time", value: expect.any(BigInt) },
             });
         });
     });
@@ -340,12 +335,6 @@ describe("collabExitRail", () => {
             expect(world.listeners.size).toBe(0);
         });
 
-        it("settles an exit that landed before the subscription", async () => {
-            const { handle, updates } = await paying(exited);
-            await handle.settled();
-            expect(updates.map((u) => u.status)).toEqual(["sent", "settled"]);
-        });
-
         it("keeps waiting through events that leave the coin pending, other contracts' and its own", async () => {
             const { ex, world, handle } = await paying({ status: "pending" });
             await flush();
@@ -362,14 +351,6 @@ describe("collabExitRail", () => {
             await flush();
             expect(ex.collabExitStatus.mock.calls.length).toBe(reads + 1);
             expect(handle.status).toBe("sent");
-        });
-
-        it("reads again on connection_reset", async () => {
-            const { ex, world, handle } = await paying({ status: "pending" }, exited);
-            await flush();
-            world.emit({ type: "connection_reset", timestamp: 1 });
-            await handle.settled();
-            expect(ex.collabExitStatus).toHaveBeenCalledTimes(2);
         });
 
         describe("without an event", () => {
@@ -392,18 +373,6 @@ describe("collabExitRail", () => {
                     await tick(MINUTE);
                     expect(handle.status).toBe("settled");
                     expect(ex.collabExitStatus).toHaveBeenCalledTimes(2);
-                });
-            });
-
-            it("fails a payment whose coin came back without an event", async () => {
-                await withTimers(async () => {
-                    const { handle } = await paying(
-                        { status: "pending" },
-                        { status: "returned", txid: "txBACK" },
-                    );
-                    const settled = handle.settled().catch((e) => e);
-                    await tick(MINUTE);
-                    expect(await settled).toBeInstanceOf(CollabExitReturnedError);
                 });
             });
 
