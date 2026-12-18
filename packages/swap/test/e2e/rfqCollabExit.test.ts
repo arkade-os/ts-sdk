@@ -278,7 +278,7 @@ describe("an onchain send the solver cannot take (regtest)", () => {
         const wallet = await createWallet();
         await fund(wallet);
         const router = routerOf(wallet);
-        const destination = bitcoin("getnewaddress", "", "bech32");
+        const destination = bitcoin("getnewaddress", "", "bech32m");
 
         const inRange = await router.options({ raw: destination, amount: IN_RANGE_SATS });
         expect(inRange.map((o) => o.railId)).toEqual([

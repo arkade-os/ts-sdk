@@ -37,7 +37,8 @@ import {
 
 const NOW = 1_700_000_000;
 const CLOCK = clockAt(NOW);
-const BCRT1 = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
+const BCRT1 = "bcrt1pmfr3p9j00pfxjh0zmgp99y8zftmd3s5pmedqhyptwy6lm87hf5ssm803es";
+const BCRT1_P2WPKH = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
 const INVOICE = invoiceFor(PAYMENT_HASH, CLOCK);
 const ARK_ADDRESS = new ArkAddress(OPERATOR_PUBKEY, key(21), NETWORK.hrp).encode();
 
@@ -146,6 +147,21 @@ describe("rail conformance", () => {
             ctx,
         );
         expect(quote).not.toHaveBeenCalled();
+    });
+
+    it("drops itself for a destination that is not P2TR, without asking the client", async () => {
+        const client = double();
+        const resolve = vi.spyOn(client, "resolve");
+        const rail = onchainSwapRail(client, { claimFeeRateSatVb: CLAIM_RATE });
+        const ctx = { wallet: ctxWallet, prefs: {} };
+        expect(await rail.available?.({ raw: BCRT1_P2WPKH, amount: 10_000 }, ctx)).toBe(false);
+        expect(
+            await rail.available?.(
+                { raw: "tb1qmt3ue2senlg6ddgmr76hwsk0rdvdk4rgeaen7l", amount: 10_000 },
+                ctx,
+            ),
+        ).toBe(false);
+        expect(resolve).not.toHaveBeenCalled();
     });
 
     it("drops itself when no market serves the route, and reports the fault otherwise", async () => {
