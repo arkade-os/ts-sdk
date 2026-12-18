@@ -165,10 +165,11 @@ export function collabExitRail(deps: {
             if (!script) return false;
             const amount = tryResolveSendAmount(req.raw, req.amount);
             if (amount === undefined) return false;
+            const executor = await deps.executor();
+            if (!executor) return false;
             const limits = await payoutLimits(ctx.wallet);
             if (limitViolation(limits, amount)) return false;
-            const executor = await deps.executor();
-            if (!executor || !(await executor.supportsCollabExit())) return false;
+            if (!(await executor.supportsCollabExit())) return false;
             const coins = await fundingCoins(ctx.wallet, selectionOf(req));
             const balance = coins.reduce((sum, coin) => sum + coin.value, 0);
             if (balance < amount) return false;

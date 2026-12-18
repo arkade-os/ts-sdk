@@ -189,6 +189,14 @@ describe("collabExitRail", () => {
         const req = { raw: segwit, amount: 10_000 };
         const under = (operator: ReturnType<typeof limits>) => ctx(undefined, undefined, operator);
 
+        it("does not ask the operator for a wallet without an executor", async () => {
+            const getOperatorInfo = vi.fn();
+            const wallet = { wallet: { getOperatorInfo }, prefs: {} } as never;
+            const req = { raw: segwit, amount: 10_000 };
+            expect(await rail(null).available!(req, wallet)).toBe(false);
+            expect(getOperatorInfo).not.toHaveBeenCalled();
+        });
+
         it("drops itself under the payout floor, the larger of dust and utxoMinAmount", async () => {
             expect(await rail().available!(req, under(limits({ utxoMin: 10_000n })))).toBe(true);
             expect(await rail().available!(req, under(limits({ utxoMin: 10_001n })))).toBe(false);
