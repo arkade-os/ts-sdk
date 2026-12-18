@@ -1027,6 +1027,7 @@ export class ArkadeTransactionBuilder {
     private readonly inputs: ContractInput[] = [];
     private changeScript?: Uint8Array;
     private feeSats?: bigint;
+    private compressed = false;
 
     /** @internal */
     constructor(
@@ -1094,6 +1095,12 @@ export class ArkadeTransactionBuilder {
     /** Add an extension packet; reusing the asset or emulator packet's type fails at build. */
     withPacket(packet: ExtensionPacket): this {
         this.extraPackets.push(packet);
+        return this;
+    }
+
+    /** Send the arkade script compressed (packet type 6). Needs an emulator that accepts it. */
+    compressScript(): this {
+        this.compressed = true;
         return this;
     }
 
@@ -1243,7 +1250,7 @@ export class ArkadeTransactionBuilder {
             return [{ vin, script: arkadeScript, witness: RawWitness.encode(stack) }];
         });
         if (entries.length > 0) {
-            packets.push(EmulatorPacket.create(entries) as ExtensionPacket);
+            packets.push(EmulatorPacket.create(entries, this.compressed) as ExtensionPacket);
         }
         packets.push(...this.extraPackets);
         if (packets.length > 0) {
@@ -1318,9 +1325,10 @@ export class ArkadeTransactionBuilder {
                 witnessBytes(unlocker, "arkadeScript", w),
             );
             attachExtension(tx, [
-                EmulatorPacket.create([
-                    { vin: 0, script: fn.arkadeScript, witness: RawWitness.encode(stack) },
-                ]) as ExtensionPacket,
+                EmulatorPacket.create(
+                    [{ vin: 0, script: fn.arkadeScript, witness: RawWitness.encode(stack) }],
+                    this.compressed,
+                ) as ExtensionPacket,
             ]);
             await attachPrevoutTxs(tx, onchain);
         }

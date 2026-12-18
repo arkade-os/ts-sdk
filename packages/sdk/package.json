@@ -150,6 +150,7 @@
         "@scure/bip39": "2.4.0",
         "@scure/btc-signer": "2.4.1",
         "bip68": "1.0.4",
+        "fflate": "0.8.3",
         "micro-packed": "0.11.1",
         "ws-electrumx-client": "1.0.5"
     },
