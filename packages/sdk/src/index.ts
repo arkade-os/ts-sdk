@@ -570,6 +570,8 @@ import {
     DELEGATION_STATUS_KEY,
     DelegatedWallet,
     CollabExitRegistration,
+    CollabExitOutcome,
+    CollabExitStatus,
     DelegationOptions,
     ExecutorManagerImpl,
     ExecutorWatchMetadata,
@@ -1323,6 +1325,8 @@ export type {
     ExecutorWatchMetadata,
     ExecutorWatchRegistration,
     CollabExitRegistration,
+    CollabExitOutcome,
+    CollabExitStatus,
     RegistrationOptions,
     // Repositories
     ManagedConnection,
