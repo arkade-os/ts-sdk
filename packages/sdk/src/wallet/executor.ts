@@ -1,4 +1,5 @@
 import { hex } from "@scure/base";
+import { Address, OutScript } from "@scure/btc-signer";
 import { equalBytes } from "@scure/btc-signer/utils.js";
 import type { IWallet } from ".";
 import {
@@ -16,6 +17,8 @@ import {
     executorContractParams,
     executorKeysOf,
 } from "../contracts/handlers/executor";
+import { ArkadeContractHandler } from "../contracts/handlers/arkade";
+import { serializeArkadeContractParams } from "../arkade/program";
 import { deriveDescriptorLeafPubKey, identityDescriptor } from "../identity/descriptor";
 import {
     type Network,
@@ -25,6 +28,8 @@ import {
 } from "../networks";
 import { ArkAddress } from "../script/address";
 import {
+    COLLAB_EXIT_TEMPLATE_ID,
+    collabExitContract,
     DEFAULT_TEMPLATE_IDS,
     type ExecutorDefault,
     type DelegationParams,
@@ -43,6 +48,9 @@ import { isVtxoSpent } from "./vtxo";
  */
 export const EXECUTOR_REQUEST_TIMEOUT_MS = 30_000;
 
+/** `supportsCollabExit` runs on every onchain route: a dead executor must not hold it for long. */
+const COLLAB_EXIT_PROBE_TIMEOUT_MS = 5_000;
+
 /** Metadata key: the service's status of a delegated watch. */
 export const DELEGATION_STATUS_KEY = "delegationStatus";
 /** Metadata key: the watch's expiry, in unix seconds; 0 or absent when it has none. */
@@ -54,6 +62,8 @@ export const DELEGATION_REGISTERED_KEY = "delegationRegisteredAt";
  * companion of a registration, such as the renewal contract a boarding watch boards into.
  */
 export const DELEGATION_LOCAL_STATUS = "local";
+/** Metadata key: the onchain address a collab-exit contract pays, which marks its row. */
+export const COLLAB_EXIT_DESTINATION_KEY = "collabExitDestination";
 
 /** How a delegated watch was registered, persisted on its contract row. */
 export interface ExecutorWatchMetadata {
@@ -96,6 +106,13 @@ export interface RegistrationOptions {
      * Without it the operator's key alone signs for the function with Arkade Script.
      */
     emulatorPubkey?: string;
+}
+
+export interface CollabExitRegistration {
+    address: string;
+    templateId: string;
+    variables: Record<string, string>;
+    delegation: ExecutorDelegation;
 }
 
 /** What the manager needs of a wallet: its key, its operator and its contracts. */
@@ -500,6 +517,27 @@ function renewalWindowFault(
     return undefined;
 }
 
+/** Refuses a delegation unless its one input is at `address`, onchain or offchain as `onchain`. */
+function assertDelegatedInput(
+    delegation: ExecutorDelegation,
+    what: string,
+    address: string,
+    onchain: boolean,
+): void {
+    const [input] = delegation.inputs;
+    if (delegation.inputs.length !== 1 || !input || Boolean(input.onchain) !== onchain) {
+        throw new Error(
+            `executor's ${what} delegation has ${delegation.inputs.length} inputs, expected one ${onchain ? "onchain" : "offchain"} input`,
+        );
+    }
+    // bech32 is case-insensitive, and the service may answer in upper case
+    if (input.address.toLowerCase() !== address) {
+        throw new Error(
+            `executor derived a different address: expected ${address}, got ${input.address}`,
+        );
+    }
+}
+
 /** An operator delay as a BIP 68 sequence: below 512 it counts blocks, else seconds. */
 function delaySequence(delay: bigint): number {
     return Number(timelockToSequence({ value: delay, type: delay < 512n ? "blocks" : "seconds" }));
@@ -601,6 +639,17 @@ export interface IExecutorManager {
         params: DelegationOptions,
         options?: RegistrationOptions,
     ): Promise<ExecutorWatchRegistration>;
+    /** Whether the executor lists the `collab_exit` template active. A `true` is cached. */
+    supportsCollabExit(): Promise<boolean>;
+    /**
+     * Register a collaborative exit to `destination`, a segwit address, that the executor runs in
+     * its next batch. The contract is persisted, not generically spendable, so the wallet sends
+     * back to itself a coin the executor has not exited after an hour.
+     */
+    registerCollabExit(
+        destination: string,
+        options: { maxFee: number; exitDelay?: number },
+    ): Promise<CollabExitRegistration>;
 }
 
 /** What a public call reads once, however many keys it registers, and only when it needs it. */
@@ -650,6 +699,63 @@ export class ExecutorManagerImpl implements IExecutorManager {
         registration?: RegistrationOptions,
     ): Promise<ExecutorWatchRegistration> {
         return this.registerBoardingAt(undefined, options, registration);
+    }
+
+    // Safe to keep: an executor that drops the template refuses the registration, before funding.
+    private collabExitSupported = false;
+
+    async supportsCollabExit(): Promise<boolean> {
+        if (this.collabExitSupported) return true;
+        const templates = await this.executorProvider.listTemplates({
+            signal: timeoutSignal(COLLAB_EXIT_PROBE_TIMEOUT_MS),
+        });
+        this.collabExitSupported = templates.some(
+            (t) => t.id === COLLAB_EXIT_TEMPLATE_ID && t.status === "active",
+        );
+        return this.collabExitSupported;
+    }
+
+    async registerCollabExit(
+        destination: string,
+        options: { maxFee: number; exitDelay?: number },
+    ): Promise<CollabExitRegistration> {
+        if (!Number.isSafeInteger(options.maxFee) || options.maxFee < 0) {
+            throw new Error(`maxFee ${options.maxFee} must be a non-negative integer`);
+        }
+        const { info, operator, network, hrp, serverPubKey } = await this.lazyReads().context();
+        const { script, variables } = collabExitContract(
+            { batchCosignerPubkey: info.batchCosignerPubkey, operatorPubkey: info.operatorPubkey },
+            await this.wallet.identity.compressedPublicKey(),
+            OutScript.encode(Address(network).decode(destination)),
+            {
+                maxFee: options.maxFee,
+                exitDelay: options.exitDelay ?? delaySequence(operator.unilateralExitDelay),
+            },
+        );
+        const address = script.address(hrp, serverPubKey).encode();
+        const delegation = await this.executorProvider.registerDelegation(
+            COLLAB_EXIT_TEMPLATE_ID,
+            variables,
+            { signal: timeoutSignal(EXECUTOR_REQUEST_TIMEOUT_MS) },
+        );
+        assertDelegatedInput(delegation, "collab exit", address, false);
+        if (delegation.status !== "active") {
+            throw new Error(`executor collab exit ${address} is ${delegation.status}`);
+        }
+        const manager = await this.wallet.getContractManager();
+        await manager.createContract({
+            type: ArkadeContractHandler.type,
+            params: serializeArkadeContractParams({
+                program: script.program,
+                args: script.args,
+                operatorKey: script.keys.operatorKey,
+            }),
+            script: hex.encode(script.pkScript),
+            address,
+            label: "Delegated collaborative exit",
+            metadata: { [COLLAB_EXIT_DESTINATION_KEY]: destination },
+        });
+        return { address, templateId: COLLAB_EXIT_TEMPLATE_ID, variables, delegation };
     }
 
     async registerRenewal(
@@ -1145,22 +1251,7 @@ export class ExecutorManagerImpl implements IExecutorManager {
         // and says nothing of the batch cosigner key. That is safe while the batch cosigner key is
         // in no leaf; a template that gives it one must check it here. Checked before anything is
         // persisted.
-        const [input] = delegation.inputs;
-        if (
-            delegation.inputs.length !== 1 ||
-            !input ||
-            (template === "boarding" ? !input.onchain : input.onchain)
-        ) {
-            throw new Error(
-                `executor's ${template} delegation has ${delegation.inputs.length} inputs, expected one ${template === "boarding" ? "onchain" : "offchain"} input`,
-            );
-        }
-        // bech32 is case-insensitive, and the service may answer in upper case
-        if (input.address.toLowerCase() !== watchAddress) {
-            throw new Error(
-                `executor derived a different address: expected ${watchAddress}, got ${input.address}`,
-            );
-        }
+        assertDelegatedInput(delegation, template, watchAddress, template === "boarding");
         const registered: ExecutorWatchMetadata = {
             template,
             status: delegation.status,
