@@ -51,12 +51,18 @@ function urlErrors(card: Card): string[] {
         if (!isUri(relay)) errors.push(`/transports/nostr/relays/${i} must match format "uri"`);
     });
     card.markets?.forEach((market, i) => {
-        const feed = market.price_feed;
-        if (feed === undefined) return;
-        if (!HTTP_SCHEME.test(feed)) {
-            errors.push(`/markets/${i}/price_feed must match pattern "^https?://"`);
+        const feeds: Array<[string, string | undefined]> = [
+            [`/markets/${i}/price_feed`, market.price_feed],
+            [`/markets/${i}/price_feeds/base/price_feed`, market.price_feeds?.base?.price_feed],
+            [`/markets/${i}/price_feeds/quote/price_feed`, market.price_feeds?.quote?.price_feed],
+        ];
+        for (const [path, feed] of feeds) {
+            if (feed === undefined) continue;
+            if (!HTTP_SCHEME.test(feed)) {
+                errors.push(`${path} must match pattern "^https?://"`);
+            }
+            if (!isUri(feed)) errors.push(`${path} must match format "uri"`);
         }
-        if (!isUri(feed)) errors.push(`/markets/${i}/price_feed must match format "uri"`);
     });
     return errors;
 }

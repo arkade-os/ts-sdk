@@ -103,6 +103,15 @@ export interface PriceFeedSchema {
 /** One side of a market pair. */
 export type Side = "base" | "quote";
 
+/** A complete price-feed override for one direction. */
+export interface DirectionalPriceFeed {
+    price_feed: string;
+    price_feed_schema: PriceFeedSchema;
+}
+
+/** Optional per-direction overrides, keyed by the asset side the maker gives. */
+export type DirectionalPriceFeeds = Partial<Record<Side, DirectionalPriceFeed>>;
+
 /**
  * Canonical wire encoding for atomic amounts: an unsigned decimal string with
  * no leading zeros, bounded to 30 digits. Strings keep amounts exact — JSON
@@ -199,6 +208,12 @@ export interface Market {
     price_feed?: string;
     /** Response contract for `price_feed`; clients MUST use this to extract the feed value. */
     price_feed_schema?: PriceFeedSchema;
+    /**
+     * Optional per-direction overrides, keyed by the side the maker GIVES:
+     * `base` when selling base, `quote` when buying base. An absent direction
+     * inherits the market's shared `price_feed` / `price_feed_schema`.
+     */
+    price_feeds?: DirectionalPriceFeeds;
     /** Feed value / 10^price_decimals = price in quote-atomic-units per base-atomic-unit. */
     price_decimals?: number;
     /**
@@ -239,6 +254,17 @@ export interface Market {
     min_quote_amount: string;
     max_quote_amount: string;
     charges_delivered_carrier?: boolean;
+}
+
+/** Resolve the effective price feed for a maker's give side, falling back to the shared feed. */
+export function priceFeedFor(
+    market: Pick<Market, "price_feed" | "price_feed_schema" | "price_feeds">,
+    give: Side,
+): { price_feed: string; price_feed_schema: PriceFeedSchema } | undefined {
+    const override = market.price_feeds?.[give];
+    if (override) return override;
+    if (market.price_feed === undefined || market.price_feed_schema === undefined) return undefined;
+    return { price_feed: market.price_feed, price_feed_schema: market.price_feed_schema };
 }
 
 /**

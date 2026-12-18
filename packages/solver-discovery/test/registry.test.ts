@@ -208,16 +208,50 @@ test("the reducer admits exactly the relay and price_feed strings the card schem
             relay.transports = { nostr: { relays: [relayScheme + rest] } };
             const feed = card("valid/solvers/bitcoin/alice.json");
             feed.markets[0].price_feed = feedScheme + rest;
-            return [relay, feed].map((c) => {
+            const directional = card("valid/solvers/bitcoin/alice.json");
+            directional.markets[0].price_feeds = {
+                quote: {
+                    price_feed: feedScheme + rest,
+                    price_feed_schema: { type: "json", price_path: "/price" },
+                },
+            };
+            return [relay, feed, directional].map((c) => {
                 const files = [{ file: "alice.json", raw: JSON.stringify(c) }];
                 const schemaOk = validate(c);
-                const label = JSON.stringify(c.transports ?? c.markets[0].price_feed);
+                const label = JSON.stringify(
+                    c.transports ??
+                        c.markets[0].price_feeds?.quote?.price_feed ??
+                        c.markets[0].price_feed,
+                );
                 assert.equal(reduceNetwork(files, "bitcoin", FIXED_META).ok, schemaOk, label);
                 return schemaOk;
             });
         }),
     );
     assert.ok(verdicts.includes(true) && verdicts.includes(false));
+});
+
+test("the reducer carries directional price feeds and the index schema accepts them", () => {
+    const directional = card("valid/solvers/bitcoin/alice.json");
+    directional.markets[0].price_feeds = {
+        base: {
+            price_feed: "https://sell.example.com/btc",
+            price_feed_schema: { type: "json", price_path: "/bid" },
+        },
+        quote: {
+            price_feed: "https://buy.example.com/btc",
+            price_feed_schema: { type: "json", price_path: "/ask" },
+        },
+    };
+    const result = reduceNetwork(
+        [{ file: "alice.json", raw: JSON.stringify(directional) }],
+        "bitcoin",
+        FIXED_META,
+    );
+    assert.equal(result.ok, true, JSON.stringify(result.errors));
+    assert.deepEqual(result.index!.markets[0]!.price_feeds, directional.markets[0].price_feeds);
+    const validate = compile("index.schema.json");
+    assert.equal(validate(result.index), true, JSON.stringify(validate.errors));
 });
 
 test("a card with malformed relays or price_feed is reported, not thrown on", () => {

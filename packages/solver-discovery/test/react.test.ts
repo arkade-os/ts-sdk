@@ -112,6 +112,40 @@ test("useOfferQuote: a fetch rejecting with a value that has no string form repo
     h.unmount();
 });
 
+test("useOfferQuote: fetches the directional feed for the selected give side", async () => {
+    const market = makeMarket({
+        price_feeds: {
+            base: {
+                price_feed: "https://sell.example.com/btc",
+                price_feed_schema: { type: "json", price_path: "/bid" },
+            },
+            quote: {
+                price_feed: "https://buy.example.com/btc",
+                price_feed_schema: { type: "json", price_path: "/ask" },
+            },
+        },
+    });
+    const fetchImpl = mockFetch({
+        "https://sell.example.com/btc": { body: JSON.stringify({ bid: "100000" }) },
+        "https://buy.example.com/btc": { body: JSON.stringify({ ask: "110000" }) },
+    });
+    const h = renderHook(
+        () =>
+            useOfferQuote(market, {
+                fetchImpl,
+                give: "quote",
+                initialGiveAmount: "1100",
+            }),
+        undefined,
+    );
+    await tick();
+    const quoted = h.settle();
+    assert.equal(quoted.status, "success", String(quoted.error));
+    assert.equal(quoted.feedValue, "110000");
+    assert.equal(quoted.plan?.priceDisplay, "11000000.00000000");
+    h.unmount();
+});
+
 test("useOfferQuote: a signal aborted before the quote starts reports an error", async () => {
     const signal = AbortSignal.abort();
     const h = renderHook(

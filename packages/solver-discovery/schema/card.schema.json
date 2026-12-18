@@ -152,6 +152,25 @@
         }
       }
     },
+    "directionalPriceFeed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "price_feed",
+        "price_feed_schema"
+      ],
+      "properties": {
+        "price_feed": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://"
+        },
+        "price_feed_schema": {
+          "$ref": "#/definitions/priceFeedSchema"
+        }
+      },
+      "description": "A complete price-feed override for one trade direction; both URL and extraction schema are stated."
+    },
     "amount": {
       "type": "string",
       "pattern": "^(0|[1-9][0-9]{0,29})$",
@@ -304,6 +323,22 @@
           },
           "price_feed_schema": {
             "$ref": "#/definitions/priceFeedSchema"
+          },
+          "price_feeds": {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "properties": {
+              "base": {
+                "$ref": "#/definitions/directionalPriceFeed",
+                "description": "Feed used when the maker gives base (sells base and receives quote)."
+              },
+              "quote": {
+                "$ref": "#/definitions/directionalPriceFeed",
+                "description": "Feed used when the maker gives quote (buys base and receives base)."
+              }
+            },
+            "description": "OPTIONAL per-direction overrides keyed by the side the maker GIVES. Each direction that is present replaces the shared price_feed / price_feed_schema; absent directions inherit that shared feed. Must be absent on a same-asset market."
           },
           "price_decimals": {
             "type": "integer",

@@ -631,6 +631,40 @@ test("quoteOffer: one call fetches the feed then plans (mock fetch)", async () =
     assert.equal(plan.receive.atomic, 373_984_000_000n);
 });
 
+test("quoteOffer: fetches the feed for the side the maker gives", async () => {
+    const fetchImpl = mockFetch({
+        "https://sell.example.com/btc": { body: JSON.stringify({ bid: "100000" }) },
+        "https://buy.example.com/btc": { body: JSON.stringify({ ask: "110000" }) },
+    });
+    const market = arkadeMarket({
+        price_feeds: {
+            base: {
+                price_feed: "https://sell.example.com/btc",
+                price_feed_schema: { type: "json", price_path: "/bid" },
+            },
+            quote: {
+                price_feed: "https://buy.example.com/btc",
+                price_feed_schema: { type: "json", price_path: "/ask" },
+            },
+        },
+    });
+    const base = await quoteOffer(market, {
+        give: "base",
+        giveAmount: "0.01",
+        safetyBps: 0,
+        fetchImpl,
+    });
+    const quote = await quoteOffer(market, {
+        give: "quote",
+        giveAmount: "1100",
+        safetyBps: 0,
+        fetchImpl,
+    });
+    assert.equal(base.priceDisplay, "100000.00000000");
+    assert.equal(quote.priceDisplay, "110000.00000000");
+    assert.equal(quote.receive.display, "0.00997");
+});
+
 test("planOffer: a same-asset corridor market prices at exactly 1, conceding only the spread", () => {
     const plan = planOffer({
         market: makeCorridorMarket("lightning", { fee_bps: 25 }),

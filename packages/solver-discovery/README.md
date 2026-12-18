@@ -221,6 +221,32 @@ request. A server-side caller should pass a `fetchImpl` that enforces its
 outbound policy, for example by refusing private, loopback and link-local
 addresses.
 
+A market with different prices per direction can keep the shared fields as
+its default and override either side by what the maker gives:
+
+```json
+{
+  "price_feed": "https://prices.example.com/btc",
+  "price_feed_schema": { "type": "json", "price_path": "/mid" },
+  "price_feeds": {
+    "base": {
+      "price_feed": "https://prices.example.com/btc/sell",
+      "price_feed_schema": { "type": "json", "price_path": "/bid" }
+    },
+    "quote": {
+      "price_feed": "https://prices.example.com/btc/buy",
+      "price_feed_schema": { "type": "json", "price_path": "/ask" }
+    }
+  }
+}
+```
+
+`base` is used when the maker gives base; `quote` when the maker gives quote.
+Both point to a quote-per-base price, so `quoteOffer`, `useOfferQuote`, and
+solver ranking pick the effective feed from `give`. This is an additive
+property on the existing card and index schemas; their version numbers do not
+change.
+
 ## Pin a local card
 
 Users can pin a solver card directly (a raw card, validated against the card

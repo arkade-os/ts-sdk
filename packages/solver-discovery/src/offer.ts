@@ -12,6 +12,7 @@ import {
     isSameAssetMarket,
     legacyAssetId,
     marketCorridor,
+    priceFeedFor,
     type AssetInfo,
     type Market,
     type Side,
@@ -349,10 +350,11 @@ export async function quoteOffer(market: Market, opts: QuoteOfferOptions): Promi
     const offerAmount = resolveOfferAmount(opts);
     let feedValue: string | number | undefined;
     if (!isSameAssetMarket(market)) {
-        if (market.price_feed === undefined || market.price_feed_schema === undefined) {
+        const feed = priceFeedFor(market, opts.give);
+        if (!feed) {
             throw new Error("cross-asset market advertises no price feed");
         }
-        feedValue = await fetchFeedValue(market.price_feed, market.price_feed_schema, opts);
+        feedValue = await fetchFeedValue(feed.price_feed, feed.price_feed_schema, opts);
     }
     if (offerAmount.kind === "give") {
         return planOffer({

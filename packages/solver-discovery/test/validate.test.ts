@@ -453,6 +453,55 @@ test("validateCard: accepts valid HTTP and HTTPS price feeds", () => {
     assert.equal(validateCard(httpsCard).ok, true);
 });
 
+test("validateCard and validateIndex: accept directional price_feed overrides", () => {
+    const market = makeMarket({
+        price_feeds: {
+            base: {
+                price_feed: "https://sell.example.com/btc",
+                price_feed_schema: { type: "json", price_path: "/bid" },
+            },
+            quote: {
+                price_feed: "https://buy.example.com/btc",
+                price_feed_schema: { type: "json", price_path: "/ask" },
+            },
+        },
+    });
+    const card = { version: 0, name: "alice", markets: [market] };
+    const index = {
+        version: 0,
+        network: "bitcoin",
+        generated_at: 1_700_000_000,
+        commit: "a".repeat(40),
+        markets: [{ ...market, solver: "alice" }],
+    };
+    assert.equal(validateCard(card).ok, true, JSON.stringify(validateCard(card).errors));
+    assert.equal(
+        validateIndex(index, "bitcoin").ok,
+        true,
+        JSON.stringify(validateIndex(index).errors),
+    );
+});
+
+test("validateCard: rejects directional feeds on a same-asset market", () => {
+    const card = {
+        version: 0,
+        name: "alice",
+        markets: [
+            makeCorridorMarket("lightning", {
+                price_feeds: {
+                    base: {
+                        price_feed: "https://sell.example.com/btc",
+                        price_feed_schema: { type: "json", price_path: "/price" },
+                    },
+                },
+            }),
+        ],
+    };
+    const result = validateCard(card);
+    assert.equal(result.ok, false);
+    assert.match(result.errors.join("\n"), /price_feeds must be absent on a same-asset market/);
+});
+
 test("validateCard: accepts a market with both sides off-rail (no canonical leg order)", () => {
     // bolt11:BTC / bitcoin:BTC — a submarine-swap market with no Arkade side.
     // The arkade-must-be-base rule fires only when exactly one side is arkade;
@@ -665,6 +714,41 @@ const CARD_REJECTIONS: Array<{ name: string; mutate: (c: any) => void; expect: R
         name: "malformed price feed URL",
         mutate: (c) => (c.markets[0].price_feed = "http://"),
         expect: /price_feed/,
+    },
+    {
+        name: "empty directional price feeds",
+        mutate: (c) => (c.markets[0].price_feeds = {}),
+        expect: /price_feeds must name at least one direction/,
+    },
+    {
+        name: "directional price feed missing schema",
+        mutate: (c) =>
+            (c.markets[0].price_feeds = {
+                base: { price_feed: "https://feed.example.com/bid" },
+            }),
+        expect: /price_feeds\/base\/price_feed_schema is required/,
+    },
+    {
+        name: "malformed directional price feed URL",
+        mutate: (c) =>
+            (c.markets[0].price_feeds = {
+                quote: {
+                    price_feed: "http://",
+                    price_feed_schema: { type: "json", price_path: "/price" },
+                },
+            }),
+        expect: /price_feeds\/quote\/price_feed/,
+    },
+    {
+        name: "unknown directional price feed key",
+        mutate: (c) =>
+            (c.markets[0].price_feeds = {
+                buy: {
+                    price_feed: "https://feed.example.com/ask",
+                    price_feed_schema: { type: "json", price_path: "/price" },
+                },
+            }),
+        expect: /price_feeds\/buy is not an allowed property/,
     },
     {
         name: "price_decimals above 18",

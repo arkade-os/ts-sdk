@@ -303,6 +303,7 @@ const MARKET_KEYS = new Set([
     "quote_asset",
     "price_feed",
     "price_feed_schema",
+    "price_feeds",
     "price_decimals",
     "fee_bps",
     "fee_flat",
@@ -374,6 +375,58 @@ export function marketLimitErrors(market: { [key in LimitKey]?: unknown }): stri
 }
 
 const FEED_KEYS = ["price_feed", "price_feed_schema", "price_decimals"] as const;
+const DIRECTIONAL_FEED_KEYS = new Set(["price_feed", "price_feed_schema"]);
+const FEED_DIRECTIONS = ["base", "quote"] as const;
+
+function checkFeedUrl(errors: string[], path: string, v: unknown): void {
+    if (typeof v !== "string" || !isHttpUrlWithHost(v)) {
+        add(errors, path, "must be a valid http[s]:// URL with host");
+    }
+}
+
+function checkDirectionalPriceFeeds(
+    errors: string[],
+    path: string,
+    v: unknown,
+    strict: boolean,
+): void {
+    if (v === undefined) return;
+    if (!isObject(v)) {
+        add(errors, path, "must be an object");
+        return;
+    }
+    const keys = Object.keys(v);
+    if (keys.length === 0) {
+        add(errors, path, "must name at least one direction");
+        return;
+    }
+    if (strict) checkAllowedKeys(errors, path, v, new Set(FEED_DIRECTIONS));
+    for (const direction of FEED_DIRECTIONS) {
+        const feed = v[direction];
+        if (feed === undefined) continue;
+        const feedPath = `${path}/${direction}`;
+        if (!isObject(feed)) {
+            add(errors, feedPath, "must be an object");
+            continue;
+        }
+        if (strict) checkAllowedKeys(errors, feedPath, feed, DIRECTIONAL_FEED_KEYS);
+        if (feed.price_feed === undefined) {
+            add(errors, `${feedPath}/price_feed`, "is required");
+        } else {
+            checkFeedUrl(errors, `${feedPath}/price_feed`, feed.price_feed);
+        }
+        if (feed.price_feed_schema === undefined) {
+            add(errors, `${feedPath}/price_feed_schema`, "is required");
+        } else {
+            checkPriceFeedSchema(
+                errors,
+                `${feedPath}/price_feed_schema`,
+                feed.price_feed_schema,
+                strict,
+            );
+        }
+    }
+}
 
 /** Check the redundant display label carried by a legacy v0 market. */
 export function marketPairError(market: {
@@ -420,6 +473,7 @@ export function marketCorridorErrors(
     market: {
         [key in (typeof FEED_KEYS)[number]]?: unknown;
     } & {
+        price_feeds?: unknown;
         pair?: unknown;
         base_asset?: unknown;
         quote_asset?: unknown;
@@ -462,6 +516,11 @@ export function marketCorridorErrors(
         for (const key of presentFeedKeys) {
             errors.push(
                 `${key} must be absent on a same-asset market (the price is identically 1; fee_bps is the spread)`,
+            );
+        }
+        if (market.price_feeds !== undefined) {
+            errors.push(
+                "price_feeds must be absent on a same-asset market (the price is identically 1; fee_bps is the spread)",
             );
         }
     } else {
@@ -579,6 +638,7 @@ function checkMarket(errors: string[], path: string, v: unknown, strict: boolean
     if (v.price_feed_schema !== undefined) {
         checkPriceFeedSchema(errors, `${path}/price_feed_schema`, v.price_feed_schema, strict);
     }
+    checkDirectionalPriceFeeds(errors, `${path}/price_feeds`, v.price_feeds, strict);
     if (v.price_decimals !== undefined) {
         checkIntRange(errors, `${path}/price_decimals`, v.price_decimals, -18, 18);
     }
