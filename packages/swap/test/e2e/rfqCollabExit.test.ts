@@ -276,8 +276,9 @@ afterAll(async () => {
 describe("an onchain send the solver cannot take (regtest)", () => {
     it("ranks the executor's exit after the swap and ahead of the interactive offboard", async () => {
         const wallet = await createWallet();
+        await fund(wallet);
         const router = routerOf(wallet);
-        const destination = bitcoin("getnewaddress", "", "bech32");
+        const destination = bitcoin("getnewaddress", "", "bech32m");
 
         const inRange = await router.options({ raw: destination, amount: IN_RANGE_SATS });
         expect(inRange.map((o) => o.railId)).toEqual([
@@ -289,6 +290,29 @@ describe("an onchain send the solver cannot take (regtest)", () => {
         const pastCeiling = await router.options({ raw: destination, amount: EXIT_SATS });
         expect(pastCeiling.map((o) => o.railId)).toEqual([COLLAB_EXIT_RAIL, "onchain"]);
     }, 120_000);
+
+    it("pays from a confirmed boarding coin with the onchain rail, and the offchain balance does not move", async () => {
+        const wallet = await createWallet();
+        await fund(wallet);
+        const boarding = await wallet.getBoardingAddress();
+        bitcoin("sendtoaddress", boarding, "0.0005");
+        mine();
+        await waitFor("the boarding coin", async () =>
+            (await wallet.getBoardingUtxos()).some((utxo) => utxo.status.confirmed),
+        );
+        await (await wallet.getContractManager()).syncOnchain();
+        const destination = bitcoin("getnewaddress", "", "bech32");
+
+        // Out of the solver's range, with the executor up: the coins that can pay at once go first.
+        const quote = await routerOf(wallet).route({ raw: destination, amount: EXIT_SATS });
+        expect(quote.railId).toBe("onchain");
+
+        await quote.send();
+        await waitFor("the payment", async () => (await paidTo(destination)).length > 0);
+        expect(await paidTo(destination)).toEqual([EXIT_SATS]);
+        expect((await wallet.getBalance()).available).toBe(FAUCET_SATS);
+        expect(await exitCoins(wallet)).toEqual([]);
+    }, 240_000);
 
     it.each([
         ["a segwit v0 address", "bech32"],
@@ -351,6 +375,7 @@ describe("what the executor cannot take (regtest)", () => {
 
     it("drops the rail, not the router, while the executor is down", async () => {
         const wallet = await createWallet();
+        await fund(wallet);
         const router = routerOf(wallet);
         const destination = bitcoin("getnewaddress", "", "bech32");
         const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -381,6 +406,15 @@ describe("an executor that fails or cheats (regtest)", () => {
         expect(handle.status).toBe("failed");
         expect((await wallet.getBalance()).available).toBe(FAUCET_SATS);
         expect(await exitCoins(wallet)).toHaveLength(0);
+
+        // the failed registration forgot the executor's yes: the next payment is interactive
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            const next = await routerOf(wallet).route({ raw: destination, amount: EXIT_SATS });
+            expect(next.railId).toBe("onchain");
+        } finally {
+            warn.mockRestore();
+        }
     }, 240_000);
 
     it("funds nothing at an address the executor made up", async () => {
@@ -560,7 +594,7 @@ describe("an operator that charges for the exit (regtest)", () => {
         expect((await wallet.getBalance()).available).toBe(FAUCET_SATS - EXIT_SATS - FEE);
     }, 480_000);
 
-    it("takes a fee raised before the batch out of the payout, up to twice the quote", async () => {
+    it("takes a fee raised before the batch out of the payout, up to the contract's cap", async () => {
         setOnchainOutputFee(FEE);
         const wallet = await createWallet({ executorProvider: dyingAfterRegistering() });
         await fund(wallet);
@@ -579,7 +613,7 @@ describe("an operator that charges for the exit (regtest)", () => {
         expect(await paidTo(destination)).toEqual([EXIT_SATS + FEE - 350]);
     }, 480_000);
 
-    it("leaves the coin to the wallet when the fee is raised past twice the quote", async () => {
+    it("leaves the coin to the wallet when the fee is raised past the contract's cap", async () => {
         setOnchainOutputFee(FEE);
         const wallet = await createWallet({ executorProvider: dyingAfterRegistering() });
         await fund(wallet);
@@ -589,9 +623,10 @@ describe("an operator that charges for the exit (regtest)", () => {
         await (await quote.send()).settled({ timeoutMs: 60_000 });
         const fundedAt = Date.now();
 
-        setOnchainOutputFee(500);
+        // The cap is max(2 * FEE, 500) = 500: one sat more is refused.
+        setOnchainOutputFee(600);
         await startExecutor();
-        // Three batches the executor could have joined, at 2 * FEE sats of fee at most.
+        // Three batches the executor could have joined, at 500 sats of fee at most.
         await new Promise((r) => setTimeout(r, 3 * BATCH_MS));
         expect(await paidTo(destination)).toEqual([]);
         expect((await exitCoins(wallet)).map((c) => c.value)).toEqual([EXIT_SATS + FEE]);

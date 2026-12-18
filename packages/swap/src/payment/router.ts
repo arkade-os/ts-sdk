@@ -52,12 +52,7 @@ export function createSwapPaymentRouter(
     })
         .use(arkRail())
         .use(onchainRail({ feeInfo: walletFeeSource(wallet) }))
-        .use(
-            collabExitRail({
-                feeInfo: walletFeeSource(wallet),
-                executor: () => wallet.getExecutorManager(),
-            }),
-        )
+        .use(collabExitRail({ executor: () => wallet.getExecutorManager() }))
         .use(lightningRail(client))
         .use(onchainSwapRail(client, config));
 }

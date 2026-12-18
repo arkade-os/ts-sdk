@@ -9,6 +9,7 @@ import {
 } from "../src/script/executor/executorTemplate";
 import {
     delegatedContracts,
+    COLLAB_EXIT_SUPPORT_TTL_MS,
     ExecutorManagerImpl,
     watchExecutorContracts,
 } from "../src/wallet/executor";
@@ -1634,6 +1635,68 @@ describe("ExecutorManagerImpl.supportsCollabExit", () => {
         expect(await manager.supportsCollabExit()).toBe(true);
         expect(provider.listTemplates).toHaveBeenCalledTimes(2);
         expect(provider.listTemplates).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) });
+    });
+
+    it("asks again once a yes is older than the TTL", async () => {
+        vi.useFakeTimers();
+        try {
+            const provider = makeProvider();
+            provider.listTemplates.mockResolvedValue([
+                { id: COLLAB_EXIT_TEMPLATE_ID, status: "active" },
+            ]);
+            const manager = new ExecutorManagerImpl(provider, wallet);
+            expect(await manager.supportsCollabExit()).toBe(true);
+            vi.advanceTimersByTime(COLLAB_EXIT_SUPPORT_TTL_MS - 1);
+            expect(await manager.supportsCollabExit()).toBe(true);
+            expect(provider.listTemplates).toHaveBeenCalledTimes(1);
+            vi.advanceTimersByTime(1);
+            expect(await manager.supportsCollabExit()).toBe(true);
+            expect(provider.listTemplates).toHaveBeenCalledTimes(2);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("forgets a yes when a registration fails, so the next call asks again", async () => {
+        const provider = makeProvider({ inputs: [] });
+        provider.listTemplates.mockResolvedValue([
+            { id: COLLAB_EXIT_TEMPLATE_ID, status: "active" },
+        ]);
+        provider.registerDelegation.mockRejectedValueOnce(new Error("executor down"));
+        const manager = new ExecutorManagerImpl(provider, wallet);
+        expect(await manager.supportsCollabExit()).toBe(true);
+        await expect(
+            manager.registerCollabExit("bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080", {
+                maxFee: 1000,
+            }),
+        ).rejects.toThrow("executor down");
+        provider.listTemplates.mockRejectedValueOnce(new Error("executor down"));
+        await expect(manager.supportsCollabExit()).rejects.toThrow("executor down");
+        expect(provider.listTemplates).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps a probe begun before a failed registration from restoring the yes", async () => {
+        const provider = makeProvider({ inputs: [] });
+        let answer!: (templates: unknown[]) => void;
+        provider.listTemplates.mockReturnValueOnce(
+            new Promise((resolve) => {
+                answer = resolve;
+            }),
+        );
+        provider.registerDelegation.mockRejectedValueOnce(new Error("executor down"));
+        const manager = new ExecutorManagerImpl(provider, wallet);
+        const probe = manager.supportsCollabExit();
+        await expect(
+            manager.registerCollabExit("bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080", {
+                maxFee: 1000,
+            }),
+        ).rejects.toThrow("executor down");
+        answer([{ id: COLLAB_EXIT_TEMPLATE_ID, status: "active" }]);
+        expect(await probe).toBe(true);
+
+        provider.listTemplates.mockResolvedValueOnce([]);
+        expect(await manager.supportsCollabExit()).toBe(false);
+        expect(provider.listTemplates).toHaveBeenCalledTimes(2);
     });
 });
 

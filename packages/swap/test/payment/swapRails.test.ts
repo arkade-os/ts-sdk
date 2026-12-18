@@ -37,7 +37,8 @@ import {
 
 const NOW = 1_700_000_000;
 const CLOCK = clockAt(NOW);
-const BCRT1 = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
+const BCRT1 = "bcrt1pmfr3p9j00pfxjh0zmgp99y8zftmd3s5pmedqhyptwy6lm87hf5ssm803es";
+const BCRT1_P2WPKH = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
 const INVOICE = invoiceFor(PAYMENT_HASH, CLOCK);
 const ARK_ADDRESS = new ArkAddress(OPERATOR_PUBKEY, key(21), NETWORK.hrp).encode();
 
@@ -146,6 +147,21 @@ describe("rail conformance", () => {
             ctx,
         );
         expect(quote).not.toHaveBeenCalled();
+    });
+
+    it("drops itself for a destination that is not P2TR, without asking the client", async () => {
+        const client = double();
+        const resolve = vi.spyOn(client, "resolve");
+        const rail = onchainSwapRail(client, { claimFeeRateSatVb: CLAIM_RATE });
+        const ctx = { wallet: ctxWallet, prefs: {} };
+        expect(await rail.available?.({ raw: BCRT1_P2WPKH, amount: 10_000 }, ctx)).toBe(false);
+        expect(
+            await rail.available?.(
+                { raw: "tb1qmt3ue2senlg6ddgmr76hwsk0rdvdk4rgeaen7l", amount: 10_000 },
+                ctx,
+            ),
+        ).toBe(false);
+        expect(resolve).not.toHaveBeenCalled();
     });
 
     it("drops itself when no market serves the route, and reports the fault otherwise", async () => {
@@ -271,12 +287,19 @@ describe("the quote a rail hands the router", () => {
 });
 
 const executor = { supportsCollabExit: async () => true, registerCollabExit: vi.fn() };
+const funded = {
+    getSpendableVtxos: async () => [{ value: 200_000_000_000 }],
+    getOperatorInfo: async () => ({ utxoMinAmount: 0n, utxoMaxAmount: -1n, vtxoMaxAmount: -1n }),
+};
 
 describe("ranking against core's rails", () => {
-    // The collaborative exit is never quoted here — `options()` only runs
-    // `match`/`available`, both fee-free — so the fee source stays a stub.
+    // The exits are never quoted here: `options()` only runs `match`/`available`, so a
+    // schedule that charges nothing is enough.
     const router = (client: SwapRailClient, withExecutor = true): PaymentRouter =>
-        new PaymentRouter({ wallet: ctxWallet, prefs: { priority: [...SWAP_ROUTER_PRIORITY] } })
+        new PaymentRouter({
+            wallet: funded as never,
+            prefs: { priority: [...SWAP_ROUTER_PRIORITY] },
+        })
             .use(arkRail())
             .use(onchainRail({ feeInfo: async () => ({}) as never }))
             .use(
@@ -330,7 +353,11 @@ describe("ranking against core's rails", () => {
     });
 
     it("registers its rails in its order", async () => {
-        const wallet = { getExecutorManager: async () => executor } as never;
+        const wallet = {
+            ...funded,
+            getExecutorManager: async () => executor,
+            arkProvider: { getInfo: async () => ({ fees: {} }) },
+        } as never;
         const built = createSwapPaymentRouter(wallet, double(), {
             claimFeeRateSatVb: CLAIM_RATE,
         });
