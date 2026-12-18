@@ -332,6 +332,7 @@ export type ResponseGetSpendableVtxos = ResponseEnvelope & {
 
 export type RequestGetBoardingUtxos = RequestEnvelope & {
     type: "GET_BOARDING_UTXOS";
+    payload?: { selectable?: true };
 };
 
 export type RequestArkadeCash = RequestEnvelope & {
@@ -1816,7 +1817,9 @@ export class WalletMessageHandler
                     if (!readonlyWallet) {
                         throw new WalletNotInitializedError();
                     }
-                    const utxos = await readonlyWallet.getBoardingUtxos();
+                    const utxos = message.payload?.selectable
+                        ? await readonlyWallet.getSelectableBoardingUtxos()
+                        : await readonlyWallet.getBoardingUtxos();
                     return this.tagged({
                         id,
                         type: "BOARDING_UTXOS",

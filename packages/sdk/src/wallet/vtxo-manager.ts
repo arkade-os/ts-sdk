@@ -3120,7 +3120,10 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
                 // those: a unilateral exit works for any signer.
                 const settleable = signerStable
                     ? groups
-                          .filter((g) => g.serverPubKey === currentSigner && !g.delegated)
+                          .filter(
+                              (g) =>
+                                  g.serverPubKey === currentSigner && !g.delegated && !g.shortDelay,
+                          )
                           .flatMap((g) => g.coins)
                     : [];
                 const boardingUtxos = groups.flatMap((g) => g.coins);

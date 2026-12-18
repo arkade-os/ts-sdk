@@ -9,6 +9,8 @@ import {
     Wallet,
     type Contract,
     type SendParams,
+    ESPLORA_URL,
+    EsploraProvider,
 } from "../src";
 import { serializeArkadeContractParams } from "../src/arkade/program";
 import { RETIRED_EMULATOR_PUBKEYS } from "../src/networks";
@@ -87,6 +89,7 @@ async function hdWallet({ opted = true }: { opted?: boolean } = {}) {
         identity: hd,
         walletMode: "hd",
         arkProvider: new RestArkProvider("http://localhost:7070"),
+        onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         storage: { walletRepository: new InMemoryWalletRepository(), contractRepository },
         settlementConfig: false,
         executorProvider: executor.provider,
