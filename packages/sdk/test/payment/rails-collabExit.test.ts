@@ -1,6 +1,8 @@
+import { hex } from "@scure/base";
 import { describe, expect, it, vi } from "vitest";
 import { ArkAddress } from "../../src";
-import { collabExitRail } from "../../src/payment/rails/collabExit";
+import { collabExitRail, CollabExitReturnedError } from "../../src/payment/rails/collabExit";
+import type { CollabExitStatus } from "../../src/wallet/executor";
 import type { RouterContext } from "../../src/payment/types";
 
 const segwit = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
@@ -17,13 +19,35 @@ const lasting = (value: number, extra: object = {}) => ({
 
 const fees = { intentFee: { onchainOutput: "200.0", offchainInput: "amount * 0.01" } };
 
+/** What the exit's contract reports, unless a test says otherwise: the Executor exited the coin. */
+const exited: CollabExitStatus = { status: "exited", txid: "txBATCH" };
+
 const executor = (supported = true) => ({
     supportsCollabExit: vi.fn(async () => supported),
     registerCollabExit: vi.fn(
         async (_destination: string, _options: { maxFee: number }) =>
             ({ address: contract }) as never,
     ),
+    collabExitStatus: vi.fn(
+        async (_address: string, _fundingTxid: string): Promise<CollabExitStatus> => exited,
+    ),
 });
+
+/** The contract manager's events: `emit` delivers one to every subscriber. */
+const events = () => {
+    const listeners = new Set<(event: unknown) => void>();
+    return {
+        listeners,
+        manager: {
+            onContractEvent: vi.fn((listener: (event: unknown) => void) => {
+                listeners.add(listener);
+                return () => listeners.delete(listener);
+            }),
+        },
+        emit: (event: unknown) => [...listeners].forEach((listener) => listener(event)),
+    };
+};
+const contractScript = hex.encode(ArkAddress.decode(contract).pkScript);
 
 const rail = (ex: ReturnType<typeof executor> | null = executor()) =>
     collabExitRail({ feeInfo: async () => fees as never, executor: async () => ex ?? undefined });
@@ -39,11 +63,13 @@ const ctx = (
     send = vi.fn(async () => "txFUND"),
     coins: unknown[] = [{ value: 100_000 }],
     operator = limits(),
+    manager: object = events().manager,
 ): RouterContext => ({
     wallet: {
         send,
         getSpendableVtxos: async () => coins,
         getOperatorInfo: async () => operator,
+        getContractManager: async () => manager,
     } as never,
     prefs: {},
 });
@@ -159,7 +185,7 @@ describe("collabExitRail", () => {
 
         const handle = await quote.send();
         expect(await handle.settled()).toEqual({ railId: "collab-exit", txid: "txFUND" });
-        expect(handle.status).toBe("sent");
+        expect(handle.status).toBe("settled");
         expect(ex.registerCollabExit).toHaveBeenCalledWith(segwit, { maxFee: 608 });
         expect(send).toHaveBeenCalledWith({ address: contract, amount: 10_304 });
         expect(ex.registerCollabExit.mock.invocationCallOrder[0]).toBeLessThan(
@@ -190,6 +216,165 @@ describe("collabExitRail", () => {
         const quote = await rail(ex).quote({ raw: segwit, amount: 10_000 }, ctx(send));
         await expect((await quote.send()).settled()).rejects.toThrow("refused");
         expect(send).not.toHaveBeenCalled();
+    });
+
+    describe("the outcome of the exit", () => {
+        const req = { raw: segwit, amount: 10_000 };
+        /** A payment whose contract reports `statuses` in turn, the last one for good. */
+        const paying = async (...statuses: CollabExitStatus[]) => {
+            const ex = executor();
+            return payingThrough(ex, ...statuses);
+        };
+        const payingThrough = async (
+            ex: ReturnType<typeof executor>,
+            ...statuses: CollabExitStatus[]
+        ) => {
+            const feed = [...statuses];
+            ex.collabExitStatus.mockImplementation(async () =>
+                feed.length > 1 ? feed.shift()! : feed[0],
+            );
+            const world = events();
+            const quote = await rail(ex).quote(
+                req,
+                ctx(undefined, undefined, limits(), world.manager),
+            );
+            const updates: { status: string; error?: unknown }[] = [];
+            const handle = await quote.send();
+            handle.subscribe((u) => updates.push(u));
+            // subscribe replays the current update
+            updates.length = 0;
+            return { ex, world, handle, updates };
+        };
+        const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+        it("reports sent with the funding txid, then settled when the executor exits the coin", async () => {
+            const { ex, world, handle, updates } = await paying({ status: "pending" }, exited);
+            await flush();
+            expect(handle.status).toBe("sent");
+            expect(updates.map((u) => u.status)).toEqual(["sent"]);
+            expect(ex.collabExitStatus).toHaveBeenCalledWith(contract, "txFUND");
+
+            world.emit({ type: "vtxo_spent", contractScript, vtxos: [], timestamp: 1 });
+            expect(await handle.settled()).toEqual({ railId: "collab-exit", txid: "txFUND" });
+            expect(updates.map((u) => u.status)).toEqual(["sent", "settled"]);
+            expect(world.listeners.size).toBe(0);
+        });
+
+        it("fails with CollabExitReturnedError and the return txid when the wallet takes the coin back", async () => {
+            const { world, handle, updates } = await paying(
+                { status: "pending" },
+                { status: "returned", txid: "txBACK" },
+            );
+            await flush();
+            world.emit({ type: "vtxo_received", contractScript, vtxos: [], timestamp: 1 });
+            const error = await handle.settled().catch((e) => e);
+            expect(error).toBeInstanceOf(CollabExitReturnedError);
+            expect(error.txid).toBe("txBACK");
+            expect(handle.status).toBe("failed");
+            expect(updates.map((u) => u.status)).toEqual(["sent", "failed"]);
+            expect(world.listeners.size).toBe(0);
+        });
+
+        it("keeps waiting through events that leave the coin pending, other contracts' and its own", async () => {
+            const { ex, world, handle } = await paying({ status: "pending" });
+            await flush();
+            const reads = ex.collabExitStatus.mock.calls.length;
+            world.emit({
+                type: "vtxo_spent",
+                contractScript: "00".repeat(34),
+                vtxos: [],
+                timestamp: 1,
+            });
+            await flush();
+            expect(ex.collabExitStatus.mock.calls.length).toBe(reads);
+            world.emit({ type: "vtxo_spent", contractScript, vtxos: [], timestamp: 1 });
+            await flush();
+            expect(ex.collabExitStatus.mock.calls.length).toBe(reads + 1);
+            expect(handle.status).toBe("sent");
+        });
+
+        describe("without an event", () => {
+            const MINUTE = 60 * 1000;
+            const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+            const withTimers = async (body: () => Promise<void>) => {
+                vi.useFakeTimers();
+                try {
+                    await body();
+                } finally {
+                    vi.useRealTimers();
+                }
+            };
+
+            it("reads again every minute and settles an exit no event announced", async () => {
+                await withTimers(async () => {
+                    const { ex, handle } = await paying({ status: "pending" }, exited);
+                    await tick(0);
+                    expect(handle.status).toBe("sent");
+                    await tick(MINUTE);
+                    expect(handle.status).toBe("settled");
+                    expect(ex.collabExitStatus).toHaveBeenCalledTimes(2);
+                });
+            });
+
+            it("stops reading once the payment ended", async () => {
+                await withTimers(async () => {
+                    const { ex, handle } = await paying({ status: "pending" }, exited);
+                    await tick(MINUTE);
+                    await handle.settled();
+                    const reads = ex.collabExitStatus.mock.calls.length;
+                    await tick(10 * MINUTE);
+                    expect(ex.collabExitStatus.mock.calls.length).toBe(reads);
+                });
+            });
+
+            it("stops reading once the wallet is disposed", async () => {
+                await withTimers(async () => {
+                    const { ex, world } = await paying({ status: "pending" });
+                    await tick(MINUTE);
+                    const reads = ex.collabExitStatus.mock.calls.length;
+                    Object.assign(world.manager, { isDisposed: true });
+                    await tick(10 * MINUTE);
+                    expect(ex.collabExitStatus.mock.calls.length).toBe(reads);
+                });
+            });
+
+            it("still reads after an app was suspended for hours", async () => {
+                await withTimers(async () => {
+                    const { handle } = await paying({ status: "pending" }, exited);
+                    await tick(0);
+                    // the clock moves, the timers do not
+                    vi.setSystemTime(Date.now() + 24 * 60 * MINUTE);
+                    await tick(MINUTE);
+                    expect(handle.status).toBe("settled");
+                });
+            });
+
+            it("stops reading after three hours", async () => {
+                await withTimers(async () => {
+                    const { ex } = await paying({ status: "pending" });
+                    await tick(3 * 60 * MINUTE);
+                    const reads = ex.collabExitStatus.mock.calls.length;
+                    await tick(10 * MINUTE);
+                    expect(ex.collabExitStatus.mock.calls.length).toBe(reads);
+                });
+            });
+        });
+
+        it("does not fail a payment whose status could not be read", async () => {
+            const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+            try {
+                const ex = executor();
+                ex.collabExitStatus.mockRejectedValueOnce(new Error("repository down"));
+                const { world, handle } = await payingThrough(ex, exited);
+                await flush();
+                expect(handle.status).toBe("sent");
+                world.emit({ type: "connection_reset", timestamp: 1 });
+                await handle.settled();
+                expect(handle.status).toBe("settled");
+            } finally {
+                warn.mockRestore();
+            }
+        });
     });
 
     describe("the operator's limits", () => {
