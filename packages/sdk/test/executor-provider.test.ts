@@ -10,7 +10,9 @@ import {
 import {
     collabExitOutcome,
     delegatedContracts,
+    COLLAB_EXIT_DESTINATION_KEY,
     COLLAB_EXIT_RECOVERY_KEY,
+    COLLAB_EXIT_REGISTERED_KEY,
     COLLAB_EXIT_SUPPORT_TTL_MS,
     ExecutorManagerImpl,
     watchExecutorContracts,
@@ -1701,6 +1703,85 @@ describe("ExecutorManagerImpl.registerCollabExit", () => {
         expect(hex.encode(ArkadeContractHandler.createScript(row.params).pkScript)).toBe(pkScript);
     });
 
+    describe("a contract the wallet already holds", () => {
+        const held = (watch: "watched" | "retained", metadata: Record<string, unknown> = {}) =>
+            vi.mocked(contractManager.createContract).mockImplementationOnce(
+                async (c: { script: string; metadata?: Record<string, unknown> }) =>
+                    ({
+                        ...c,
+                        state: "active",
+                        watch,
+                        createdAt: 1_000,
+                        // createContract returns an existing row untouched
+                        metadata: { [COLLAB_EXIT_DESTINATION_KEY]: destination, ...metadata },
+                    }) as never,
+            );
+
+        beforeEach(() => {
+            contractManager.updateContract.mockClear();
+            contractManager.setContractWatchState.mockClear();
+        });
+
+        it("watches a retired row again, and stamps the registration, before returning the address", async () => {
+            held("retained", { [COLLAB_EXIT_RECOVERY_KEY]: { "aa:0": "tx" } });
+            const provider = makeProvider({ inputs: [input] });
+            const before = Date.now();
+
+            const registration = await new ExecutorManagerImpl(provider, wallet).registerCollabExit(
+                destination,
+                { maxFee: 1000 },
+            );
+
+            expect(registration.address).toBe(address);
+            expect(contractManager.setContractWatchState).toHaveBeenCalledWith(pkScript, "watched");
+            const [[script, { metadata }]] = contractManager.updateContract.mock.calls as any;
+            expect(script).toBe(pkScript);
+            // merged with what the row holds, not replacing it
+            expect(metadata[COLLAB_EXIT_RECOVERY_KEY]).toEqual({ "aa:0": "tx" });
+            expect(metadata[COLLAB_EXIT_DESTINATION_KEY]).toBe(destination);
+            expect(metadata[COLLAB_EXIT_REGISTERED_KEY]).toBeGreaterThanOrEqual(before);
+        });
+
+        it("leaves the watch state of a watched row alone, and still stamps it", async () => {
+            held("watched");
+            await new ExecutorManagerImpl(
+                makeProvider({ inputs: [input] }),
+                wallet,
+            ).registerCollabExit(destination, { maxFee: 1000 });
+            expect(contractManager.setContractWatchState).not.toHaveBeenCalled();
+            expect(contractManager.updateContract).toHaveBeenCalledOnce();
+        });
+
+        it("writes nothing when the executor refuses", async () => {
+            const provider = makeProvider({ inputs: [input], status: "cancelled" });
+            await expect(
+                new ExecutorManagerImpl(provider, wallet).registerCollabExit(destination, {
+                    maxFee: 1000,
+                }),
+            ).rejects.toThrow("is cancelled");
+            expect(contractManager.setContractWatchState).not.toHaveBeenCalled();
+            expect(contractManager.updateContract).not.toHaveBeenCalled();
+        });
+
+        it("takes turns: two registrations of one destination never write at once", async () => {
+            let open = 0;
+            let overlapped = false;
+            contractManager.updateContract.mockImplementation(async () => {
+                overlapped ||= ++open > 1;
+                await new Promise((resolve) => setTimeout(resolve, 10));
+                open--;
+            });
+            const manager = new ExecutorManagerImpl(makeProvider({ inputs: [input] }), wallet);
+            await Promise.all([
+                manager.registerCollabExit(destination, { maxFee: 1000 }),
+                manager.registerCollabExit(destination, { maxFee: 1000 }),
+            ]);
+            expect(contractManager.updateContract).toHaveBeenCalledTimes(2);
+            expect(overlapped).toBe(false);
+            contractManager.updateContract.mockReset();
+        });
+    });
+
     it("persists nothing when the executor derives another address", async () => {
         const provider = makeProvider({ inputs: [{ ...input, address: "tark1qother" }] });
         await expect(
@@ -1894,6 +1975,7 @@ const contractManager = {
         createdAt: 0,
     })),
     updateContract: vi.fn(),
+    setContractWatchState: vi.fn(),
     getStoredContractsWithVtxos: vi.fn(async (): Promise<unknown[]> => []),
 };
 const wallet = {

@@ -61,7 +61,7 @@ export class CollabExitReturnedError extends Error {
 
 /**
  * How often a waiting payment reads its exit again without an event: a wallet may have no event
- * stream, and a batch spend's event can arrive before its txid is recorded.
+ * stream, and a contract that is no longer watched sends none.
  */
 const EXIT_REREAD_INTERVAL_MS = 60 * 1000;
 

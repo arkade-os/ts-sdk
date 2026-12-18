@@ -9,7 +9,7 @@ import {
     type ExecutorInfo,
     type ExecutorProvider,
 } from "../providers/executor";
-import type { Contract } from "../contracts/types";
+import { watchStateOf, type Contract } from "../contracts/types";
 import type { ContractFilter } from "../repositories/contractRepository";
 import {
     evenOwnerKey,
@@ -73,7 +73,17 @@ export const COLLAB_EXIT_DESTINATION_KEY = "collabExitDestination";
  * The txid is empty until the batch ends.
  */
 export const COLLAB_EXIT_RECOVERY_KEY = "collabExitRecovery";
+/** Metadata key: when the contract was last registered, in unix ms. Absent: `createdAt`. */
+export const COLLAB_EXIT_REGISTERED_KEY = "collabExitRegisteredAt";
+/** How long a registration stays watched while unfunded: no lock covers that gap. */
+export const COLLAB_EXIT_WATCH_GRACE_MS = 10 * 60 * 1000;
 const COLLAB_EXIT_ROWS_LOCK_NAME = "arkade-collab-exit-rows";
+
+/** When a collab-exit row was last registered, in unix milliseconds. */
+export function collabExitRegisteredAt(contract: Pick<Contract, "metadata" | "createdAt">): number {
+    const at = contract.metadata?.[COLLAB_EXIT_REGISTERED_KEY];
+    return typeof at === "number" && Number.isFinite(at) ? at : contract.createdAt;
+}
 
 let collabExitRowsChain: Promise<unknown> = Promise.resolve();
 
@@ -711,6 +721,8 @@ export interface IExecutorManager {
      * its next batch. The wallet takes back a coin the executor has not exited an hour after it was
      * funded, or at its next start; one that expired or was swept needs a batch, so that is skipped
      * when `settlementConfig` is `false`.
+     *
+     * Call it before every funding: an address from an earlier call may no longer be watched.
      */
     registerCollabExit(
         destination: string,
@@ -843,17 +855,28 @@ export class ExecutorManagerImpl implements IExecutorManager {
             throw new Error(`executor collab exit ${address} is ${delegation.status}`);
         }
         const manager = await this.wallet.getContractManager();
-        await manager.createContract({
-            type: ArkadeContractHandler.type,
-            params: serializeArkadeContractParams({
-                program: script.program,
-                args: script.args,
-                operatorKey: script.keys.operatorKey,
-            }),
-            script: hex.encode(script.pkScript),
-            address,
-            label: "Delegated collaborative exit",
-            metadata: { [COLLAB_EXIT_DESTINATION_KEY]: destination },
+        // `createContract` returns an existing row untouched, so a payment to a destination the
+        // wallet stopped watching must watch it again, and must not be retired before it is funded.
+        await withCollabExitRows(async () => {
+            const row = await manager.createContract({
+                type: ArkadeContractHandler.type,
+                params: serializeArkadeContractParams({
+                    program: script.program,
+                    args: script.args,
+                    operatorKey: script.keys.operatorKey,
+                }),
+                script: hex.encode(script.pkScript),
+                address,
+                label: "Delegated collaborative exit",
+                metadata: { [COLLAB_EXIT_DESTINATION_KEY]: destination },
+            });
+            if (watchStateOf(row) !== "watched") {
+                await manager.setContractWatchState(row.script, "watched");
+            }
+            // `updateContract` replaces the metadata: keep the recovery record beside it
+            await manager.updateContract(row.script, {
+                metadata: { ...row.metadata, [COLLAB_EXIT_REGISTERED_KEY]: Date.now() },
+            });
         });
         return { address, templateId: COLLAB_EXIT_TEMPLATE_ID, variables, delegation };
     }
