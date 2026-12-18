@@ -2548,9 +2548,8 @@ export class ServiceWorkerWallet
 
     /**
      * @internal
-     * Asks the worker with a message of its own and never `SEND_ONCHAIN` with a flag: a worker
-     * that predates it ignores the flag and sends the payment. It answers "Unknown message" to a
-     * new type, which reads as false here.
+     * Its own message, not a flag on `SEND_ONCHAIN`: an older worker would ignore the flag and send.
+     * It answers "Unknown message" to this one, which reads as false.
      */
     async canSendOnchain(params: SendOnchainParams): Promise<boolean> {
         const message: RequestCanSendOnchain = {

@@ -5791,9 +5791,8 @@ export class Wallet
     }
 
     /**
-     * Whether {@link sendOnchain} would build this spend from the wallet's onchain coins now: it
-     * runs the same preflight and signs and submits nothing. Answers false at once when the
-     * repository holds no onchain coin, so that case costs no sync, chain tip or fee rate read.
+     * Whether {@link sendOnchain} could build this spend now: the same preflight, signing and
+     * submitting nothing. With no stored onchain coin it answers without a network call.
      * @internal
      */
     async canSendOnchain(params: SendOnchainParams): Promise<boolean> {

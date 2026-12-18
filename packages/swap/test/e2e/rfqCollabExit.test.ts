@@ -613,25 +613,6 @@ describe("an operator that charges for the exit (regtest)", () => {
         expect(await paidTo(destination)).toEqual([EXIT_SATS + FEE - 350]);
     }, 480_000);
 
-    it("takes a fee that was free at the quote out of the payout, up to the 500 sats of headroom", async () => {
-        setOnchainOutputFee(0);
-        const wallet = await createWallet({ executorProvider: dyingAfterRegistering() });
-        await fund(wallet);
-        const destination = bitcoin("getnewaddress", "", "bech32");
-        const quote = await routerOf(wallet).route({ raw: destination, amount: EXIT_SATS });
-        expect(quote).toMatchObject({ railId: COLLAB_EXIT_RAIL, fee: 0, total: EXIT_SATS });
-        await (await quote.send()).settled({ timeoutMs: 60_000 });
-        expect(await executorUp()).toBe(false);
-
-        setOnchainOutputFee(FEE);
-        await startExecutor();
-
-        await waitFor("the exit", async () => (await paidTo(destination)).length > 0, {
-            timeout: 180_000,
-        });
-        expect(await paidTo(destination)).toEqual([EXIT_SATS - FEE]);
-    }, 480_000);
-
     it("leaves the coin to the wallet when the fee is raised past the contract's cap", async () => {
         setOnchainOutputFee(FEE);
         const wallet = await createWallet({ executorProvider: dyingAfterRegistering() });

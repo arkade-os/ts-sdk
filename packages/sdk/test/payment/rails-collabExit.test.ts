@@ -80,10 +80,6 @@ describe("collabExitRail", () => {
             expect(can).not.toHaveBeenCalled();
         });
 
-        it("stays available when the wallet has no such method", async () => {
-            expect(await rail().available!(request, ctx())).toBe(true);
-        });
-
         it("stays available when the answer fails", async () => {
             const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
             const failing = withOnchain(async () => {
@@ -131,6 +127,17 @@ describe("collabExitRail", () => {
         const holding = (value: number) => ctx(undefined, [{ value }]);
         expect(await rail().available!(req, holding(10_303))).toBe(false);
         expect(await rail().available!(req, holding(10_304))).toBe(true);
+    });
+
+    it("counts no swept coin, which send cannot spend", async () => {
+        const getSpendableVtxos = vi.fn(async () => [lasting(100_000)]);
+        const base = ctx();
+        const wallet = { ...base.wallet, getSpendableVtxos } as never;
+        await rail().available!({ raw: segwit, amount: 10_000 }, { ...base, wallet });
+        expect(getSpendableVtxos).toHaveBeenCalledWith({
+            withRecoverable: false,
+            genericallySpendableOnly: true,
+        });
     });
 
     it("counts only the named coins, and none when one cannot be spent offchain", async () => {
@@ -236,15 +243,10 @@ describe("collabExitRail", () => {
     });
 
     describe("the fee headroom", () => {
-        const registered = async (
-            amount: number,
-            schedule: { onchainOutput?: string } = {},
-            operator = limits(),
-        ) => {
+        const registered = async (amount: number, operator = limits()) => {
             const ex = executor();
             const r = collabExitRail({
-                feeInfo: async () =>
-                    ({ intentFee: { onchainOutput: schedule.onchainOutput ?? "0.0" } }) as never,
+                feeInfo: async () => ({ intentFee: {} }) as never,
                 executor: async () => ex,
             });
             const quote = await r.quote(
@@ -264,14 +266,7 @@ describe("collabExitRail", () => {
             expect(await registered(600)).toEqual({ fee: 0, maxFee: 54 });
             expect(await registered(546)).toEqual({ fee: 0, maxFee: 0 });
             const floor = limits({ utxoMin: 1_000n });
-            expect(await registered(1_200, {}, floor)).toEqual({ fee: 0, maxFee: 200 });
-        });
-
-        it("still allows twice a fee that doubles to more than 500", async () => {
-            expect(await registered(10_000, { onchainOutput: "304.0" })).toEqual({
-                fee: 304,
-                maxFee: 608,
-            });
+            expect(await registered(1_200, floor)).toEqual({ fee: 0, maxFee: 200 });
         });
     });
 

@@ -26,16 +26,11 @@ import type { Wallet } from "../index";
  * `ark` and `ark-asset` never compete — the amount decides which is
  * available — so their order between themselves is immaterial. `collab-exit`
  * drops itself for what the executor cannot take, a wallet without one included,
- * and for an amount outside the operator's limits; `onchain` takes it. Its handle
- * ends at `sent`, not `settled`, and its payout is short of the amount when the
- * executor's fee rose since the quote (by up to the quoted fee, or 500 sats if
- * that is more):
- * `remove(COLLAB_EXIT_RAIL)` keeps every exit interactive. It also drops itself for a send
- * the wallet's onchain coins can pay at once, with no batch, which `onchain` then takes.
- *
- * With an executor, an onchain send can have two rails, so `tieBreak: "require-choice"`
- * throws {@link AmbiguousRouteError}: the two differ in what `settled` waits for, whether the app
- * must stay open, and the fee guarantee. Choose through `options()`, or `remove(COLLAB_EXIT_RAIL)`.
+ * for an amount outside the operator's limits,
+ * and for a send the wallet's onchain coins can pay at once; `onchain` takes it. See
+ * {@link collabExitRail} for what its handle reports and what the recipient gets.
+ * `remove(COLLAB_EXIT_RAIL)` keeps every exit interactive, and an onchain send unambiguous under
+ * `tieBreak: "require-choice"`.
  */
 export function createDefaultPaymentRouter(wallet: Wallet): PaymentRouter {
     return new PaymentRouter({

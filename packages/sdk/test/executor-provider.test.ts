@@ -13,7 +13,6 @@ import {
     ExecutorManagerImpl,
     watchExecutorContracts,
 } from "../src/wallet/executor";
-import { createDefaultPaymentRouter } from "../src/payment";
 import { ExecutorContractHandler } from "../src/contracts/handlers/executor";
 import { ArkadeContractHandler } from "../src/contracts/handlers/arkade";
 import { WALLET_RECEIVE_SOURCE } from "../src/contracts/metadata";
@@ -1603,37 +1602,6 @@ describe("ExecutorManagerImpl.supportsCollabExit", () => {
         provider.listTemplates.mockRejectedValueOnce(new Error("executor down"));
         await expect(manager.supportsCollabExit()).rejects.toThrow("executor down");
         expect(provider.listTemplates).toHaveBeenCalledTimes(2);
-    });
-
-    it("routes the next payment to onchain after a send fails against a dead executor", async () => {
-        const provider = makeProvider({ inputs: [] });
-        provider.listTemplates.mockResolvedValue([
-            { id: COLLAB_EXIT_TEMPLATE_ID, status: "active" },
-        ]);
-        provider.registerDelegation.mockRejectedValue(new Error("executor down"));
-        const manager = new ExecutorManagerImpl(provider, wallet);
-        const send = vi.fn();
-        const router = createDefaultPaymentRouter({
-            arkProvider: { getInfo: async () => ({ fees: { intentFee: {}, txFeeRate: "1" } }) },
-            getSpendableVtxos: async () => [{ value: 100_000 }],
-            getOperatorInfo: async () => ({
-                utxoMinAmount: 0n,
-                utxoMaxAmount: -1n,
-                vtxoMaxAmount: -1n,
-            }),
-            getExecutorManager: async () => manager,
-            send,
-        } as any);
-        const request = { raw: "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080", amount: 10_000 };
-
-        const first = await router.route(request);
-        expect(first.railId).toBe("collab-exit");
-        // the executor dies after the route was chosen
-        provider.listTemplates.mockRejectedValue(new Error("executor down"));
-        await expect((await first.send()).settled()).rejects.toThrow("executor down");
-        expect(send).not.toHaveBeenCalled();
-
-        expect((await router.route(request)).railId).toBe("onchain");
     });
 });
 

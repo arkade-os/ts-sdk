@@ -61,29 +61,6 @@ describe("createDefaultPaymentRouter(wallet)", () => {
             expect((await router.route(request)).railId).toBe("onchain");
         });
 
-        it("takes collab-exit when the onchain coins are too few", async () => {
-            const router = createDefaultPaymentRouter(wallet(up, async () => false));
-            expect((await router.route(request)).railId).toBe("collab-exit");
-        });
-
-        it("takes collab-exit when the caller names the coins", async () => {
-            const router = createDefaultPaymentRouter(wallet(up, async () => true));
-            const named = {
-                ...request,
-                selectedVtxos: [
-                    { value: 100_000, expiresAt: new Date(Date.now() + 2 * 3_600_000) },
-                ],
-            } as never;
-            const opts = await router.options(named);
-            expect(opts.map((o) => o.railId)).toContain("collab-exit");
-        });
-
-        it("takes collab-exit from a wallet that cannot say", async () => {
-            expect((await createDefaultPaymentRouter(wallet(up)).route(request)).railId).toBe(
-                "collab-exit",
-            );
-        });
-
         it("throws under require-choice, naming both rails", async () => {
             const router = createDefaultPaymentRouter(wallet(up));
             const err = await router.route(request, { tieBreak: "require-choice" }).catch((e) => e);

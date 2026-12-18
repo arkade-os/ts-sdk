@@ -642,10 +642,7 @@ export interface IExecutorManager {
         params: DelegationOptions,
         options?: RegistrationOptions,
     ): Promise<ExecutorWatchRegistration>;
-    /**
-     * Whether the executor lists the `collab_exit` template active. A `true` is cached for
-     * {@link COLLAB_EXIT_SUPPORT_TTL_MS}, or until a registration fails.
-     */
+    /** Whether the executor lists `collab_exit` active. A `true` is cached for a few minutes. */
     supportsCollabExit(): Promise<boolean>;
     /**
      * Register a collaborative exit to `destination`, a segwit address, that the executor runs in
@@ -707,9 +704,8 @@ export class ExecutorManagerImpl implements IExecutorManager {
         return this.registerBoardingAt(undefined, options, registration);
     }
 
-    // Safe to keep for funds: an executor that drops the template refuses the registration, before
-    // funding. Not for the payment: a yes that outlives an outage routes a send that then fails, so
-    // it expires and a failed registration clears it.
+    // Expires, and a failed registration clears it: a yes that outlives an outage routes a send that
+    // then fails.
     private collabExitSupportedAt: number | undefined;
 
     async supportsCollabExit(): Promise<boolean> {

@@ -22,10 +22,7 @@ export const COLLAB_EXIT_RAIL = "collab-exit";
 /** The executor's bound (`maxFeeRounds`): fewer would refuse a fee it can price. */
 const MAX_FEE_ROUNDS = 32;
 
-/**
- * What the executor may charge above a quote of nothing, in sats: about one P2TR output (43 vB) at
- * 11 sat/vB. The payout absorbs a fee that moves before the batch, down to the operator's floor.
- */
+/** Sats the executor may charge over a quote of nothing: one P2TR output (43 vB) at ~11 sat/vB. */
 const MIN_FEE_HEADROOM = 500;
 
 type CollabExitExecutor = Pick<IExecutorManager, "supportsCollabExit" | "registerCollabExit">;
@@ -59,9 +56,8 @@ function limitViolation(limits: PayoutLimits, amount: number, fee?: number): str
 }
 
 /**
- * Whether the wallet's onchain coins can pay `amount` to `address` now, with no batch: what
- * `Ramps.offboardExact` tries first. A wallet that cannot say, or whose answer fails, is taken as
- * unable, so the rail stays on offer as it was before the check.
+ * Whether the wallet's onchain coins can pay now, with no batch. A wallet that cannot say, or
+ * whose answer fails, counts as unable, so the rail stays on offer.
  */
 async function onchainCoinsCanPay(
     wallet: RouterContext["wallet"],
@@ -138,15 +134,14 @@ function exitFee(fees: FeeInfo, amount: number, script: Uint8Array, expiry?: Dat
  * On-chain BTC send through the executor's `collab_exit` template: the wallet funds a delegated
  * contract offchain and the executor exits it in its next batch, without the wallet online.
  *
- * The contract is funded with the amount plus the quoted fee and the executor pays out what its
- * own fee leaves. It may charge up to twice the quote, or the quote plus 500 sats when that is
- * more, and never so much that the payout falls under the operator's minimum: the recipient gets
- * exactly `quote.amount` only when the executor charges the quoted fee. The rail drops itself for
- * an amount the operator would not take as an onchain output, or fund as one coin, and for a send
- * that the wallet's onchain coins can pay at once, which the `onchain` rail then takes.
+ * The executor takes its fee from the funded total: up to twice the quote, or 500 sats if that is
+ * more, and never below the operator's minimum payout. The recipient gets exactly `quote.amount`
+ * only when it charges the quoted fee.
  *
  * Sends to one destination at one fee share a contract: the executor exits its coins one at a
  * time, so a second payment waits for the first one's batch.
+ *
+ * The handle ends at `sent` once the contract is funded.
  */
 export function collabExitRail(deps: {
     feeInfo: () => Promise<FeeInfo>;
