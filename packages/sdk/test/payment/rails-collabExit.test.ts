@@ -204,6 +204,24 @@ describe("collabExitRail", () => {
             expect(getOperatorInfo).not.toHaveBeenCalled();
         });
 
+        it("does not ask the operator for an executor without the template", async () => {
+            const getOperatorInfo = vi.fn();
+            const wallet = { wallet: { getOperatorInfo }, prefs: {} } as never;
+            expect(await rail(executor(false)).available!(req, wallet)).toBe(false);
+            expect(getOperatorInfo).not.toHaveBeenCalled();
+        });
+
+        it("reads the operator once, for its limits and its fee schedule alike", async () => {
+            const getOperatorInfo = vi.fn(async () => ({ ...limits(), fees }));
+            const base = ctx();
+            const wallet = { ...base, wallet: { ...base.wallet, getOperatorInfo } } as never;
+            const own = collabExitRail({ executor: async () => executor() });
+            expect(await own.available!(req, wallet)).toBe(true);
+            expect(getOperatorInfo).toHaveBeenCalledTimes(1);
+            expect(await own.quote(req, wallet)).toMatchObject({ fee: 304 });
+            expect(getOperatorInfo).toHaveBeenCalledTimes(2);
+        });
+
         it("drops itself under the payout floor, the larger of dust and utxoMinAmount", async () => {
             expect(await rail().available!(req, under(limits({ utxoMin: 10_000n })))).toBe(true);
             expect(await rail().available!(req, under(limits({ utxoMin: 10_001n })))).toBe(false);

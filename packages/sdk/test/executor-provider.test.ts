@@ -1674,6 +1674,30 @@ describe("ExecutorManagerImpl.supportsCollabExit", () => {
         await expect(manager.supportsCollabExit()).rejects.toThrow("executor down");
         expect(provider.listTemplates).toHaveBeenCalledTimes(2);
     });
+
+    it("keeps a probe begun before a failed registration from restoring the yes", async () => {
+        const provider = makeProvider({ inputs: [] });
+        let answer!: (templates: unknown[]) => void;
+        provider.listTemplates.mockReturnValueOnce(
+            new Promise((resolve) => {
+                answer = resolve;
+            }),
+        );
+        provider.registerDelegation.mockRejectedValueOnce(new Error("executor down"));
+        const manager = new ExecutorManagerImpl(provider, wallet);
+        const probe = manager.supportsCollabExit();
+        await expect(
+            manager.registerCollabExit("bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080", {
+                maxFee: 1000,
+            }),
+        ).rejects.toThrow("executor down");
+        answer([{ id: COLLAB_EXIT_TEMPLATE_ID, status: "active" }]);
+        expect(await probe).toBe(true);
+
+        provider.listTemplates.mockResolvedValueOnce([]);
+        expect(await manager.supportsCollabExit()).toBe(false);
+        expect(provider.listTemplates).toHaveBeenCalledTimes(2);
+    });
 });
 
 describe("watchExecutorContracts", () => {

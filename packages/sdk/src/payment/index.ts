@@ -40,10 +40,5 @@ export function createDefaultPaymentRouter(wallet: Wallet): PaymentRouter {
         .use(arkRail())
         .use(arkAssetRail())
         .use(onchainRail({ feeInfo: walletFeeSource(wallet) }))
-        .use(
-            collabExitRail({
-                feeInfo: walletFeeSource(wallet),
-                executor: () => wallet.getExecutorManager(),
-            }),
-        );
+        .use(collabExitRail({ executor: () => wallet.getExecutorManager() }));
 }

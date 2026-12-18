@@ -22,7 +22,7 @@ export const COLLAB_EXIT_RAIL = "collab-exit";
 /** The executor's bound (`maxFeeRounds`): fewer would refuse a fee it can price. */
 const MAX_FEE_ROUNDS = 32;
 
-/** Sats the executor may charge over a quote of nothing: one P2TR output (43 vB) at ~11 sat/vB. */
+/** Sats the executor may charge over a quote of nothing: room for the operator to raise its fee. */
 const MIN_FEE_HEADROOM = 500;
 
 type CollabExitExecutor = Pick<IExecutorManager, "supportsCollabExit" | "registerCollabExit">;
@@ -34,12 +34,19 @@ interface PayoutLimits {
     maxFunding: number;
 }
 
-async function payoutLimits(wallet: RouterContext["wallet"]): Promise<PayoutLimits> {
+/** The operator's limits and fee schedule, from one `/v1/info` read unless `feeInfo` overrides it. */
+async function operatorTerms(
+    wallet: RouterContext["wallet"],
+    feeInfo: (() => Promise<FeeInfo>) | undefined,
+): Promise<{ limits: PayoutLimits; fees: FeeInfo }> {
     const info = await wallet.getOperatorInfo();
     return {
-        minPayout: Math.max(DUST_AMOUNT, Number(info.utxoMinAmount)),
-        maxPayout: Number(info.utxoMaxAmount),
-        maxFunding: Number(info.vtxoMaxAmount),
+        limits: {
+            minPayout: Math.max(DUST_AMOUNT, Number(info.utxoMinAmount)),
+            maxPayout: Number(info.utxoMaxAmount),
+            maxFunding: Number(info.vtxoMaxAmount),
+        },
+        fees: feeInfo ? await feeInfo() : info.fees,
     };
 }
 
@@ -144,11 +151,15 @@ function exitFee(fees: FeeInfo, amount: number, script: Uint8Array, expiry?: Dat
  * The handle ends at `sent` once the contract is funded.
  */
 export function collabExitRail(deps: {
-    feeInfo: () => Promise<FeeInfo>;
+    /** Overrides the fee schedule of the operator info the rail reads anyway. */
+    feeInfo?: () => Promise<FeeInfo>;
     executor: () => Promise<CollabExitExecutor | undefined>;
 }): PaymentRail {
-    if (typeof deps?.feeInfo !== "function" || typeof deps?.executor !== "function") {
-        throw new Error(`${COLLAB_EXIT_RAIL} rail: feeInfo and executor sources are required`);
+    if (
+        typeof deps?.executor !== "function" ||
+        (deps.feeInfo !== undefined && typeof deps.feeInfo !== "function")
+    ) {
+        throw new Error(`${COLLAB_EXIT_RAIL} rail: an executor source is required`);
     }
     return {
         id: COLLAB_EXIT_RAIL,
@@ -162,13 +173,13 @@ export function collabExitRail(deps: {
             if (amount === undefined) return false;
             const executor = await deps.executor();
             if (!executor) return false;
-            const limits = await payoutLimits(ctx.wallet);
-            if (limitViolation(limits, amount)) return false;
             if (!(await executor.supportsCollabExit())) return false;
             const coins = await fundingCoins(ctx.wallet, selectionOf(req));
             const balance = coins.reduce((sum, coin) => sum + coin.value, 0);
             if (balance < amount) return false;
-            const fee = exitFee(await deps.feeInfo(), amount, script, fundingExpiry(coins));
+            const { limits, fees } = await operatorTerms(ctx.wallet, deps.feeInfo);
+            if (limitViolation(limits, amount)) return false;
+            const fee = exitFee(fees, amount, script, fundingExpiry(coins));
             if (balance < amount + fee || limitViolation(limits, amount, fee)) return false;
             // Last, as the dearest check: onchain coins that can pay at once leave it to `onchain`.
             return (
@@ -182,14 +193,14 @@ export function collabExitRail(deps: {
             const script = segwitScript(address);
             if (!script) throw new Error(`${COLLAB_EXIT_RAIL}: ${address} is not a segwit address`);
             const amount = resolveSendAmount(COLLAB_EXIT_RAIL, req.raw, req.amount);
-            const limits = await payoutLimits(ctx.wallet);
+            const { limits, fees } = await operatorTerms(ctx.wallet, deps.feeInfo);
             const early = limitViolation(limits, amount);
             if (early) throw new Error(`${COLLAB_EXIT_RAIL}: ${early}`);
             const executor = await deps.executor();
             if (!executor) throw new Error(`${COLLAB_EXIT_RAIL}: the wallet has no executor`);
             const selectedVtxos = selectionOf(req);
             const fee = exitFee(
-                await deps.feeInfo(),
+                fees,
                 amount,
                 script,
                 fundingExpiry(selectedVtxos ?? (await fundingCoins(ctx.wallet, undefined))),
