@@ -22,7 +22,7 @@ export const COLLAB_EXIT_RAIL = "collab-exit";
 /** The executor's bound (`maxFeeRounds`): fewer would refuse a fee it can price. */
 const MAX_FEE_ROUNDS = 32;
 
-/** Sats the executor may charge over a quote of nothing: room for the operator to raise its fee. */
+/** Sats the executor may charge over the quote at least: room for the operator to raise its fee. */
 const MIN_FEE_HEADROOM = 500;
 
 type CollabExitExecutor = Pick<IExecutorManager, "supportsCollabExit" | "registerCollabExit">;
@@ -141,8 +141,8 @@ function exitFee(fees: FeeInfo, amount: number, script: Uint8Array, expiry?: Dat
  * On-chain BTC send through the executor's `collab_exit` template: the wallet funds a delegated
  * contract offchain and the executor exits it in its next batch, without the wallet online.
  *
- * The executor takes its fee from the funded total: up to twice the quote, or 500 sats if that is
- * more, and never below the operator's minimum payout. The recipient gets exactly `quote.amount`
+ * The executor takes its fee from the funded total: up to twice the quote, or the quote plus 500
+ * sats if that is more, and never below the operator's minimum payout. The recipient gets exactly `quote.amount`
  * only when it charges the quoted fee.
  *
  * Sends to one destination at one fee share a contract: the executor exits its coins one at a
@@ -210,7 +210,7 @@ export function collabExitRail(deps: {
             const total = amount + fee;
             // `amount >= minPayout`, so the cap is never under the quoted fee
             const maxFee = Math.min(
-                Math.max(fee * 2, MIN_FEE_HEADROOM),
+                Math.max(fee * 2, fee + MIN_FEE_HEADROOM),
                 amount + fee - limits.minPayout,
             );
             return {

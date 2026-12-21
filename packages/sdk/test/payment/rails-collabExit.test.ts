@@ -160,7 +160,7 @@ describe("collabExitRail", () => {
         const handle = await quote.send();
         expect(await handle.settled()).toEqual({ railId: "collab-exit", txid: "txFUND" });
         expect(handle.status).toBe("sent");
-        expect(ex.registerCollabExit).toHaveBeenCalledWith(segwit, { maxFee: 608 });
+        expect(ex.registerCollabExit).toHaveBeenCalledWith(segwit, { maxFee: 804 });
         expect(send).toHaveBeenCalledWith({ address: contract, amount: 10_304 });
         expect(ex.registerCollabExit.mock.invocationCallOrder[0]).toBeLessThan(
             send.mock.invocationCallOrder[0],

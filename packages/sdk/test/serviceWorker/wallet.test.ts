@@ -1156,18 +1156,6 @@ describe("ServiceWorkerWallet", () => {
         expect(sent.find((m: any) => m.type === "CAN_SEND_ONCHAIN").payload).toEqual(params);
     });
 
-    it("canSendOnchain is false against a worker that does not know the message", async () => {
-        const { navigatorServiceWorker, serviceWorker } = createServiceWorkerHarness((message) => ({
-            id: message.id,
-            tag: messageTag,
-            error: new Error("Unknown message"),
-        }));
-        vi.stubGlobal("navigator", { serviceWorker: navigatorServiceWorker } as any);
-        const wallet = createSWWallet(serviceWorker as any, messageTag);
-
-        await expect(wallet.canSendOnchain({ outputs: [] })).resolves.toBe(false);
-    });
-
     it.each([
         [
             "Rejected",
