@@ -1,0 +1,215 @@
+pragma arkade ^0.3.0;
+
+import { Renewable } from "../lifecycle/renewable.ark";
+
+struct BeaconKeyState {
+  bytes activeKey;
+  bytes pendingKey;
+  int effectiveAt;
+}
+
+// Singleton Arkade oracle beacon with delayed admin key rotation and delegated renewal.
+//
+// Identity & continuity: the beacon holds the sole unit of `beacon_id`, a singleton asset
+// minted without a control asset. Because the beacon script embeds `beacon_id.txid`, genesis is
+// two-step: mint `beacon_id` to a holding address first, then transfer it to the beacon address
+// with the initial message and key-state packets. Every spend path enforces `size(admin) == 32`
+// and preserves the beacon's script, value, assets, and singleton `beacon_id` supply. Non-renew
+// paths reject batch-registration proofs (`!tx.proof.has("type")`). Beacon identity
+// (`assets.lookup(beacon_id) == 1`) is an off-chain Arkade covenant guarantee: L1 Bitcoin
+// consensus does not enforce Arkade asset packets. Concrete contracts must NOT add a unilateral
+// L1 exit leaf that allows anyone to extract `beacon_id`, and any custom spend path they add
+// must preserve `beacon_id` and both beacon packets.
+//
+// Packets: `message_packet_type` and `key_packet_type` must be distinct packet types in 2..255.
+// All mutable beacon packet state must live inside these two packets: `read`, `renew` (final),
+// and key-rotation paths pin only these two packets.
+// - `message_packet_type`: opaque latest oracle payload (<= 520 bytes). Concrete contracts own
+//   the schema, freshness, and timestamp/round monotonicity.
+// - `key_packet_type`: canonical binary key-state packet (<= 519 bytes):
+//     [0]                            version = 0x01
+//     [1..3]                         activeKeyLen (uint16 LE, 1..253)
+//     [3 .. 3+activeLen]             activeKey (variable-length bytes, <= 253 bytes)
+//     [3+activeLen .. 5+activeLen]   pendingKeyLen (uint16 LE; 0 iff idle, 1..253 iff staged)
+//     [5+activeLen .. 5+a+p]         pendingKey (empty iff idle)
+//     [5+a+p .. 13+a+p]              effectiveAt (uint64 LE Unix seconds, <= int64 max; 0 iff idle)
+//   Keys are capped at 253 bytes so any active key can always stage any next key within the
+//   520-byte packet limit (13 + 253 + 253 = 519). Larger verifier configs (e.g. OCR2 rosters or
+//   multi-key DIA keyrings) store a 32-byte sha256 commitment.
+//
+// Key rotation: `admin` (32-byte x-only pubkey, cosigned with operator) can stage a pending key
+// with strictly more than `key_update_delay` seconds notice (`effectiveAt > operator_now +
+// key_update_delay`), or cancel a staged update at any time (`cancelKeyUpdate` has no time
+// bound). Once `effectiveAt` is reached, the old active key can no longer sign `update`, and
+// anyone can call `finalizeKeyUpdate`. Because `OracleBeacon` extends `Renewable` and uses
+// operator-only leaves for `read`, `update`, `finalizeKeyUpdate`, and `renew`, a dishonest
+// operator could spend the beacon arbitrarily (the same trust model as `Renewable`).
+//
+// Subclass requirements:
+// - Implement `override private function verifyAttestation(bytes oracleKey, bytes prevMessage,
+//   bytes nextMessage, bytes proof)` to verify oracle signatures against `oracleKey` and enforce
+//   monotonicity/freshness on `nextMessage` vs `prevMessage`. Omitting it is a compile error, so
+//   concrete beacons cannot leave `update` unauthenticated or accidentally drop the covenant.
+//   Verifiers needing >520 bytes of witness data (such as OCR2) may read extra transient
+//   transaction packets inside `verifyAttestation`.
+// - `update(int outputIndex, bytes proof)` remains `virtual` for subclasses needing additional
+//   update checks: override `update` and call `super.update(outputIndex, proof)`. Overriding
+//   `update` without `super.update(...)` drops the beacon covenant.
+// - `renew()` is final (`override`, non-virtual), requires `this.activeInputIndex == 1` (one
+//   beacon per renewal proof as the first proof input), and pins `beacon_id` and both beacon
+//   packets.
+abstract contract OracleBeacon(
+  AssetId beacon_id,
+  pubkey admin,
+  int key_update_delay,
+  int message_packet_type,
+  int key_packet_type,
+  int renewal_window
+) is Renewable(renewal_window) {
+  const int MAX_KEY_LEN = 253;
+  const int MAX_EFFECTIVE_AT = 9223372036854775807;
+
+  private function requireBeaconIdentity() {
+    require(
+      message_packet_type >= 2 && key_packet_type >= 2 && message_packet_type != key_packet_type,
+      "invalid packet types"
+    );
+    require(size(admin) == 32, "invalid admin pubkey");
+    require(tx.inputs[this.activeInputIndex].assets.lookup(beacon_id) == 1, "missing beacon id");
+    let group = tx.assetGroups.lookup(beacon_id);
+    require(group.sumInputs == 1 && group.sumOutputs == 1, "beacon id supply");
+  }
+
+  private function requireBeaconContinuation(int outputIndex) {
+    require(!tx.proof.has("type"), "beacon path in a proof");
+    requireBeaconIdentity();
+    require(this.tunnel(outputIndex), "beacon continuation");
+  }
+
+  private function parseKeyPacket(bytes pkt) BeaconKeyState {
+    let total = size(pkt);
+    require(total >= 13, "key packet too short");
+    require(substr(pkt, 0, 1) == 0x01, "unsupported key packet version");
+    let activeLen = bytes2uint(substr(pkt, 1, 2));
+    require(
+      activeLen > 0 && activeLen <= MAX_KEY_LEN && 13 + activeLen <= total,
+      "invalid active key length"
+    );
+    let activeKey = substr(pkt, 3, activeLen);
+    let pendingLen = bytes2uint(substr(pkt, 3 + activeLen, 2));
+    require(
+      pendingLen <= MAX_KEY_LEN && total == 13 + activeLen + pendingLen,
+      "invalid key packet length"
+    );
+    let pendingKey = substr(pkt, 5 + activeLen, pendingLen);
+    let effectiveAt = bytes2uint(substr(pkt, 5 + activeLen + pendingLen, 8));
+    require(effectiveAt <= MAX_EFFECTIVE_AT, "effectiveAt overflow");
+    require(
+      (pendingLen == 0 && effectiveAt == 0) || (pendingLen > 0 && effectiveAt > 0),
+      "invalid key staging state"
+    );
+    return BeaconKeyState { activeKey: activeKey, pendingKey: pendingKey, effectiveAt: effectiveAt };
+  }
+
+  virtual private function verifyAttestation(
+    bytes oracleKey,
+    bytes prevMessage,
+    bytes nextMessage,
+    bytes proof
+  );
+
+  function read(int outputIndex) {
+    requireBeaconContinuation(outputIndex);
+    require(
+      tx.packet(message_packet_type) == tx.inputs[this.activeInputIndex].packet(message_packet_type),
+      "message packet changed"
+    );
+    require(
+      tx.packet(key_packet_type) == tx.inputs[this.activeInputIndex].packet(key_packet_type),
+      "key packet changed"
+    );
+  }
+
+  // Enforces beacon continuity, key-packet immutability, and calls `verifyAttestation(...)`.
+  // Subclasses overriding `update` for extra checks MUST call `super.update(outputIndex, proof)`.
+  virtual function update(int outputIndex, bytes proof) {
+    requireBeaconContinuation(outputIndex);
+    let prevKeyPkt = tx.inputs[this.activeInputIndex].packet(key_packet_type);
+    require(tx.packet(key_packet_type) == prevKeyPkt, "key packet changed");
+    let prevKey = parseKeyPacket(prevKeyPkt);
+    require(prevKey.effectiveAt == 0 || !checkTime(prevKey.effectiveAt), "staged key active");
+    verifyAttestation(
+      prevKey.activeKey,
+      tx.inputs[this.activeInputIndex].packet(message_packet_type),
+      tx.packet(message_packet_type),
+      proof
+    );
+  }
+
+  function stageKeyUpdate(int outputIndex) {
+    requireBeaconContinuation(outputIndex);
+    require(
+      tx.packet(message_packet_type) == tx.inputs[this.activeInputIndex].packet(message_packet_type),
+      "message packet changed"
+    );
+    let prev = parseKeyPacket(tx.inputs[this.activeInputIndex].packet(key_packet_type));
+    require(prev.effectiveAt == 0, "key update already staged");
+    let next = parseKeyPacket(tx.packet(key_packet_type));
+    require(next.activeKey == prev.activeKey, "active key changed");
+    require(next.effectiveAt > 0, "missing staged key");
+    require(key_update_delay > 0 && next.effectiveAt > key_update_delay, "invalid key update delay");
+    // Proves effectiveAt > operator_now + key_update_delay so admin cannot backdate activation.
+    require(!checkTime(next.effectiveAt - key_update_delay), "key update delay too short");
+  }
+
+  function stageKeyUpdate(signature adminSig, signature operatorSig) tapscript {
+    require(checkMultisig([admin, tweak(operator, stageKeyUpdate)], [adminSig, operatorSig]));
+  }
+
+  function cancelKeyUpdate(int outputIndex) {
+    requireBeaconContinuation(outputIndex);
+    require(
+      tx.packet(message_packet_type) == tx.inputs[this.activeInputIndex].packet(message_packet_type),
+      "message packet changed"
+    );
+    let prevPkt = tx.inputs[this.activeInputIndex].packet(key_packet_type);
+    let prev = parseKeyPacket(prevPkt);
+    require(prev.effectiveAt > 0, "no staged key update");
+    require(
+      tx.packet(key_packet_type) == substr(prevPkt, 0, 3 + size(prev.activeKey)) + 0x00000000000000000000,
+      "invalid cancelled key packet"
+    );
+  }
+
+  function cancelKeyUpdate(signature adminSig, signature operatorSig) tapscript {
+    require(checkMultisig([admin, tweak(operator, cancelKeyUpdate)], [adminSig, operatorSig]));
+  }
+
+  function finalizeKeyUpdate(int outputIndex) {
+    requireBeaconContinuation(outputIndex);
+    require(
+      tx.packet(message_packet_type) == tx.inputs[this.activeInputIndex].packet(message_packet_type),
+      "message packet changed"
+    );
+    let prevPkt = tx.inputs[this.activeInputIndex].packet(key_packet_type);
+    let prev = parseKeyPacket(prevPkt);
+    require(prev.effectiveAt > 0, "no staged key update");
+    require(checkTime(prev.effectiveAt), "key update delay not elapsed");
+    let expected = 0x01 + substr(prevPkt, 3 + size(prev.activeKey), 2 + size(prev.pendingKey)) + 0x00000000000000000000;
+    require(tx.packet(key_packet_type) == expected, "invalid finalized key packet");
+  }
+
+  override function renew() {
+    super.renew();
+    require(this.activeInputIndex == 1, "beacon must be the first proof input");
+    requireBeaconIdentity();
+    require(
+      tx.packet(message_packet_type) == tx.inputs[this.activeInputIndex].packet(message_packet_type),
+      "message packet changed"
+    );
+    require(
+      tx.packet(key_packet_type) == tx.inputs[this.activeInputIndex].packet(key_packet_type),
+      "key packet changed"
+    );
+  }
+}

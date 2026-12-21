@@ -17,13 +17,22 @@
  * @module spellbook
  */
 
+import renewableSource from "../lib/lifecycle/renewable.ark";
+import beaconSource from "../lib/oracles/beacon.ark";
 import diaSource from "../lib/oracles/dia.ark";
 import ocr2Source from "../lib/oracles/ocr2.ark";
-import renewableSource from "../lib/lifecycle/renewable.ark";
-import { diaKeyring, median4Witness } from "./oracles";
+import {
+    type BeaconKeyState,
+    type DecodedBeaconKeyState,
+    decodeBeaconKeyState,
+    diaKeyring,
+    encodeBeaconKeyState,
+    median4Witness,
+} from "./oracles";
 
 const DIA_PATH = "@arkade-os/spellbook/lib/oracles/dia.ark";
 const OCR2_PATH = "@arkade-os/spellbook/lib/oracles/ocr2.ark";
+const ORACLE_BEACON_PATH = "@arkade-os/spellbook/lib/oracles/beacon.ark";
 const RENEWABLE_PATH = "@arkade-os/spellbook/lib/lifecycle/renewable.ark";
 
 // ponytail: every spell's `files` is the whole book, as the compiler reads only what imports reach
@@ -31,6 +40,7 @@ const RENEWABLE_PATH = "@arkade-os/spellbook/lib/lifecycle/renewable.ark";
 const BOOK: Record<string, string> = {
     [DIA_PATH]: diaSource,
     [OCR2_PATH]: ocr2Source,
+    [ORACLE_BEACON_PATH]: beaconSource,
     [RENEWABLE_PATH]: renewableSource,
 };
 
@@ -43,6 +53,16 @@ export const DIA = {
 
 /** Chainlink OCR2 median reports with four signatures. See `lib/oracles/ocr2.ark` and the README. */
 export const OCR2 = { path: OCR2_PATH, files: BOOK, median4Witness };
+
+/** Abstract contract for a singleton Arkade oracle beacon with delayed key rotation. See `lib/oracles/beacon.ark` and the README. */
+export const OracleBeacon = {
+    path: ORACLE_BEACON_PATH,
+    files: BOOK,
+    encodeKeyState: encodeBeaconKeyState,
+    decodeKeyState: decodeBeaconKeyState,
+};
+
+export type { BeaconKeyState, DecodedBeaconKeyState };
 
 /** Abstract contract giving an extending contract the delegated `renew` path. See `lib/lifecycle/renewable.ark` and the README. */
 export const Renewable = { path: RENEWABLE_PATH, files: BOOK };

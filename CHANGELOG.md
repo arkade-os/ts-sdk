@@ -68,6 +68,8 @@ style and have not been backfilled.
 
 ### Features
 
+- **`@arkade-os/spellbook` ships `OracleBeacon`**, the abstract contract extending `Renewable` for singleton Arkade oracle beacons with permissionless `read`, template-method `update` requiring subclasses to implement `verifyAttestation`, delayed admin key rotation (`stageKeyUpdate`, `cancelKeyUpdate`, `finalizeKeyUpdate`), final packet-preserving `renew`, and `OracleBeacon.encodeKeyState` / `OracleBeacon.decodeKeyState` helpers for the canonical v1 key-state packet.
+
 - **`@arkade-os/spellbook` ships `Renewable`**, the abstract contract a contract extends with `is Renewable(renewal_window)` to get the delegated `renew` path and its operator-only leaf, compiling to the same artifact as the path written by hand.
 
 - **`@arkade-os/sdk` accepts `@arkade-os/compiler` 0.3.0 as its optional peer.** Contracts recompiled with it get new addresses, while the artifacts the SDK ships stay as compiled.

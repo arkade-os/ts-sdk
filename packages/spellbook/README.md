@@ -14,6 +14,7 @@ Each topic folder's README documents its spells; a new spell's docs go there.
 | --- | --- | --- | --- |
 | `DIA` | `@arkade-os/spellbook/lib/oracles/dia.ark` | Verifies DIA OracleUpdate intents. | [lib/oracles/README.md#dia](lib/oracles/README.md#dia) |
 | `OCR2` | `@arkade-os/spellbook/lib/oracles/ocr2.ark` | Verifies Chainlink OCR2 median reports. | [lib/oracles/README.md#chainlink-ocr2-median-reports](lib/oracles/README.md#chainlink-ocr2-median-reports) |
+| `OracleBeacon` | `@arkade-os/spellbook/lib/oracles/beacon.ark` | Singleton renewable oracle beacon with delayed key rotation. | [lib/oracles/README.md#oraclebeacon](lib/oracles/README.md#oraclebeacon) |
 | `Renewable` | `@arkade-os/spellbook/lib/lifecycle/renewable.ark` | Lets a coin renew itself near its batch's expiry. | [lib/lifecycle/README.md#renewable](lib/lifecycle/README.md#renewable) |
 
 ## Commit your artifacts
