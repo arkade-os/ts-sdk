@@ -1613,6 +1613,8 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
         const info = await this.getInfoProvider()?.getInfo();
         const estimator = new Estimator(info?.fees.intentFee ?? {});
         const { payable, net } = priceSettlementInputs([coin], estimator);
+        // As the other recoveries: a coin under a deprecated signer re-mints under the active one.
+        if (info) await this.rotateForRecoverableInputs([coin], info);
         const address = await wallet.getAddress();
         const amount =
             payable.length > 0

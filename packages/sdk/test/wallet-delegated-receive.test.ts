@@ -503,6 +503,10 @@ describe("a collab exit the Executor does not process", () => {
         return { wallet, contract, coin, give };
     }
 
+    /** Both halves of a pass: the offchain sends, then the batch recoveries. */
+    const pass = (wallet: Wallet) =>
+        Promise.all([wallet.reclaimCollabExits(), wallet.recoverCollabExits()]);
+
     /** What the wallet's VtxoManager is asked to settle, instead of settling it. */
     function recovering(wallet: Wallet) {
         const recoverCollabExitCoin = vi.fn(async (_coin: ExtendedVirtualCoin) => "txRECOVERED");
@@ -533,7 +537,7 @@ describe("a collab exit the Executor does not process", () => {
         const send = vi.spyOn(wallet, "send").mockResolvedValue("txBACK");
         const recover = recovering(wallet);
 
-        await wallet.reclaimCollabExits();
+        await pass(wallet);
 
         expect(send).toHaveBeenCalledOnce();
         expect((send.mock.calls[0][0] as SendParams).selectedVtxos!.map((v) => v.txid)).toEqual([
@@ -554,8 +558,8 @@ describe("a collab exit the Executor does not process", () => {
         const recover = recovering(wallet);
         const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
-        await wallet.reclaimCollabExits();
-        await wallet.reclaimCollabExits();
+        await pass(wallet);
+        await pass(wallet);
 
         expect(send).toHaveBeenCalledTimes(2);
         expect(recover).not.toHaveBeenCalled();
@@ -585,7 +589,7 @@ describe("a collab exit the Executor does not process", () => {
             return getAddress();
         });
 
-        await wallet.reclaimCollabExits();
+        await pass(wallet);
 
         expect(send).not.toHaveBeenCalled();
         expect(recover).not.toHaveBeenCalled();
@@ -601,12 +605,12 @@ describe("a collab exit the Executor does not process", () => {
             recoverCollabExitCoin: recover,
         } as never);
 
-        const pass = wallet.reclaimCollabExits();
+        const recovery = wallet.recoverCollabExits();
         await vi.waitFor(() => expect(recover).toHaveBeenCalled());
         await wallet.dispose();
 
         release();
-        await pass;
+        await recovery;
     });
 
     it("does not start the contract manager again for a payment pending at dispose", async () => {
@@ -615,6 +619,12 @@ describe("a collab exit the Executor does not process", () => {
         const funding = coin("aa", 0);
         await give(funding);
         vi.spyOn(wallet, "send").mockResolvedValue(funding.txid);
+        vi.spyOn(wallet, "getSpendableVtxos").mockResolvedValue([
+            createMockExtendedVtxo({
+                value: 100_000,
+                expiresAt: new Date(Date.now() + HOUR_MS * 24),
+            }),
+        ] as never);
         const status = new ExecutorManagerImpl({} as never, wallet);
         const executor = {
             supportsCollabExit: async () => true,
@@ -650,18 +660,23 @@ describe("a collab exit the Executor does not process", () => {
             vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
             const { wallet } = await hdWallet({ opted: false, settlementConfig: false });
             await quiet(wallet);
-            const pass = vi
-                .spyOn(wallet as any, "collabExitPass")
+            const reclaim = vi.spyOn(wallet, "reclaimCollabExits");
+            const recover = vi.spyOn(wallet, "recoverCollabExits");
+            // the first pass reads nothing
+            vi.spyOn(wallet, "getContractManager")
+                .mockRejectedValueOnce(new Error("offline"))
                 .mockRejectedValueOnce(new Error("offline"));
             const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
             // the startup pass ran before the spy; the next is ten minutes on
             await vi.advanceTimersByTimeAsync(9 * 60_000);
-            expect(pass).not.toHaveBeenCalled();
+            expect(reclaim).not.toHaveBeenCalled();
             await vi.advanceTimersByTimeAsync(60_000);
-            expect(pass).toHaveBeenCalledTimes(1);
+            expect(reclaim).toHaveBeenCalledTimes(1);
+            expect(recover).toHaveBeenCalledTimes(1);
             expect(warn).toHaveBeenCalled();
             await vi.advanceTimersByTimeAsync(10 * 60_000);
-            expect(pass).toHaveBeenCalledTimes(2);
+            expect(reclaim).toHaveBeenCalledTimes(2);
+            expect(recover).toHaveBeenCalledTimes(2);
             await wallet.dispose();
         });
 
@@ -670,26 +685,26 @@ describe("a collab exit the Executor does not process", () => {
             const refresh = vi
                 .spyOn(Wallet.prototype, "refreshExecutorWatches")
                 .mockImplementation(async () => void order.push("refresh"));
-            const pass = vi
-                .spyOn(Wallet.prototype as any, "collabExitPass")
+            const reclaim = vi
+                .spyOn(Wallet.prototype, "reclaimCollabExits")
                 .mockImplementation(async () => void order.push("pass"));
             const { wallet } = await withExitContract();
             expect(order).toEqual(["refresh", "pass"]);
             refresh.mockRestore();
-            pass.mockRestore();
+            reclaim.mockRestore();
             await wallet.dispose();
         });
 
         it("stops on dispose", async () => {
             vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
             const { wallet } = await hdWallet({ opted: false });
-            const pass = vi.spyOn(wallet as any, "collabExitPass");
             await wallet.dispose();
+            const read = vi.spyOn(wallet, "getContractManager");
 
             await vi.advanceTimersByTimeAsync(60 * 60_000);
-            expect(pass).not.toHaveBeenCalled();
-            await wallet.reclaimCollabExits();
-            expect(pass).not.toHaveBeenCalled();
+            expect(read).not.toHaveBeenCalled();
+            await pass(wallet);
+            expect(read).not.toHaveBeenCalled();
         });
     });
 

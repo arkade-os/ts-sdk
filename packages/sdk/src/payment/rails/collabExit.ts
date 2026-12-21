@@ -338,13 +338,26 @@ export function collabExitRail(deps: {
                 total,
                 send: async () =>
                     makeHandle(COLLAB_EXIT_RAIL, async (emit) => {
+                        const inputExpiryFloor = fundingFloor();
+                        // Before registering: a quote held a while can find its coins short of a
+                        // floor taken from now, and a contract must not be left unfunded.
+                        const coins = await fundingCoins(
+                            ctx.wallet,
+                            selectedVtxos,
+                            inputExpiryFloor,
+                        );
+                        if (coins.reduce((sum, coin) => sum + coin.value, 0) < total) {
+                            throw new Error(
+                                `${COLLAB_EXIT_RAIL}: too few coins outlive the reclaim to fund ${total} sats`,
+                            );
+                        }
                         const { address: contract } = await executor.registerCollabExit(address, {
                             maxFee,
                         });
                         const txid = await ctx.wallet.send({
                             recipients: [{ address: contract, amount: total }],
                             ...(selectedVtxos ? { selectedVtxos } : {}),
-                            inputExpiryFloor: fundingFloor(),
+                            inputExpiryFloor,
                         });
                         const result = { railId: COLLAB_EXIT_RAIL, txid };
                         emit({ status: "sent", result });

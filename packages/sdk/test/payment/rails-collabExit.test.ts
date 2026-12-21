@@ -239,6 +239,21 @@ describe("collabExitRail", () => {
                 inputExpiryFloor: { kind: "time", value: expect.any(BigInt) },
             });
         });
+
+        it("registers nothing when the coins fall under the floor between the quote and the send", async () => {
+            const ex = executor();
+            const send = vi.fn(async () => "txFUND");
+            const quote = await rail(ex).quote(req, ctx(send, [expiring(80)]));
+            vi.useFakeTimers({ toFake: ["Date"] });
+            vi.setSystemTime(Date.now() + 10 * 60_000);
+            try {
+                await expect((await quote.send()).settled()).rejects.toThrow("outlive the reclaim");
+            } finally {
+                vi.useRealTimers();
+            }
+            expect(ex.registerCollabExit).not.toHaveBeenCalled();
+            expect(send).not.toHaveBeenCalled();
+        });
     });
 
     it("quotes the executor's intent fee, then funds the contract with it after registering", async () => {
