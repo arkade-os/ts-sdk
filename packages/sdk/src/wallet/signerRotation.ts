@@ -122,16 +122,26 @@ export function isCooperativelyMigratable(status: SignerStatus): boolean {
 // Absorbs up to 30 days of clock skew at minting, or of a backdated cutoff.
 const BIRTHDAY_MARGIN_SECONDS = 30 * 86_400;
 
+/** Whether `retiredAt` (Unix seconds) is before the birthday; false for a missing, invalid or future one. */
+export function retiredBeforeBirth(retiredAt: number, birthday: Date | undefined): boolean {
+    const birth = (birthday?.getTime() ?? Number.NaN) / 1000;
+    if (!(birth <= Date.now() / 1000)) return false;
+    return retiredAt < birth;
+}
+
 /**
- * True when a deprecated signer's cutoff (Unix seconds) passed over 30 days before the wallet's
- * birthday: rotated out before the wallet existed, so discovery can skip it. Fails open (false)
- * without an advertised cutoff, and for a birthday that is missing, invalid or in the future. A
- * clock over 30 days fast at minting fails open only until that date: after it, a signer the
+ * True when a deprecated signer retired before the wallet's birthday, so discovery can skip it:
+ * its advertised cutoff passed over 30 days before, or `pinnedRetiredAt` (no margin) is earlier.
+ * Fails open (false) without a date, and for a birthday that is missing, invalid or in the future.
+ * A clock over 30 days fast at minting fails open only until that date: after it, a signer the
  * wallet used can be skipped.
  */
-export function signerRetiredBefore(cutoffDate: bigint, birthday: Date | undefined): boolean {
+export function signerRetiredBefore(
+    cutoffDate: bigint,
+    birthday: Date | undefined,
+    pinnedRetiredAt?: number,
+): boolean {
+    if (pinnedRetiredAt !== undefined && retiredBeforeBirth(pinnedRetiredAt, birthday)) return true;
     const cutoff = Number(cutoffDate);
-    const birth = (birthday?.getTime() ?? Number.NaN) / 1000;
-    if (!(cutoff > 0) || !(birth <= Date.now() / 1000)) return false;
-    return cutoff + BIRTHDAY_MARGIN_SECONDS < birth;
+    return cutoff > 0 && retiredBeforeBirth(cutoff + BIRTHDAY_MARGIN_SECONDS, birthday);
 }
