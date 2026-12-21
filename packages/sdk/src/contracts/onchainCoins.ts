@@ -63,6 +63,11 @@ export function isExplorerCoin(row: Pick<VirtualCoin, "status">): boolean {
     return row.status.fromExplorer === true;
 }
 
+/** An unrolled VTXO the indexer reported: a unilateral exit, never a boarding deposit. */
+export function isUnrolledExit(row: Pick<VirtualCoin, "status" | "isUnrolled">): boolean {
+    return row.isUnrolled && !isExplorerCoin(row);
+}
+
 /** Same shape as the boarding rows `getBoardingTxs` synthesizes for history. */
 export function toOnchainCoinRow(
     coin: Coin,

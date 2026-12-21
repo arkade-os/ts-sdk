@@ -31,6 +31,7 @@ import {
     clockAt,
     compressed,
     feedServing,
+    regtestEsplora,
     lightningCard,
     onchainCard,
     solverFor,
@@ -443,6 +444,7 @@ describe("accept() with an Executor on a Bitcoin withdrawal", () => {
             fetchImpl: feedServing().fetch,
             corridors: {
                 onchain: {
+                    chain: regtestEsplora,
                     executor: { provider: executor.provider as unknown as ExecutorProvider },
                 },
             },

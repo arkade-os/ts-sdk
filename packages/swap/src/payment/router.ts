@@ -3,11 +3,19 @@
  * `ark` and `onchain`. The rails close over their own deps rather than widening core's
  * published `RouterContext` (whose legacy `swaps` slot is ignored).
  *
- * Both `onchain-swap` and `onchain` stay registered, so an amount outside the solver's
- * range drops the swap rail at `available()` and the collaborative exit wins, no error.
+ * `onchain-swap`, `collab-exit` and `onchain` stay registered, so an amount outside the solver's
+ * range drops the swap rail at `available()` and the executor's collaborative exit wins, no error;
+ * the interactive offboard only when the executor cannot take it.
  */
 import type { PaymentRouter, RouterPreferences, Wallet } from "@arkade-os/sdk";
-import { PaymentRouter as Router, arkRail, onchainRail, walletFeeSource } from "@arkade-os/sdk";
+import {
+    COLLAB_EXIT_RAIL,
+    PaymentRouter as Router,
+    arkRail,
+    collabExitRail,
+    onchainRail,
+    walletFeeSource,
+} from "@arkade-os/sdk";
 import { LIGHTNING_RAIL, lightningRail } from "./lightning";
 import { ONCHAIN_SWAP_RAIL, onchainSwapRail, type OnchainSwapRailDeps } from "./onchainSwap";
 import type { SwapRailClient } from "./swapRail";
@@ -17,6 +25,7 @@ export const SWAP_ROUTER_PRIORITY: readonly string[] = [
     "ark",
     LIGHTNING_RAIL,
     ONCHAIN_SWAP_RAIL,
+    COLLAB_EXIT_RAIL,
     "onchain",
 ];
 
@@ -43,6 +52,12 @@ export function createSwapPaymentRouter(
     })
         .use(arkRail())
         .use(onchainRail({ feeInfo: walletFeeSource(wallet) }))
+        .use(
+            collabExitRail({
+                feeInfo: walletFeeSource(wallet),
+                executor: () => wallet.getExecutorManager(),
+            }),
+        )
         .use(lightningRail(client))
         .use(onchainSwapRail(client, config));
 }

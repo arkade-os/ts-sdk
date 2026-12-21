@@ -8,7 +8,14 @@
  * machinery those calls stand for is pinned by `test/client/`.
  */
 import { describe, expect, it, vi } from "vitest";
-import { PaymentRouter, arkRail, onchainRail, type PaymentHandle } from "@arkade-os/sdk";
+import {
+    COLLAB_EXIT_RAIL,
+    PaymentRouter,
+    arkRail,
+    collabExitRail,
+    onchainRail,
+    type PaymentHandle,
+} from "@arkade-os/sdk";
 import { ArkAddress } from "@arkade-os/sdk";
 import { UnsupportedRoute } from "../../src/client/errors";
 import type { Outcome, SwapUpdate, Unsubscribe } from "../../src/client/outcome";
@@ -263,25 +270,45 @@ describe("the quote a rail hands the router", () => {
     });
 });
 
+const executor = { supportsCollabExit: async () => true, registerCollabExit: vi.fn() };
+
 describe("ranking against core's rails", () => {
     // The collaborative exit is never quoted here — `options()` only runs
     // `match`/`available`, both fee-free — so the fee source stays a stub.
-    const router = (client: SwapRailClient): PaymentRouter =>
+    const router = (client: SwapRailClient, withExecutor = true): PaymentRouter =>
         new PaymentRouter({ wallet: ctxWallet, prefs: { priority: [...SWAP_ROUTER_PRIORITY] } })
             .use(arkRail())
             .use(onchainRail({ feeInfo: async () => ({}) as never }))
+            .use(
+                collabExitRail({
+                    feeInfo: async () => ({}) as never,
+                    executor: async () => (withExecutor ? executor : undefined),
+                }),
+            )
             .use(lightningRail(client))
             .use(onchainSwapRail(client, { claimFeeRateSatVb: CLAIM_RATE }));
 
-    it("prefers the swap over the collaborative exit, and still lists the exit", async () => {
+    it("prefers the swap over the collaborative exits, and still lists them", async () => {
         const options = await router(double()).options({ raw: BCRT1, amount: 100_000 });
-        expect(options.map((o) => o.railId)).toEqual([ONCHAIN_SWAP_RAIL, "onchain"]);
+        expect(options.map((o) => o.railId)).toEqual([
+            ONCHAIN_SWAP_RAIL,
+            COLLAB_EXIT_RAIL,
+            "onchain",
+        ]);
     });
 
-    it("self-heals by amount: the swap rail drops and onchain wins with no error", async () => {
+    it("self-heals by amount: the swap rail drops and the executor's exit wins", async () => {
         const options = await router(double({ eligible: 0 })).options({
             raw: BCRT1,
             amount: 100_000_000_000,
+        });
+        expect(options.map((o) => o.railId)).toEqual([COLLAB_EXIT_RAIL, "onchain"]);
+    });
+
+    it("offboards when the wallet has no executor", async () => {
+        const options = await router(double({ eligible: 0 }), false).options({
+            raw: BCRT1,
+            amount: 100_000,
         });
         expect(options.map((o) => o.railId)).toEqual(["onchain"]);
     });
@@ -302,8 +329,9 @@ describe("ranking against core's rails", () => {
         expect(options.map((o) => o.railId)).toEqual(["ark"]);
     });
 
-    it("registers the four rails the deleted factory registered, in its order", async () => {
-        const built = createSwapPaymentRouter(ctxWallet, double(), {
+    it("registers its rails in its order", async () => {
+        const wallet = { getExecutorManager: async () => executor } as never;
+        const built = createSwapPaymentRouter(wallet, double(), {
             claimFeeRateSatVb: CLAIM_RATE,
         });
         const uri = `bitcoin:${BCRT1}?ark=${ARK_ADDRESS}&lightning=${INVOICE}&amount=0.001`;

@@ -7,28 +7,41 @@ export { PaymentRouter, AmbiguousRouteError } from "./router";
 export { arkRail } from "./rails/ark";
 export { arkAssetRail, ASSET_CARRIER_SATS } from "./rails/arkAsset";
 export { onchainRail, walletFeeSource } from "./rails/onchain";
+export { collabExitRail, COLLAB_EXIT_RAIL } from "./rails/collabExit";
 
 import { PaymentRouter } from "./router";
 import { arkRail } from "./rails/ark";
 import { arkAssetRail } from "./rails/arkAsset";
 import { onchainRail, walletFeeSource } from "./rails/onchain";
+import { collabExitRail, COLLAB_EXIT_RAIL } from "./rails/collabExit";
 import type { Wallet } from "../index";
 
 /**
  * Default payment router with the Wallet-only rails: `ark` (off-chain BTC send),
- * `ark-asset` (off-chain asset send) and `onchain` (collaborative exit).
+ * `ark-asset` (off-chain asset send), `collab-exit` (the executor's non-interactive
+ * collaborative exit) and `onchain` (the interactive one).
  * Solver-routed rails live in `@arkade-os/swap` and are registered by the app.
  *
- * The default priority is `["ark", "ark-asset", "onchain"]`.
+ * The default priority is `["ark", "ark-asset", "collab-exit", "onchain"]`.
  * `ark` and `ark-asset` never compete — the amount decides which is
- * available — so their order between themselves is immaterial.
+ * available — so their order between themselves is immaterial. `collab-exit`
+ * drops itself for what the executor cannot take, a wallet without one included,
+ * and `onchain` takes it. Its handle ends at `sent`, not `settled`, and its
+ * payout is short of the amount when the executor's fee rose since the quote:
+ * `remove(COLLAB_EXIT_RAIL)` keeps every exit interactive.
  */
 export function createDefaultPaymentRouter(wallet: Wallet): PaymentRouter {
     return new PaymentRouter({
         wallet,
-        prefs: { priority: ["ark", "ark-asset", "onchain"] },
+        prefs: { priority: ["ark", "ark-asset", COLLAB_EXIT_RAIL, "onchain"] },
     })
         .use(arkRail())
         .use(arkAssetRail())
-        .use(onchainRail({ feeInfo: walletFeeSource(wallet) }));
+        .use(onchainRail({ feeInfo: walletFeeSource(wallet) }))
+        .use(
+            collabExitRail({
+                feeInfo: walletFeeSource(wallet),
+                executor: () => wallet.getExecutorManager(),
+            }),
+        );
 }

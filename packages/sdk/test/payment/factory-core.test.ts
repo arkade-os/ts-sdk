@@ -6,11 +6,12 @@ const arkAddr = new ArkAddress(new Uint8Array(32).fill(1), new Uint8Array(32).fi
 const btcAddr = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
 
 // The onchain rail prices the offboard at quote time, so it needs fee info.
-const wallet = () =>
+const wallet = (executor?: { supportsCollabExit: () => Promise<boolean> }) =>
     ({
         arkProvider: {
             getInfo: vi.fn().mockResolvedValue({ fees: { intentFee: {}, txFeeRate: "1" } }),
         },
+        getExecutorManager: vi.fn().mockResolvedValue(executor),
     }) as any;
 
 describe("createDefaultPaymentRouter(wallet)", () => {
@@ -24,5 +25,19 @@ describe("createDefaultPaymentRouter(wallet)", () => {
         const router = createDefaultPaymentRouter(wallet());
         expect((await router.route({ raw: arkAddr, amount: 500 })).railId).toBe("ark");
         expect((await router.route({ raw: btcAddr, amount: 500 })).railId).toBe("onchain");
+    });
+
+    it("ranks the executor's exit ahead of the interactive one for a wallet with an executor", async () => {
+        const router = createDefaultPaymentRouter(wallet({ supportsCollabExit: async () => true }));
+        const opts = await router.options({ raw: btcAddr, amount: 10_000 });
+        expect(opts.map((o) => o.railId)).toEqual(["collab-exit", "onchain"]);
+    });
+
+    it("keeps the exit interactive for a wallet without an executor", async () => {
+        const opts = await createDefaultPaymentRouter(wallet()).options({
+            raw: btcAddr,
+            amount: 10_000,
+        });
+        expect(opts.map((o) => o.railId)).toEqual(["onchain"]);
     });
 });

@@ -29,7 +29,9 @@ export interface PaymentHandle {
  * A priced route. The amounts are **receiver-exact** on every rail, so options rank on cost and
  * rails swap without changing what the recipient gets. Rails whose primitive *deducts* its fee
  * (collaborative exit) gross the amount up; a rail that can't (it doesn't choose the fee) flags
- * it via `claimFeeDeductedFromPayout`.
+ * it via `claimFeeDeductedFromPayout`. `collab-exit` is the exception: the executor takes its
+ * actual fee out of the funded `total`, up to twice `fee`, so the recipient gets `amount` only
+ * when the executor charges the quoted fee.
  *
  * `fee` is an estimate where cost is fixed later: the collaborative exit omits per-input intent
  * fees unless {@link PaymentRequest.selectedVtxos} is named. A display/ranking figure, not a
@@ -99,8 +101,8 @@ export interface PaymentRequest {
     /**
      * Spend exactly these (normalized) virtual outputs, as {@link SendParams.selectedVtxos}:
      * ungated like `settle({ inputs })`, and a shortfall is an error, not a top-up. Only rails
-     * spending the wallet's own coins (`ark`, `ark-asset`, `onchain`) can honour it;
-     * counterparty-funded rails must REFUSE, not ignore it.
+     * spending the wallet's own coins (`ark`, `ark-asset`, `onchain`, `collab-exit`) can honour
+     * it; counterparty-funded rails must REFUSE, not ignore it.
      */
     selectedVtxos?: NormalizedExtendedVirtualCoin[];
 }

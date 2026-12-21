@@ -451,6 +451,22 @@ export interface IndexerProvider {
     unsubscribeForScripts(subscriptionId: string, scripts?: string[]): Promise<void>;
 }
 
+async function shareRead<T>(
+    pending: Map<string, Promise<T>>,
+    url: string,
+    load: () => Promise<T>,
+): Promise<T> {
+    const joined = pending.get(url);
+    if (joined) return joined;
+    const read = load();
+    pending.set(url, read);
+    try {
+        return await read;
+    } finally {
+        pending.delete(url);
+    }
+}
+
 /**
  * REST-based indexer provider implementation.
  * @see https://buf.build/arkade-os/arkd/docs/main:ark.v1#ark.v1.IndexerService
@@ -469,6 +485,7 @@ export class RestIndexerProvider implements IndexerProvider {
         string,
         Promise<{ vtxos: Vtxo[]; page?: PageResponse }>
     >();
+    private readonly inFlightAssetReads = new Map<string, Promise<GetAssetResponse>>();
 
     constructor(
         public serverUrl: string = DEFAULT_OPERATOR_URL,
@@ -855,11 +872,8 @@ export class RestIndexerProvider implements IndexerProvider {
      * the wallet's own contract milliseconds apart, and `handleContractEvent`
      * delta-syncs that contract on both arms.
      */
-    private async fetchVtxosJson(url: string): Promise<{ vtxos: Vtxo[]; page?: PageResponse }> {
-        const joined = this.inFlightVtxoReads.get(url);
-        if (joined) return joined;
-
-        const shared = (async () => {
+    private fetchVtxosJson(url: string): Promise<{ vtxos: Vtxo[]; page?: PageResponse }> {
+        return shareRead(this.inFlightVtxoReads, url, async () => {
             const res = await indexerFetch(url);
             if (!res.ok) {
                 throw new Error(`Failed to fetch vtxos: ${res.statusText}`);
@@ -869,14 +883,7 @@ export class RestIndexerProvider implements IndexerProvider {
                 throw new Error("Invalid vtxos data received");
             }
             return data;
-        })();
-
-        this.inFlightVtxoReads.set(url, shared);
-        try {
-            return await shared;
-        } finally {
-            if (this.inFlightVtxoReads.get(url) === shared) this.inFlightVtxoReads.delete(url);
-        }
+        });
     }
 
     async getUtxos(opts: GetUtxosOptions): Promise<{ utxos: IndexerUtxo[]; page?: PageResponse }> {
@@ -903,14 +910,17 @@ export class RestIndexerProvider implements IndexerProvider {
 
     async getAssetDetails(assetId: string): Promise<AssetDetails> {
         const url = `${this.serverUrl}/v1/indexer/asset/${encodeURIComponent(assetId)}`;
-        const res = await indexerFetch(url);
-        if (!res.ok) {
-            throw new Error(`Failed to fetch asset details: ${res.statusText}`);
-        }
-        const data = await res.json();
-        if (!Response.isGetAssetResponse(data)) {
-            throw new Error("Invalid get asset response");
-        }
+        const data = await shareRead(this.inFlightAssetReads, url, async () => {
+            const res = await indexerFetch(url);
+            if (!res.ok) {
+                throw new Error(`Failed to fetch asset details: ${res.statusText}`);
+            }
+            const body = await res.json();
+            if (!Response.isGetAssetResponse(body)) {
+                throw new Error("Invalid get asset response");
+            }
+            return body;
+        });
         const metadata = data.metadata?.length ? parseAssetMetadata(data.metadata) : undefined;
         return {
             assetId: data.assetId ?? assetId,

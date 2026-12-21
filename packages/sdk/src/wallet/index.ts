@@ -122,8 +122,8 @@ export interface BaseWalletConfig {
     storage?: StorageConfig;
     /**
      * Which operator to use, in place of `operatorProvider`/`indexerProvider`/`onchainProvider`
-     * (combining them throws): `{ network: "bitcoin" }` or `{ operatorUrl }`. With
-     * `{ network }`, an operator reporting another network throws.
+     * (combining them throws): `{ network }` for a network with a hosted operator, or
+     * `{ operatorUrl }`. With `{ network }`, an operator reporting another network throws.
      *
      * @see OperatorConfig
      */

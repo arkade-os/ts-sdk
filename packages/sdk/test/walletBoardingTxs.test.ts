@@ -5,6 +5,8 @@ import {
     InMemoryWalletRepository,
     InMemoryContractRepository,
     RestOperatorProvider,
+    EsploraProvider,
+    ESPLORA_URL,
     type OnchainProvider,
 } from "../src";
 import { jsonResponse } from "./helpers/response";
@@ -98,6 +100,7 @@ describe("getBoardingTxs — sweep correlation without outspend txid", () => {
             identity: SingleKey.fromHex(SINGLEKEY_HEX),
             walletMode: "static",
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
             storage: {
                 walletRepository: new InMemoryWalletRepository(),
                 contractRepository: new InMemoryContractRepository(),

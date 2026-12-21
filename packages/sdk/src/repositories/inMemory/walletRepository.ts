@@ -6,9 +6,8 @@ import {
     type AtomicWalletState,
     applyWalletStateUpdate,
     VtxoRepositoryKey,
-    assertHistoryPageFilter,
-    compareHistoryCursors,
-    compareOutpoints,
+    pageOutpoints,
+    pageTransactionHistory,
     compareScriptVtxoCursors,
     type TransactionHistoryPageFilter,
     type TransactionHistoryPageCursor,
@@ -147,26 +146,7 @@ export class InMemoryWalletRepository implements WalletRepository {
         filter: TransactionHistoryPageFilter,
         page: PageRequest<TransactionHistoryPageCursor>,
     ): Promise<PageResult<ArkTransaction, TransactionHistoryPageCursor>> {
-        assertPageRequest(page);
-        assertHistoryPageFilter(filter);
-        const rows = (this.txsByAddress.get(filter.address) ?? [])
-            .filter(
-                (tx) =>
-                    (filter.since === undefined || tx.createdAt >= filter.since) &&
-                    (page.after === undefined ||
-                        compareHistoryCursors(
-                            { createdAt: tx.createdAt, key: tx.key },
-                            page.after,
-                        ) > 0),
-            )
-            .sort((a, b) =>
-                compareHistoryCursors(
-                    { createdAt: a.createdAt, key: a.key },
-                    { createdAt: b.createdAt, key: b.key },
-                ),
-            )
-            .slice(0, page.limit + 1);
-        return pageResult(rows, page.limit, (tx) => ({ createdAt: tx.createdAt, key: tx.key }));
+        return pageTransactionHistory(this.txsByAddress.get(filter.address) ?? [], filter, page);
     }
 
     async saveTransactions(address: string, txs: ArkTransaction[]): Promise<void> {
@@ -203,18 +183,6 @@ export class InMemoryWalletRepository implements WalletRepository {
 function serializeTxKey(tx: ArkTransaction): string {
     const key = tx.key;
     return `${key.boardingTxid}:${key.commitmentTxid}:${key.arkTxid}`;
-}
-
-function pageOutpoints<Item extends Outpoint>(
-    rows: Item[],
-    page: PageRequest<Outpoint>,
-): PageResult<Item, Outpoint> {
-    assertPageRequest(page);
-    const selected = rows
-        .filter((row) => page.after === undefined || compareOutpoints(row, page.after) > 0)
-        .sort(compareOutpoints)
-        .slice(0, page.limit + 1);
-    return pageResult(selected, page.limit, ({ txid, vout }) => ({ txid, vout }));
 }
 
 function mergeByKey<T>(existing: T[], incoming: T[], toKey: (item: T) => string): T[] {
