@@ -1540,8 +1540,11 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
                 ),
             });
 
-            const { contracts } = await compile(withPragma("^0.3.0"));
+            const { contracts, program } = await compile(withPragma("^0.3.0"));
             expect(contracts.map((c) => c.contractName)).toEqual(["SingleSig"]);
+            expect(covenant(ark.contract(program, htlcArgs), "claim")).toContain(
+                key(ark.contract(arkade.programFromArtifact(contracts[0]), { user: receiver })),
+            );
 
             // Compiler 0.2.0 compiles the 0.1.0 source to the shipped scripts; 0.3.0's differ.
             const old = (await compileV020(withPragma("^0.2.0"), {
