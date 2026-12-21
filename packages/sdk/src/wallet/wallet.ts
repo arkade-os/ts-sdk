@@ -3433,7 +3433,6 @@ export class Wallet
         const scripts = new Set((await this.watchedCollabExits(manager)).map((c) => c.script));
         if (scripts.size === 0) return;
         await this.reclaimCollabExitCoins(scripts, sendsDone);
-        sendsDone();
     }
 
     /** The collab-exit rows still watched. */

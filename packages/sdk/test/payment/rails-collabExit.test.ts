@@ -214,10 +214,17 @@ describe("collabExitRail", () => {
         });
 
         it("passes the floor to send, for the named coins and the unselected alike", async () => {
-            const before = BigInt(Math.floor(Date.now() / 1000) + 75 * 60);
             const send = vi.fn(async () => "txFUND");
             const quote = await rail().quote(req, ctx(send));
-            await (await quote.send()).settled();
+            // A quote held past the margin: the floor counts from the send, not the quote.
+            vi.useFakeTimers({ toFake: ["Date"] });
+            vi.setSystemTime(Date.now() + 30 * 60_000);
+            const before = BigInt(Math.floor(Date.now() / 1000) + 75 * 60);
+            try {
+                await (await quote.send()).settled();
+            } finally {
+                vi.useRealTimers();
+            }
             const [[params]] = send.mock.calls as unknown as [
                 [{ inputExpiryFloor: { value: bigint } }],
             ];

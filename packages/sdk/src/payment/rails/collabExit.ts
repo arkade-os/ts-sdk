@@ -34,7 +34,7 @@ const MIN_FEE_HEADROOM = 500;
  */
 const FUNDING_EXPIRY_MARGIN_MINUTES = 60 + 10 + 5;
 
-/** The floor of one quote: computed once, so the balance, the fee and the send agree on it. */
+/** The floor from now: the reclaim's hour counts from the send, so `send` takes its own. */
 function fundingFloor(): InputExpiryFloor {
     const seconds = Math.floor(Date.now() / 1000) + FUNDING_EXPIRY_MARGIN_MINUTES * 60;
     return { kind: "time", value: BigInt(seconds) };
@@ -315,13 +315,12 @@ export function collabExitRail(deps: {
             const executor = await deps.executor();
             if (!executor) throw new Error(`${COLLAB_EXIT_RAIL}: the wallet has no executor`);
             const selectedVtxos = selectionOf(req);
-            const inputExpiryFloor = fundingFloor();
             const fee = exitFee(
                 await deps.feeInfo(),
                 amount,
                 script,
                 fundingExpiry(
-                    selectedVtxos ?? (await fundingCoins(ctx.wallet, undefined, inputExpiryFloor)),
+                    selectedVtxos ?? (await fundingCoins(ctx.wallet, undefined, fundingFloor())),
                 ),
             );
             const late = limitViolation(limits, amount, fee);
@@ -345,7 +344,7 @@ export function collabExitRail(deps: {
                         const txid = await ctx.wallet.send({
                             recipients: [{ address: contract, amount: total }],
                             ...(selectedVtxos ? { selectedVtxos } : {}),
-                            inputExpiryFloor,
+                            inputExpiryFloor: fundingFloor(),
                         });
                         const result = { railId: COLLAB_EXIT_RAIL, txid };
                         emit({ status: "sent", result });
