@@ -177,6 +177,9 @@ type LateDelivery = {
     deadline: number;
 };
 
+const toBirthdayDate = (seconds?: number) =>
+    seconds === undefined ? undefined : new Date(seconds * 1000);
+
 type Initialize = {
     type: "INITIALIZE_MESSAGE_BUS";
     id: string;
@@ -195,8 +198,8 @@ type Initialize = {
         concurrentSpending?: boolean;
         walletMode?: "auto" | "static" | "hd";
         lazyInitialization?: boolean;
-        /** @see ReadonlyWalletConfig.newWallet */
-        newWallet?: boolean;
+        /** @see ReadonlyWalletConfig.birthday; Unix seconds */
+        birthday?: number;
         watcherConfig?: Partial<Omit<ContractWatcherConfig, "indexerProvider">>;
         /** @see WalletConfig.lookAheadWindow */
         lookAheadWindow?: number;
@@ -631,7 +634,7 @@ export class MessageBus {
                 concurrentSpending: config.concurrentSpending,
                 walletMode: config.walletMode,
                 lazyInitialization: config.lazyInitialization,
-                newWallet: config.newWallet,
+                birthday: toBirthdayDate(config.birthday),
                 watcherConfig: config.watcherConfig,
                 lookAheadWindow: config.lookAheadWindow,
                 oneShotSubmit: config.oneShotSubmit,
@@ -651,7 +654,7 @@ export class MessageBus {
         const identity = hydrateIdentity(serialized) as ReadonlyIdentity;
         const readonlyWallet = await ReadonlyWallet.create({
             lazyInitialization: config.lazyInitialization,
-            newWallet: config.newWallet,
+            birthday: toBirthdayDate(config.birthday),
             identity,
             arkProvider,
             indexerProvider,

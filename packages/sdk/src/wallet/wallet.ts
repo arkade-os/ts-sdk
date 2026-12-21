@@ -13,6 +13,7 @@ import {
     NetworkName,
     networkFromOperatorInfo,
     pinnedEmulatorPubkeys,
+    pinnedSignerRetiredAt,
     retiredDelegatePubKeys,
 } from "../networks";
 import { ESPLORA_URL, EsploraProvider, OnchainProvider } from "../providers/onchain";
@@ -229,13 +230,6 @@ import {
 } from "./executor";
 import { timelockToSequence } from "../utils/timelock";
 import { clearSyncCursor, updateWalletState } from "../utils/syncCursors";
-import {
-    WATCH_EXCLUSIONS_KEY,
-    parseWatchExclusions,
-    serializeWatchExclusions,
-    withoutExcluded,
-    type WatchExclusions,
-} from "./watchExclusions";
 import {
     validateVtxosForScript,
     saveVtxosForContract,
@@ -864,6 +858,23 @@ export class ArkadeCashOperatorMismatchError extends Error {
     }
 }
 
+/** `WalletState.settings` key holding the wallet's birthday, Unix seconds. */
+const BIRTHDAY_KEY = "birthday";
+
+function birthdaySeconds(birthday: Date): number {
+    const ms = birthday.getTime();
+    if (!Number.isFinite(ms)) throw new Error("birthday must be a valid Date");
+    return Math.floor(ms / 1000);
+}
+
+/** Lenient: anything but a non-negative integer is ignored, so the wallet watches the full set. */
+function parseBirthday(value: unknown): number | undefined {
+    if (value === undefined) return undefined;
+    if (typeof value === "number" && Number.isInteger(value) && value >= 0) return value;
+    console.warn("Ignoring a malformed stored wallet birthday", value);
+    return undefined;
+}
+
 /**
  * Freshness of provider-backed sync (operator info source + indexer-sync health). Balances/VTXOs
  * are always served from the repository regardless. `syncing` says a provider sync is in flight
@@ -1073,174 +1084,76 @@ export class ReadonlyWallet implements IReadonlyWallet {
         this._deprecatedSigners = next;
     }
 
-    /** The aezeed birthday the identity carries, if any; discovery prunes signers against it. */
-    protected get identityBirthday(): Date | undefined {
+    /**
+     * The wallet's birthday: the earlier of the identity's (aezeed) and the stored one. An earlier
+     * birthday only widens the watch set.
+     */
+    protected get walletBirthday(): Date | undefined {
         const identity = this.identity;
-        return identity instanceof AezeedIdentity || identity instanceof ReadonlyDescriptorIdentity
-            ? identity.birthday
-            : undefined;
+        const own =
+            identity instanceof AezeedIdentity || identity instanceof ReadonlyDescriptorIdentity
+                ? identity.birthday
+                : undefined;
+        const times = [own, this._storedBirthday]
+            .map((d) => d?.getTime())
+            .filter((t): t is number => t !== undefined && Number.isFinite(t));
+        return times.length > 0 ? new Date(Math.min(...times)) : undefined;
+    }
+
+    /** The birthday kept in `settings.birthday`, see {@link loadBirthday}. */
+    protected _storedBirthday?: Date;
+
+    /**
+     * Load the stored birthday and store `configured` when it is earlier or none is stored.
+     * Fail open: a malformed stored value is ignored, and a failed write only warns, the value
+     * still applying for this session.
+     * @throws if `configured` is an invalid Date.
+     */
+    protected async loadBirthday(configured: Date | undefined): Promise<void> {
+        const wanted = configured === undefined ? undefined : birthdaySeconds(configured);
+        try {
+            let kept = parseBirthday(
+                (await this.walletRepository.getWalletState())?.settings?.[BIRTHDAY_KEY],
+            );
+            if (wanted !== undefined && (kept === undefined || wanted < kept)) {
+                // The earliest wins, so a concurrent tab cannot move it later.
+                kept = wanted;
+                await updateWalletState(this.walletRepository, (state) => {
+                    const current = parseBirthday(state.settings?.[BIRTHDAY_KEY]);
+                    kept = current === undefined ? wanted : Math.min(current, wanted);
+                    return current === kept
+                        ? state
+                        : { ...state, settings: { ...state.settings, [BIRTHDAY_KEY]: kept } };
+                });
+            }
+            if (kept !== undefined) this._storedBirthday = new Date(kept * 1000);
+        } catch (e) {
+            console.warn("Unable to store the wallet birthday", e);
+            if (wanted !== undefined) {
+                const stored = this._storedBirthday?.getTime() ?? Number.POSITIVE_INFINITY;
+                this._storedBirthday = new Date(Math.min(wanted * 1000, stored));
+            }
+        }
     }
 
     /** Deprecated signers (x-only) a receive script of this wallet could have been minted under. */
     protected discoverableDeprecatedSigners(): Uint8Array[] {
-        const birthday = this.identityBirthday;
-        return withoutExcluded(
-            [...this._deprecatedSigners]
-                .filter(([, cutoff]) => !signerRetiredBefore(cutoff, birthday))
-                .map(([signer]) => signer),
-            this._watchExclusions?.deprecatedSigners,
-        ).map((signer) => hex.decode(signer));
+        const birthday = this.walletBirthday;
+        return [...this._deprecatedSigners]
+            .filter(
+                ([signer, cutoff]) =>
+                    !signerRetiredBefore(
+                        cutoff,
+                        birthday,
+                        pinnedSignerRetiredAt(this.network, signer),
+                    ),
+            )
+            .map(([signer]) => hex.decode(signer));
     }
 
-    /**
-     * Keys this wallet was created after the retirement of: not watched. Set at birth by
-     * {@link loadWatchExclusions}, absent for wallets without a record.
-     */
-    protected _watchExclusions?: WatchExclusions;
-
-    /** Deprecated signers (x-only hex) the boarding watch fans over: all but the recorded ones. */
+    /** Deprecated signers (x-only hex) the boarding watch fans over, pruned like the receive axis. */
     protected watchedDeprecatedSigners(): string[] {
-        return withoutExcluded(
-            [...this._deprecatedSigners.keys()],
-            this._watchExclusions?.deprecatedSigners,
-        );
-    }
-
-    /**
-     * Whether the contract repository holds no row; the guard for honouring `newWallet`. Nothing
-     * stops a write between this probe and the record: `newWallet` assumes a seed generated just
-     * now, which no other wallet shares a repository with.
-     */
-    protected static async isContractRepositoryEmpty(
-        repository: Pick<ContractRepository, "getContractsPage">,
-    ): Promise<boolean> {
-        const page = await repository.getContractsPage(undefined, { limit: 1 });
-        return page.items.length === 0;
-    }
-
-    /**
-     * Load the birth record, or write it for a wallet created just now on an empty repository.
-     * Fail open: any failure leaves the full watch set.
-     */
-    protected async loadWatchExclusions(opts: {
-        newWallet: boolean;
-        repoWasEmpty: boolean;
-    }): Promise<void> {
-        try {
-            const read = async () =>
-                parseWatchExclusions(
-                    (await this.walletRepository.getWalletState())?.settings?.[
-                        WATCH_EXCLUSIONS_KEY
-                    ],
-                );
-            const stored = await read();
-            if (stored) {
-                this._watchExclusions = stored;
-                await this.pruneWatchExclusions();
-                return;
-            }
-            if (!opts.newWallet) return;
-            if (!opts.repoWasEmpty) {
-                console.warn("newWallet ignored: the contract repository is not empty");
-                return;
-            }
-            const delegate = this.configuredDelegateKey();
-            const record: WatchExclusions = {
-                deprecatedSigners: new Set(this._deprecatedSigners.keys()),
-                retiredDelegates: new Set(
-                    retiredDelegatePubKeys(this.network, [
-                        hex.encode(this.offchainTapscript.options.serverPubKey),
-                        ...this._deprecatedSigners.keys(),
-                    ])
-                        .map((key) => hex.encode(key))
-                        .filter((key) => key !== delegate),
-                ),
-            };
-            // A concurrent tab's record wins.
-            await updateWalletState(this.walletRepository, (state) =>
-                state.settings?.[WATCH_EXCLUSIONS_KEY] !== undefined
-                    ? state
-                    : {
-                          ...state,
-                          settings: {
-                              ...state.settings,
-                              [WATCH_EXCLUSIONS_KEY]: serializeWatchExclusions(record),
-                          },
-                      },
-            );
-            this._watchExclusions = await read();
-            // The winner may have recorded the delegator this wallet is configured with.
-            await this.pruneWatchExclusions();
-        } catch (e) {
-            this._watchExclusions = undefined;
-            console.warn("Unable to load the watch exclusions; watching every signer", e);
-        }
-    }
-
-    /** x-only hex of the delegator this wallet's receive script is configured with, if any. */
-    private configuredDelegateKey(): string | undefined {
-        return this.offchainTapscript instanceof DelegateVtxo.Script
-            ? toXOnlySignerHex(hex.encode(this.offchainTapscript.options.delegatePubKey))
-            : undefined;
-    }
-
-    /** Keys pruned from the in-memory record whose removal has not been stored yet. */
-    private readonly _unsavedPrunes: WatchExclusions = {
-        deprecatedSigners: new Set(),
-        retiredDelegates: new Set(),
-    };
-
-    /**
-     * Drop from the record the keys the wallet is seen using (its active signer, its configured
-     * delegator): watched for good from now on. No-op without a record.
-     */
-    protected async pruneWatchExclusions(): Promise<void> {
-        const record = this._watchExclusions;
-        if (!record) return;
-        const signer = toXOnlySignerHex(hex.encode(this.offchainTapscript.options.serverPubKey));
-        const delegate = this.configuredDelegateKey();
-        const unsaved = this._unsavedPrunes;
-        // In memory first, so a failed write cannot keep a key in use unwatched; the removal
-        // stays pending and every later prune writes it again until one lands.
-        if (record.deprecatedSigners.delete(signer)) unsaved.deprecatedSigners.add(signer);
-        if (delegate !== undefined && record.retiredDelegates.delete(delegate)) {
-            unsaved.retiredDelegates.add(delegate);
-        }
-        const signers = [...unsaved.deprecatedSigners];
-        const delegates = [...unsaved.retiredDelegates];
-        if (signers.length === 0 && delegates.length === 0) return;
-        await updateWalletState(this.walletRepository, (state) => {
-            const stored = parseWatchExclusions(state.settings?.[WATCH_EXCLUSIONS_KEY]);
-            if (!stored) return state;
-            for (const key of signers) stored.deprecatedSigners.delete(key);
-            for (const key of delegates) stored.retiredDelegates.delete(key);
-            return {
-                ...state,
-                settings: {
-                    ...state.settings,
-                    [WATCH_EXCLUSIONS_KEY]: serializeWatchExclusions(stored),
-                },
-            };
-        });
-        for (const key of signers) unsaved.deprecatedSigners.delete(key);
-        for (const key of delegates) unsaved.retiredDelegates.delete(key);
-    }
-
-    /**
-     * Delete the record: `restore()` rescans every signer and delegator. Whether this wallet was
-     * running on one, whose watches now need widening.
-     */
-    protected async clearWatchExclusions(): Promise<boolean> {
-        const hadRecord = this._watchExclusions !== undefined;
-        this._watchExclusions = undefined;
-        this._unsavedPrunes.deprecatedSigners.clear();
-        this._unsavedPrunes.retiredDelegates.clear();
-        await updateWalletState(this.walletRepository, (state) => {
-            if (state.settings?.[WATCH_EXCLUSIONS_KEY] === undefined) return state;
-            const { [WATCH_EXCLUSIONS_KEY]: _dropped, ...settings } = state.settings;
-            return { ...state, settings };
-        });
-        return hadRecord;
+        return this.discoverableDeprecatedSigners().map((signer) => hex.encode(signer));
     }
 
     /**
@@ -1249,12 +1162,13 @@ export class ReadonlyWallet implements IReadonlyWallet {
      */
     protected retiredDelegateKeys(): Uint8Array[] {
         if (!this.executorProvider) return [];
-        return withoutExcluded(
-            retiredDelegatePubKeys(this.network, [
+        return retiredDelegatePubKeys(
+            this.network,
+            [
                 hex.encode(this.offchainTapscript.options.serverPubKey),
                 ...this._deprecatedSigners.keys(),
-            ]),
-            this._watchExclusions?.retiredDelegates,
+            ],
+            this.walletBirthday,
         );
     }
 
@@ -1582,9 +1496,6 @@ export class ReadonlyWallet implements IReadonlyWallet {
         }
 
         const setup = await ReadonlyWallet.setupWalletConfig(config, pubkey);
-        const repoWasEmpty = config.newWallet
-            ? await ReadonlyWallet.isContractRepositoryEmpty(setup.contractRepository)
-            : false;
 
         const wallet = new this(
             config.identity,
@@ -1619,7 +1530,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
             wallet._serverInfoLastOnlineAt = setup.serverInfoLastOnlineAt;
         }
         wallet.refreshDeprecatedSigners(setup.info);
-        await wallet.loadWatchExclusions({ newWallet: config.newWallet === true, repoWasEmpty });
+        await wallet.loadBirthday(config.birthday);
         return wallet;
     }
 
@@ -4067,13 +3978,6 @@ export class Wallet
         // Decoded up front in `rotateServerSigner`, so this commit cannot fail mid-rotation.
         this.setServerUnrollScriptForRotation(newServerUnrollScript);
 
-        // An operator rolling back to a recorded signer: it is in use now, so it is watched.
-        try {
-            await this.pruneWatchExclusions();
-        } catch (e) {
-            console.warn("pruning the watch exclusions after server-signer rotation failed", e);
-        }
-
         // The old band embedded the previous operator key; speculative old-signer entries drop out
         // (persisted ones stay watched). Best-effort: the rotation has already committed.
         try {
@@ -4327,10 +4231,10 @@ export class Wallet
      *
      * @param opts.gapLimit - Consecutive-unused-index window. Default 20. A non-positive /
      * non-integer value throws synchronously.
-     * @param opts.ignoreBirthday - Probe every deprecated signer in this scan, including those
-     * an aezeed identity's birthday rules out. For funds that look missing. The boot baseline and
-     * the look-ahead band, including the one this restore refills, stay pruned: a later payment
-     * under a ruled-out signer needs another such restore.
+     * @param opts.ignoreBirthday - Probe every deprecated signer and retired delegator in this
+     * scan, including those the wallet's birthday rules out. For funds that look missing. The boot
+     * baseline and the look-ahead band, including the one this restore refills, stay pruned: a
+     * later payment under a ruled-out signer needs another such restore.
      *
      * @note Concurrent calls coalesce onto the running scan and their `gapLimit` is ignored,
      * except that `ignoreBirthday` never joins a pruned scan: it runs once that one settles.
@@ -4406,32 +4310,12 @@ export class Wallet
         return [...templates, ...emulated.filter((t) => !stored.has(key(t)))];
     }
 
-    /**
-     * Bring the running watches up to the set the exclusions held back: baseline rows, the
-     * boarding watcher and the look-ahead band. Best-effort: the scan persists what it finds.
-     */
-    private async watchFullScope(): Promise<void> {
-        try {
-            const manager = await this.getContractManager();
-            await manager.createContracts(
-                this.baselineContracts(await this.identity.xOnlyPublicKey()),
-            );
-            this.notifyBoardingRotation();
-            await manager.refillLookAhead();
-        } catch (e) {
-            console.warn("Widening the watch set after clearing the exclusions failed", e);
-        }
-    }
-
     private async _runRestore(gapLimit: number, ignoreBirthday: boolean): Promise<void> {
         // Keyring foreign keys sit outside the derivation tree the gap scan walks, so only the
         // unwrapped HD provider counts. `instanceof` (inside the getter), not duck-typing: a
         // non-HD provider exposing a same-named method would TypeError mid-scan.
         const provider = this._hdProvider;
         const hd = provider !== undefined;
-
-        // First, so a scan that fails midway leaves the wallet on the full watch set.
-        if (await this.clearWatchExclusions()) await this.watchFullScope();
 
         // Manager init, the static identity descriptor, and operator info do not use each other.
         const [manager, staticDescriptor, arkInfo, executorWatches] = await Promise.all([
@@ -4454,10 +4338,18 @@ export class Wallet
             hex.decode(arkInfo.signerPubkey),
             "operator signer key",
         );
-        const birthday = ignoreBirthday ? undefined : this.identityBirthday;
+        const birthday = ignoreBirthday ? undefined : this.walletBirthday;
         const deprecatedSignerPubKeys = arkInfo.deprecatedSigners
-            .filter((s) => !signerRetiredBefore(s.cutoffDate, birthday))
-            .map((s) => toXOnly(hex.decode(s.pubkey), "deprecated signer key"));
+            .map((s) => ({ ...s, key: toXOnly(hex.decode(s.pubkey), "deprecated signer key") }))
+            .filter(
+                (s) =>
+                    !signerRetiredBefore(
+                        s.cutoffDate,
+                        birthday,
+                        pinnedSignerRetiredAt(this.network, hex.encode(s.key)),
+                    ),
+            )
+            .map((s) => s.key);
 
         const deps: DiscoveryDeps = {
             indexerProvider: this.indexerProvider,
@@ -4474,10 +4366,11 @@ export class Wallet
             delegatePubKey,
             // Raw hex: the lookup skips malformed signers rather than failing the restore.
             retiredDelegatePubKeys: this.executorProvider
-                ? retiredDelegatePubKeys(this.network, [
-                      arkInfo.signerPubkey,
-                      ...arkInfo.deprecatedSigners.map((s) => s.pubkey),
-                  ])
+                ? retiredDelegatePubKeys(
+                      this.network,
+                      [arkInfo.signerPubkey, ...arkInfo.deprecatedSigners.map((s) => s.pubkey)],
+                      birthday,
+                  )
                 : [],
             executorWatches,
         };
@@ -4805,10 +4698,6 @@ export class Wallet
         }
 
         const setup = await ReadonlyWallet.setupWalletConfig(config, pubkey);
-        // Before the boot wiring below, which may write contracts.
-        const repoWasEmpty = config.newWallet
-            ? await ReadonlyWallet.isContractRepositoryEmpty(setup.contractRepository)
-            : false;
 
         // The operator expects forfeited funds at this address.
         const forfeitPubkey = toXOnly(hex.decode(setup.info.forfeitPubkey), "forfeit key");
@@ -4903,7 +4792,7 @@ export class Wallet
             wallet._serverInfoLastOnlineAt = setup.serverInfoLastOnlineAt;
         }
         wallet.refreshDeprecatedSigners(setup.info);
-        await wallet.loadWatchExclusions({ newWallet: config.newWallet === true, repoWasEmpty });
+        await wallet.loadBirthday(config.birthday);
         // Re-derive signer-dependent state when the provider refetches info on DIGEST_MISMATCH.
         // Duck-typed: only RestOperatorProvider implements it.
         {
@@ -5017,13 +4906,7 @@ export class Wallet
         (readonly as unknown as { _deprecatedSigners: Map<string, bigint> })._deprecatedSigners =
             new Map(this._deprecatedSigners);
         // The clone shares the repositories and writes its own baseline: it must skip the same rows.
-        (readonly as unknown as { _watchExclusions?: WatchExclusions })._watchExclusions = this
-            ._watchExclusions
-            ? {
-                  deprecatedSigners: new Set(this._watchExclusions.deprecatedSigners),
-                  retiredDelegates: new Set(this._watchExclusions.retiredDelegates),
-              }
-            : undefined;
+        (readonly as unknown as { _storedBirthday?: Date })._storedBirthday = this._storedBirthday;
         return readonly;
     }
 

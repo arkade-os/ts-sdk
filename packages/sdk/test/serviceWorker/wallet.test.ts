@@ -2224,7 +2224,7 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
     });
 
     it.each([false, true])(
-        "forwards newWallet on the first init only, for readonly=%s",
+        "forwards the birthday in Unix seconds and replays it, for readonly=%s",
         async (readonly) => {
             const identity = SingleKey.fromHex(TEST_PRIVATE_KEY_HEX);
             const { serviceWorker } = await setup(identity);
@@ -2234,19 +2234,17 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
                 operatorUrl: "https://ark.test",
                 identity,
                 storage: storage(),
-                newWallet: true,
+                birthday: new Date(1797843601500),
             });
-            expect(getInitializeMessage(serviceWorker).config.newWallet).toBe(true);
+            expect(getInitializeMessage(serviceWorker).config.birthday).toBe(1797843601);
 
-            // The cached config feeds `reinitialize()`: a replay must not stamp a late record.
-            expect((wallet as any).initConfig).not.toHaveProperty("newWallet");
             serviceWorker.postMessage.mockClear();
             await (wallet as any).reinitialize();
-            expect(getInitializeMessage(serviceWorker).config.newWallet).toBeUndefined();
+            expect(getInitializeMessage(serviceWorker).config.birthday).toBe(1797843601);
         },
     );
 
-    it("omits newWallet when unset", async () => {
+    it("omits the birthday when unset", async () => {
         const identity = SingleKey.fromHex(TEST_PRIVATE_KEY_HEX);
         const { serviceWorker } = await setup(identity);
         await ServiceWorkerWallet.create({
@@ -2255,7 +2253,7 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
             identity,
             storage: storage(),
         });
-        expect(getInitializeMessage(serviceWorker).config.newWallet).toBeUndefined();
+        expect(getInitializeMessage(serviceWorker).config.birthday).toBeUndefined();
     });
 
     it("ServiceWorkerWallet.create uses the default operator URL when omitted", async () => {

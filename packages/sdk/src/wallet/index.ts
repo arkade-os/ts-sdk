@@ -172,15 +172,11 @@ export interface ReadonlyWalletConfig extends BaseWalletConfig {
     /** Opt in to background contract initialization for explicit stored reads. */
     lazyInitialization?: boolean;
     /**
-     * Set only when the seed was generated just now by a create flow, never on import or unlock.
-     * The wallet then stops watching operator signers and Arkade delegators retired before it
-     * existed. Ignored unless the contract repository is empty. Coins under an excluded key (for
-     * example at an address minted from a shared seed under a retired signer) show up only after
-     * `Wallet.restore()`, which lifts the exclusion. A `ReadonlyWallet` has no `restore()`: to
-     * lift it, `clear()` the wallet, which deletes its locally stored data, and create it again
-     * without `newWallet`.
+     * When this wallet's seed was generated. Pass it from a create flow; omit it on import unless
+     * the date is known. A later date than the real one hides coins under keys Arkade retired in
+     * between until `restore({ ignoreBirthday: true })`. Stored; the earliest one passed wins.
      */
-    newWallet?: boolean;
+    birthday?: Date;
     /** Readonly identity used to derive wallet addresses. */
     identity: ReadonlyIdentity;
     /**
