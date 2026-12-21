@@ -22,7 +22,8 @@ import {
     type RelativeTimelock,
 } from "../src";
 import { getVirtualTxs, mintCoin } from "./helpers/prevArkTx";
-import { compile, type CompileInput } from "../src/compiler";
+import { compile as compileV020 } from "@arkade-os/compiler-0.2.0";
+import { compile, type CompileInput, type CompilerArtifact } from "../src/compiler";
 
 function xOnly(): Uint8Array {
     return schnorr.getPublicKey(schnorr.utils.randomSecretKey());
@@ -776,7 +777,7 @@ describe("arkade.Arkade / ArkadeContract", () => {
         const { program } = await compile({
             entry: "grid.ark",
             files: {
-                "grid.ark": `pragma arkade ^0.2.0;
+                "grid.ark": `pragma arkade ^0.3.0;
 struct Board { pubkey owner; int[2][2] cells; }
 contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
   function spend(int[2][2] m, AssetGroupInput record) {
@@ -1529,22 +1530,29 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
         it("compiles a parent linked to the contracts it instantiates", async () => {
             const ark = await client();
             const { entry, files } = (HTLC as { source?: CompileInput }).source!;
-            // The 0.1.0 source compiles to the same scripts under the current pragma.
-            const input = {
+            const withPragma = (version: string) => ({
                 entry,
                 files: Object.fromEntries(
                     Object.entries(files).map(([path, text]) => [
                         path,
-                        text.replace("^0.1.0", "^0.2.0"),
+                        text.replace("^0.1.0", version),
                     ]),
                 ),
-            };
+            });
 
-            const { program, contracts } = await compile(input);
+            const { contracts } = await compile(withPragma("^0.3.0"));
             expect(contracts.map((c) => c.contractName)).toEqual(["SingleSig"]);
-            expect(ark.contract(program, htlcArgs).pkScript).toEqual(
-                ark.contract(linked(), htlcArgs).pkScript,
-            );
+
+            // Compiler 0.2.0 compiles the 0.1.0 source to the shipped scripts; 0.3.0's differ.
+            const old = (await compileV020(withPragma("^0.2.0"), {
+                debug: false,
+            })) as unknown as { artifact: CompilerArtifact; contracts: CompilerArtifact[] };
+            expect(
+                ark.contract(
+                    arkade.programFromArtifact(old.artifact, { contracts: old.contracts }),
+                    htlcArgs,
+                ).pkScript,
+            ).toEqual(ark.contract(linked(), htlcArgs).pkScript);
         });
 
         it.each([

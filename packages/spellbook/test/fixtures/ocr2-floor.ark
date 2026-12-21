@@ -1,9 +1,8 @@
-pragma arkade ^0.2.0;
+pragma arkade ^0.3.0;
 
 import { OCR2 } from "@arkade-os/spellbook/lib/ocr2.ark";
 
 contract OCR2Floor(pubkey owner, bytes32 configDigest, bytes roster, int fromTime, int untilTime, int floor) {
-  @allow(unsigned-spend-path, "historical report verification on regtest")
   function spend(bytes contextTail, bytes report, bytes votes, int timestamp, int price) {
     require(timestamp >= fromTime && timestamp < untilTime && checkTime(timestamp), "wrong round");
     OCR2.verifyMedian4(configDigest, roster, contextTail, report, votes, timestamp, price);

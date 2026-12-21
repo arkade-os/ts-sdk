@@ -1,9 +1,8 @@
-pragma arkade ^0.2.0;
+pragma arkade ^0.3.0;
 
 import { DIA } from "@arkade-os/spellbook/lib/dia.ark";
 
 contract DiaRotation(pubkey owner, bytes keyring, int maxAge) {
-  @allow(unsigned-spend-path, "only used with regtest funds")
   function spend(int keyIndex, int price, int timestamp, int nonce, int expiry, signature sig) {
     DIA.verifyWithKeyring(keyring, keyIndex, "BTC/USD", maxAge, price, timestamp, nonce, expiry, sig);
   }
