@@ -159,6 +159,8 @@ import {
     ResponseCosignOnchainTx,
     RequestSendOnchain,
     ResponseSendOnchain,
+    RequestCanSendOnchain,
+    ResponseCanSendOnchain,
     RequestMigrateDeprecatedSignerVtxos,
     ResponseMigrateDeprecatedSignerVtxos,
     ResponseMigrateDeprecatedSignerVtxosEvent,
@@ -346,6 +348,8 @@ export const DEFAULT_MESSAGE_TIMEOUTS: Readonly<Record<RequestType, number>> = {
     COSIGN_ONCHAIN_TX: 50_000,
     COSIGN_ONCHAIN_TX_WITH_DEADLINE: 50_000,
     SEND_ONCHAIN: 50_000,
+    // A preflight: one onchain sync, the chain tip and the fee rate.
+    CAN_SEND_ONCHAIN: 30_000,
     // Streaming/long-running like RENEW_VTXOS (rotation + settle); the value is
     // kept for type completeness and is never enforced as an inactivity deadline.
     MIGRATE_DEPRECATED_SIGNER_VTXOS: 50_000,
@@ -1412,8 +1416,7 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
     }
 
     /**
-     * @internal See {@link Wallet.getSelectableBoardingUtxos}. A worker predating the flag
-     * answers with the full list, as before.
+     * @internal See {@link Wallet.getSelectableBoardingUtxos}.
      */
     getSelectableBoardingUtxos(): Promise<ExtendedCoin[]> {
         return this.requestBoardingUtxos({ selectable: true });
@@ -2059,6 +2062,7 @@ export class ServiceWorkerWallet
     private readonly hasDelegate: boolean;
     private readonly _restores = new RestoreQueue();
     private readonly executorServiceUrl?: string;
+    private _executorManager?: ExecutorManagerImpl;
     private _concurrentSpending = false;
 
     /** @see WalletConfig.concurrentSpending */
@@ -2556,6 +2560,18 @@ export class ServiceWorkerWallet
         }
     }
 
+    /** @internal A dry run of `sendOnchain`: its own message, so the worker never mistakes it for a send. */
+    async canSendOnchain(params: SendOnchainParams): Promise<boolean> {
+        const message: RequestCanSendOnchain = {
+            tag: this.messageTag,
+            type: "CAN_SEND_ONCHAIN",
+            id: getRandomId(),
+            payload: params,
+        };
+        const response = await this.sendMessage(message);
+        return (response as ResponseCanSendOnchain).payload.can;
+    }
+
     async getDelegateManager(): Promise<IDelegateManager | undefined> {
         if (!this.hasDelegate) {
             return undefined;
@@ -2616,7 +2632,12 @@ export class ServiceWorkerWallet
     /** Runs on the page: it talks to the service over REST and records watches through this wallet. */
     async getExecutorManager(): Promise<IExecutorManager | undefined> {
         if (!this.executorServiceUrl) return undefined;
-        return new ExecutorManagerImpl(new RestExecutorProvider(this.executorServiceUrl), this);
+        // One per wallet: the manager caches whether the Executor takes a collab exit.
+        this._executorManager ??= new ExecutorManagerImpl(
+            new RestExecutorProvider(this.executorServiceUrl),
+            this,
+        );
+        return this._executorManager;
     }
 
     async getVtxoManager(): Promise<IVtxoManager> {

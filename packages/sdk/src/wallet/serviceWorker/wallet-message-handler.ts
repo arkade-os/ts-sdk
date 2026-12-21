@@ -869,6 +869,15 @@ export type RequestSendOnchain = RequestEnvelope & {
     type: "SEND_ONCHAIN";
     payload: SendOnchainParams;
 };
+/** A dry run of `SEND_ONCHAIN`: its own type, so it is never mistaken for a send. */
+export type RequestCanSendOnchain = RequestEnvelope & {
+    type: "CAN_SEND_ONCHAIN";
+    payload: SendOnchainParams;
+};
+export type ResponseCanSendOnchain = ResponseEnvelope & {
+    type: "CAN_SEND_ONCHAIN_SUCCESS";
+    payload: { can: boolean };
+};
 export type ResponseOnchainCosignNotSubmitted = ResponseEnvelope & {
     type: "ONCHAIN_COSIGN_NOT_SUBMITTED";
     error: Error;
@@ -1107,6 +1116,7 @@ export type WalletRequest =
     | RequestCosignOnchainTx
     | RequestCosignOnchainTxWithDeadline
     | RequestSendOnchain
+    | RequestCanSendOnchain
     | RequestMigrateDeprecatedSignerVtxos
     | RequestGetDeprecatedSignerStatus
     | RequestRestoreWallet
@@ -1188,6 +1198,7 @@ export type WalletUpdaterResponse = ResponseEnvelope & {
         | ResponseCosignOnchainTx
         | ResponseOnchainCosignNotSubmitted
         | ResponseSendOnchain
+        | ResponseCanSendOnchain
         | ResponseMigrateDeprecatedSignerVtxos
         | ResponseMigrateDeprecatedSignerVtxosEvent
         | ResponseGetDeprecatedSignerStatus
@@ -2381,6 +2392,15 @@ export class WalletMessageHandler
                         id,
                         type: "SEND_ONCHAIN_SUCCESS",
                         payload: { txid },
+                    });
+                }
+                case "CAN_SEND_ONCHAIN": {
+                    const params = (message as RequestCanSendOnchain).payload;
+                    const can = await this.requireWallet(context).canSendOnchain(params);
+                    return this.tagged({
+                        id,
+                        type: "CAN_SEND_ONCHAIN_SUCCESS",
+                        payload: { can },
                     });
                 }
                 case "MIGRATE_DEPRECATED_SIGNER_VTXOS": {

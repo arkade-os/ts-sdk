@@ -18,7 +18,7 @@ import {
     resolveSendAmount,
     tryResolveSendAmount,
 } from "@arkade-os/sdk";
-import { ONCHAIN_CLAIM_VSIZE, ONCHAIN_DUST_SATS } from "../onchainHtlc";
+import { ONCHAIN_CLAIM_VSIZE, ONCHAIN_DUST_SATS, isTaprootAddress } from "../onchainHtlc";
 import type { QuoteInput } from "../client/quote";
 import {
     quoteMeta,
@@ -74,6 +74,8 @@ export function onchainSwapRail(client: SwapRailClient, deps: OnchainSwapRailDep
             if (assetsOf(req).length > 0) return false;
             const address = btcTarget(req.raw);
             if (address === undefined) return false;
+            // The covenant pays a v1 program, so any other destination would refuse at quote.
+            if (!isTaprootAddress(address)) return false;
             // Amountless defers to `quote()`, where "an amount is required" belongs.
             const amount = tryResolveSendAmount(req.raw, req.amount);
             if (amount === undefined) return false;

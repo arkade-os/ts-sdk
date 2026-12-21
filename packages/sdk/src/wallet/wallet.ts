@@ -5850,6 +5850,24 @@ export class Wallet
         return this._withTxLock(async () => this._cosignOnchainTxImpl(await build(false)));
     }
 
+    /**
+     * Whether {@link sendOnchain} could build this spend now: the same preflight, signing and
+     * submitting nothing. With no stored onchain coin it answers without a network call.
+     * @internal
+     */
+    async canSendOnchain(params: SendOnchainParams): Promise<boolean> {
+        if (params.sweepTo ? params.outputs.length > 0 : params.outputs.length === 0) return false;
+        try {
+            if ((await this.onchainCoins(await this.getContractManager())).length === 0) {
+                return false;
+            }
+            await this._buildOnchainSpend(params, true);
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
     private async _buildOnchainSpend(
         { outputs, inputs, sweepTo }: SendOnchainParams,
         sync: boolean,
