@@ -34,10 +34,9 @@ interface PayoutLimits {
     maxFunding: number;
 }
 
-/** The operator's limits and fee schedule, from one `/v1/info` read unless `feeInfo` overrides it. */
+/** The operator's limits and fee schedule, from one `/v1/info` read. */
 async function operatorTerms(
     wallet: RouterContext["wallet"],
-    feeInfo: (() => Promise<FeeInfo>) | undefined,
 ): Promise<{ limits: PayoutLimits; fees: FeeInfo }> {
     const info = await wallet.getOperatorInfo();
     return {
@@ -46,7 +45,7 @@ async function operatorTerms(
             maxPayout: Number(info.utxoMaxAmount),
             maxFunding: Number(info.vtxoMaxAmount),
         },
-        fees: feeInfo ? await feeInfo() : info.fees,
+        fees: info.fees,
     };
 }
 
@@ -151,14 +150,9 @@ function exitFee(fees: FeeInfo, amount: number, script: Uint8Array, expiry?: Dat
  * The handle ends at `sent` once the contract is funded.
  */
 export function collabExitRail(deps: {
-    /** Overrides the fee schedule of the operator info the rail reads anyway. */
-    feeInfo?: () => Promise<FeeInfo>;
     executor: () => Promise<CollabExitExecutor | undefined>;
 }): PaymentRail {
-    if (
-        typeof deps?.executor !== "function" ||
-        (deps.feeInfo !== undefined && typeof deps.feeInfo !== "function")
-    ) {
+    if (typeof deps?.executor !== "function") {
         throw new Error(`${COLLAB_EXIT_RAIL} rail: an executor source is required`);
     }
     return {
@@ -177,7 +171,7 @@ export function collabExitRail(deps: {
             const coins = await fundingCoins(ctx.wallet, selectionOf(req));
             const balance = coins.reduce((sum, coin) => sum + coin.value, 0);
             if (balance < amount) return false;
-            const { limits, fees } = await operatorTerms(ctx.wallet, deps.feeInfo);
+            const { limits, fees } = await operatorTerms(ctx.wallet);
             if (limitViolation(limits, amount)) return false;
             const fee = exitFee(fees, amount, script, fundingExpiry(coins));
             if (balance < amount + fee || limitViolation(limits, amount, fee)) return false;
@@ -193,7 +187,7 @@ export function collabExitRail(deps: {
             const script = segwitScript(address);
             if (!script) throw new Error(`${COLLAB_EXIT_RAIL}: ${address} is not a segwit address`);
             const amount = resolveSendAmount(COLLAB_EXIT_RAIL, req.raw, req.amount);
-            const { limits, fees } = await operatorTerms(ctx.wallet, deps.feeInfo);
+            const { limits, fees } = await operatorTerms(ctx.wallet);
             const early = limitViolation(limits, amount);
             if (early) throw new Error(`${COLLAB_EXIT_RAIL}: ${early}`);
             const executor = await deps.executor();

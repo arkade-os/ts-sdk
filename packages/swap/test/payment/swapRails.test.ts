@@ -302,12 +302,7 @@ describe("ranking against core's rails", () => {
         })
             .use(arkRail())
             .use(onchainRail({ feeInfo: async () => ({}) as never }))
-            .use(
-                collabExitRail({
-                    feeInfo: async () => ({}) as never,
-                    executor: async () => (withExecutor ? executor : undefined),
-                }),
-            )
+            .use(collabExitRail({ executor: async () => (withExecutor ? executor : undefined) }))
             .use(lightningRail(client))
             .use(onchainSwapRail(client, { claimFeeRateSatVb: CLAIM_RATE }));
 

@@ -707,21 +707,17 @@ export class ExecutorManagerImpl implements IExecutorManager {
     // Expires, and a failed registration clears it: a yes that outlives an outage routes a send that
     // then fails.
     private collabExitSupportedAt: number | undefined;
-    // Bumped by each clear, so a probe begun before it cannot restore a yes the clear took away.
-    private collabExitEpoch = 0;
 
     async supportsCollabExit(): Promise<boolean> {
         const at = this.collabExitSupportedAt;
         if (at !== undefined && Date.now() - at < COLLAB_EXIT_SUPPORT_TTL_MS) return true;
-        this.collabExitSupportedAt = undefined;
-        const epoch = this.collabExitEpoch;
         const templates = await this.executorProvider.listTemplates({
             signal: timeoutSignal(COLLAB_EXIT_PROBE_TIMEOUT_MS),
         });
         const supported = templates.some(
             (t) => t.id === COLLAB_EXIT_TEMPLATE_ID && t.status === "active",
         );
-        if (supported && epoch === this.collabExitEpoch) this.collabExitSupportedAt = Date.now();
+        if (supported) this.collabExitSupportedAt = Date.now();
         return supported;
     }
 
@@ -734,7 +730,6 @@ export class ExecutorManagerImpl implements IExecutorManager {
         } catch (e) {
             // the next route asks the executor again, and falls to `onchain` if it stays silent
             this.collabExitSupportedAt = undefined;
-            this.collabExitEpoch++;
             throw e;
         }
     }

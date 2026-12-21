@@ -26,13 +26,14 @@ const executor = (supported = true) => ({
 });
 
 const rail = (ex: ReturnType<typeof executor> | null = executor()) =>
-    collabExitRail({ feeInfo: async () => fees as never, executor: async () => ex ?? undefined });
+    collabExitRail({ executor: async () => ex ?? undefined });
 
 /** What the operator advertises; `-1` is unlimited. */
 const limits = (l: { utxoMin?: bigint; utxoMax?: bigint; vtxoMax?: bigint } = {}) => ({
     utxoMinAmount: l.utxoMin ?? 0n,
     utxoMaxAmount: l.utxoMax ?? -1n,
     vtxoMaxAmount: l.vtxoMax ?? -1n,
+    fees: fees as unknown,
 });
 
 const ctx = (
@@ -170,17 +171,13 @@ describe("collabExitRail", () => {
     it("prices an expiry-based fee program on the funding's earliest input", async () => {
         const soon = { expiresAt: new Date(Date.now() + 60_000) };
         const late = { expiresAt: new Date(Date.now() + 86_400_000) };
-        const r = collabExitRail({
-            feeInfo: async () =>
-                ({
-                    intentFee: { offchainInput: "expiry - now() < 3600.0 ? 50.0 : 10.0" },
-                }) as never,
-            executor: async () => executor(),
+        const wallet = ctx(undefined, [late, soon], {
+            ...limits(),
+            fees: { intentFee: { offchainInput: "expiry - now() < 3600.0 ? 50.0 : 10.0" } },
         });
-        const wallet = ctx(undefined, [late, soon]);
-        expect((await r.quote({ raw: segwit, amount: 10_000 }, wallet)).fee).toBe(50);
+        expect((await rail().quote({ raw: segwit, amount: 10_000 }, wallet)).fee).toBe(50);
         const named = { raw: segwit, amount: 10_000, selectedVtxos: [late] as never };
-        expect((await r.quote(named, wallet)).fee).toBe(10);
+        expect((await rail().quote(named, wallet)).fee).toBe(10);
     });
 
     it("does not fund the contract when the executor refuses the registration", async () => {
@@ -212,10 +209,10 @@ describe("collabExitRail", () => {
         });
 
         it("reads the operator once, for its limits and its fee schedule alike", async () => {
-            const getOperatorInfo = vi.fn(async () => ({ ...limits(), fees }));
+            const getOperatorInfo = vi.fn(async () => limits());
             const base = ctx();
             const wallet = { ...base, wallet: { ...base.wallet, getOperatorInfo } } as never;
-            const own = collabExitRail({ executor: async () => executor() });
+            const own = rail();
             expect(await own.available!(req, wallet)).toBe(true);
             expect(getOperatorInfo).toHaveBeenCalledTimes(1);
             expect(await own.quote(req, wallet)).toMatchObject({ fee: 304 });
@@ -263,13 +260,9 @@ describe("collabExitRail", () => {
     describe("the fee headroom", () => {
         const registered = async (amount: number, operator = limits()) => {
             const ex = executor();
-            const r = collabExitRail({
-                feeInfo: async () => ({ intentFee: {} }) as never,
-                executor: async () => ex,
-            });
-            const quote = await r.quote(
+            const quote = await rail(ex).quote(
                 { raw: segwit, amount },
-                ctx(undefined, undefined, operator),
+                ctx(undefined, undefined, { ...operator, fees: { intentFee: {} } }),
             );
             await (await quote.send()).settled();
             return { fee: quote.fee, maxFee: ex.registerCollabExit.mock.calls[0][1].maxFee };

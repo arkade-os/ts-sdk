@@ -623,10 +623,10 @@ describe("an operator that charges for the exit (regtest)", () => {
         await (await quote.send()).settled({ timeoutMs: 60_000 });
         const fundedAt = Date.now();
 
-        // The cap is max(2 * FEE, 500) = 500: one sat more is refused.
-        setOnchainOutputFee(600);
+        // The cap is max(2 * FEE, FEE + 500) = 700: one sat more is refused.
+        setOnchainOutputFee(FEE + 501);
         await startExecutor();
-        // Three batches the executor could have joined, at 500 sats of fee at most.
+        // Three batches the executor could have joined, at FEE + 500 sats of fee at most.
         await new Promise((r) => setTimeout(r, 3 * BATCH_MS));
         expect(await paidTo(destination)).toEqual([]);
         expect((await exitCoins(wallet)).map((c) => c.value)).toEqual([EXIT_SATS + FEE]);
