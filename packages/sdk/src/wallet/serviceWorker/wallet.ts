@@ -27,6 +27,7 @@ import {
 import type { VtxoReservation } from "../wallet";
 import { vtxoReservationScope } from "../vtxoReservationScope";
 import { requiresWalletScope, walletOperation, type WalletRequestBinding } from "./wallet-request";
+import { birthdaySeconds } from "../signerRotation";
 import { getNetwork, type NetworkName } from "../../networks";
 import {
     OperatorInfo,
@@ -474,7 +475,7 @@ class ServiceWorkerAssetManager extends ServiceWorkerReadonlyAssetManager implem
 }
 
 const toBirthdaySeconds = (birthday?: Date) =>
-    birthday === undefined ? undefined : Math.floor(birthday.getTime() / 1000);
+    birthday === undefined ? undefined : birthdaySeconds(birthday);
 
 /**
  * Service Worker-based wallet implementation for browser environments.

@@ -122,6 +122,13 @@ export function isCooperativelyMigratable(status: SignerStatus): boolean {
 // Absorbs up to 30 days of clock skew at minting, or of a backdated cutoff.
 const BIRTHDAY_MARGIN_SECONDS = 30 * 86_400;
 
+/** A wallet birthday in Unix seconds. @throws for an invalid Date. */
+export function birthdaySeconds(birthday: Date): number {
+    const ms = birthday.getTime();
+    if (!Number.isFinite(ms)) throw new Error("birthday must be a valid Date");
+    return Math.floor(ms / 1000);
+}
+
 /** Whether `retiredAt` (Unix seconds) is before the birthday; false for a missing, invalid or future one. */
 export function retiredBeforeBirth(retiredAt: number, birthday: Date | undefined): boolean {
     const birth = (birthday?.getTime() ?? Number.NaN) / 1000;

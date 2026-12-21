@@ -105,6 +105,7 @@ import { CSVMultisigTapscript, RelativeTimelock } from "../script/tapscript";
 import {
     classifyAgainstSignerSet,
     signerRetiredBefore,
+    birthdaySeconds,
     signerSetFromInfo,
     toXOnlySignerHex,
 } from "./signerRotation";
@@ -861,12 +862,6 @@ export class ArkadeCashOperatorMismatchError extends Error {
 /** `WalletState.settings` key holding the wallet's birthday, Unix seconds. */
 const BIRTHDAY_KEY = "birthday";
 
-function birthdaySeconds(birthday: Date): number {
-    const ms = birthday.getTime();
-    if (!Number.isFinite(ms)) throw new Error("birthday must be a valid Date");
-    return Math.floor(ms / 1000);
-}
-
 /** Lenient: anything but a non-negative integer is ignored, so the wallet watches the full set. */
 function parseBirthday(value: unknown): number | undefined {
     if (value === undefined) return undefined;
@@ -1104,13 +1099,11 @@ export class ReadonlyWallet implements IReadonlyWallet {
     protected _storedBirthday?: Date;
 
     /**
-     * Load the stored birthday and store `configured` when it is earlier or none is stored.
-     * Fail open: a malformed stored value is ignored, and a failed write only warns, the value
-     * still applying for this session.
-     * @throws if `configured` is an invalid Date.
+     * Load the stored birthday and store `wanted` (Unix seconds) when it is earlier or none is
+     * stored. Fail open: a malformed stored value is ignored, and a failed write only warns, the
+     * value still applying for this session.
      */
-    protected async loadBirthday(configured: Date | undefined): Promise<void> {
-        const wanted = configured === undefined ? undefined : birthdaySeconds(configured);
+    protected async loadBirthday(wanted: number | undefined): Promise<void> {
         try {
             let kept = parseBirthday(
                 (await this.walletRepository.getWalletState())?.settings?.[BIRTHDAY_KEY],
@@ -1490,6 +1483,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
     // Without this overload a subclass could not narrow the return type of its own `create`.
     static create(config: ReadonlyWalletConfig): Promise<ReadonlyWallet>;
     static async create(config: ReadonlyWalletConfig): Promise<ReadonlyWallet> {
+        const birthday = config.birthday && birthdaySeconds(config.birthday);
         const pubkey = await config.identity.xOnlyPublicKey();
         if (!pubkey) {
             throw new Error("Invalid configured public key");
@@ -1530,7 +1524,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
             wallet._serverInfoLastOnlineAt = setup.serverInfoLastOnlineAt;
         }
         wallet.refreshDeprecatedSigners(setup.info);
-        await wallet.loadBirthday(config.birthday);
+        await wallet.loadBirthday(birthday);
         return wallet;
     }
 
@@ -4340,16 +4334,15 @@ export class Wallet
         );
         const birthday = ignoreBirthday ? undefined : this.walletBirthday;
         const deprecatedSignerPubKeys = arkInfo.deprecatedSigners
-            .map((s) => ({ ...s, key: toXOnly(hex.decode(s.pubkey), "deprecated signer key") }))
             .filter(
                 (s) =>
                     !signerRetiredBefore(
                         s.cutoffDate,
                         birthday,
-                        pinnedSignerRetiredAt(this.network, hex.encode(s.key)),
+                        pinnedSignerRetiredAt(this.network, s.pubkey),
                     ),
             )
-            .map((s) => s.key);
+            .map((s) => toXOnly(hex.decode(s.pubkey), "deprecated signer key"));
 
         const deps: DiscoveryDeps = {
             indexerProvider: this.indexerProvider,
@@ -4692,6 +4685,7 @@ export class Wallet
                 `lookAheadWindow must be a positive integer (got ${String(config.lookAheadWindow)})`,
             );
         }
+        const birthday = config.birthday && birthdaySeconds(config.birthday);
         const pubkey = await config.identity.xOnlyPublicKey();
         if (!pubkey) {
             throw new Error("Invalid configured public key");
@@ -4792,7 +4786,7 @@ export class Wallet
             wallet._serverInfoLastOnlineAt = setup.serverInfoLastOnlineAt;
         }
         wallet.refreshDeprecatedSigners(setup.info);
-        await wallet.loadBirthday(config.birthday);
+        await wallet.loadBirthday(birthday);
         // Re-derive signer-dependent state when the provider refetches info on DIGEST_MISMATCH.
         // Duck-typed: only RestOperatorProvider implements it.
         {

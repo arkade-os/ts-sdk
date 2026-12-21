@@ -152,7 +152,7 @@ describe("wallet birthday", () => {
         vi.restoreAllMocks();
     });
 
-    it("1. a birthday after the pin watches the active signer only", async () => {
+    it("a birthday after the pin watches the active signer only", async () => {
         const { wallet, repos } = await boot({ birthday: at(PIN + 1), hd: true });
         try {
             expect(await rowSigners(repos)).toEqual(new Set([ACTIVE]));
@@ -170,7 +170,7 @@ describe("wallet birthday", () => {
         }
     });
 
-    it("2. a birthday before the pin watches the full set, as with none", async () => {
+    it("a birthday before the pin watches the full set, as with none", async () => {
         const before = await boot({ birthday: at(PIN - 1), hd: true });
         const none = await boot({ hd: true });
         try {
@@ -184,7 +184,7 @@ describe("wallet birthday", () => {
         }
     });
 
-    it("2b. a birthday at the pin keeps it", async () => {
+    it("a birthday at the pin keeps it", async () => {
         const { wallet } = await boot({ birthday: at(PIN), hd: true });
         try {
             expect(watched(wallet).signers).toEqual(PINNED);
@@ -194,7 +194,7 @@ describe("wallet birthday", () => {
         }
     });
 
-    it("3. no birthday watches the full set", async () => {
+    it("no birthday watches the full set", async () => {
         const { wallet, repos } = await boot({ hd: true });
         try {
             expect(await storedBirthday(repos)).toBeUndefined();
@@ -208,7 +208,7 @@ describe("wallet birthday", () => {
         }
     });
 
-    it("4. a signer with no cutoff is pruned by its pinned date", async () => {
+    it("a signer with no cutoff is pruned by its pinned date", async () => {
         const { wallet } = await boot({ birthday: at(PIN + 1), hd: true });
         try {
             expect(watched(wallet).signers).not.toContain(PINNED[1]);
@@ -218,7 +218,7 @@ describe("wallet birthday", () => {
         }
     });
 
-    it("5. an unpinned deprecated signer stays watched whatever the birthday", async () => {
+    it("an unpinned deprecated signer stays watched whatever the birthday", async () => {
         installRestoreHarnessWithInfo(infoWith([PINNED_A, UNPINNED]));
         const { wallet, repos } = await boot({ birthday: at(PIN + 1), hd: true });
         try {
@@ -230,7 +230,7 @@ describe("wallet birthday", () => {
         }
     });
 
-    describe("6. the configured delegator", () => {
+    describe("the configured delegator", () => {
         it("stays watched when it is the pinned retired one", async () => {
             const { wallet, repos } = await boot({
                 birthday: at(PIN + 1),
@@ -258,7 +258,7 @@ describe("wallet birthday", () => {
         }, 20_000);
     });
 
-    describe("7. persistence", () => {
+    describe("persistence", () => {
         it("applies the stored birthday on the next create without the option", async () => {
             const first = await boot({ birthday: at(PIN + 1), hd: true });
             const { repos } = first;
@@ -345,8 +345,20 @@ describe("wallet birthday", () => {
             }
         });
 
-        it("an invalid Date throws", async () => {
+        it("an invalid Date throws before any request", async () => {
+            const getInfo = vi.spyOn(RestOperatorProvider.prototype, "getInfo");
             await expect(boot({ birthday: new Date(Number.NaN) })).rejects.toThrow(/birthday/);
+            await expect(
+                ReadonlyWallet.create({
+                    identity: SingleKey.fromHex(SINGLEKEY_HEX),
+                    arkProvider: new RestOperatorProvider("http://localhost:7070"),
+                    indexerProvider: makeMockIndexer(new Set()),
+                    onchainProvider: makeMockOnchain(),
+                    storage: freshRepos(),
+                    birthday: new Date(Number.NaN),
+                }),
+            ).rejects.toThrow(/birthday/);
+            expect(getInfo).not.toHaveBeenCalled();
         });
 
         it("a failed write only warns, and the birthday still applies", async () => {
@@ -393,7 +405,7 @@ describe("wallet birthday", () => {
         });
     });
 
-    describe("8. an aezeed identity and a configured birthday", () => {
+    describe("an aezeed identity and a configured birthday", () => {
         it("the aezeed birthday alone prunes", async () => {
             const { wallet } = await boot({ identity: aezeedBornAt(PIN + 10 * DAY) });
             try {
@@ -420,7 +432,7 @@ describe("wallet birthday", () => {
         });
     });
 
-    describe("9. restore()", () => {
+    describe("restore()", () => {
         const scanDeps = async (wallet: Wallet, opts: { ignoreBirthday?: boolean }) => {
             const manager = await wallet.getContractManager();
             const scan = vi.spyOn(manager, "scanContracts");
@@ -444,7 +456,7 @@ describe("wallet birthday", () => {
         }, 20_000);
     });
 
-    it("10. toReadonly() writes the same baseline as its source", async () => {
+    it("toReadonly() writes the same baseline as its source", async () => {
         const { wallet, repos } = await boot({ birthday: at(PIN + 1) });
         try {
             for (const row of await rows(repos)) {
@@ -462,7 +474,7 @@ describe("wallet birthday", () => {
         }
     });
 
-    it("11. boarding addresses are pruned for an aezeed identity born after the pin", async () => {
+    it("boarding addresses are pruned for an aezeed identity born after the pin", async () => {
         const born = await boot({ identity: aezeedBornAt(PIN + 10 * DAY) });
         const older = await boot({ identity: aezeedBornAt(PIN - 10 * DAY) });
         try {

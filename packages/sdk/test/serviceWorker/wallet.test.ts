@@ -2244,6 +2244,25 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
         },
     );
 
+    it.each([false, true])(
+        "rejects an invalid birthday on the page, for readonly=%s",
+        async (readonly) => {
+            const identity = SingleKey.fromHex(TEST_PRIVATE_KEY_HEX);
+            const { serviceWorker } = await setup(identity);
+            const factory = readonly ? ServiceWorkerReadonlyWallet : ServiceWorkerWallet;
+            await expect(
+                factory.create({
+                    serviceWorker: serviceWorker as any,
+                    operatorUrl: "https://ark.test",
+                    identity,
+                    storage: storage(),
+                    birthday: new Date(Number.NaN),
+                }),
+            ).rejects.toThrow(/birthday/);
+            expect(serviceWorker.postMessage).not.toHaveBeenCalled();
+        },
+    );
+
     it("omits the birthday when unset", async () => {
         const identity = SingleKey.fromHex(TEST_PRIVATE_KEY_HEX);
         const { serviceWorker } = await setup(identity);

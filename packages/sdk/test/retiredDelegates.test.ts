@@ -97,6 +97,12 @@ describe("retiredDelegatePubKeys", () => {
                 pinnedSignerRetiredAt(getNetwork("regtest"), FOREIGN_SIGNER.slice(2)),
             ).toBeUndefined();
         });
+
+        it("accepts a compressed key and skips a malformed one", () => {
+            expect(pinnedSignerRetiredAt(mutinynet, MUTINYNET_DEPRECATED_SIGNER)).toBe(1797843600);
+            expect(pinnedSignerRetiredAt(mutinynet, "zz")).toBeUndefined();
+            expect(pinnedSignerRetiredAt(mutinynet, "02")).toBeUndefined();
+        });
     });
 
     it("is empty for a foreign operator", () => {

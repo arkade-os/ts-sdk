@@ -255,9 +255,18 @@ const RETIRED_SIGNERS: Partial<Record<NetworkName, Record<string, number>>> = {
     },
 };
 
-/** When Arkade's operator retired this signer (x-only hex, Unix seconds), if pinned. */
-export function pinnedSignerRetiredAt(network: Network, xOnlyHex: string): number | undefined {
-    return network.name ? RETIRED_SIGNERS[network.name]?.[xOnlyHex.toLowerCase()] : undefined;
+/**
+ * When Arkade's operator retired this signer (hex, compressed or x-only; Unix seconds), if pinned.
+ * A malformed key is not pinned, so the lookup never fails boot or restore.
+ */
+export function pinnedSignerRetiredAt(network: Network, signer: string): number | undefined {
+    const pinned = network.name ? RETIRED_SIGNERS[network.name] : undefined;
+    if (!pinned) return undefined;
+    try {
+        return pinned[toXOnlySignerHex(signer)];
+    } catch {
+        return undefined;
+    }
 }
 
 /**
