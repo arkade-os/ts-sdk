@@ -84,3 +84,98 @@ export function median4Witness(calldata: Uint8Array, configDigest: Uint8Array, r
     }
     return { contextTail: data.subarray(32, 96), report, votes, timestamp, price };
 }
+
+const BEACON_KEY_PACKET_VERSION = 0x01;
+const BEACON_KEY_PACKET_MIN_LEN = 13;
+const BEACON_KEY_PACKET_MAX_LEN = 520;
+const BEACON_KEY_MAX_LEN = 253;
+const MAX_INT64 = 0x7fffffffffffffffn;
+
+export type BeaconKeyState = {
+    activeKey: Uint8Array;
+    pendingKey?: Uint8Array;
+    effectiveAt?: bigint;
+};
+
+export type DecodedBeaconKeyState = {
+    activeKey: Uint8Array;
+    pendingKey: Uint8Array;
+    effectiveAt: bigint;
+};
+
+/**
+ * Encode an `OracleBeacon` key-state extension packet (v1, max 519 bytes). Each key is capped
+ * at 253 bytes so any active key can stage any next key within the 520-byte packet limit; larger
+ * verifier configs (such as OCR2 rosters or multi-key DIA keyrings) store a 32-byte sha256 commitment.
+ */
+export function encodeBeaconKeyState(state: BeaconKeyState): Uint8Array {
+    const activeKey = state.activeKey;
+    const pendingKey = state.pendingKey ?? new Uint8Array(0);
+    const effectiveAt = state.effectiveAt ?? 0n;
+    if (activeKey.length < 1 || activeKey.length > BEACON_KEY_MAX_LEN) {
+        throw new Error("Beacon activeKey length must be 1 to 253 bytes");
+    }
+    if (pendingKey.length > BEACON_KEY_MAX_LEN) {
+        throw new Error("Beacon pendingKey length must be at most 253 bytes");
+    }
+    if (effectiveAt < 0n || effectiveAt > MAX_INT64) {
+        throw new Error("Beacon effectiveAt must fit in int64");
+    }
+    const idle = pendingKey.length === 0 && effectiveAt === 0n;
+    const staged = pendingKey.length > 0 && effectiveAt > 0n;
+    if (!idle && !staged) {
+        throw new Error("Beacon pendingKey and effectiveAt must both be empty/zero or both be set");
+    }
+    const total = BEACON_KEY_PACKET_MIN_LEN + activeKey.length + pendingKey.length;
+    const out = new Uint8Array(total);
+    const view = new DataView(out.buffer);
+    out[0] = BEACON_KEY_PACKET_VERSION;
+    view.setUint16(1, activeKey.length, true);
+    out.set(activeKey, 3);
+    const pendingOffset = 3 + activeKey.length;
+    view.setUint16(pendingOffset, pendingKey.length, true);
+    out.set(pendingKey, pendingOffset + 2);
+    view.setBigUint64(pendingOffset + 2 + pendingKey.length, effectiveAt, true);
+    return out;
+}
+
+/** Decode and validate an `OracleBeacon` key-state extension packet (v1). */
+export function decodeBeaconKeyState(bytes: Uint8Array): DecodedBeaconKeyState {
+    if (bytes.length < BEACON_KEY_PACKET_MIN_LEN || bytes.length > BEACON_KEY_PACKET_MAX_LEN) {
+        throw new Error("Invalid beacon key-state packet length");
+    }
+    if (bytes[0] !== BEACON_KEY_PACKET_VERSION) {
+        throw new Error("Unsupported beacon key-state packet version");
+    }
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const activeLen = view.getUint16(1, true);
+    if (
+        activeLen < 1 ||
+        activeLen > BEACON_KEY_MAX_LEN ||
+        BEACON_KEY_PACKET_MIN_LEN + activeLen > bytes.length
+    ) {
+        throw new Error("Invalid beacon activeKey length");
+    }
+    const pendingOffset = 3 + activeLen;
+    const pendingLen = view.getUint16(pendingOffset, true);
+    if (
+        pendingLen > BEACON_KEY_MAX_LEN ||
+        bytes.length !== BEACON_KEY_PACKET_MIN_LEN + activeLen + pendingLen
+    ) {
+        throw new Error("Invalid beacon key-state packet length");
+    }
+    const effectiveAt = view.getBigUint64(pendingOffset + 2 + pendingLen, true);
+    if (effectiveAt > MAX_INT64) {
+        throw new Error("Beacon effectiveAt exceeds int64");
+    }
+    const idle = pendingLen === 0 && effectiveAt === 0n;
+    const staged = pendingLen > 0 && effectiveAt > 0n;
+    if (!idle && !staged) {
+        throw new Error("Invalid beacon key staging state");
+    }
+    return {
+        activeKey: bytes.slice(3, pendingOffset),
+        pendingKey: bytes.slice(pendingOffset + 2, pendingOffset + 2 + pendingLen),
+        effectiveAt,
+    };
+}
