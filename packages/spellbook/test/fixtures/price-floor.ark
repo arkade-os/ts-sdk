@@ -1,6 +1,6 @@
 pragma arkade ^0.3.0;
 
-import { DIA } from "@arkade-os/spellbook/lib/dia.ark";
+import { DIA } from "@arkade-os/spellbook/lib/oracles/dia.ark";
 
 contract PriceFloor(pubkey owner, bytes signer, bytes symbol, int floor) {
   function spend(int price, int timestamp, int nonce, int expiry, signature sig) {

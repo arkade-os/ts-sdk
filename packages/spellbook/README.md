@@ -1,17 +1,17 @@
 # @arkade-os/spellbook
 
-Reusable Arkade Language spells to import into your own contracts. Each spell is one exported object; its `files` hold every spell's source, keyed by package path (`@arkade-os/spellbook/lib/dia.ark`), and drop into a compile input with whatever the spell imports. See the TSDoc on the package entry for examples.
+Reusable Arkade Language spells to import into your own contracts, living under `lib/<topic>/` (today `oracles/` and `lifecycle/`). Each spell is one exported object; its `files` hold every spell's source, keyed by package path (`@arkade-os/spellbook/lib/oracles/dia.ark`), and drop into a compile input with whatever the spell imports. See the TSDoc on the package entry for examples.
 
 ## Use a spell
 
-Write `import { DIA } from "@arkade-os/spellbook/lib/dia.ark";` in your contract and compile with `...DIA.files` in `files`. With the command line compiler, resolve the same import line from disk: `arkadec --include-path node_modules my.ark`.
+Write `import { DIA } from "@arkade-os/spellbook/lib/oracles/dia.ark";` in your contract and compile with `...DIA.files` in `files`. With the command line compiler, resolve the same import line from disk: `arkadec --include-path node_modules my.ark`.
 
 ## DIA
 
 `DIA.verify(signer, symbol, price, timestamp, nonce, expiry, sig)` fails the spend unless `signer` signed DIA's OracleUpdate intent for `symbol` with these fields. It rebuilds the intent's EIP-712 digest the way DIA's intent registry (`0x5612599CF48032d7428399d5Fcb99eDcc75c06A7` on DIA's chain 1050) hashes it, and checks the ECDSA signature.
 
 ```solidity
-import { DIA } from "@arkade-os/spellbook/lib/dia.ark";
+import { DIA } from "@arkade-os/spellbook/lib/oracles/dia.ark";
 
 contract PriceFloor(bytes signer, int floor) {
   function spend(int price, int timestamp, int nonce, int expiry, signature sig) {
@@ -57,7 +57,7 @@ Both the observation and the Arkade signer clock must fall in the selected key's
 
 ## Chainlink OCR2 median reports
 
-Use `@arkade-os/spellbook/lib/ocr2.ark` for positive prices from the [OCR2 median plugin](https://github.com/smartcontractkit/libocr/blob/master/contract2/OCR2Aggregator.sol) configured with `f = 3` (four signatures). Pin the feed's chain, aggregator, decimals and configuration before funding. Take the digest and concatenated 20-byte **signer** addresses together from the same authenticated `ConfigSet` event. Transmitter addresses serve a different role.
+Use `@arkade-os/spellbook/lib/oracles/ocr2.ark` for positive prices from the [OCR2 median plugin](https://github.com/smartcontractkit/libocr/blob/master/contract2/OCR2Aggregator.sol) configured with `f = 3` (four signatures). Pin the feed's chain, aggregator, decimals and configuration before funding. Take the digest and concatenated 20-byte **signer** addresses together from the same authenticated `ConfigSet` event. Transmitter addresses serve a different role.
 
 Fetch the transaction input for a transmission, unwrap any forwarder and pass the inner `transmit` calldata including its selector. An RPC relayer needs no signing key. The [AAPL/USD fixture](test/fixtures/aapl-ocr2.json) includes the Arbitrum One report and configuration transaction IDs.
 
@@ -77,10 +77,10 @@ This proves what the pinned quorum signed. It cannot prove inclusion, finality, 
 
 ## Renewable
 
-`Renewable` is an abstract contract: write `import { Renewable } from "@arkade-os/spellbook/lib/renewable.ark";` and `is Renewable(renewal_window)` on your contract, with `renewal_window` the seconds before its batch's expiry from which it may be renewed (the path stays open past the expiry). It compiles to the same artifact as writing the `renew` path out by hand.
+`Renewable` is an abstract contract: write `import { Renewable } from "@arkade-os/spellbook/lib/lifecycle/renewable.ark";` and `is Renewable(renewal_window)` on your contract, with `renewal_window` the seconds before its batch's expiry from which it may be renewed (the path stays open past the expiry). It compiles to the same artifact as writing the `renew` path out by hand.
 
 ```solidity
-import { Renewable } from "@arkade-os/spellbook/lib/renewable.ark";
+import { Renewable } from "@arkade-os/spellbook/lib/lifecycle/renewable.ark";
 
 contract Box(pubkey owner, int exit_delay, int renewal_window) is Renewable(renewal_window) {
   function exit(signature ownerSig) tapscript {
