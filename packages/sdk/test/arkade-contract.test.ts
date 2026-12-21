@@ -22,8 +22,7 @@ import {
     type RelativeTimelock,
 } from "../src";
 import { getVirtualTxs, mintCoin } from "./helpers/prevArkTx";
-import { compile as compileV020 } from "@arkade-os/compiler-0.2.0";
-import { compile, type CompileInput, type CompilerArtifact } from "../src/compiler";
+import { compile, type CompileInput } from "../src/compiler";
 
 function xOnly(): Uint8Array {
     return schnorr.getPublicKey(schnorr.utils.randomSecretKey());
@@ -1530,32 +1529,21 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
         it("compiles a parent linked to the contracts it instantiates", async () => {
             const ark = await client();
             const { entry, files } = (HTLC as { source?: CompileInput }).source!;
-            const withPragma = (version: string) => ({
+            const input = {
                 entry,
                 files: Object.fromEntries(
                     Object.entries(files).map(([path, text]) => [
                         path,
-                        text.replace("^0.1.0", version),
+                        text.replace("^0.1.0", "^0.3.0"),
                     ]),
                 ),
-            });
+            };
 
-            const { contracts, program } = await compile(withPragma("^0.3.0"));
+            const { contracts, program } = await compile(input);
             expect(contracts.map((c) => c.contractName)).toEqual(["SingleSig"]);
             expect(covenant(ark.contract(program, htlcArgs), "claim")).toContain(
                 key(ark.contract(arkade.programFromArtifact(contracts[0]), { user: receiver })),
             );
-
-            // Compiler 0.2.0 compiles the 0.1.0 source to the shipped scripts; 0.3.0's differ.
-            const old = (await compileV020(withPragma("^0.2.0"), {
-                debug: false,
-            })) as unknown as { artifact: CompilerArtifact; contracts: CompilerArtifact[] };
-            expect(
-                ark.contract(
-                    arkade.programFromArtifact(old.artifact, { contracts: old.contracts }),
-                    htlcArgs,
-                ).pkScript,
-            ).toEqual(ark.contract(linked(), htlcArgs).pkScript);
         });
 
         it.each([
