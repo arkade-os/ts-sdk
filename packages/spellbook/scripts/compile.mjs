@@ -6,7 +6,7 @@ import { compile } from "@arkade-os/compiler";
 const root = new URL("../", import.meta.url);
 const arkFiles = (dir) =>
     readdirSync(new URL(`${dir}/`, root), { recursive: true })
-        .map((f) => f.replaceAll("\\", "/"))
+        .map((f) => String(f).replaceAll("\\", "/"))
         .filter((f) => f.endsWith(".ark"));
 const files = {};
 for (const dir of ["lib", "contracts"]) {
