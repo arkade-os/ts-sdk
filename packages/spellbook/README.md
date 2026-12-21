@@ -109,6 +109,8 @@ override function renew() {
 }
 ```
 
+Until the compiler compiles `super`, write `requireRenewal(renewal_window);` in place of `super.renew();`.
+
 The executor's delegation template is not part of the spellbook.
 
 ## Commit your artifacts

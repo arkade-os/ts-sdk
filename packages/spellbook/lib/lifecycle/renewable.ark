@@ -13,6 +13,7 @@ pragma arkade ^0.3.0;
 // that state, since anyone may renew and the operator carries the renewal's packets over.
 // - State in extension packets, or any other check on the renewal: override renew(), call
 //   super.renew(), then require the rest, such as the renewal carrying the coin's packets.
+//   Until the compiler compiles super, write requireRenewal(renewal_window); in its place.
 // - A renewal fee paid from the coin's value, or an asset the renewal may drop: override renew()
 //   without super.renew(), calling requireRenewal(renewal_window, policy, exceptions) with the
 //   policy it needs and bounding the fee. An override calling neither super.renew() nor
