@@ -3,7 +3,7 @@ import { compile as compileSource } from "@arkade-os/compiler";
 import { compile } from "@arkade-os/sdk/compiler";
 import { describe, expect, it } from "vitest";
 import priceFloor from "./fixtures/price-floor.ark";
-import { DIA } from "../src";
+import { DIA, Renewable } from "../src";
 
 const arkFiles = (dir: string) =>
     readdirSync(new URL(`../${dir}/`, import.meta.url)).filter((f) => f.endsWith(".ark"));
@@ -46,5 +46,51 @@ describe("spellbook", () => {
         );
         expect(diagnostics).toEqual([]);
         expect(Object.keys(program.functions)).toEqual(expect.arrayContaining(["spend", "exit"]));
+    });
+
+    it("gives a contract extending Renewable the renew path written out by hand", async () => {
+        const box = (head: string, renew: string) => `pragma arkade ^0.3.0;
+${head}
+contract Box(pubkey owner, int exit_delay, int renewal_window)${renew} {
+  function exit(signature ownerSig) tapscript {
+    require(older(exit_delay));
+    require(checkSig(ownerSig, owner));
+  }
+}`;
+        const inherited = await compileSource(
+            {
+                entry: "box.ark",
+                files: {
+                    "box.ark": box(
+                        `import { Renewable } from "${Renewable.path}";`,
+                        " is Renewable(renewal_window)",
+                    ),
+                    ...Renewable.files,
+                },
+            },
+            { debug: false },
+        );
+        const written = await compileSource(
+            {
+                entry: "box.ark",
+                files: {
+                    "box.ark": box("", "").replace(
+                        "{\n  function exit",
+                        `{
+  function renew() {
+    requireRenewal(renewal_window);
+  }
+  function renew(signature operatorSig) tapscript {
+    require(checkSig(operatorSig, tweak(operator, renew)));
+  }
+  function exit`,
+                    ),
+                },
+            },
+            { debug: false },
+        );
+        expect(inherited.diagnostics).toEqual([]);
+        expect(written.diagnostics).toEqual([]);
+        expect(inherited.artifact?.codeHash).toBe(written.artifact?.codeHash);
     });
 });

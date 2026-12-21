@@ -1,0 +1,32 @@
+pragma arkade ^0.3.0;
+
+// The delegated renewal path. From renewal_window seconds before its batch's expiry, and past it,
+// anyone may move the coin into the next batch. renew needs no party's signature, so an executor
+// renews it while nobody is online: the operator (with the emulator, where the network has one)
+// signs alone, and only once requireRenewal passes. But they hold that leaf's key, so a dishonest
+// operator could spend the coin through it anywhere, off chain or after an unroll, where the leaf
+// waits for nothing. A contract that cannot accept that does not extend Renewable.
+//
+// renew() keeps the coin's address, its full value and its assets, each coin on its own, and
+// nothing else: as written it fits a single-coin contract whose state is no more than that. A
+// contract with packet state that does not override renew() lets whoever renews drop or rewrite
+// that state, since anyone may renew and the operator carries the renewal's packets over.
+// - State in extension packets, or any other check on the renewal: override renew(), call
+//   super.renew(), then require the rest, such as the renewal carrying the coin's packets.
+// - A renewal fee paid from the coin's value, or an asset the renewal may drop: override renew()
+//   without super.renew(), calling requireRenewal(renewal_window, policy, exceptions) with the
+//   policy it needs and bounding the fee. An override calling neither super.renew() nor
+//   requireRenewal leaves the leaf with no covenant: as renew needs no party's signature and the
+//   operator signs any spend whose script passes, anyone can then move the coin anywhere.
+// - A coin identified by its outpoint, which every renewal changes, or state spread over coins
+//   that must move together: renew() cannot keep either, so such a contract needs its own design.
+abstract contract Renewable(int renewal_window) {
+  virtual function renew() {
+    requireRenewal(renewal_window);
+  }
+
+  // Not virtual: no extender can replace the operator-only leaf an executor renews through.
+  function renew(signature operatorSig) tapscript {
+    require(checkSig(operatorSig, tweak(operator, renew)));
+  }
+}
