@@ -3,7 +3,7 @@ import { hex } from "@scure/base";
 
 export const app = "http://127.0.0.1:4173";
 export const wallet = "http://127.0.0.1:4174";
-export const relay = "ws://127.0.0.1:4175";
+export const relay = "ws://127.0.0.1:4175/";
 export const operatorPubkey = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
 
 export function address(pubKey: Uint8Array) {

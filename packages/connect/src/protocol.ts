@@ -106,17 +106,10 @@ export function point(value: unknown): asserts value is string {
     secp256k1.Point.fromHex("02" + value);
 }
 
+/** Drops fields that it does not know, so that a later app can add a hint. */
 export function parseConnect(value: unknown): ConnectParams {
-    const {
-        name,
-        request_methods: methods,
-        metadata,
-        expires_at,
-    } = record(value, ["name", "request_methods", "metadata", "expires_at"]);
-    const { network, operatorPubkey, prefix, keyMode, url } = record(
-        record(metadata, ["arkade"]).arkade,
-        ["network", "operatorPubkey", "prefix", "keyMode", "url"],
-    );
+    const { name, request_methods: methods, metadata, expires_at } = record(value);
+    const { network, operatorPubkey, prefix, keyMode, url } = record(record(metadata).arkade);
     requireThat(
         typeof name === "string" && /^[ -~]{1,80}$/.test(name) && name.trim(),
         "Invalid app name",
@@ -155,7 +148,13 @@ export function parseConnect(value: unknown): ConnectParams {
                 expires_at <= 253402300799),
         "Invalid or expired connection",
     );
-    return structuredClone(value) as ConnectParams;
+    const arkade = { network, operatorPubkey, prefix, keyMode, url };
+    return {
+        name,
+        request_methods: methods.slice(),
+        metadata: { arkade },
+        expires_at,
+    } as ConnectParams;
 }
 
 export function programOf(address: unknown, meta: Metadata): string {
