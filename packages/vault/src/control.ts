@@ -78,6 +78,7 @@ export function assertVaultParticipants(
         ids.size !== expected.length ||
         expected.length !== actual.length ||
         actual.some((id) => typeof id !== "string" || !id.trim() || !ids.delete(id)) ||
+        // some() skips holes, so an ID can be left over.
         ids.size
     )
         throw new Error("Incomplete or duplicate vault participants");

@@ -2,6 +2,7 @@ import { isTransactionId } from "./outpoint";
 
 export interface IndexedVaultOutput {
     txid: string;
+    /** Whole sats, a number as the SDK's indexer returns them. Only compared, never summed. */
     value: number;
     arkTxId?: string;
     settledBy?: string;
