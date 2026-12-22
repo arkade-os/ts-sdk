@@ -14,27 +14,32 @@
     },
     "files": ["dist", "README.md"],
     "scripts": {
-        "build": "tsc -p tsconfig.json && pnpm run typecheck",
+        "build": "tsc -p tsconfig.json",
         "typecheck": "tsc -p tsconfig.test.json",
         "lint": "biome format src test demo package.json tsconfig*.json",
         "format": "biome format --write src test demo package.json tsconfig*.json",
         "test:unit": "vitest run test",
         "demo": "node demo/server.mjs",
-        "test:demo": "node demo/smoke.mjs"
+        "test:demo": "node demo/smoke.mjs",
+        "prepack": "pnpm run build"
     },
     "dependencies": {
-        "@arkade-os/sdk": "workspace:*",
         "@noble/curves": "2.4.0",
         "@noble/hashes": "2.4.0",
         "@scure/base": "2.4.0",
         "@scure/btc-signer": "2.4.1",
         "nostr-tools": "2.24.1"
     },
+    "peerDependencies": {
+        "@arkade-os/sdk": "workspace:^"
+    },
     "devDependencies": {
+        "@arkade-os/sdk": "workspace:*",
         "esbuild": "0.28.1",
         "playwright-core": "1.56.1",
         "qrcode": "1.5.4",
         "@types/qrcode": "1.5.6",
+        "@types/ws": "8.18.2",
         "ws": "8.23.1"
     }
 }

@@ -51,6 +51,9 @@ jobs:
       - name: Smoke-test sdk dist
         run: pnpm -C packages/sdk run smoke:dist
 
+      - name: Type-check connect (src, tests and demo)
+        run: pnpm -C packages/connect run typecheck
+
       - name: Exercise Connect across browser origins
         run: pnpm -C packages/connect run test:demo
 

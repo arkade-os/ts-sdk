@@ -66,9 +66,6 @@ importers:
 
   packages/connect:
     dependencies:
-      '@arkade-os/sdk':
-        specifier: workspace:*
-        version: link:../sdk
       '@noble/curves':
         specifier: 2.4.0
         version: 2.4.0
@@ -85,9 +82,15 @@ importers:
         specifier: 2.24.1
         version: 2.24.1(typescript@5.9.2)
     devDependencies:
+      '@arkade-os/sdk':
+        specifier: workspace:*
+        version: link:../sdk
       '@types/qrcode':
         specifier: 1.5.6
         version: 1.5.6
+      '@types/ws':
+        specifier: 8.18.2
+        version: 8.18.2
       esbuild:
         specifier: '>=0.28.1'
         version: 0.28.1
