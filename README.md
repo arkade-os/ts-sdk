@@ -11,6 +11,7 @@ TypeScript packages for the Arkade Bitcoin wallet ecosystem: onchain and offchai
 | [`@arkade-os/vault`](packages/vault/) | Share prices, redemptions and history for a vault contract |
 | [`@arkade-os/solver-discovery`](packages/solver-discovery/) | Solver-card discovery from registries, pinned cards, and Nostr |
 | [`@arkade-os/spellbook`](packages/spellbook/) | Reusable Arkade Language spells to import into your own contracts |
+| [`@arkade-os/bankroll`](packages/bankroll/) | CoinFlip's bankroll contracts and the arithmetic that has to agree with them |
 
 The [`regtest/`](regtest/) directory is a shared regtest environment, vendored as the
 [arkade-regtest](https://github.com/ArkLabsHQ/arkade-regtest) git submodule.
@@ -49,7 +50,7 @@ pnpm -C packages/sdk vitest run -t "test name pattern"
 ### Integration tests
 
 Integration tests run against the shared regtest stack; `pnpm run test:integration` cycles every
-package's suite (sdk, swap, the swap RFQ profile, and spellbook) end-to-end. See
+package's suite (sdk, swap, the swap RFQ profile, spellbook and bankroll) end-to-end. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for per-package stack control, running selected test files, and
 how CI fans the sdk e2e suite out across parallel groups.
 

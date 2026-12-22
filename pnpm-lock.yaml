@@ -65,6 +65,25 @@ importers:
         specifier: 4.1.12
         version: 4.1.12(@types/node@24.3.1)(@vitest/coverage-v8@4.1.12)(vite@7.3.8(@types/node@24.3.1)(lightningcss@1.32.0)(terser@5.51.4)(yaml@2.9.0))
 
+  packages/bankroll:
+    dependencies:
+      '@arkade-os/spellbook':
+        specifier: workspace:*
+        version: link:../spellbook
+      '@arkade-os/vault':
+        specifier: workspace:*
+        version: link:../vault
+      '@noble/hashes':
+        specifier: 2.4.0
+        version: 2.4.0
+    devDependencies:
+      '@arkade-os/compiler':
+        specifier: 0.3.0
+        version: 0.3.0
+      '@arkade-os/sdk':
+        specifier: workspace:*
+        version: link:../sdk
+
   packages/sdk:
     dependencies:
       '@bitcoinerlab/descriptors-scure':
