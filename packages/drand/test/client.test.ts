@@ -319,15 +319,18 @@ describe("readRound", () => {
     it.each([
         ["throws", () => Promise.reject(new Error("Storage offline")), 0],
         ["never settles", () => new Promise<never>(() => {}), 500],
-    ])("skips a store that %s", async (_case, broken, waited) => {
+    ])("skips a store that %s, and offers it the proof again", async (_case, broken, waited) => {
         vi.useFakeTimers({ now: 0 });
         try {
+            const { readRound } = client();
             const proofStore = { load: vi.fn(broken), save: vi.fn(broken) };
-            const read = client().readRound(beacon.round, { relays, fetch: online(), proofStore });
-            const result = expect(read).resolves.toEqual(beacon);
-            await Promise.all([result, vi.advanceTimersByTimeAsync(waited)]);
+            for (const saves of [1, 2]) {
+                const read = readRound(beacon.round, { relays, fetch: online(), proofStore });
+                const result = expect(read).resolves.toEqual(beacon);
+                await Promise.all([result, vi.advanceTimersByTimeAsync(waited)]);
+                expect(proofStore.save).toHaveBeenCalledTimes(saves);
+            }
             expect(proofStore.load).toHaveBeenCalledOnce();
-            expect(proofStore.save).toHaveBeenCalledOnce();
         } finally {
             vi.useRealTimers();
         }

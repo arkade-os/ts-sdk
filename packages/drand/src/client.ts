@@ -111,7 +111,7 @@ export function createDrandClient(
         waitForRound,
         /**
          * The proof of `round` from memory, else from `proofStore`, else from the relays. A store
-         * that fails or takes longer than 250 ms is skipped. It gets each proof it lacks once.
+         * that fails or takes longer than 250 ms is skipped. The next read offers it the proof again.
          */
         readRound,
     };

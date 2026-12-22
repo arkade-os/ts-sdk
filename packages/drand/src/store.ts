@@ -1,8 +1,12 @@
 import type { DrandProofRecord } from "./proof";
 
-/** Where an application keeps proofs. Use one per chain, since `load` gets only the round. */
+/**
+ * Where an application keeps proofs. Use one object per chain, since `load` gets only the round.
+ * The client remembers what an object has saved, so pass a new one after clearing its storage.
+ */
 export interface DrandProofStore {
     load(round: number): Promise<unknown>;
+    /** Can get the same record again, as long as no earlier call has succeeded. */
     save(record: DrandProofRecord): Promise<void>;
 }
 
