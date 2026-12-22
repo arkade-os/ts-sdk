@@ -1133,6 +1133,29 @@ describe("ServiceWorkerWallet", () => {
         expect(sent.find((m: any) => m.type === "SEND_ONCHAIN").payload).toEqual(params);
     });
 
+    it("canSendOnchain asks with a message of its own and never sends", async () => {
+        const { navigatorServiceWorker, serviceWorker } = createServiceWorkerHarness((message) =>
+            message.type === "CAN_SEND_ONCHAIN"
+                ? {
+                      id: message.id,
+                      tag: messageTag,
+                      type: "CAN_SEND_ONCHAIN_SUCCESS",
+                      payload: { can: true },
+                  }
+                : null,
+        );
+        vi.stubGlobal("navigator", { serviceWorker: navigatorServiceWorker } as any);
+        const wallet = createSWWallet(serviceWorker as any, messageTag);
+        const params = { outputs: [{ address: "bc1-dest", amount: 1_000 }] };
+
+        await expect(wallet.canSendOnchain(params)).resolves.toBe(true);
+
+        const sent = serviceWorker.postMessage.mock.calls.map((c: any[]) => walletRequestOf(c[0]));
+        expect(sent.map((m: any) => m.type)).toContain("CAN_SEND_ONCHAIN");
+        expect(sent.map((m: any) => m.type)).not.toContain("SEND_ONCHAIN");
+        expect(sent.find((m: any) => m.type === "CAN_SEND_ONCHAIN").payload).toEqual(params);
+    });
+
     it.each([
         [
             "Rejected",
