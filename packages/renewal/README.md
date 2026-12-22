@@ -35,7 +35,7 @@ Take the network and the operator key from the connection you already trust, not
 
 The artifact needs a `renew` function with a `renew` leaf that keeps the coin's script, value and assets. `beforeExpirySeconds` must not be longer than the window in which that function allows a renewal. The Executor watches the contract's one address, so the same contract with other arguments is another entry in the set.
 
-Registration is idempotent but not atomic: when it throws, some entries may already be registered, so call it again with the whole set. Uploads usually need the Executor's admin port, so run this on your server.
+Registration is idempotent but not atomic: when it throws, some entries may already be registered, so call it again with the whole set. It also throws if the same renewal is already registered with an end date, since an Executor does not extend that one. Uploads usually need the Executor's admin port, so run this on your server.
 
 ## Keep the contract's state
 
@@ -66,7 +66,7 @@ const schedule = renewalSchedule({
 
 ## Follow a coin
 
-Every renewal gives the coin a new outpoint. `traceRenewalChain` finds the latest one, and `traceRenewalOrigin` goes back to the coin that was not a renewal. Both take every coin that the indexer has for the contract's script, spent ones included, and your check that one coin renews another.
+Every renewal gives the coin a new outpoint. `traceRenewalChain` finds the latest one, and `traceRenewalOrigin` goes back to the coin that was not a renewal. Both take every coin that the indexer has for the contract's script, spent ones included and each of them once, and your check that one coin renews another.
 
 ```ts
 import { traceRenewalChain, traceRenewalOrigin } from "@arkade-os/renewal";

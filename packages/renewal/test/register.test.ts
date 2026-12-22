@@ -238,4 +238,23 @@ describe("registerExecutorRenewals", () => {
         );
         expect(config.executor.registerDelegation).toHaveBeenCalledTimes(1);
     });
+
+    it("rejects an existing delegation that has an end date", async () => {
+        const config = fakeExecutor();
+        const existing = { ...activeDelegation, expiresAt: 1_800_000_000 };
+        config.executor.registerDelegation.mockResolvedValueOnce(existing);
+        await expect(registerExecutorRenewals(config, { active: watches.active })).rejects.toThrow(
+            "Executor's existing renewal 102 ends at 1800000000",
+        );
+    });
+
+    it("accepts the contract's address and script in upper case", async () => {
+        const config = fakeExecutor();
+        config.executor.registerDelegation.mockResolvedValueOnce({
+            ...activeDelegation,
+            inputs: [{ address: input.address.toUpperCase(), script: script.toUpperCase() }],
+        });
+        const registered = await registerExecutorRenewals(config, { active: watches.active });
+        expect(registered.active.address).toBe(input.address);
+    });
 });

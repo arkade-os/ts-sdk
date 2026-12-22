@@ -38,6 +38,7 @@ export interface ExecutorRenewalConfig {
             id: number;
             templateId: string;
             status: string;
+            expiresAt?: number;
             inputs: readonly { address: string; script: string }[];
         }>;
     };
@@ -75,8 +76,8 @@ async function registrationStep<T>(
 
 /**
  * Register permanent renewals with an Executor. Both endpoints must report the expected network and
- * operator before anything is uploaded, and each delegation must watch the contract you passed.
- * Registration is idempotent on Executor, not atomic. Retry the full set on failure.
+ * operator before anything is uploaded. Each delegation must watch the contract you passed and have
+ * no end date. Registration is idempotent on Executor, not atomic. Retry the full set on failure.
  */
 export async function registerExecutorRenewals<K extends string>(
     { network, operatorKey, registry, executor, signal }: ExecutorRenewalConfig,
@@ -130,14 +131,20 @@ export async function registerExecutorRenewals<K extends string>(
             delegation.templateId !== template.id ||
             delegation.status !== "active" ||
             delegation.inputs.length !== 1 ||
-            input.address !== contract.address ||
-            input.script !== bytesToHex(contract.pkScript)
+            input.address.toLowerCase() !== contract.address ||
+            input.script.toLowerCase() !== bytesToHex(contract.pkScript)
         ) {
             throw new Error("Executor returned a different renewal contract");
         }
+        // Executor returns an active watch unchanged, whoever registered it.
+        if (delegation.expiresAt) {
+            throw new Error(
+                `Executor's existing renewal ${delegation.id} ends at ${delegation.expiresAt}`,
+            );
+        }
         registrations.push([
             name,
-            { id: delegation.id, address: input.address, templateId: template.id },
+            { id: delegation.id, address: contract.address, templateId: template.id },
         ]);
     }
     return Object.fromEntries(registrations) as Record<K, ExecutorRenewalRegistration>;
