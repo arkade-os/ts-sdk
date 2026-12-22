@@ -739,7 +739,7 @@ describe("a collab exit the Executor does not process", () => {
         });
         const started = (id: string) => batch(SettlementEventType.BatchStarted, id);
         const failed = (id: string) => batch(SettlementEventType.BatchFailed, id);
-        // out of order for `join`, with no tree signed: it must count all the same
+        // arkd's last step before it broadcasts
         const signaturesAsked = batch(SettlementEventType.BatchFinalization, "ours");
 
         it.each([
@@ -747,7 +747,7 @@ describe("a collab exit the Executor does not process", () => {
             [
                 "fails after asking for signatures",
                 [started("ours"), signaturesAsked, failed("ours")],
-                "pending",
+                "exited",
             ],
             ["left the intent out and fails", [started("other"), failed("other")], "pending"],
         ])("reads a later exit after a batch that %s", async (_, events, status) => {

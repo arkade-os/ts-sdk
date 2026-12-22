@@ -26,7 +26,6 @@ import {
     PendingTx,
     RestOperatorProvider,
     SettlementEvent,
-    SettlementEventType,
     SignedIntent,
     SignedProof,
     TreeNoncesEvent,
@@ -5294,12 +5293,11 @@ export class Wallet
         const attemptId = getRandomId();
         // Set just before Batch.join: from then on a batch may commit although the join fails.
         let joining = false;
-        // The batch that took the intent. Should it fail before asking for finalization
-        // signatures, no batch spends the inputs: arkd never queues a started batch's intents
-        // again. A later failure proves nothing, as arkd can report one after broadcasting.
+        // The batch that took the intent. Once arkd reports it failed, at any step, no batch
+        // settles the inputs: arkd settles no coin with a batch it reported failed, and never
+        // queues a started batch's intents again.
         let batchId: string | undefined;
-        let signaturesAsked = false;
-        let failedUnsigned = false;
+        let batchFailed = false;
         // Set once Batch.join returns: the batch is committed on-chain and no
         // local cleanup failure may cancel it. Authoritative in memory even if
         // the hook's terminal repo write failed, which repo state can't tell us.
@@ -5353,25 +5351,24 @@ export class Wallet
                     if (!result.skip) batchId = event.id;
                     return result;
                 },
+                onBatchFailed: async (event) => {
+                    if (event.id === batchId) batchFailed = true;
+                    // Throws: without it `join` would carry on past the failure.
+                    await handler.onBatchFailed?.(event);
+                },
             };
 
             joining = true;
             const commitmentTxid = await Batch.join(primedStream, tracked, {
                 abortController,
                 skipVtxoTreeSigning: !hasOffchainOutputs,
-                // Sees every event, one `join` ignores as out of order included. async so a
-                // synchronous throw of the caller's callback becomes a rejection Batch.join
-                // swallows, keeping it off the stream path.
-                eventCallback: async (event) => {
-                    if (event.id === batchId) {
-                        if (event.type === SettlementEventType.BatchFinalization) {
-                            signaturesAsked = true;
-                        } else if (event.type === SettlementEventType.BatchFailed) {
-                            failedUnsigned = !signaturesAsked;
-                        }
-                    }
-                    await eventCallback?.(event);
-                },
+                // async so a synchronous throw becomes a rejection Batch.join
+                // swallows, keeping the observational callback off the stream path.
+                eventCallback:
+                    eventCallback &&
+                    (async (event) => {
+                        await eventCallback(event);
+                    }),
             });
             committedTxid = commitmentTxid;
 
@@ -5405,11 +5402,12 @@ export class Wallet
             // Failed deletion leaves the durable input locks for reconciliation to retry.
             const inputIds = params.inputs.map((i) => `${i.txid}:${i.vout}`).join(",");
             let released = !registering;
-            // Whether no batch can have spent the inputs. Only `Batch.join` signs for one, so
-            // before it the answer is yes whatever the delete says, as after a batch that failed
-            // unsigned. Otherwise only a delete that worked says so, since "no matching intents"
-            // is also what a batch that took it answers.
-            let unspent = !joining || failedUnsigned;
+            // Whether no batch can have settled the inputs. Only `Batch.join` signs for one, so
+            // before it the answer is yes whatever the delete says, as after our batch was
+            // reported failed, since arkd settles no coin with such a batch. Otherwise only a
+            // delete that worked says so: "no matching intents" is also what a batch that took
+            // it answers.
+            let unspent = !joining || batchFailed;
             if (registering) {
                 try {
                     await this.arkProvider.deleteIntent(deleteIntent);
