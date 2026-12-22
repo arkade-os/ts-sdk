@@ -32,7 +32,10 @@ type CollabExitExecutor = Pick<
     "supportsCollabExit" | "registerCollabExit" | "collabExitStatus"
 >;
 
-/** The executor did not exit the coin and the wallet took it back: the recipient was not paid. */
+/**
+ * The executor did not exit the coin and the wallet took it back: the recipient was not paid,
+ * unless a manual `settle` chose to pay them (see {@link CollabExitStatus}).
+ */
 export class CollabExitReturnedError extends Error {
     constructor(
         /** The transaction that took the coin back, when the wallet recorded it. */
@@ -251,8 +254,9 @@ function exitFee(fees: FeeInfo, amount: number, script: Uint8Array, expiry?: Dat
  *
  * The handle reports `sent` once the contract is funded, `settled` once the recipient is paid, and
  * `failed` with {@link CollabExitReturnedError} once the money came back. **`settled()` waits for
- * the batch, or over an hour when the exit fails**: unblock a UI on `sent`. To ask after a
- * restart, store `contractAddress` and `txid` of the `sent` result and pass them to
+ * the batch, or over an hour when the exit fails**, and with no limit once the timed reads stop,
+ * after three hours, leaving only the contract's events: unblock a UI on `sent`, or pass
+ * `timeoutMs`. To ask after a restart, store `contractAddress` and `txid` of the `sent` result and pass them to
  * {@link IExecutorManager.collabExitStatus}.
  */
 export function collabExitRail(deps: {

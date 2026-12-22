@@ -126,8 +126,9 @@ export function withCollabExitRows<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /**
- * `exited`: the executor paid the destination. `returned`: the wallet took the coin back.
- * `pending`: the coin is unspent, or its spend cannot be told apart.
+ * `exited`: the executor paid the destination. `returned`: the wallet spent the coin itself, taking
+ * it back; a manual `settle({ inputs, outputs })` chooses its own outputs though, so it can have
+ * paid the recipient. `pending`: the coin is unspent, or its spend cannot be told apart.
  */
 export type CollabExitOutcome = "pending" | "exited" | "returned";
 
@@ -750,6 +751,7 @@ export interface IExecutorManager {
      * What became of the coin `fundingTxid` paid to the collab-exit contract at `address`, for an
      * app that lost the payment's handle: the `txid` and `contractAddress` of its result. The
      * returned `txid` is the batch that exited the coin, or the transaction that took it back.
+     * Reports the first coin `fundingTxid` paid to the contract: the rail pays it one.
      * Throws when the wallet holds no such contract.
      */
     collabExitStatus(address: string, fundingTxid: string): Promise<CollabExitStatus>;
