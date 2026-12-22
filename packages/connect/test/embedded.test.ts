@@ -135,12 +135,12 @@ it("drops missing, malformed or expired deadlines before dispatch and bounds fut
         receive(app, { ...packet, expiresAtMs });
     }
     expect(handle).not.toHaveBeenCalled();
-    receive(app, { ...packet, expiresAtMs: now + 90_000 });
-    expect(handle).toHaveBeenCalledExactlyOnceWith(request, now + 60_000);
+    receive(app, { ...packet, expiresAtMs: now + 301_000 });
+    expect(handle).toHaveBeenCalledExactlyOnceWith(request, now + 300_000);
     stop();
 });
 
-it("cancels a late payment prompt at the app's original timeout", async () => {
+it("cancels a late payment prompt before the app's original timeout", async () => {
     vi.useFakeTimers();
     const { sent, receive, iframe } = frame();
     const signer = SingleKey.fromHex("01".repeat(32));
@@ -163,7 +163,7 @@ it("cancels a late payment prompt at the app's original timeout", async () => {
         async approve({ method }, signal) {
             if (method === "connect") return true;
             approval = signal;
-            return new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 2_000));
+            return new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 6_000));
         },
     });
     const connecting = connectEmbedded(wallet, {
@@ -175,15 +175,19 @@ it("cancels a late payment prompt at the app's original timeout", async () => {
     await vi.advanceTimersByTimeAsync(0);
     receive(wallet, sent[1].data);
     const client = await connecting;
-    const outcome = expect(client.pay({ address, amount: 330 })).rejects.toThrow("timed out");
-    await vi.advanceTimersByTimeAsync(59_000);
+    const outcome = expect(client.pay({ address, amount: 330 })).rejects.toMatchObject({
+        code: "EXPIRED",
+    });
+    await vi.advanceTimersByTimeAsync(290_000);
     receive(app, sent[2].data);
+    await vi.advanceTimersByTimeAsync(4_999);
     expect(approval?.aborted).toBe(false);
-    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(approval?.aborted).toBe(true);
+    receive(wallet, sent[3].data);
     await outcome;
     await vi.advanceTimersByTimeAsync(1_000);
     expect(pay).not.toHaveBeenCalled();
-    expect(approval?.aborted).toBe(true);
     client.close();
     host.close();
 });

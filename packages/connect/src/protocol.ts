@@ -14,11 +14,18 @@ export interface Response {
     result?: unknown;
     error?: { code: string; message: string; reasons?: string[] } | null;
 }
-export type Handler = (request: Request, expiresAtMs?: number) => Promise<Response>;
+export type Handler = (request: Request, expiresAtMs: number) => Promise<Response>;
 export interface Transport {
-    request: Handler;
+    request(request: Request, expiresAtMs?: number): Promise<Response>;
     close(): void;
 }
+
+/** A strfry relay keeps an ephemeral event for this time. */
+export const MAX_REQUEST_MS = 300_000;
+
+/** One minute for a read. The user needs more, for example to unlock the wallet and find a card. */
+export const deadline = (method: string) =>
+    Date.now() + (["get_info", "get_balance"].includes(method) ? 60_000 : MAX_REQUEST_MS);
 
 export interface Metadata {
     network: string;
@@ -73,6 +80,9 @@ export class ConnectError extends Error {
         this.name = "ConnectError";
     }
 }
+
+export const ended = () => new ConnectError("UNAUTHORIZED", "Connection ended");
+export const endOf = (grant: ConnectParams) => (grant.expires_at ?? Infinity) * 1000;
 
 export function requireThat(condition: unknown, message: string): asserts condition {
     if (!condition) throw new ConnectError("UNEXPLAINED", message);

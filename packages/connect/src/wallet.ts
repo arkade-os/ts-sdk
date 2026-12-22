@@ -13,6 +13,8 @@ import {
     checkInfo,
     checkPayment,
     checkPrefix,
+    ended,
+    endOf,
     overlaps,
     parseConnect,
     programOf,
@@ -26,7 +28,14 @@ import {
 } from "./transaction.js";
 
 export type Peer = { origin: string } | { pubkey: string };
-export type Approval = { peer: Peer; grant: ConnectParams; wallet: Info["arkade"] } & (
+
+export type Approval = {
+    peer: Peer;
+    grant: ConnectParams;
+    wallet: Info["arkade"];
+    /** The prompt ends here, a little before the request. Infinity if nothing ends it. */
+    expiresAtMs: number;
+} & (
     | {
           method: "connect";
           /** Other apps that hold this signing name, or one that starts like it. Name them in the
@@ -58,6 +67,8 @@ export interface WalletOptions {
     contract?: ContractReturnPolicy;
 }
 
+const late = () => new ConnectError("EXPIRED", "Timed out");
+
 function restricted(message: string): never {
     throw new ConnectError("RESTRICTED", message);
 }
@@ -78,61 +89,58 @@ export function session(options: WalletOptions, peer: Peer) {
     const meta = { network, operatorPubkey };
     const payoutProgram = programOf(payoutAddress, meta);
     let active: { grant: ConnectParams; info: Info } | undefined;
-    let revoked = false;
     let busy = false;
-    let requestDeadline = Infinity;
-    let pending: AbortController | undefined;
+    const life = new AbortController();
 
-    function live(grant: ConnectParams) {
-        if (Date.now() >= requestDeadline) restricted("Request expired");
-        if (revoked || (grant.expires_at !== undefined && grant.expires_at <= Date.now() / 1000))
-            restricted("Connection closed or expired");
+    function live(grant: ConnectParams, expiresAtMs: number) {
+        life.signal.throwIfAborted();
+        if (endOf(grant) <= Date.now()) throw ended();
+        if (expiresAtMs <= Date.now()) throw late();
     }
 
+    /** Ends with the request, the grant or a revoke, even if the wallet ignores the signal. */
     async function bounded<T>(
         grant: ConnectParams,
-        read: (signal: AbortSignal) => Promise<T>,
-        timedOut: ConnectError,
+        expiresAtMs: number,
+        run: (signal: AbortSignal) => Promise<T>,
     ) {
-        const deadline = Math.min(
-            requestDeadline,
-            Date.now() + 55_000,
-            (grant.expires_at ?? Infinity) * 1000,
-        );
-        live(grant);
+        live(grant, expiresAtMs);
         const controller = new AbortController();
-        pending = controller;
-        const timer = setTimeout(() => controller.abort(), deadline - Date.now());
+        const { signal } = controller;
+        // First in the race: a revoke inside `run` wins over its result.
+        const stopped = new Promise<never>((_, reject) =>
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+        );
+        const revoked = () => controller.abort(life.signal.reason);
+        life.signal.addEventListener("abort", revoked, { once: true });
+        const reason = endOf(grant) <= expiresAtMs ? ended() : late();
+        const wait = Math.min(expiresAtMs, endOf(grant)) - Date.now();
+        // A browser fires a longer timer at once.
+        const timer = wait < 2 ** 31 ? setTimeout(() => controller.abort(reason), wait) : undefined;
         try {
-            const cancelled = new Promise<never>((_, reject) =>
-                controller.signal.addEventListener("abort", () => reject(timedOut), { once: true }),
-            );
-            const result = await Promise.race([read(controller.signal), cancelled]);
-            live(grant);
-            if (Date.now() >= deadline) throw timedOut;
-            return result;
-        } catch (error) {
-            live(grant);
-            throw error;
+            return await Promise.race([stopped, run(signal)]);
         } finally {
             clearTimeout(timer);
-            pending = undefined;
+            life.signal.removeEventListener("abort", revoked);
         }
     }
 
+    // The answer still has to reach the app.
+    const promptEnd = (grant: ConnectParams, expiresAtMs: number) =>
+        Math.min(expiresAtMs - 5_000, endOf(grant));
+
     async function prompt(request: Approval) {
-        const declined = new ConnectError("USER_REJECTED", "Request declined or timed out");
-        const accepted = await bounded(
-            request.grant,
-            (signal) => options.approve(structuredClone(request), signal),
-            declined,
+        const { grant, expiresAtMs } = request;
+        const accepted = await bounded(grant, expiresAtMs, async (signal) =>
+            options.approve(structuredClone(request), signal),
         );
-        if (accepted !== true) throw declined;
+        if (accepted !== true) throw new ConnectError("USER_REJECTED", "Request declined");
+        live(grant, expiresAtMs);
     }
 
-    async function grantAccess(params: unknown) {
+    async function grantAccess(params: unknown, expiresAtMs = Infinity) {
         const grant = checked(() => parseConnect(params));
-        live(grant);
+        live(grant, expiresAtMs);
         const { arkade } = grant.metadata;
         const { prefix } = arkade;
         if (prefix) checkPrefix(prefix, options.reservedPrefixes);
@@ -185,8 +193,14 @@ export function session(options: WalletOptions, peer: Peer) {
             return [...new Set(names.flatMap(([, ids]) => ids))].filter((id) => id !== owner);
         };
         const prefixOwners = others();
-        await prompt({ method: "connect", peer, wallet: info.arkade, grant, prefixOwners });
-        live(grant);
+        await prompt({
+            method: "connect",
+            peer,
+            wallet: info.arkade,
+            grant,
+            prefixOwners,
+            expiresAtMs: promptEnd(grant, expiresAtMs),
+        });
         // An approval in another frame may have claimed this name while the prompt was open.
         requireThat(
             others().every((id) => prefixOwners.includes(id)),
@@ -197,28 +211,31 @@ export function session(options: WalletOptions, peer: Peer) {
         return info;
     }
 
-    async function dispatch(method: string, params: unknown, grantId?: string): Promise<unknown> {
-        if (revoked) restricted("Connection revoked");
-        if (method === "connect" && "origin" in peer) return grantAccess(params);
+    async function dispatch(
+        method: string,
+        params: unknown,
+        grantId: string | undefined,
+        expiresAtMs: number,
+    ): Promise<unknown> {
+        life.signal.throwIfAborted();
+        if (method === "connect" && "origin" in peer) return grantAccess(params, expiresAtMs);
         if (method === "get_info" || method === "get_balance") record(params, []);
         if (!active && method === "get_info" && "origin" in peer)
             return { alias, network, methods: ["connect"], arkade: meta };
         if (!active || !active.grant.request_methods.includes(method))
             restricted("Method not granted");
         const { info, grant } = active;
-        if (grantId !== info.arkade.grantId) restricted("Grant replaced. Connect again.");
-        live(grant);
-        const common = { peer, grant, wallet: info.arkade };
+        if (grantId !== info.arkade.grantId)
+            throw new ConnectError("UNAUTHORIZED", "Grant replaced. Connect again.");
+        live(grant, expiresAtMs);
+        const end = promptEnd(grant, expiresAtMs);
+        const common = { peer, grant, wallet: info.arkade, expiresAtMs: end };
         if (method === "get_info") return info;
         if (method === "get_balance") {
             const arkade = checkBalance(
-                await bounded(
-                    grant,
-                    (signal) => options.balance!(signal),
-                    new ConnectError("INTERNAL", "Balance read timed out"),
-                ),
+                await bounded(grant, expiresAtMs, async (signal) => options.balance!(signal)),
             );
-            live(grant);
+            live(grant, expiresAtMs);
             const balance = arkade.available * 1000;
             requireThat(Number.isSafeInteger(balance), "Balance exceeds safe millisatoshi range");
             return { balance, arkade };
@@ -226,7 +243,6 @@ export function session(options: WalletOptions, peer: Peer) {
         if (method === "ark_pay") {
             const payment = checked(() => checkPayment(params, meta));
             await prompt({ ...common, method, payment });
-            live(grant);
             let txid: string;
             try {
                 txid = await options.pay!(payment);
@@ -239,9 +255,8 @@ export function session(options: WalletOptions, peer: Peer) {
             return { txid };
         }
         async function sign(digest: string) {
-            live(grant);
             const signature = hex.encode(await signer.signMessage(hex.decode(digest), "schnorr"));
-            live(grant);
+            live(grant, Infinity);
             requireThat(
                 verifySignature(info.arkade.key, digest, signature),
                 "Invalid signer response",
@@ -260,7 +275,7 @@ export function session(options: WalletOptions, peer: Peer) {
         }
         restricted("Unsupported request");
     }
-    const handle: Handler = async ({ method, params, grantId }, expiresAtMs = Infinity) => {
+    const handle: Handler = async ({ method, params, grantId }, expiresAtMs) => {
         const error = (code: string, message: string): Response => ({
             result_type: method,
             result: null,
@@ -268,9 +283,8 @@ export function session(options: WalletOptions, peer: Peer) {
         });
         if (busy) return error("RATE_LIMITED", "Wallet busy");
         busy = true;
-        requestDeadline = expiresAtMs;
         try {
-            const result = await dispatch(method, structuredClone(params), grantId);
+            const result = await dispatch(method, structuredClone(params), grantId, expiresAtMs);
             return { result_type: method, result: structuredClone(result), error: null };
         } catch (e) {
             return e instanceof ConnectError
@@ -278,16 +292,13 @@ export function session(options: WalletOptions, peer: Peer) {
                 : error("INTERNAL", "Wallet request failed");
         } finally {
             busy = false;
-            requestDeadline = Infinity;
         }
     };
     return {
         handle,
         grantAccess,
         revoke() {
-            revoked = true;
-            active = undefined;
-            pending?.abort();
+            life.abort(ended());
         },
     };
 }

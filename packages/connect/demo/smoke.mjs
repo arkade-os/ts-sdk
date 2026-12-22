@@ -107,7 +107,7 @@ try {
         );
         await wallet.locator("#revoke").click();
         await game.locator("#refresh").click();
-        await game.getByText(/revoked/).waitFor();
+        await game.getByText("Connection ended").waitFor();
         assert.equal(await entries.count(), game === app ? 1 : 50);
     }
     await app.locator("#browse").click();

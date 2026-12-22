@@ -11,6 +11,8 @@ import {
     checkPayment,
     checkBalance,
     ConnectError,
+    ended,
+    endOf,
     record,
     checkOrigin,
 } from "./protocol.js";
@@ -33,12 +35,9 @@ export async function call(
 export function client(transport: Transport, params: ConnectParams, info: Info) {
     const { arkade } = info;
     function checkAccess(method: string) {
-        if (
-            !info.methods.includes(method) ||
-            (params.expires_at !== undefined && params.expires_at <= Date.now() / 1000)
-        ) {
-            throw new ConnectError("RESTRICTED", "Missing or expired grant");
-        }
+        if (endOf(params) <= Date.now()) throw ended();
+        if (!info.methods.includes(method))
+            throw new ConnectError("RESTRICTED", "Method not granted");
     }
     return {
         info: structuredClone(info),

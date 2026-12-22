@@ -4,8 +4,10 @@ import { v2 as nip44 } from "nostr-tools/nip44";
 import { finalizeEvent, getPublicKey, verifyEvent, type Event } from "nostr-tools/pure";
 import { Inbox, split, tag } from "./chunks.js";
 import {
+    deadline,
     isRequest,
     isResponse,
+    MAX_REQUEST_MS,
     type Handler,
     type Request,
     type Response,
@@ -28,7 +30,6 @@ export async function releaseSubscription(unsubscribe?: () => void) {
 
 const REQUEST = 23194;
 const RESPONSE = 23195;
-const TIMEOUT = 60;
 
 function channel(
     bus: EventBus,
@@ -74,7 +75,10 @@ function channel(
         if (kind === RESPONSE ? !reply || !/^[0-9a-f]{64}$/.test(reply) : reply != null) return;
         const expiration = tag(event, "expiration")?.[1];
         if (expiration != null && !/^\d{1,12}$/.test(expiration)) return;
-        const expires = Math.min(created_at + 120, Number(expiration ?? Infinity)) * 1000;
+        const expires = Math.min(
+            created_at * 1000 + MAX_REQUEST_MS,
+            Number(expiration ?? Infinity) * 1000,
+        );
         if (!Number.isSafeInteger(expires) || expires <= now) return;
 
         // A bus may deliver a mutated object with nostr-tools' verification cache attached.
@@ -96,16 +100,11 @@ function channel(
     });
 
     return {
-        encode(body: Request | Response, reply?: string) {
+        encode(body: Request | Response, extra: string[]) {
             if (closed) throw new Error("Relay closed");
             const parts = split(body);
             const created_at = Math.floor(Date.now() / 1000);
-            const common = [
-                ["p", peer],
-                ["encryption", "nip44_v2"],
-            ];
-            if (reply) common.push(["e", reply]);
-            else common.push(["expiration", String(created_at + TIMEOUT)]);
+            const common = [["p", peer], ["encryption", "nip44_v2"], extra];
             if (parts.length > 1) {
                 const id = crypto.getRandomValues(new Uint8Array(16));
                 common.push(["c", hex.encode(id)]);
@@ -115,7 +114,7 @@ function channel(
                 if (parts.length > 1) tags.push(["chunk", String(i), String(parts.length)]);
                 return finalizeEvent(
                     {
-                        kind: reply ? RESPONSE : REQUEST,
+                        kind: kind === REQUEST ? RESPONSE : REQUEST,
                         created_at,
                         tags,
                         content: nip44.encrypt(text, key),
@@ -168,15 +167,16 @@ export function relayTransport(bus: EventBus, secret: Uint8Array, wallet: string
     });
 
     return {
-        async request(request) {
+        async request(request, expiresAtMs = deadline(request.method)) {
             if (!isRequest(request)) throw new TypeError("Invalid request");
             if (pending.size >= 32) throw new Error("Too many pending requests");
-            const events = socket.encode(request);
+            const expiration = String(Math.floor(expiresAtMs / 1000));
+            const events = socket.encode(request, ["expiration", expiration]);
             const id = events[0].id;
             return new Promise<Response>((resolve, reject) => {
                 const timer = setTimeout(
                     () => fail(id, new DOMException("Wallet request timed out", "TimeoutError")),
-                    TIMEOUT * 1000,
+                    expiresAtMs - Date.now(),
                 );
                 pending.set(id, { method: request.method, resolve, reject, timer });
                 socket.send(events).catch((error) => fail(id, error));
@@ -207,7 +207,7 @@ export function serveRelay(
                 error: { code: "INTERNAL", message: "Wallet request failed" },
             };
         }
-        await socket.send(socket.encode(response, id));
+        await socket.send(socket.encode(response, ["e", id]));
     }
 
     const socket = channel(bus, secret, app, REQUEST, (body, id, expires) => {

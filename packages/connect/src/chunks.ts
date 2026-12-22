@@ -75,13 +75,7 @@ export class Inbox {
         let group = this.groups.get(key);
         if (!group) {
             if (this.groups.size >= 8) return;
-            const end = Math.min(expires, now + 120_000);
-            group = {
-                parts: new Map(),
-                count,
-                expires: end,
-                timer: expireAt(end),
-            };
+            group = { parts: new Map(), count, expires, timer: expireAt(expires) };
             this.groups.set(key, group);
         }
         if (count !== group.count || group.parts.has(index)) return;

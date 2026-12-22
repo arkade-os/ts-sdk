@@ -258,6 +258,25 @@ test("asks only for get_info pending confirmation and aborts on a competing auth
     expect(listeners.size).toBe(0);
 });
 
+test("waits for the user as long as the grant lives", async () => {
+    vi.useFakeTimers();
+    const { bus, link, wallet, listeners } = await setup();
+    const expires = Math.floor(Date.now() / 1000) + 3600;
+    const answer = (minutes: number) =>
+        answerPairing(bus, generateSecretKey(), link + "&expires_at=" + expires, {
+            ...wallet,
+            approve: () =>
+                new Promise((resolve) => setTimeout(() => resolve(true), minutes * 60_000)),
+        });
+    const patient = answer(20);
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    (await patient).close();
+    const late = expect(answer(50)).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await vi.advanceTimersByTimeAsync(40 * 60_000);
+    await late;
+    expect(listeners.size).toBe(0);
+});
+
 test("either party can decline pairing", async () => {
     const { app, bus, link, wallet, requests, listeners } = await setup();
     await expect(

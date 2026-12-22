@@ -2,7 +2,7 @@ import { finalizeEvent, getPublicKey, verifyEvent, type Event } from "nostr-tool
 import { tag } from "./chunks.js";
 import { client, call, type Connection } from "./client.js";
 import { parsePairing } from "./links.js";
-import { checkInfo, ConnectError, requireThat, type Info } from "./protocol.js";
+import { checkInfo, ConnectError, endOf, requireThat, type Info } from "./protocol.js";
 import { relayTransport, releaseSubscription, serveRelay, type EventBus } from "./relay.js";
 import { session, type WalletOptions } from "./wallet.js";
 
@@ -153,7 +153,7 @@ export async function pairWallet(
 ): Promise<Connection & { binding: RelayBinding }> {
     const { pubkey, state, relays, ...params } = parsePairing(link);
     requireThat(getPublicKey(secret) === pubkey, "Pairing key mismatch");
-    const deadline = Math.min(startedAt + 600_000, (params.expires_at ?? Infinity) * 1000);
+    const deadline = Math.min(startedAt + 600_000, endOf(params));
     requireThat(
         Number.isSafeInteger(startedAt) && startedAt <= Date.now() && deadline > Date.now(),
         "Expired pairing",

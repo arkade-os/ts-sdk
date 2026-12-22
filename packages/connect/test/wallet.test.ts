@@ -2,7 +2,13 @@ import { DefaultVtxo, SingleKey } from "@arkade-os/sdk";
 import { hex } from "@scure/base";
 import { afterEach, expect, it, vi } from "vitest";
 import { call, client } from "../src/client.js";
-import { checkInfo, ConnectError, type ConnectParams } from "../src/protocol.js";
+import {
+    checkInfo,
+    ConnectError,
+    type ConnectParams,
+    deadline,
+    type Request,
+} from "../src/protocol.js";
 import { type Approval, session, type WalletOptions } from "../src/wallet.js";
 
 const origin = "https://game.example";
@@ -47,7 +53,10 @@ function wallet(overrides: Partial<WalletOptions> = {}, appOrigin = origin) {
         ...overrides,
     };
     const { handle, revoke } = session(options, { origin: appOrigin });
-    const transport = { request: handle, close: revoke };
+    const transport = {
+        request: (request: Request, end = deadline(request.method)) => handle(request, end),
+        close: revoke,
+    };
     let grantId: string | undefined;
     const send = (method: string, params: unknown = {}) =>
         call(transport, method, params, method === "connect" ? undefined : grantId);
@@ -156,7 +165,7 @@ it("keeps identical frame grants but refuses the previous client before promptin
     expect((await connect()).info.arkade.grantId).toBe(first.info.arkade.grantId);
     const replacement = await connect(named("new-domain"));
     const fields = [{ name: "kind", size: 1, type: "uint" as const, value: "2" }];
-    await expect(first.signMessage({ fields })).rejects.toMatchObject({ code: "RESTRICTED" });
+    await expect(first.signMessage({ fields })).rejects.toMatchObject({ code: "UNAUTHORIZED" });
     expect(approve).toHaveBeenCalledTimes(2);
     await expect(replacement.signMessage({ fields })).resolves.toHaveProperty("signature");
 });
@@ -186,8 +195,8 @@ it("releases a stalled balance read without waiting for the provider", async () 
                 assets: [],
             }),
     }).connect();
-    const timeout = expect(app.balance()).rejects.toThrow("Balance read timed out");
-    await vi.advanceTimersByTimeAsync(55_000);
+    const timeout = expect(app.balance()).rejects.toMatchObject({ code: "EXPIRED" });
+    await vi.advanceTimersByTimeAsync(60_000);
     await timeout;
     expect((await app.balance()).available).toBe(1);
 });
@@ -236,7 +245,7 @@ it.each(["revoke", "expire", "decline"])(
         });
         const app = await connect({ ...grant, expires_at: Math.floor(Date.now() / 1000) + 10 });
         await expect(app.pay(payment)).rejects.toMatchObject({
-            code: action === "decline" ? "USER_REJECTED" : "RESTRICTED",
+            code: action === "decline" ? "USER_REJECTED" : "UNAUTHORIZED",
         });
         expect(pay).not.toHaveBeenCalled();
     },
@@ -259,9 +268,9 @@ it("honors the original relay deadline even when a payment arrived late", async 
             params: { recipients: [payment] },
             grantId: current.info.arkade.grantId,
         },
-        Date.now() + 1000,
+        Date.now() + 6000,
     );
-    expect(response.error?.code).toBe("RESTRICTED");
+    expect(response.error?.code).toBe("EXPIRED");
     expect(pay).not.toHaveBeenCalled();
 });
 
@@ -291,11 +300,18 @@ it("dispatches the reviewed payment once and refuses overlapping requests", asyn
 
 it("closes a stalled approval before the request times out and releases the session", async () => {
     vi.useFakeTimers();
-    const app = await wallet({
-        approve: async ({ method }) => method === "connect" || new Promise<boolean>(() => {}),
-    }).connect();
-    const refused = expect(app.pay(payment)).rejects.toMatchObject({ code: "USER_REJECTED" });
-    await vi.advanceTimersByTimeAsync(55_000);
+    const approve = vi.fn(
+        async ({ method }: Approval) => method === "connect" || new Promise<boolean>(() => {}),
+    );
+    const app = await wallet({ approve }).connect();
+    const refused = expect(app.pay(payment)).rejects.toMatchObject({ code: "EXPIRED" });
+    const end = Date.now() + 295_000;
+    await vi.advanceTimersByTimeAsync(294_999);
+    expect(approve).toHaveBeenLastCalledWith(
+        expect.objectContaining({ method: "ark_pay", expiresAtMs: end }),
+        expect.objectContaining({ aborted: false }),
+    );
+    await vi.advanceTimersByTimeAsync(1);
     await refused;
     expect((await app.balance()).available).toBe(550);
 });
@@ -370,6 +386,6 @@ it("keeps a confirmed receipt if access ends during execution", async () => {
     const { connect, revoke } = wallet({ pay });
     const app = await connect();
     await expect(app.pay(payment)).resolves.toBe(txid);
-    await expect(app.pay(payment)).rejects.toMatchObject({ code: "RESTRICTED" });
+    await expect(app.pay(payment)).rejects.toMatchObject({ code: "UNAUTHORIZED" });
     expect(pay).toHaveBeenCalledOnce();
 });

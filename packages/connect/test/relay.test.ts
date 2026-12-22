@@ -93,6 +93,48 @@ test("accepts parts of up to 60,000 bytes", () => {
     close();
 });
 
+test.each([
+    ["get_balance", 60, 60],
+    ["ark_pay", 300, 300],
+    ["ark_pay", 500, 300],
+])("gives %s a deadline (seconds: %i, accepted: %i)", async (method, seconds, accepted) => {
+    vi.useFakeTimers({ now: 1_800_000_000_000 });
+    const handle = vi.fn<Handler>(async () => ({ result_type: method, result: {} }));
+    const { client, sent, deliver, close } = setup(handle);
+    const now = Date.now();
+    const result = client.request(
+        { method, params: {} },
+        ...(seconds > 300 ? [now + seconds * 1000] : []),
+    );
+    const timeout = expect(result).rejects.toMatchObject({ name: "TimeoutError" });
+    expect(sent[0].tags).toContainEqual(["expiration", String(now / 1000 + seconds)]);
+    deliver(sent[0]);
+    expect(handle).toHaveBeenCalledExactlyOnceWith(expect.anything(), now + accepted * 1000);
+    await vi.advanceTimersByTimeAsync(seconds * 1000 - 1);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await timeout;
+    client.close();
+    close();
+});
+
+test("keeps the deadline of a request that comes in parts", async () => {
+    vi.useFakeTimers({ now: 1_800_000_000_000 });
+    const handle = vi.fn<Handler>(async () => ({ result_type: "ark_sign_tx", result: {} }));
+    const { client, sent, deliver, close } = setup(handle);
+    const params = { tx: "x".repeat(60_000) };
+    const pending = client.request({ method: "ark_sign_tx", params });
+    const closed = expect(pending).rejects.toThrow("closed");
+    await vi.advanceTimersByTimeAsync(0);
+    deliver(sent[0]);
+    await vi.advanceTimersByTimeAsync(150_000);
+    deliver(sent[1]);
+    expect(handle).toHaveBeenCalledExactlyOnceWith(expect.anything(), Date.now() + 150_000);
+    client.close();
+    close();
+    await closed;
+});
+
 test("ignores an invalid signature, duplicate recipients, expired requests and other peers", async () => {
     const { client, sent, deliver, calls, app, close } = setup();
     const result = client.request(request);

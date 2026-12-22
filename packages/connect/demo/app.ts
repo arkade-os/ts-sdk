@@ -111,14 +111,14 @@ function action(id: string, run: () => Promise<void>) {
                 page("reconnect");
             } else if (
                 !connection ||
-                (error instanceof ConnectError && error.code === "RESTRICTED")
+                (error instanceof ConnectError && error.code === "UNAUTHORIZED")
             )
                 disconnect();
             if (id === "pay" && error instanceof ConnectError) {
                 if (error.code === "INSUFFICIENT_BALANCE") {
                     clearPurchase();
                     showBalance("Balance changed");
-                } else if (["USER_REJECTED", "RESTRICTED", "RATE_LIMITED"].includes(error.code))
+                } else if (["USER_REJECTED", "EXPIRED", "RATE_LIMITED"].includes(error.code))
                     clearPurchase();
             }
             if (id === "pay" && purchaseTime !== null) {
