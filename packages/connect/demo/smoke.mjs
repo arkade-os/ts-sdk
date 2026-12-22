@@ -228,9 +228,16 @@ try {
     await app.getByText(/Disconnected/).waitFor();
     await app.reload();
     await app.locator("#connect:enabled").waitFor();
+    const left = await openWallet();
+    await app.locator("#accept").click();
+    await app.getByText("12,500 sats", { exact: true }).waitFor();
+    await app.locator("#disconnect").click();
+    await app.getByText(/Disconnected/).waitFor();
+    await left.getByText("Skyvault ended the connection").waitFor();
+    assert.equal(await left.locator("#revoke").isVisible(), false);
     assert.deepEqual(errors, []);
     console.log(
-        "Relay resume after outage, address comparison, decline, pass, payment, contract return, revoke and forget passed",
+        "Relay resume after outage, address comparison, decline, pass, payment, contract return, revoke, forget and logout passed",
     );
 } finally {
     await browser?.close();

@@ -42,7 +42,21 @@ export function client(transport: Transport, params: ConnectParams, info: Info) 
     }
     return {
         info: structuredClone(info),
+        /** Ends local communication only. The grant stays valid, see `logout`. */
         close: () => transport.close(),
+        /** Ends the grant in the wallet, then closes. If the wallet does not answer, this rejects and
+         * stays open for another try. Do not let the user wait for it. In a frame the wallet alone
+         * ends the grant. */
+        async logout() {
+            try {
+                checkAccess("logout");
+                await call(transport, "logout");
+            } catch (error) {
+                const over = error instanceof ConnectError && error.code === "UNAUTHORIZED";
+                if (!over) throw error;
+            }
+            transport.close();
+        },
         async balance() {
             checkAccess("get_balance");
             const result = await call(transport, "get_balance", {}, arkade.grantId);

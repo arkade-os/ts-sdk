@@ -324,6 +324,89 @@ test("the signal cancels a prompt or an announcement, but not a served pairing",
     service.close();
 });
 
+test("an app ends the connection in the wallet before it gets an answer", async () => {
+    const { app, bus, link, wallet, announcements, listeners } = await setup();
+    const paired = pairWallet(bus, app, link, Date.now(), async () => true);
+    const stored: string[] = [];
+    let failure: Error | undefined = new Error("Disk full");
+    async function onLogout() {
+        await Promise.resolve();
+        if (failure) throw failure;
+        stored.push("ended");
+    }
+    const key = generateSecretKey();
+    const service = await answerPairing(bus, key, link, wallet, { onLogout });
+    const connection = await paired;
+    expect(connection.info.methods).toEqual(["get_info", "ark_sign_message", "logout"]);
+    expect(announcements()[0].content).toBe("get_info ark_sign_message logout");
+    expect(announcements()[0].tags).toContainEqual(["extensions", "08 14 ark"]);
+    // Neither side is done until the wallet has stored the end.
+    await expect(connection.logout()).rejects.toMatchObject({ code: "INTERNAL" });
+    failure = undefined;
+    await connection.logout();
+    expect(stored).toEqual(["ended"]);
+    expect(listeners.size).toBe(1);
+    const again = relayTransport(bus, app, getPublicKey(key));
+    await expect(again.request({ method: "logout", params: {} })).resolves.toMatchObject({
+        result: {},
+        error: null,
+    });
+    await expect(again.request({ method: "get_info", params: {} })).resolves.toMatchObject({
+        error: { code: "UNAUTHORIZED" },
+    });
+    again.close();
+    service.close();
+    expect(listeners.size).toBe(0);
+});
+
+test.each(["declines", "gives up"])("tells the wallet when the app %s", async (action) => {
+    const { app, bus, link, wallet, listeners } = await setup();
+    const controller = new AbortController();
+    const reason = new Error("Pairing cancelled");
+    const paired = pairWallet(
+        bus,
+        app,
+        link,
+        Date.now(),
+        async () => {
+            if (action === "declines") return false;
+            controller.abort(reason);
+            return true;
+        },
+        controller.signal,
+    );
+    const rejected = expect(paired).rejects.toBeInstanceOf(Error);
+    const onLogout = vi.fn();
+    const service = await answerPairing(bus, generateSecretKey(), link, wallet, { onLogout });
+    await rejected;
+    await vi.waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
+    service.close();
+    expect(listeners.size).toBe(0);
+});
+
+test("an app that gives up early ends the announcement of the wallet", async () => {
+    const { app, bus, link, wallet, requests, listeners } = await setup();
+    const controller = new AbortController();
+    const paired = pairWallet(bus, app, link, Date.now(), async () => true, controller.signal);
+    const unconfirmed: EventBus = {
+        ...bus,
+        async publish(event) {
+            await bus.publish(event);
+            if (event.kind === 13194) await new Promise(() => {});
+        },
+    };
+    const onLogout = vi.fn();
+    const answer = answerPairing(unconfirmed, generateSecretKey(), link, wallet, { onLogout });
+    const refused = expect(answer).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await vi.waitFor(() => expect(requests()).toHaveLength(1));
+    const reason = new Error("Pairing cancelled");
+    controller.abort(reason);
+    await expect(paired).rejects.toBe(reason);
+    await refused;
+    expect(onLogout).toHaveBeenCalledOnce();
+    expect(listeners.size).toBe(0);
+});
+
 test("cancelling a resume releases its subscription and never starts another request", async () => {
     vi.useFakeTimers();
     const { app, bus, link, wallet, listeners, requests } = await setup();

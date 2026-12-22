@@ -226,7 +226,7 @@ export function session(
             {
                 alias,
                 network,
-                methods,
+                methods: "pubkey" in peer ? [...methods, "logout"] : methods,
                 arkade: {
                     network,
                     operatorPubkey,

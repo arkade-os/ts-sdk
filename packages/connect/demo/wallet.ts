@@ -105,6 +105,12 @@ function granted(name: string, compare: boolean) {
     element("revoke").hidden = false;
     element<HTMLDetailsElement>("payout").open = true;
 }
+function ended(heading: string) {
+    element("revoke").hidden = true;
+    element("heading").textContent = heading;
+    element("hint").textContent = "Reload to start a new demo wallet.";
+    notice("");
+}
 function approve(request: Approval, signal: AbortSignal) {
     if (request.method === "ark_pay") {
         const { payment, peer } = request;
@@ -236,7 +242,9 @@ async function start() {
             element("mode").textContent = online ? "Local relay" : "Relay offline · Retrying…";
         });
         try {
-            const handle = await answerPairing(bus, generateSecretKey(), link, options);
+            const handle = await answerPairing(bus, generateSecretKey(), link, options, {
+                onLogout: () => ended(name + " ended the connection"),
+            });
             return { ...handle, name };
         } catch (error) {
             bus.close();
@@ -252,10 +260,7 @@ try {
     const handle = await start();
     element("revoke").onclick = () => {
         handle.revoke();
-        element("revoke").hidden = true;
-        element("heading").textContent = "Access revoked";
-        element("hint").textContent = "Reload to start a new demo wallet.";
-        notice("");
+        ended("Access revoked");
     };
     if ("name" in handle) granted(handle.name, true);
 } catch (error) {

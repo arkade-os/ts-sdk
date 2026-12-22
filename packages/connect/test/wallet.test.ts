@@ -99,6 +99,12 @@ it("discloses only discovery data until the user grants access", async () => {
     expect(approve).not.toHaveBeenCalled();
 });
 
+it("leaves the end of a frame connection to the wallet", async () => {
+    const app = await wallet().connect();
+    expect(app.info.methods).toEqual(grant.request_methods);
+    await expect(app.logout()).rejects.toMatchObject({ code: "RESTRICTED" });
+});
+
 it("reuses identical grants and retains the narrower grant after a declined upgrade", async () => {
     const approve = vi.fn(async () => false).mockResolvedValueOnce(true);
     const { connect, send } = wallet({ approve });

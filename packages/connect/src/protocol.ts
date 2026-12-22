@@ -23,9 +23,9 @@ export interface Transport {
 /** A strfry relay keeps an ephemeral event for this time. */
 export const MAX_REQUEST_MS = 300_000;
 
-/** One minute for a read. The user needs more, for example to unlock the wallet and find a card. */
+/** One minute, or five if the user has to answer, for example to unlock the wallet and find a card. */
 export const deadline = (method: string) =>
-    Date.now() + (["get_info", "get_balance"].includes(method) ? 60_000 : MAX_REQUEST_MS);
+    Date.now() + (["get_info", "get_balance", "logout"].includes(method) ? 60_000 : MAX_REQUEST_MS);
 
 export interface Metadata {
     network: string;
@@ -248,6 +248,8 @@ export function checkInfo(result: unknown, params: ConnectParams): Info {
     const expected = params.metadata.arkade;
     const { network, alias, methods, arkade } = record(result);
     const info = record(arkade);
+    // A wallet grants `logout` without a request.
+    const granted = Array.isArray(methods) ? methods.filter((method) => method !== "logout") : [];
     requireThat(
         network === expected.network &&
             info.network === network &&
@@ -255,11 +257,10 @@ export function checkInfo(result: unknown, params: ConnectParams): Info {
             info.prefix === expected.prefix &&
             info.keyMode === "wallet" &&
             typeof alias === "string" &&
-            Array.isArray(methods) &&
-            methods.length === params.request_methods.length &&
-            params.request_methods.every((m) => methods.includes(m)) &&
+            granted.length === params.request_methods.length &&
+            params.request_methods.every((m) => granted.includes(m)) &&
             Array.isArray(info.capabilities) &&
-            (!methods.includes("ark_sign_tx") ||
+            (!granted.includes("ark_sign_tx") ||
                 info.capabilities.includes("contract_return_v1")) &&
             info.capabilities.every((c) => typeof c === "string"),
         "Wallet grant differs from request",

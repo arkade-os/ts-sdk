@@ -133,8 +133,17 @@ function action(id: string, run: () => Promise<void>) {
     };
 }
 
-const disconnected = "Disconnected. Revoke the grant in your wallet to end access.";
+const disconnected = "Disconnected. If your wallet still shows Skyvault, revoke it there.";
 function forget() {
+    if (connection && !embedded) {
+        // The wallet can be gone, so the user does not wait for its answer.
+        const relays = bus;
+        connection
+            .logout()
+            .catch(() => {})
+            .finally(() => relays?.close());
+        connection = bus = undefined;
+    }
     disconnect();
     notice(disconnected);
 }

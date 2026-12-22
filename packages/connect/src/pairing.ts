@@ -37,6 +37,10 @@ export interface ServeOptions extends RelayHooks {
     announce?: boolean;
     /** Cancels the start only. */
     signal?: AbortSignal;
+    /** The app has ended the connection. Store the end before the promise resolves, because the app
+     * gets its answer then. Call `close` some seconds later, so that the answer still gets out. A
+     * repeated `logout` runs this again. */
+    onLogout?: () => void | Promise<void>;
 }
 
 export interface ServedPairing {
@@ -101,10 +105,11 @@ export async function approvePairing(
 }
 
 /** Serves an approved pairing, also after a restart, and never asks for the grant again. Rejects
- * with `UNEXPLAINED` if the signing key, the network, the operator key or the expiry no longer fits.
- * After any other failure nothing is served, but the binding is good for another try with the same
- * service key. If you give up, take the app out of `prefixes`. Use one service key per pairing,
- * because a later announcement replaces an earlier one of its key. */
+ * with `UNEXPLAINED` if the signing key, the network, the operator key or the expiry no longer fits,
+ * and with `UNAUTHORIZED` if the grant ends meanwhile. After any other failure nothing is served, but
+ * the binding is good for another try with the same service key. If you give up, take the app out of
+ * `prefixes`. Use one service key per pairing, because a later announcement replaces an earlier one
+ * of its key. */
 export async function servePairing(
     bus: EventBus,
     secret: Uint8Array,
@@ -131,6 +136,11 @@ export async function servePairing(
             secret,
             pubkey,
             async (request, expires) => {
+                if (request.method === "logout") {
+                    connection.revoke();
+                    await options.onLogout?.();
+                    return { result_type: "logout", result: {}, error: null };
+                }
                 if (announcing && request.method !== "get_info")
                     return refusal(request.method, "RATE_LIMITED", "Pairing in progress");
                 if (announcing) await announced;
@@ -146,7 +156,7 @@ export async function servePairing(
                     tags: [
                         ["p", pubkey],
                         ["state", state],
-                        ["extensions", "08 ark"],
+                        ["extensions", "08 14 ark"],
                         ["encryption", "nip44_v2"],
                     ],
                     content: info.methods.join(" "),
@@ -221,6 +231,8 @@ export async function pairWallet(
         function fail(error: unknown) {
             if (stop.signal.aborted) return;
             done();
+            // The wallet already shows a connection. Do not wait for its answer.
+            if (transport) call(transport, "logout").catch(() => {});
             transport?.close();
             reject(error);
         }
