@@ -348,10 +348,11 @@ describe("collabExitRail", () => {
                 });
             });
 
-            it("stops reading after three hours", async () => {
+            it("stops reading, and listening, after three hours", async () => {
                 await withTimers(async () => {
-                    const { ex } = await paying({ status: "pending" });
+                    const { ex, world } = await paying({ status: "pending" });
                     await tick(3 * 60 * MINUTE);
+                    expect(world.listeners.size).toBe(0);
                     const reads = ex.collabExitStatus.mock.calls.length;
                     await tick(10 * MINUTE);
                     expect(ex.collabExitStatus.mock.calls.length).toBe(reads);

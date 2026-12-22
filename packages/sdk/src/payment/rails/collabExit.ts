@@ -61,7 +61,8 @@ const EXIT_REREADS = 3 * 60;
 /**
  * Resolves once the executor exits the coin `fundingTxid` paid to `address`, and rejects with
  * {@link CollabExitReturnedError} once the wallet takes it back. Stays pending if the wallet is
- * disposed first.
+ * disposed first, or if the exit is still unknown when the three-hour read budget ends: the
+ * subscription ends with it, and only {@link IExecutorManager.collabExitStatus} follows it after.
  */
 async function untilExitLands(
     manager: IContractManager,
@@ -124,7 +125,10 @@ async function untilExitLands(
         void read();
         let left = EXIT_REREADS;
         timer = setInterval(() => {
-            if (--left === 0) clearInterval(timer);
+            // The last tick drops the subscription too: past the budget only an app's own
+            // collabExitStatus can follow the payment, and an abandoned handle must not keep
+            // the wallet's listener alive for the life of the process.
+            if (--left === 0) stop();
             void read();
         }, EXIT_REREAD_INTERVAL_MS);
         // A pending payment must not keep a process alive.
@@ -254,10 +258,10 @@ function exitFee(fees: FeeInfo, amount: number, script: Uint8Array, expiry?: Dat
  *
  * The handle reports `sent` once the contract is funded, `settled` once the recipient is paid, and
  * `failed` with {@link CollabExitReturnedError} once the money came back. **`settled()` waits for
- * the batch, or over an hour when the exit fails**, and with no limit once the timed reads stop,
- * after three hours, leaving only the contract's events: unblock a UI on `sent`, or pass
- * `timeoutMs`. To ask after a restart, store `contractAddress` and `txid` of the `sent` result and pass them to
- * {@link IExecutorManager.collabExitStatus}.
+ * the batch, or over an hour when the exit fails**; after three hours the handle stops watching, so
+ * a payment still in doubt stays pending and only {@link IExecutorManager.collabExitStatus} follows
+ * it: unblock a UI on `sent`, or pass `timeoutMs`. Store `contractAddress` and `txid` of the `sent`
+ * result to ask later, after a restart too.
  */
 export function collabExitRail(deps: {
     executor: () => Promise<CollabExitExecutor | undefined>;
