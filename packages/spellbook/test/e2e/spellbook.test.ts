@@ -3,6 +3,7 @@ import { keccak_256 } from "@noble/hashes/sha3.js";
 import { compile } from "@arkade-os/sdk/compiler";
 import {
     arkade,
+    asset,
     networks,
     RestIndexerProvider,
     RestOperatorProvider,
@@ -10,16 +11,18 @@ import {
     type VirtualCoin,
 } from "@arkade-os/sdk";
 import { expect, it, vi } from "vitest";
-import { DIA, OCR2 } from "../../src";
+import { DIA, OCR2, Vault } from "../../src";
 import apple from "../fixtures/aapl-ocr2.json";
+import claimVault from "../fixtures/claim-vault.ark";
 import diaRotation from "../fixtures/dia-rotation.ark";
 import ocr2Floor from "../fixtures/ocr2-floor.ark";
 import priceFloor from "../fixtures/price-floor.ark";
 
 const operatorUrl = `http://localhost:${process.env.ARKD_PORT ?? "7070"}`;
 const indexer = new RestIndexerProvider(operatorUrl);
-const connect = () =>
+const connect = (identity?: SingleKey) =>
     arkade.Arkade.connect({
+        identity,
         arkade: new RestOperatorProvider(operatorUrl),
         indexer,
         network: networks.regtest,
@@ -118,6 +121,113 @@ it("binds a published OCR2 price to its signers and time", { timeout: TIMEOUT },
     expect(await vtxosAt(receiver)).toContainEqual(
         expect.objectContaining({ value: Number(AMOUNT) }),
     );
+});
+
+it("redeems claims from a vault that keeps its control until it closes", {
+    timeout: TIMEOUT,
+}, async () => {
+    const identity = SingleKey.fromRandomBytes();
+    const ark = await connect(identity);
+    const wallet = ark.contract(
+        {
+            version: 1,
+            params: [
+                { name: "user", type: "pubkey" },
+                { name: "operatorKey", type: "pubkey" },
+            ],
+            functions: { spend: { tapscript: { signers: ["$user", "$operatorKey"] } } },
+        },
+        { user: await identity.xOnlyPublicKey(), operatorKey: ark.operatorKey },
+    );
+    const issue = (amount: bigint) =>
+        asset.AssetGroup.create(null, null, [], [asset.AssetOutput.create(0, amount)], []);
+    const { txid: issuance } = await wallet.functions
+        .spend()
+        .from(await fund(wallet))
+        .to(wallet.pkScript, AMOUNT)
+        .withPacket(asset.Packet.create([issue(1n), issue(3n), issue(3n)]))
+        .send();
+    const [control, claim, counter] = [0, 1, 2].map((gidx) =>
+        asset.AssetId.create(issuance, gidx).toString(),
+    );
+    const id = (gidx: bigint) => ({ txid: Buffer.from(issuance, "hex").reverse(), gidx });
+    const lender = await randomP2TR();
+    const { program } = await compile(
+        { entry: "claim-vault.ark", files: { "claim-vault.ark": claimVault, ...Vault.files } },
+        { singleOperatorKey: true },
+    );
+    const vault = ark.contract(program, {
+        controlId: id(0n),
+        claimId: id(1n),
+        counterId: id(2n),
+        senior: 2_000n,
+        lender: { version: 1n, program: lender.slice(2) },
+    });
+
+    const coinFrom = (txid: string, { pkScript }: { pkScript: Uint8Array }) =>
+        vi.waitFor(
+            async () => {
+                const coin = (await vtxosAt(pkScript)).find((v) => v.txid === txid);
+                if (!coin) throw new Error(`${txid} is not indexed yet`);
+                return coin;
+            },
+            { timeout: 30_000, interval: 250 },
+        );
+    const move = (assetId: string, vin: number, amount: bigint, vout: number, kept = amount) => ({
+        assetId,
+        inputs: [{ vin, amount }],
+        outputs: kept > 0n ? [{ vout, amount: kept }] : [],
+    });
+    let supply = 3n;
+    let { txid: last } = await wallet.functions
+        .spend()
+        .from(await coinFrom(issuance, wallet))
+        .to(vault.pkScript, 9_000n)
+        .to(wallet.pkScript, 3_000n)
+        .withAsset(move(control, 0, 1n, 0))
+        .withAsset(move(claim, 0, supply, 1))
+        .withAsset(move(counter, 0, supply, 0))
+        .send();
+    const redeem = async (units: bigint, payment: bigint, burned = units, controlVout = 0) => {
+        const [held, owned] = [await coinFrom(last, vault), await coinFrom(last, wallet)];
+        return vault.functions
+            .redeem({ arkadeScript: [units] })
+            .from(held)
+            .from(owned, wallet.unlock.spend())
+            .to(vault.pkScript, BigInt(held.value) - payment)
+            .to(wallet.pkScript, BigInt(owned.value) + payment)
+            .withAsset(move(control, 0, 1n, controlVout))
+            .withAsset(move(claim, 1, supply, 1, supply - burned))
+            .withAsset(move(counter, 0, supply, 0, supply - units))
+            .send();
+    };
+    const close = async (controls: bigint) => {
+        const held = await coinFrom(last, vault);
+        const spend = vault.functions
+            .close()
+            .from(held)
+            .to(lender, BigInt(held.value))
+            .withAsset(move(control, 0, 1n, 0, controls));
+        if (supply > 0n) spend.withAsset(move(counter, 0, supply, 0, 0n));
+        return spend.send();
+    };
+    const refused = (spend: Promise<unknown>) =>
+        expect(spend).rejects.toMatchObject({ name: "INVALID_ARK_PSBT" });
+
+    // One claim of three is worth a third of the 7,000 sats left after the lender, rounded down.
+    await refused(redeem(1n, 2_334n));
+    await refused(redeem(1n, 2_333n, 0n));
+    await refused(redeem(1n, 2_333n, 1n, 1));
+    ({ txid: last } = await redeem(1n, 2_333n));
+    supply = 2n;
+    await refused(close(0n));
+    ({ txid: last } = await redeem(2n, 4_667n));
+    supply = 0n;
+    await refused(close(1n));
+    await close(0n);
+    const [paid] = await vtxosAt(lender);
+    expect(paid).toMatchObject({ value: 2_000 });
+    expect(paid.assets ?? []).toEqual([]);
 });
 
 it("spends only with a price DIA signed", { timeout: TIMEOUT }, async () => {
