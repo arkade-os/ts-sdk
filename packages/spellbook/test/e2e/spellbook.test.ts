@@ -123,9 +123,11 @@ it("binds a published OCR2 price to its signers and time", { timeout: TIMEOUT },
     );
 });
 
-it("redeems claims from a vault that keeps its control until it closes", {
-    timeout: TIMEOUT,
-}, async () => {
+const refused = (spend: Promise<unknown>) =>
+    expect(spend).rejects.toMatchObject({ name: "INVALID_ARK_PSBT" });
+
+// Funds a vault that owes its lender 2,000 sats and has three claims outstanding.
+async function openClaimVault(value: bigint) {
     const identity = SingleKey.fromRandomBytes();
     const ark = await connect(identity);
     const wallet = ark.contract(
@@ -182,15 +184,15 @@ it("redeems claims from a vault that keeps its control until it closes", {
     let { txid: last } = await wallet.functions
         .spend()
         .from(await coinFrom(issuance, wallet))
-        .to(vault.pkScript, 9_000n)
-        .to(wallet.pkScript, 3_000n)
+        .to(vault.pkScript, value)
+        .to(wallet.pkScript, AMOUNT - value)
         .withAsset(move(control, 0, 1n, 0))
         .withAsset(move(claim, 0, supply, 1))
         .withAsset(move(counter, 0, supply, 0))
         .send();
     const redeem = async (units: bigint, payment: bigint, burned = units, controlVout = 0) => {
         const [held, owned] = [await coinFrom(last, vault), await coinFrom(last, wallet)];
-        return vault.functions
+        const { txid } = await vault.functions
             .redeem({ arkadeScript: [units] })
             .from(held)
             .from(owned, wallet.unlock.spend())
@@ -200,6 +202,8 @@ it("redeems claims from a vault that keeps its control until it closes", {
             .withAsset(move(claim, 1, supply, 1, supply - burned))
             .withAsset(move(counter, 0, supply, 0, supply - units))
             .send();
+        last = txid;
+        supply -= units;
     };
     const close = async (controls: bigint) => {
         const held = await coinFrom(last, vault);
@@ -209,25 +213,36 @@ it("redeems claims from a vault that keeps its control until it closes", {
             .to(lender, BigInt(held.value))
             .withAsset(move(control, 0, 1n, 0, controls));
         if (supply > 0n) spend.withAsset(move(counter, 0, supply, 0, 0n));
-        return spend.send();
+        await spend.send();
+        const [paid] = await vtxosAt(lender);
+        expect(paid.assets ?? []).toEqual([]);
+        return paid.value;
     };
-    const refused = (spend: Promise<unknown>) =>
-        expect(spend).rejects.toMatchObject({ name: "INVALID_ARK_PSBT" });
+    return { redeem, close };
+}
 
+it("redeems claims from a vault that keeps its control until it closes", {
+    timeout: TIMEOUT,
+}, async () => {
+    const { redeem, close } = await openClaimVault(9_000n);
     // One claim of three is worth a third of the 7,000 sats left after the lender, rounded down.
     await refused(redeem(1n, 2_334n));
     await refused(redeem(1n, 2_333n, 0n));
     await refused(redeem(1n, 2_333n, 1n, 1));
-    ({ txid: last } = await redeem(1n, 2_333n));
-    supply = 2n;
+    await redeem(1n, 2_333n);
     await refused(close(0n));
-    ({ txid: last } = await redeem(2n, 4_667n));
-    supply = 0n;
+    await redeem(2n, 4_667n);
     await refused(close(1n));
-    await close(0n);
-    const [paid] = await vtxosAt(lender);
-    expect(paid).toMatchObject({ value: 2_000 });
-    expect(paid.assets ?? []).toEqual([]);
+    expect(await close(0n)).toBe(2_000);
+});
+
+it("leaves everything to the lender while the vault holds less than it owes", {
+    timeout: TIMEOUT,
+}, async () => {
+    const { redeem, close } = await openClaimVault(1_500n);
+    await refused(redeem(3n, 1n));
+    await redeem(3n, 0n);
+    expect(await close(0n)).toBe(1_500);
 });
 
 it("spends only with a price DIA signed", { timeout: TIMEOUT }, async () => {
