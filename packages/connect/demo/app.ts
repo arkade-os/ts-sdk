@@ -149,17 +149,12 @@ async function resume(secret: Uint8Array, link: string, binding: RelayBinding) {
         return await resumeRelay(bus, secret, link, binding, stop.signal);
     } catch (error) {
         const unavailable =
-            relayUnavailable(error) ||
-            (error instanceof ConnectError && ["RATE_LIMITED", "INTERNAL"].includes(error.code));
+            relayUnavailable(error) || (error instanceof ConnectError && error.code === "INTERNAL");
         if (!unavailable) throw error;
         // The grant can expire while the relay is unreachable.
         parsePairing(link);
         closeTransport();
-        notice(
-            error instanceof ConnectError && error.code === "RATE_LIMITED"
-                ? "Your wallet is busy. Check for an open request there, then retry the connection."
-                : "Could not reach your wallet. Your connection is still saved in this tab.",
-        );
+        notice("Could not reach your wallet. Your connection is still saved in this tab.");
     } finally {
         element("forget").onclick = forget;
     }

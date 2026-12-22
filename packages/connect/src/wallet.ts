@@ -1,4 +1,3 @@
-import type { Identity } from "@arkade-os/sdk";
 import { hex } from "@scure/base";
 import { reviewMessage, verifySignature } from "./messages.js";
 import {
@@ -52,8 +51,16 @@ export interface WalletOptions {
     network: string;
     operatorPubkey: string;
     payoutAddress: string;
-    /** Wallet-owned signer. signMessage MUST use fresh BIP340 auxiliary randomness. */
-    signer: Pick<Identity, "xOnlyPublicKey" | "signMessage">;
+    signer: {
+        xOnlyPublicKey(): Promise<Uint8Array>;
+        /** MUST use fresh BIP340 auxiliary randomness. Leave it out if the signer cannot sign a
+         * raw digest. The signal ends with the request, the grant or a revoke. */
+        signMessage?(
+            digest: Uint8Array,
+            type: "schnorr",
+            options?: { signal: AbortSignal; expiresAtMs: number },
+        ): Promise<Uint8Array>;
+    };
     /** The owners of each signing name under this key: app origins and pubkeys. Share one map
      * between all peers. Keep it on disk, also after a revoke, because signatures stay valid. */
     prefixes: Map<string, string[]>;
@@ -89,7 +96,7 @@ export function session(options: WalletOptions, peer: Peer) {
     const meta = { network, operatorPubkey };
     const payoutProgram = programOf(payoutAddress, meta);
     let active: { grant: ConnectParams; info: Info } | undefined;
-    let busy = false;
+    const busy = new Set<string>();
     const life = new AbortController();
 
     function live(grant: ConnectParams, expiresAtMs: number) {
@@ -125,6 +132,16 @@ export function session(options: WalletOptions, peer: Peer) {
         }
     }
 
+    async function exclusive<T>(lane: "prompt" | "balance", run: () => Promise<T>) {
+        if (busy.has(lane)) throw new ConnectError("RATE_LIMITED", "Wallet busy");
+        busy.add(lane);
+        try {
+            return await run();
+        } finally {
+            busy.delete(lane);
+        }
+    }
+
     // The answer still has to reach the app.
     const promptEnd = (grant: ConnectParams, expiresAtMs: number) =>
         Math.min(expiresAtMs - 5_000, endOf(grant));
@@ -154,11 +171,14 @@ export function session(options: WalletOptions, peer: Peer) {
         if (
             (methods.includes("ark_pay") && !options.pay) ||
             (methods.includes("ark_sign_tx") && !options.contract) ||
+            (methods.some((method) => method.startsWith("ark_sign")) && !signer.signMessage) ||
             (methods.includes("get_balance") && !options.balance)
         )
             restricted("Requested method unavailable");
         if (active && JSON.stringify(grant) === JSON.stringify(active.grant)) return active.info;
-        const key = hex.encode(await signer.xOnlyPublicKey());
+        const key = hex.encode(
+            await bounded(grant, expiresAtMs, async () => signer.xOnlyPublicKey()),
+        );
         if (methods.includes("ark_sign_tx")) {
             const policy = options.contract!;
             requireThat(
@@ -218,7 +238,8 @@ export function session(options: WalletOptions, peer: Peer) {
         expiresAtMs: number,
     ): Promise<unknown> {
         life.signal.throwIfAborted();
-        if (method === "connect" && "origin" in peer) return grantAccess(params, expiresAtMs);
+        if (method === "connect" && "origin" in peer)
+            return exclusive("prompt", () => grantAccess(params, expiresAtMs));
         if (method === "get_info" || method === "get_balance") record(params, []);
         if (!active && method === "get_info" && "origin" in peer)
             return { alias, network, methods: ["connect"], arkade: meta };
@@ -228,18 +249,29 @@ export function session(options: WalletOptions, peer: Peer) {
         if (grantId !== info.arkade.grantId)
             throw new ConnectError("UNAUTHORIZED", "Grant replaced. Connect again.");
         live(grant, expiresAtMs);
+        if (method === "get_info") return info;
+        if (method === "get_balance") return exclusive("balance", () => read(grant, expiresAtMs));
+        return exclusive("prompt", () => act(method, params, { info, grant }, expiresAtMs));
+    }
+
+    async function read(grant: ConnectParams, expiresAtMs: number) {
+        const arkade = checkBalance(
+            await bounded(grant, expiresAtMs, async (signal) => options.balance!(signal)),
+        );
+        live(grant, expiresAtMs);
+        const balance = arkade.available * 1000;
+        requireThat(Number.isSafeInteger(balance), "Balance exceeds safe millisatoshi range");
+        return { balance, arkade };
+    }
+
+    async function act(
+        method: string,
+        params: unknown,
+        { info, grant }: NonNullable<typeof active>,
+        expiresAtMs: number,
+    ) {
         const end = promptEnd(grant, expiresAtMs);
         const common = { peer, grant, wallet: info.arkade, expiresAtMs: end };
-        if (method === "get_info") return info;
-        if (method === "get_balance") {
-            const arkade = checkBalance(
-                await bounded(grant, expiresAtMs, async (signal) => options.balance!(signal)),
-            );
-            live(grant, expiresAtMs);
-            const balance = arkade.available * 1000;
-            requireThat(Number.isSafeInteger(balance), "Balance exceeds safe millisatoshi range");
-            return { balance, arkade };
-        }
         if (method === "ark_pay") {
             const payment = checked(() => checkPayment(params, meta));
             await prompt({ ...common, method, payment });
@@ -255,7 +287,12 @@ export function session(options: WalletOptions, peer: Peer) {
             return { txid };
         }
         async function sign(digest: string) {
-            const signature = hex.encode(await signer.signMessage(hex.decode(digest), "schnorr"));
+            const signature = hex.encode(
+                await bounded(grant, expiresAtMs, async (signal) =>
+                    signer.signMessage!(hex.decode(digest), "schnorr", { signal, expiresAtMs }),
+                ),
+            );
+            // The user has touched the card for it, so it counts even if it is late.
             live(grant, Infinity);
             requireThat(
                 verifySignature(info.arkade.key, digest, signature),
@@ -281,8 +318,6 @@ export function session(options: WalletOptions, peer: Peer) {
             result: null,
             error: { code, message, ...(code === "UNEXPLAINED" ? { reasons: [message] } : {}) },
         });
-        if (busy) return error("RATE_LIMITED", "Wallet busy");
-        busy = true;
         try {
             const result = await dispatch(method, structuredClone(params), grantId, expiresAtMs);
             return { result_type: method, result: structuredClone(result), error: null };
@@ -290,8 +325,6 @@ export function session(options: WalletOptions, peer: Peer) {
             return e instanceof ConnectError
                 ? error(e.code, e.message)
                 : error("INTERNAL", "Wallet request failed");
-        } finally {
-            busy = false;
         }
     };
     return {

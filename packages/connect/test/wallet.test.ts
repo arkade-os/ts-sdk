@@ -32,6 +32,7 @@ const named = (prefix: string): ConnectParams => ({
     metadata: { arkade: { ...grant.metadata.arkade, prefix } },
 });
 const payment = { address, amount: 330 };
+const move = { type: "uint" as const, size: 1, name: "move", value: "2" };
 const txid = "ab".repeat(32);
 
 function wallet(overrides: Partial<WalletOptions> = {}, appOrigin = origin) {
@@ -164,10 +165,11 @@ it("keeps identical frame grants but refuses the previous client before promptin
     const first = await connect();
     expect((await connect()).info.arkade.grantId).toBe(first.info.arkade.grantId);
     const replacement = await connect(named("new-domain"));
-    const fields = [{ name: "kind", size: 1, type: "uint" as const, value: "2" }];
-    await expect(first.signMessage({ fields })).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await expect(first.signMessage({ fields: [move] })).rejects.toMatchObject({
+        code: "UNAUTHORIZED",
+    });
     expect(approve).toHaveBeenCalledTimes(2);
-    await expect(replacement.signMessage({ fields })).resolves.toHaveProperty("signature");
+    await expect(replacement.signMessage({ fields: [move] })).resolves.toHaveProperty("signature");
 });
 
 it("lets a balance method read its wallet's payout address", async () => {
@@ -205,7 +207,7 @@ it("only signs locally reconstructed messages, with fresh Schnorr randomness", a
     const approve = vi.fn(async () => true);
     const { connect, send } = wallet({ approve });
     const app = await connect();
-    const fields = [{ type: "uint" as const, size: 1, name: "move", value: "2" }];
+    const fields = [move];
     await expect(send("ark_sign_message", { fields, digest: txid })).rejects.toMatchObject({
         code: "UNEXPLAINED",
     });
@@ -314,6 +316,72 @@ it("closes a stalled approval before the request times out and releases the sess
     await vi.advanceTimersByTimeAsync(1);
     await refused;
     expect((await app.balance()).available).toBe(550);
+});
+
+it("answers reads while a prompt is open, but no second prompt", async () => {
+    let decide!: (accepted: boolean) => void;
+    const { connect, send } = wallet({
+        approve: async ({ method }) =>
+            method === "connect" || new Promise((resolve) => (decide = resolve)),
+    });
+    const app = await connect();
+    const paid = app.pay(payment);
+    await vi.waitFor(() => expect(decide).toBeDefined());
+    expect((await app.balance()).available).toBe(550);
+    await expect(app.signMessage({ fields: [] })).rejects.toThrow();
+    await expect(app.pay(payment)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    await expect(send("connect", named("pass"))).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    decide(true);
+    await expect(paid).resolves.toBe(txid);
+});
+
+it.each(["EXPIRED", "UNAUTHORIZED"])(
+    "stops a signer that never answers and releases the session (%s)",
+    async (code) => {
+        vi.useFakeTimers();
+        const signMessage = vi.fn(
+            (_digest: Uint8Array, _type: "schnorr", _options?: { signal: AbortSignal }) =>
+                new Promise<never>(() => {}),
+        );
+        const { connect, revoke } = wallet({
+            signer: { xOnlyPublicKey: async () => pubKey, signMessage },
+        });
+        const app = await connect();
+        const expiresAtMs = Date.now() + 300_000;
+        const refused = expect(app.signMessage({ fields: [move] })).rejects.toMatchObject({ code });
+        await vi.advanceTimersByTimeAsync(299_999);
+        const context = signMessage.mock.calls[0][2];
+        expect(context).toEqual({ signal: expect.any(AbortSignal), expiresAtMs });
+        expect(context?.signal.aborted).toBe(false);
+        if (code === "EXPIRED") await vi.advanceTimersByTimeAsync(1);
+        else revoke();
+        await refused;
+        expect(context?.signal.aborted).toBe(true);
+        if (code === "EXPIRED") await expect(app.pay(payment)).resolves.toBe(txid);
+    },
+);
+
+it("returns a finished signature even if it is late", async () => {
+    vi.useFakeTimers();
+    const app = await wallet({
+        signer: {
+            xOnlyPublicKey: async () => pubKey,
+            async signMessage(digest, type) {
+                // A phone that slept through the deadline runs this before the overdue timer.
+                vi.setSystemTime(Date.now() + 301_000);
+                return signer.signMessage(digest, type);
+            },
+        },
+    }).connect();
+    await expect(app.signMessage({ fields: [move] })).resolves.toHaveProperty("signature");
+});
+
+it("refuses message signing before prompting if the signer cannot sign a digest", async () => {
+    const approve = vi.fn(async () => true);
+    const { connect } = wallet({ approve, signer: { xOnlyPublicKey: async () => pubKey } });
+    await expect(connect()).rejects.toThrow("Requested method unavailable");
+    expect(approve).not.toHaveBeenCalled();
+    await connect({ ...grant, request_methods: ["get_info", "ark_pay"] });
 });
 
 it("refuses an unavailable payment method or wrong-network recipient before prompting", async () => {

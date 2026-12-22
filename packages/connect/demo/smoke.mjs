@@ -174,13 +174,13 @@ try {
     await app.locator("#pay").click();
     await lost.getByText("Pay 250 simulated sats?").waitFor();
     await app.reload();
-    await app.locator("#retry:enabled").waitFor();
-    await app.getByText(/Your wallet is busy/).waitFor();
+    // The wallet answers reads while its prompt is open.
+    await app.getByText("12,500 sats", { exact: true }).waitFor();
     await lost.locator("#approve").click();
     await lost.locator("#receipts summary").click();
     await lost.getByText(/250 sats sent/).waitFor();
     await shot(lost, "receipt");
-    await app.locator("#retry").click();
+    await app.locator("#refresh").click();
     await app.getByText("12,250 sats", { exact: true }).waitFor();
     const checked = app.getByRole("button", { name: "I checked the wallet" });
     await checked.waitFor();
