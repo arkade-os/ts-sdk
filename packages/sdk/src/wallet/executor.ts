@@ -841,7 +841,11 @@ export class ExecutorManagerImpl implements IExecutorManager {
             throw new Error(`the wallet holds no collab exit contract at ${address}`);
         }
         const coin = row.vtxos.find((v) => v.txid === fundingTxid && v.script === script);
-        return coin ? collabExitOutcome(coin, row.contract) : { status: "pending" };
+        if (!coin) return { status: "pending" };
+        // Read again, after the coins: a settle marks the row before it registers, so only a row
+        // read once a batch spend is visible is sure to carry that batch's mark.
+        const [marked] = await manager.getContracts({ script });
+        return marked ? collabExitOutcome(coin, marked) : { status: "pending" };
     }
 
     private async registerCollabExitOnce(

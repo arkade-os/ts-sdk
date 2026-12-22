@@ -1886,8 +1886,22 @@ describe("ExecutorManagerImpl.collabExitStatus", () => {
         script: pkScript,
         ...extra,
     });
-    const statusOf = (rows: object[], fundingTxid: string) => {
+    // a status that ends before its second read leaves that row queued
+    afterEach(() => void contractManager.getContracts.mockReset());
+
+    /** `marks` is the record on the row as read after the coins. */
+    const statusOf = (
+        rows: ReturnType<typeof row>[],
+        fundingTxid: string,
+        marks?: Record<string, CollabExitRecoveryMark>,
+    ) => {
         contractManager.getStoredContractsWithVtxos.mockResolvedValueOnce(rows);
+        contractManager.getContracts.mockResolvedValueOnce(
+            rows.map(({ contract }) => ({
+                ...contract,
+                metadata: { ...contract.metadata, [COLLAB_EXIT_RECOVERY_KEY]: marks },
+            })),
+        );
         return new ExecutorManagerImpl({} as never, wallet).collabExitStatus(address, fundingTxid);
     };
 
@@ -1897,6 +1911,16 @@ describe("ExecutorManagerImpl.collabExitStatus", () => {
         expect(contractManager.getStoredContractsWithVtxos).toHaveBeenLastCalledWith({
             script: pkScript,
         });
+    });
+
+    it.each([
+        ["a recorded batch", "txBATCH", { status: "returned", txid: "txBATCH" }],
+        ["a settle still in progress", { attempt: "proof" }, { status: "pending" }],
+    ])("takes the record from a row read after the coins: %s", async (_, mark, expected) => {
+        // the first read has the coin spent and the row not yet marked
+        const rows = [row(exit, [coin("bb", { settledBy: "txBATCH" })])];
+        expect(await statusOf(rows, "bb", { "bb:0": mark })).toEqual(expected);
+        expect(contractManager.getContracts).toHaveBeenLastCalledWith({ script: pkScript });
     });
 
     it("does not settle one payment with another's exit, though they share the contract", async () => {
