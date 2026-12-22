@@ -45,14 +45,16 @@ afterEach(() => {
 test("reassembles encrypted UTF-8 parts in either direction and replies to part zero once", async () => {
     const { client, sent, deliver, calls, app, wallet, close } = setup();
     const start = JSON.stringify({ ...request, params: { label: "!" } }).indexOf("!");
-    const params = { label: "x".repeat(60_000 - start) + "\uFEFF" + "🙂".repeat(15_001) };
+    const params = { label: "x".repeat(40_000 - start) + "\uFEFF" + "🙂".repeat(10_001) };
     const result = client.request({ ...request, params });
     await vi.waitFor(() => expect(sent).toHaveLength(3));
     const key = nip44.utils.getConversationKey(app, getPublicKey(wallet));
     for (const [i, event] of sent.entries()) {
         expect(event.tags).toContainEqual(["chunk", String(i), "3"]);
         expect(event.tags).toContainEqual(["encryption", "nip44_v2"]);
-        expect(Buffer.byteLength(nip44.decrypt(event.content, key))).toBeLessThanOrEqual(60_000);
+        expect(Buffer.byteLength(nip44.decrypt(event.content, key))).toBeLessThanOrEqual(40_000);
+        // The default event limit of strfry.
+        expect(JSON.stringify(event).length).toBeLessThanOrEqual(65_536);
     }
     for (const index of [1, 2, 2, 0, 1, 2, 0]) deliver(sent[index]);
     expect(calls).toEqual([params]);
@@ -66,6 +68,27 @@ test("reassembles encrypted UTF-8 parts in either direction and replies to part 
         result: params,
         error: null,
     });
+    client.close();
+    close();
+});
+
+test("accepts parts of up to 60,000 bytes", () => {
+    const { client, app, wallet, calls, deliver, close } = setup();
+    const peer = getPublicKey(wallet);
+    const key = nip44.utils.getConversationKey(app, peer);
+    for (const size of [60_001, 60_000]) {
+        const event = {
+            kind: 23194,
+            created_at: Math.floor(Date.now() / 1000),
+            tags: [
+                ["p", peer],
+                ["encryption", "nip44_v2"],
+            ],
+            content: nip44.encrypt(JSON.stringify(request).padEnd(size), key),
+        };
+        deliver(finalizeEvent(event, app));
+        expect(calls).toHaveLength(size > 60_000 ? 0 : 1);
+    }
     client.close();
     close();
 });
