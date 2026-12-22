@@ -13,6 +13,7 @@ import {
     type ConnectParams,
     type RelayBinding,
     ConnectError,
+    isSettled,
 } from "../src/index.js";
 import { openBus } from "./bus.js";
 import { buildDemoReturn, completeDemoReturn } from "./covenant.js";
@@ -56,13 +57,15 @@ function page(id: string) {
 let connection: Connection | undefined;
 let bus: Awaited<ReturnType<typeof openBus>> | undefined;
 const storage = "skyvault.connection";
-const purchase = "skyvault.purchase";
 const gliderPrice = 250;
 let availableSats: number | undefined;
-let purchaseTime = embedded ? null : sessionStorage.getItem(purchase);
-function clearPurchase() {
-    purchaseTime = null;
-    if (!embedded) sessionStorage.removeItem(purchase);
+/** A purchase without a final answer. */
+let purchase: { id: string; at: string } | null = embedded
+    ? null
+    : JSON.parse(sessionStorage.getItem("skyvault.purchase") ?? "null");
+function savePurchase(value: typeof purchase) {
+    purchase = value;
+    if (!embedded) sessionStorage.setItem("skyvault.purchase", JSON.stringify(value));
 }
 function showBalance(value: number | string) {
     availableSats = typeof value === "number" ? value : undefined;
@@ -71,15 +74,16 @@ function showBalance(value: number | string) {
 }
 function renderPurchase() {
     const canBuy = availableSats !== undefined && availableSats >= gliderPrice;
-    element("pay").hidden = purchaseTime !== null || !canBuy;
+    element("pay").hidden = purchase !== null || !canBuy;
     const hint = element("glider-hint");
-    hint.hidden = purchaseTime !== null || canBuy;
+    hint.hidden = purchase !== null || canBuy;
     hint.textContent =
         availableSats === undefined
             ? "Refresh your balance to check if you can buy a glider."
             : "A glider costs " + gliderPrice + " sats. You can still sign a pass or return.";
-    element("check-payment").hidden = purchaseTime === null;
-    element("purchase-time").textContent = purchaseTime;
+    element("check-payment").hidden = purchase === null;
+    element("again").hidden = !connection;
+    element("purchase-time").textContent = purchase?.at ?? "";
 }
 function closeTransport() {
     connection?.close();
@@ -99,7 +103,7 @@ function relayUnavailable(error: unknown) {
 function action(id: string, run: () => Promise<void>) {
     element(id).onclick = async () => {
         const buttons = document.querySelectorAll<HTMLButtonElement>(
-            "#actions button,#connect,#retry",
+            "#actions button,#connect,#retry,#again",
         );
         for (const b of buttons) b.disabled = true;
         notice("Waiting for the wallet…");
@@ -114,16 +118,13 @@ function action(id: string, run: () => Promise<void>) {
                 (error instanceof ConnectError && error.code === "UNAUTHORIZED")
             )
                 disconnect();
-            if (id === "pay" && error instanceof ConnectError) {
-                if (error.code === "INSUFFICIENT_BALANCE") {
-                    clearPurchase();
-                    showBalance("Balance changed");
-                } else if (["USER_REJECTED", "EXPIRED", "RATE_LIMITED"].includes(error.code))
-                    clearPurchase();
-            }
-            if (id === "pay" && purchaseTime !== null) {
+            const paying = id === "pay" || id === "again";
+            if (paying && isSettled(error)) savePurchase(null);
+            if (error instanceof ConnectError && error.code === "INSUFFICIENT_BALANCE")
+                showBalance("Balance changed");
+            if (paying && purchase) {
                 showBalance("Balance unconfirmed");
-                notice("Payment outcome unknown. Check the wallet before retrying.");
+                notice("Payment outcome unknown. Ask the wallet again.");
             } else notice(error instanceof Error ? error.message : "No wallet reply.");
         } finally {
             renderPurchase();
@@ -263,15 +264,23 @@ action("sign", async () => {
             matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 700,
         );
 });
-action("pay", async () => {
+async function buy() {
     const merchant = address(
         hex.decode("c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"),
     );
-    // Reloading the app can lose a reply even when the wallet completed the purchase.
-    purchaseTime = new Date().toLocaleTimeString();
-    if (!embedded) sessionStorage.setItem(purchase, purchaseTime);
-    const receipt = await connection!.pay({ amount: gliderPrice, address: merchant.encode() });
-    clearPurchase();
+    // Saved before the request: a reload can lose the reply, but not the id to ask again with.
+    if (!purchase)
+        savePurchase({
+            id: hex.encode(crypto.getRandomValues(new Uint8Array(16))),
+            at: new Date().toLocaleTimeString(),
+        });
+    const receipt = await connection!.pay({
+        id: purchase!.id,
+        amount: gliderPrice,
+        address: merchant.encode(),
+        label: "Glider",
+    });
+    savePurchase(null);
     showDetails("Simulated receipt", { receipt });
     const success = "Glider purchased for " + gliderPrice + " simulated sats.";
     notice(success);
@@ -280,9 +289,11 @@ action("pay", async () => {
     } catch {
         notice(success + " Refresh the balance when the wallet is available.");
     }
-});
+}
+action("pay", buy);
+action("again", buy);
 element("checked").onclick = () => {
-    clearPurchase();
+    savePurchase(null);
     renderPurchase();
     if (connection && !connect.disabled) notice("Purchase reminder cleared.");
 };

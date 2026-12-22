@@ -7,6 +7,9 @@ import {
     ConnectError,
     type ConnectParams,
     deadline,
+    isSettled,
+    type NotSent,
+    type Payment,
     type Request,
 } from "../src/protocol.js";
 import { type Approval, session, type WalletOptions } from "../src/wallet.js";
@@ -31,7 +34,8 @@ const named = (prefix: string): ConnectParams => ({
     ...grant,
     metadata: { arkade: { ...grant.metadata.arkade, prefix } },
 });
-const payment = { address, amount: 330 };
+const payment = { id: "07".repeat(16), address, amount: 330, label: "Sky glider" };
+const wire = ({ id, label, ...recipient }: Payment) => ({ id, label, recipients: [recipient] });
 const move = { type: "uint" as const, size: 1, name: "move", value: "2" };
 const txid = "ab".repeat(32);
 
@@ -104,9 +108,7 @@ it("reuses identical grants and retains the narrower grant after a declined upgr
     await expect(connect()).rejects.toMatchObject({ code: "USER_REJECTED" });
     expect(approve).toHaveBeenCalledTimes(2);
     await expect(app.pay(payment)).rejects.toMatchObject({ code: "RESTRICTED" });
-    await expect(send("ark_pay", { recipients: [payment] })).rejects.toMatchObject({
-        code: "RESTRICTED",
-    });
+    await expect(send("ark_pay", wire(payment))).rejects.toMatchObject({ code: "RESTRICTED" });
     expect(await app.balance()).toMatchObject({ available: 550 });
     expect(await send("get_balance")).toMatchObject({ balance: 550_000 });
 });
@@ -267,7 +269,7 @@ it("honors the original relay deadline even when a payment arrived late", async 
     const response = await handle(
         {
             method: "ark_pay",
-            params: { recipients: [payment] },
+            params: wire(payment),
             grantId: current.info.arkade.grantId,
         },
         Date.now() + 6000,
@@ -290,6 +292,7 @@ it("refuses an invalid genesis id in a balance", async () => {
 });
 
 it("dispatches the reviewed payment once and refuses overlapping requests", async () => {
+    vi.useFakeTimers();
     const pay = vi.fn(async () => txid);
     const app = await wallet({ pay }).connect();
     const mutable = { ...payment };
@@ -297,8 +300,43 @@ it("dispatches the reviewed payment once and refuses overlapping requests", asyn
     mutable.amount++;
     await expect(app.pay(payment)).rejects.toMatchObject({ code: "RATE_LIMITED" });
     expect(await pending).toBe(txid);
-    expect(pay).toHaveBeenCalledExactlyOnceWith(payment);
+    expect(pay).toHaveBeenCalledExactlyOnceWith(payment, {
+        peer: { origin },
+        signal: expect.any(AbortSignal),
+        expiresAtMs: Date.now() + 300_000,
+    });
 });
+
+it("tells a running payment that access ended, but waits for its outcome", async () => {
+    let finish!: (outcome: string) => void;
+    let signal: AbortSignal | undefined;
+    const { connect, revoke } = wallet({
+        pay(_, context) {
+            signal = context.signal;
+            return new Promise((resolve) => (finish = resolve));
+        },
+    });
+    const paid = (await connect()).pay(payment);
+    await vi.waitFor(() => expect(signal?.aborted).toBe(false));
+    revoke();
+    expect(signal?.aborted).toBe(true);
+    finish(txid);
+    await expect(paid).resolves.toBe(txid);
+});
+
+it.each(["USER_REJECTED", "INSUFFICIENT_BALANCE", "PAYMENT_FAILED", "RATE_LIMITED"] as const)(
+    "tells the app when a payment was not sent (%s)",
+    async (code) => {
+        const outcome = { sent: false, code, message: "Stopped before the card" };
+        const app = await wallet({ pay: async () => outcome as NotSent }).connect();
+        const error = await app.pay(payment).catch((error: unknown) => error);
+        const settled = code !== "RATE_LIMITED";
+        expect(isSettled(error)).toBe(settled);
+        expect(error).toMatchObject(
+            settled ? { code, message: outcome.message } : { code: "INTERNAL" },
+        );
+    },
+);
 
 it("closes a stalled approval before the request times out and releases the session", async () => {
     vi.useFakeTimers();
@@ -391,10 +429,16 @@ it("refuses an unavailable payment method or wrong-network recipient before prom
     });
     const { connect, send } = wallet({ approve });
     await connect();
-    const wrong = { ...payment, address: script.address("ark", serverPubKey).encode() };
-    await expect(send("ark_pay", { recipients: [wrong] })).rejects.toMatchObject({
-        code: "UNEXPLAINED",
-    });
+    for (const wrong of [
+        { address: script.address("ark", serverPubKey).encode() },
+        { id: "AB".repeat(16) },
+        { id: "ab".repeat(15) },
+        { label: "Glider\u202e" },
+        { fee: 1 },
+    ])
+        await expect(send("ark_pay", wire({ ...payment, ...wrong }))).rejects.toMatchObject({
+            code: "UNEXPLAINED",
+        });
     expect(approve).toHaveBeenCalledOnce();
 });
 
@@ -437,10 +481,9 @@ it.each([
             return Promise.reject(error);
         });
         const app = await wallet({ pay }).connect();
-        await expect(app.pay(payment)).rejects.toMatchObject({
-            code: "INTERNAL",
-            message: "Wallet request failed",
-        });
+        const error = await app.pay(payment).catch((error: unknown) => error);
+        expect(error).toMatchObject({ code: "INTERNAL", message: "Wallet request failed" });
+        expect(isSettled(error)).toBe(false);
         expect((await app.balance()).available).toBe(550);
         expect(pay).toHaveBeenCalledOnce();
     },

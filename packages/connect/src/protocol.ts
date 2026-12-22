@@ -67,8 +67,18 @@ export interface Balance {
     assets: { assetId: string; amount: string }[];
 }
 export interface Payment {
+    /** Chosen by the app: 16 random bytes in lowercase hex. The same id is always the same payment. */
+    id: string;
     address: string;
     amount: number;
+    /** What the payment is for, in the app's words. Printable ASCII, at most 120 characters. */
+    label?: string;
+}
+/** Nothing left the wallet, and nothing will for this id. */
+export interface NotSent {
+    sent: false;
+    code: "USER_REJECTED" | "INSUFFICIENT_BALANCE" | "PAYMENT_FAILED";
+    message: string;
 }
 
 export class ConnectError extends Error {
@@ -80,6 +90,11 @@ export class ConnectError extends Error {
         this.name = "ConnectError";
     }
 }
+
+/** True for an error that ends a payment: nothing was sent, and nothing will be for its id. */
+export const isSettled = (error: unknown) =>
+    error instanceof ConnectError &&
+    ["USER_REJECTED", "INSUFFICIENT_BALANCE", "PAYMENT_FAILED"].includes(error.code);
 
 export const ended = () => new ConnectError("UNAUTHORIZED", "Connection ended");
 export const endOf = (grant: ConnectParams) => (grant.expires_at ?? Infinity) * 1000;
@@ -97,6 +112,12 @@ export function record(value: unknown, allowed?: string[]): Record<string, unkno
         "Unexpected parameters",
     );
     return value as Record<string, unknown>;
+}
+
+export function labelOf(value: unknown): { label?: string } {
+    if (value === undefined) return {};
+    requireThat(typeof value === "string" && /^[ -~]{1,120}$/.test(value), "Invalid label");
+    return { label: value };
 }
 
 export function checkOrigin(value: string): void {
@@ -246,7 +267,8 @@ export function checkInfo(result: unknown, params: ConnectParams): Info {
 }
 
 export function checkPayment(value: unknown, meta: Metadata): Payment {
-    const { recipients } = record(value, ["recipients"]);
+    const { id, recipients, label } = record(value, ["id", "recipients", "label"]);
+    requireThat(typeof id === "string" && /^[0-9a-f]{32}$/.test(id), "Expected a payment id");
     requireThat(Array.isArray(recipients) && recipients.length === 1, "Expected one recipient");
     const { amount, address } = record(recipients[0], ["amount", "address"]);
     requireThat(
@@ -258,7 +280,7 @@ export function checkPayment(value: unknown, meta: Metadata): Payment {
         "Invalid payment",
     );
     programOf(address, meta);
-    return { amount, address };
+    return { id, address, amount, ...labelOf(label) };
 }
 
 export function checkBalance(value: unknown): Balance {

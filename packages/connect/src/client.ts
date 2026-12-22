@@ -13,6 +13,7 @@ import {
     ConnectError,
     ended,
     endOf,
+    labelOf,
     record,
     checkOrigin,
 } from "./protocol.js";
@@ -52,9 +53,15 @@ export function client(transport: Transport, params: ConnectParams, info: Info) 
             );
             return balance;
         },
-        async pay(payment: Payment) {
+        /**
+         * Store the payment before this call. Only a transaction id or an error that `isSettled`
+         * accepts is final. After any other error, also a timeout, the wallet may have paid or may
+         * still pay: call again with the same payment, and it answers with the same transaction.
+         * Once the connection has ended, only the user can tell. Ask them to check the wallet.
+         */
+        async pay({ id, address, amount, label }: Payment) {
             checkAccess("ark_pay");
-            const body = { recipients: [payment] };
+            const body = { id, recipients: [{ address, amount }], ...labelOf(label) };
             checkPayment(body, arkade);
             const { txid } = await call(transport, "ark_pay", body, arkade.grantId);
             requireThat(

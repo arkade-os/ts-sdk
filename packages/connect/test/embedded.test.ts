@@ -175,9 +175,8 @@ it("cancels a late payment prompt before the app's original timeout", async () =
     await vi.advanceTimersByTimeAsync(0);
     receive(wallet, sent[1].data);
     const client = await connecting;
-    const outcome = expect(client.pay({ address, amount: 330 })).rejects.toMatchObject({
-        code: "EXPIRED",
-    });
+    const payment = { id: "07".repeat(16), address, amount: 330 };
+    const outcome = expect(client.pay(payment)).rejects.toMatchObject({ code: "EXPIRED" });
     await vi.advanceTimersByTimeAsync(290_000);
     receive(app, sent[2].data);
     await vi.advanceTimersByTimeAsync(4_999);

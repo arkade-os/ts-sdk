@@ -3,7 +3,7 @@ import { numberToBytesLE } from "@noble/curves/utils.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { utf8ToBytes } from "@noble/hashes/utils.js";
 import { hex } from "@scure/base";
-import { checkPrefix, record } from "./protocol.js";
+import { checkPrefix, labelOf, record } from "./protocol.js";
 
 export interface Field {
     name: string;
@@ -20,14 +20,6 @@ export interface Field {
 export interface MessageParams {
     fields: Field[];
     label?: string;
-}
-
-function labelOf(value: unknown): { label?: string } {
-    if (value === undefined) return {};
-    if (typeof value !== "string" || !/^[ -~]{1,120}$/.test(value)) {
-        throw new Error("Invalid message label");
-    }
-    return { label: value };
 }
 
 function displayOf(value: unknown, type: Field["type"], size: number): Field["display"] {

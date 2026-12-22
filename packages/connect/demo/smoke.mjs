@@ -180,13 +180,22 @@ try {
     await lost.locator("#receipts summary").click();
     await lost.getByText(/250 sats sent/).waitFor();
     await shot(lost, "receipt");
-    await app.locator("#refresh").click();
-    await app.getByText("12,250 sats", { exact: true }).waitFor();
-    const checked = app.getByRole("button", { name: "I checked the wallet" });
-    await checked.waitFor();
     assert.equal(await app.locator("#pay").isVisible(), false);
     await shot(app, "missing-reply");
-    // Let the 30-minute grant expire without acknowledging the missing reply.
+    // The wallet knows the payment id and answers without a prompt or a second debit.
+    await app.getByRole("button", { name: "Ask the wallet again" }).click();
+    await app.getByText(/Glider purchased/).waitFor();
+    await app.getByText("12,250 sats", { exact: true }).waitFor();
+    assert.equal(await lost.locator("#receipts details").count(), 1);
+    assert.equal(await lost.locator("#approval").isVisible(), false);
+    // Lose the next reply too, and let the 30-minute grant expire before asking again.
+    await app.locator("#pay").click();
+    await lost.getByText("Pay 250 simulated sats?").waitFor();
+    await app.reload();
+    await app.getByText("12,250 sats", { exact: true }).waitFor();
+    await lost.locator("#reject").click();
+    const checked = app.getByRole("button", { name: "I checked the wallet" });
+    await checked.waitFor();
     const requestedAt = await app.locator("#purchase-time").innerText();
     assert.ok(requestedAt);
     await app.clock.setFixedTime(new Date(Date.now() + 31 * 60_000));
@@ -211,7 +220,7 @@ try {
     assert.equal(await lost.locator("#amount").innerText(), "12,250 sats");
     assert.equal(await lost.locator("#approval").isVisible(), false);
     assert.equal(await replacement.locator("#receipts details").count(), 0);
-    console.log("Lost reply, grant expiry, fresh pairing and manual check without replay passed");
+    console.log("Lost reply, same payment id, grant expiry, fresh pairing and manual check passed");
     await lost.close();
     await replacement.close();
     await app.reload();

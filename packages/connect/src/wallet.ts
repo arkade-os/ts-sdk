@@ -5,6 +5,7 @@ import {
     type ConnectParams,
     type Handler,
     type Info,
+    type NotSent,
     type Payment,
     type Response,
     ConnectError,
@@ -14,6 +15,7 @@ import {
     checkPrefix,
     ended,
     endOf,
+    isSettled,
     overlaps,
     parseConnect,
     programOf,
@@ -46,6 +48,13 @@ export type Approval = {
     | { method: "ark_sign_tx"; transaction: ContractReturnReview }
 );
 
+export interface RequestContext {
+    peer: Peer;
+    /** Ends with the request, the grant or a revoke. The wallet decides if it can still stop. */
+    signal: AbortSignal;
+    expiresAtMs: number;
+}
+
 export interface WalletOptions {
     alias: string;
     network: string;
@@ -66,10 +75,20 @@ export interface WalletOptions {
     prefixes: Map<string, string[]>;
     /** Texts that this wallet signs itself. No signing name can start like one of them. */
     reservedPrefixes?: readonly string[];
+    /** Ask the user, and close the prompt when the signal aborts. Throw a `ConnectError` to
+     * refuse with another code than `USER_REJECTED`, for example `INSUFFICIENT_BALANCE`. */
     approve: (request: Approval, signal: AbortSignal) => Promise<boolean>;
     balance?: (signal: AbortSignal) => Promise<Balance>;
-    /** Execute once after fee review. Any failure here is uncertain. Reconcile before a retry. */
-    pay?: (payment: Payment) => Promise<string>;
+    /**
+     * Pay once per peer and id, and return the transaction id, also when it was paid before. Any
+     * exception means that the outcome is unknown. Until this settles, the wallet answers any other
+     * request for the user with `RATE_LIMITED`.
+     *
+     * `approve` runs first. For an id in the wallet's journal it returns `true` without asking, and
+     * throws if the address or the amount differs. A refusal is final for the app, so it never
+     * returns `false` while an outcome is unknown.
+     */
+    pay?: (payment: Payment, context: RequestContext) => Promise<string | NotSent>;
     /** The wallet supplies its own independently registered coin, never the app's policy. */
     contract?: ContractReturnPolicy;
 }
@@ -105,19 +124,14 @@ export function session(options: WalletOptions, peer: Peer) {
         if (expiresAtMs <= Date.now()) throw late();
     }
 
-    /** Ends with the request, the grant or a revoke, even if the wallet ignores the signal. */
-    async function bounded<T>(
+    /** The signal ends with the request, the grant or a revoke. */
+    async function scoped<T>(
         grant: ConnectParams,
         expiresAtMs: number,
         run: (signal: AbortSignal) => Promise<T>,
     ) {
         live(grant, expiresAtMs);
         const controller = new AbortController();
-        const { signal } = controller;
-        // First in the race: a revoke inside `run` wins over its result.
-        const stopped = new Promise<never>((_, reject) =>
-            signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
-        );
         const revoked = () => controller.abort(life.signal.reason);
         life.signal.addEventListener("abort", revoked, { once: true });
         const reason = endOf(grant) <= expiresAtMs ? ended() : late();
@@ -125,11 +139,26 @@ export function session(options: WalletOptions, peer: Peer) {
         // A browser fires a longer timer at once.
         const timer = wait < 2 ** 31 ? setTimeout(() => controller.abort(reason), wait) : undefined;
         try {
-            return await Promise.race([stopped, run(signal)]);
+            return await run(controller.signal);
         } finally {
             clearTimeout(timer);
             life.signal.removeEventListener("abort", revoked);
         }
+    }
+
+    /** Does not wait for a wallet that ignores the signal. */
+    function bounded<T>(
+        grant: ConnectParams,
+        expiresAtMs: number,
+        run: (signal: AbortSignal) => Promise<T>,
+    ) {
+        return scoped(grant, expiresAtMs, (signal) => {
+            const stopped = new Promise<never>((_, reject) =>
+                signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+            );
+            // In this order a revoke inside `run` wins over its result.
+            return Promise.race([stopped, run(signal)]);
+        });
     }
 
     async function exclusive<T>(lane: "prompt" | "balance", run: () => Promise<T>) {
@@ -275,16 +304,21 @@ export function session(options: WalletOptions, peer: Peer) {
         if (method === "ark_pay") {
             const payment = checked(() => checkPayment(params, meta));
             await prompt({ ...common, method, payment });
-            let txid: string;
+            let outcome: string | NotSent | undefined;
             try {
-                txid = await options.pay!(payment);
+                outcome = await scoped(grant, expiresAtMs, async (signal) =>
+                    options.pay!(payment, { peer, signal, expiresAtMs }),
+                );
             } catch {
-                // Even a provider's ConnectError cannot establish a refusal after dispatch.
-                throw new Error("Payment outcome unknown");
+                // Even a provider's ConnectError cannot establish that nothing was sent.
             }
-            if (typeof txid !== "string" || !/^[a-f0-9]{64}$/.test(txid))
-                throw new Error("Unconfirmed result");
-            return { txid };
+            if (typeof outcome === "string" && /^[a-f0-9]{64}$/.test(outcome))
+                return { txid: outcome };
+            if (typeof outcome === "object" && outcome.sent === false) {
+                const refusal = new ConnectError(outcome.code, outcome.message);
+                if (isSettled(refusal)) throw refusal;
+            }
+            throw new Error("Payment outcome unknown");
         }
         async function sign(digest: string) {
             const signature = hex.encode(

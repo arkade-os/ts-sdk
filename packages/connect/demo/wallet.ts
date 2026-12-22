@@ -11,6 +11,8 @@ import {
     walletLink,
     type WalletOptions,
     type Approval,
+    type Payment,
+    type Peer,
 } from "../src/index.js";
 import { openBus } from "./bus.js";
 import { demoReturnPolicy } from "./covenant.js";
@@ -42,6 +44,10 @@ element("review").onclick = () => {
         notice("Expected a public arkade+walletauth pairing link.");
     }
 };
+
+const journal = new Map<string, Payment & { receipt: string }>();
+const entry = (peer: Peer, { id }: Payment) =>
+    ("origin" in peer ? peer.origin : peer.pubkey) + " " + id;
 
 function fact(label: string, value: string, list = element("facts")) {
     const term = document.createElement("dt");
@@ -100,10 +106,17 @@ function granted(name: string, compare: boolean) {
     element<HTMLDetailsElement>("payout").open = true;
 }
 function approve(request: Approval, signal: AbortSignal) {
-    if (request.method === "ark_pay" && request.payment.amount > available) {
-        const message = "Not enough simulated sats. No payment was sent.";
-        notice(message);
-        throw new ConnectError("INSUFFICIENT_BALANCE", message);
+    if (request.method === "ark_pay") {
+        const { payment, peer } = request;
+        const paid = journal.get(entry(peer, payment));
+        if (paid && (paid.address !== payment.address || paid.amount !== payment.amount))
+            throw new Error("Another payment has this id");
+        if (paid) return Promise.resolve(true);
+        if (payment.amount > available) {
+            const message = "Not enough simulated sats. No payment was sent.";
+            notice(message);
+            throw new ConnectError("INSUFFICIENT_BALANCE", message);
+        }
     }
     element("idle").hidden = true;
     element("approval").hidden = false;
@@ -137,6 +150,7 @@ function approve(request: Approval, signal: AbortSignal) {
         case "ark_pay":
             element("title").textContent = "Pay " + request.payment.amount + " simulated sats?";
             fact("Recipient", request.payment.address);
+            if (request.payment.label) fact("App label · unverified", request.payment.label);
             fact(
                 "Wallet calculation",
                 "0 fee · " + (available - request.payment.amount) + " sats left",
@@ -195,9 +209,12 @@ const options: WalletOptions = {
     async balance() {
         return { available, settled: available, preconfirmed: 0, recoverable: 0, assets: [] };
     },
-    async pay({ amount, address }) {
-        if (amount > available) throw new Error("Insufficient demo balance");
+    async pay(payment, { peer }) {
+        const paid = journal.get(entry(peer, payment));
+        if (paid) return paid.receipt;
+        const { amount, address } = payment;
         const receipt = hex.encode(crypto.getRandomValues(new Uint8Array(32)));
+        journal.set(entry(peer, payment), { ...payment, receipt });
         available -= amount;
         display();
         recordPayment(amount, address, receipt);
