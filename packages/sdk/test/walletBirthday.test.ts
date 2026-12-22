@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { hex } from "@scure/base";
 import {
     AezeedIdentity,
+    DefaultVtxo,
     InMemoryContractRepository,
     InMemoryWalletRepository,
     MnemonicIdentity,
@@ -54,6 +55,7 @@ type Candidates = {
 
 type Internals = {
     receiveCandidateDeps(): Candidates;
+    discoverableDeprecatedSigners(): Uint8Array[];
     watchedBoardingSigners(): Set<string>;
     _storedBirthday?: Date;
 };
@@ -86,6 +88,7 @@ type BootOpts = {
     delegateKey?: string;
     hd?: boolean;
     identity?: AezeedIdentity;
+    fundedOnchain?: Set<string>;
 };
 
 async function boot(opts: BootOpts = {}) {
@@ -100,7 +103,7 @@ async function boot(opts: BootOpts = {}) {
         walletMode: hd ? "hd" : "static",
         arkProvider: new RestOperatorProvider("http://localhost:7070"),
         indexerProvider: makeMockIndexer(new Set()),
-        onchainProvider: makeMockOnchain(),
+        onchainProvider: makeMockOnchain(opts.fundedOnchain),
         storage: repos,
         executorProvider: makeUnreachableExecutor(),
         birthday: opts.birthday,
@@ -120,8 +123,19 @@ const storedBirthday = async (repos: Repos) =>
     (await repos.walletRepository.getWalletState())?.settings?.birthday;
 
 const rows = (repos: Repos) => collectContracts(repos.contractRepository, {});
-const rowSigners = async (repos: Repos) =>
-    new Set((await rows(repos)).map((c) => x(c.params.serverPubKey)));
+// Boarding rows are never pruned. Equal delays here: the active signer's is its default row.
+const receiveSigners = async (repos: Repos) =>
+    new Set(
+        (await rows(repos))
+            .filter((c) => c.type !== "boarding")
+            .map((c) => x(c.params.serverPubKey)),
+    );
+const boardingRowSigners = async (repos: Repos) =>
+    new Set(
+        (await rows(repos))
+            .filter((c) => c.type === "boarding")
+            .map((c) => x(c.params.serverPubKey)),
+    );
 
 const seed = async (repos: Repos, value: unknown) => {
     const state = (await repos.walletRepository.getWalletState()) ?? {};
@@ -152,10 +166,11 @@ describe("wallet birthday", () => {
         vi.restoreAllMocks();
     });
 
-    it("a birthday after the pin watches the active signer only", async () => {
+    it("a birthday after the pin prunes the receive keys, not boarding", async () => {
         const { wallet, repos } = await boot({ birthday: at(PIN + 1), hd: true });
         try {
-            expect(await rowSigners(repos)).toEqual(new Set([ACTIVE]));
+            expect(await receiveSigners(repos)).toEqual(new Set([ACTIVE]));
+            expect(await boardingRowSigners(repos)).toEqual(new Set(PINNED));
             expect((await rows(repos)).filter((c) => c.type === "delegate")).toEqual([]);
             expect((await rows(repos)).map((c) => c.script)).toContain(
                 hex.encode(wallet.boardingTapscript.pkScript),
@@ -163,7 +178,7 @@ describe("wallet birthday", () => {
             expect(watched(wallet)).toEqual({
                 signers: [],
                 delegates: [],
-                boarding: new Set([ACTIVE]),
+                boarding: new Set([ACTIVE, ...PINNED]),
             });
         } finally {
             await wallet.dispose();
@@ -177,7 +192,7 @@ describe("wallet birthday", () => {
             expect(watched(before.wallet)).toEqual(watched(none.wallet));
             expect(watched(before.wallet).signers).toEqual(PINNED);
             expect(watched(before.wallet).delegates).toEqual([RETIRED_DELEGATE]);
-            expect(await rowSigners(before.repos)).toEqual(new Set([ACTIVE, ...PINNED]));
+            expect(await receiveSigners(before.repos)).toEqual(new Set([ACTIVE, ...PINNED]));
         } finally {
             await before.wallet.dispose();
             await none.wallet.dispose();
@@ -212,7 +227,7 @@ describe("wallet birthday", () => {
         const { wallet } = await boot({ birthday: at(PIN + 1), hd: true });
         try {
             expect(watched(wallet).signers).not.toContain(PINNED[1]);
-            expect(watched(wallet).boarding.has(PINNED[1])).toBe(false);
+            expect(watched(wallet).boarding.has(PINNED[1])).toBe(true);
         } finally {
             await wallet.dispose();
         }
@@ -223,8 +238,8 @@ describe("wallet birthday", () => {
         const { wallet, repos } = await boot({ birthday: at(PIN + 1), hd: true });
         try {
             expect(watched(wallet).signers).toEqual([x(UNPINNED)]);
-            expect(watched(wallet).boarding).toEqual(new Set([ACTIVE, x(UNPINNED)]));
-            expect(await rowSigners(repos)).toEqual(new Set([ACTIVE, x(UNPINNED)]));
+            expect(watched(wallet).boarding).toEqual(new Set([ACTIVE, PINNED[0], x(UNPINNED)]));
+            expect(await receiveSigners(repos)).toEqual(new Set([ACTIVE, x(UNPINNED)]));
         } finally {
             await wallet.dispose();
         }
@@ -269,7 +284,7 @@ describe("wallet birthday", () => {
             try {
                 expect(internals(second.wallet)._storedBirthday).toEqual(at(PIN + 1));
                 expect(watched(second.wallet).signers).toEqual([]);
-                expect(watched(second.wallet).boarding).toEqual(new Set([ACTIVE]));
+                expect(watched(second.wallet).boarding).toEqual(new Set([ACTIVE, ...PINNED]));
             } finally {
                 await second.wallet.dispose();
             }
@@ -398,7 +413,10 @@ describe("wallet birthday", () => {
             });
             try {
                 expect(await storedBirthday(repos)).toBe(PIN + 1);
-                expect(internals(wallet).watchedBoardingSigners()).toEqual(new Set([ACTIVE]));
+                expect(internals(wallet).discoverableDeprecatedSigners()).toEqual([]);
+                expect(internals(wallet).watchedBoardingSigners()).toEqual(
+                    new Set([ACTIVE, ...PINNED]),
+                );
             } finally {
                 await wallet.dispose();
             }
@@ -467,22 +485,41 @@ describe("wallet birthday", () => {
 
             await awaitWalletBooted(clone);
             expect((await rows(repos)).length).toBeGreaterThan(0);
-            expect(await rowSigners(repos)).toEqual(new Set([ACTIVE]));
+            expect(await receiveSigners(repos)).toEqual(new Set([ACTIVE]));
             await clone.dispose();
         } finally {
             await wallet.dispose();
         }
     });
 
-    it("boarding addresses are pruned for an aezeed identity born after the pin", async () => {
+    it("an aezeed birthday does not prune boarding addresses, either side of the pin", async () => {
         const born = await boot({ identity: aezeedBornAt(PIN + 10 * DAY) });
         const older = await boot({ identity: aezeedBornAt(PIN - 10 * DAY) });
         try {
-            expect(await born.wallet.getBoardingAddresses()).toHaveLength(1);
+            expect(await born.wallet.getBoardingAddresses()).toHaveLength(3);
             expect(await older.wallet.getBoardingAddresses()).toHaveLength(3);
         } finally {
             await born.wallet.dispose();
             await older.wallet.dispose();
+        }
+    });
+
+    it("a deposit at a retired signer's boarding address stays listed and sweepable", async () => {
+        const fundedOnchain = new Set<string>();
+        const { wallet } = await boot({ birthday: at(PIN + 1), fundedOnchain });
+        try {
+            const old = new DefaultVtxo.Script({
+                pubKey: await wallet.identity.xOnlyPublicKey(),
+                serverPubKey: hex.decode(PINNED[0]),
+                csvTimelock: wallet.boardingTapscript.options.csvTimelock!,
+            }).onchainAddress(wallet.network);
+            fundedOnchain.add(old);
+
+            expect(await wallet.getBoardingAddresses()).toContain(old);
+            const groups = await wallet.getSelectableBoardingUtxoGroups();
+            expect(groups.flatMap((g) => g.coins)).toHaveLength(1);
+        } finally {
+            await wallet.dispose();
         }
     });
 });

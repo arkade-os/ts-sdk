@@ -1154,11 +1154,6 @@ export class ReadonlyWallet implements IReadonlyWallet {
             .map(([signer]) => hex.decode(signer));
     }
 
-    /** Deprecated signers (x-only hex) the boarding watch fans over, pruned like the receive axis. */
-    protected watchedDeprecatedSigners(): string[] {
-        return this.discoverableDeprecatedSigners().map((signer) => hex.encode(signer));
-    }
-
     /**
      * Arkade's retired delegator keys when this wallet's operator is Arkade's and it has an
      * executor: apps that drop `delegateUrl` do so to move to it. Discovery only.
@@ -1175,11 +1170,14 @@ export class ReadonlyWallet implements IReadonlyWallet {
         );
     }
 
-    /** Boarding WATCH/HISTORY signer set: current ∪ deprecated (spend stays current-only). */
+    /**
+     * Boarding WATCH/HISTORY signer set: current ∪ deprecated (spend stays current-only). Never
+     * birthday-pruned: `restore()` probes boarding under the current signer only.
+     */
     protected watchedBoardingSigners(): Set<string> {
         return new Set([
             toXOnlySignerHex(hex.encode(this.boardingTapscript.options.serverPubKey)),
-            ...this.watchedDeprecatedSigners(),
+            ...this._deprecatedSigners.keys(),
         ]);
     }
 
@@ -2764,15 +2762,15 @@ export class ReadonlyWallet implements IReadonlyWallet {
         return undefined;
     }
 
-    /** The boot's always-active rows, from the current signer set and exclusions. */
+    /** The boot's always-active rows, from the current signer set and birthday. */
     protected baselineContracts(baselinePubkey: Uint8Array): CreateContractParams[] {
         // Baseline always-active contracts: `walletContractTimelocks` × {default, delegate}, bound
         // to INDEX 0 (identity x-only key) as the permanent fallback set. Rotated display
         // contracts are single-timelock at the current delay and tagged WALLET_RECEIVE_SOURCE;
         // the matrix is deliberately NOT re-registered at rotated keys (it would expand per boot).
-        // The matrix also fans the OPERATOR-signer axis (current + every deprecated signer), so funds
-        // on a rotated-signer contract are watched from boot, not only after restore(). Deduped
-        // by scriptHex.
+        // The matrix also fans the OPERATOR-signer axis (current + the deprecated signers the
+        // birthday keeps), so funds on a rotated-signer contract are watched from boot, not only
+        // after restore(). Deduped by scriptHex.
         // Delegate rows fan over the configured key and Arkade's retired ones.
         const delegatePubKeys = delegateDiscoveryKeys({
             delegatePubKey:
@@ -2843,14 +2841,15 @@ export class ReadonlyWallet implements IReadonlyWallet {
 
         // Baseline boarding rows, anchored at INDEX 0 (`baselinePubkey`, NOT the possibly-rotated
         // `boardingTapscript`) so baseline deposits stay visible regardless of rotation; the CSV
-        // is index-independent. Same signer axis as above; only the signer fans, since the
-        // boarding CSV is operator-wide. Idempotent (keyed by script); a script colliding with a
-        // default one (degenerate equal delays) keeps that type and the manager widens its scope.
+        // is index-independent. Every deprecated signer (see `watchedBoardingSigners`); only the
+        // signer fans, since the boarding CSV is operator-wide. Idempotent (keyed by script); a
+        // script colliding with a default one (degenerate equal delays) keeps that type and the
+        // manager widens its scope.
         const boardingCsvTimelock =
             this.boardingTapscript.options.csvTimelock ?? DefaultVtxo.Script.DEFAULT_TIMELOCK;
         const boardingSigners = [
             this.offchainTapscript.options.serverPubKey,
-            ...this.watchedDeprecatedSigners().map((h) => hex.decode(h)),
+            ...[...this._deprecatedSigners.keys()].map((h) => hex.decode(h)),
         ];
         for (const serverPubKey of boardingSigners) {
             const baselineBoarding = new DefaultVtxo.Script({

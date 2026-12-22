@@ -2083,7 +2083,7 @@ describe("Wallet.restore", () => {
             ).toBe(true);
         });
 
-        it("prunes the receive baseline, the boarding baseline and look-ahead at boot", async () => {
+        it("prunes the receive baseline and look-ahead at boot, not the boarding baseline", async () => {
             // x-only 2G and 3G: valid points, distinct from the current signer (G).
             const retired = "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
             const kept = "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
@@ -2105,7 +2105,8 @@ describe("Wallet.restore", () => {
                     );
                 expect(await signersOf("default")).toContain(kept);
                 expect(await signersOf("default")).not.toContain(retired);
-                expect(await signersOf("boarding")).not.toContain(retired);
+                // Equal delays in this harness: a kept signer's boarding script is its default row.
+                expect(await signersOf("boarding")).toContain(retired);
                 const lookAhead = (
                     wallet as unknown as {
                         receiveCandidateDeps(): { deprecatedSignerPubKeys?: Uint8Array[] };
