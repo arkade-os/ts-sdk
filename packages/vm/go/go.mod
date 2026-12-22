@@ -2,6 +2,8 @@ module github.com/arkade-os/ts-sdk/packages/vm/go
 
 go 1.27.3
 
+// All but pkg/arkade itself are at the version pkg/arkade requires, never the latest: a newer
+// ark-lib or btcd here would build the VM on code it was not released with.
 require (
 	github.com/arkade-os/arkd/pkg/ark-lib v0.8.1-0.20261105114752-97386cb3d95c
 	github.com/arkade-os/emulator/pkg/arkade v0.2.2
