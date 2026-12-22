@@ -866,15 +866,21 @@ export class ArkadeCashOperatorMismatchError extends Error {
     }
 }
 
-/** `WalletState.settings` key holding the wallet's birthday, Unix seconds. */
+/** `WalletState.settings` key holding a {@link StoredBirthday}. */
 const BIRTHDAY_KEY = "birthday";
 
-/** Lenient: anything but a non-negative integer is ignored, so the wallet watches the full set. */
-function parseBirthday(value: unknown): number | undefined {
+/** Unix seconds, tied to the identity's x-only key: wallets can share a database. */
+type StoredBirthday = { pubkey: string; seconds: number };
+
+/** Lenient: a malformed value, or another identity's, is ignored and the full set watched. */
+function parseBirthday(value: unknown, pubkey: string): number | undefined {
     if (value === undefined) return undefined;
-    if (typeof value === "number" && Number.isInteger(value) && value >= 0) return value;
-    console.warn("Ignoring a malformed stored wallet birthday", value);
-    return undefined;
+    const stored = (value ?? {}) as Partial<StoredBirthday>;
+    if (typeof stored.pubkey !== "string" || !Number.isInteger(stored.seconds)) {
+        console.warn("Ignoring a malformed stored wallet birthday", value);
+        return undefined;
+    }
+    return stored.pubkey === pubkey ? stored.seconds : undefined;
 }
 
 /**
@@ -1112,34 +1118,35 @@ export class ReadonlyWallet implements IReadonlyWallet {
     protected _storedBirthday?: Date;
 
     /**
-     * Load the stored birthday and store `wanted` (Unix seconds) when it is earlier or none is
-     * stored. Fail open: a malformed stored value is ignored, and a failed write only warns, the
-     * value still applying for this session.
+     * Load the birthday stored for `pubkey` and store `wanted` (Unix seconds) when it is earlier or
+     * none is stored. Fail open: an unusable stored value is ignored, and a failed write only warns,
+     * the value still applying for this session.
      */
-    protected async loadBirthday(wanted: number | undefined): Promise<void> {
+    protected async loadBirthday(wanted: number | undefined, pubkey: Uint8Array): Promise<void> {
+        const owner = hex.encode(pubkey);
+        let kept: number | undefined;
         try {
-            let kept = parseBirthday(
+            kept = parseBirthday(
                 (await this.walletRepository.getWalletState())?.settings?.[BIRTHDAY_KEY],
+                owner,
             );
             if (wanted !== undefined && (kept === undefined || wanted < kept)) {
                 // The earliest wins, so a concurrent tab cannot move it later.
                 kept = wanted;
                 await updateWalletState(this.walletRepository, (state) => {
-                    const current = parseBirthday(state.settings?.[BIRTHDAY_KEY]);
+                    const current = parseBirthday(state.settings?.[BIRTHDAY_KEY], owner);
                     kept = current === undefined ? wanted : Math.min(current, wanted);
-                    return current === kept
-                        ? state
-                        : { ...state, settings: { ...state.settings, [BIRTHDAY_KEY]: kept } };
+                    if (current === kept) return state;
+                    const birthday: StoredBirthday = { pubkey: owner, seconds: kept };
+                    return { ...state, settings: { ...state.settings, [BIRTHDAY_KEY]: birthday } };
                 });
             }
-            if (kept !== undefined) this._storedBirthday = new Date(kept * 1000);
         } catch (e) {
             console.warn("Unable to store the wallet birthday", e);
-            if (wanted !== undefined) {
-                const stored = this._storedBirthday?.getTime() ?? Number.POSITIVE_INFINITY;
-                this._storedBirthday = new Date(Math.min(wanted * 1000, stored));
-            }
+            // Keeps what was read before the failure; `wanted` if nothing was.
+            kept ??= wanted;
         }
+        if (kept !== undefined) this._storedBirthday = new Date(kept * 1000);
     }
 
     /** Deprecated signers (x-only) a receive script of this wallet could have been minted under. */
@@ -1533,7 +1540,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
             wallet._serverInfoLastOnlineAt = setup.serverInfoLastOnlineAt;
         }
         wallet.refreshDeprecatedSigners(setup.info);
-        await wallet.loadBirthday(birthday);
+        await wallet.loadBirthday(birthday, pubkey);
         wallet._operatorBoardingTimelock = toTimelock(setup.info.boardingExitDelay);
         return wallet;
     }
@@ -4866,7 +4873,7 @@ export class Wallet
             wallet._serverInfoLastOnlineAt = setup.serverInfoLastOnlineAt;
         }
         wallet.refreshDeprecatedSigners(setup.info);
-        await wallet.loadBirthday(birthday);
+        await wallet.loadBirthday(birthday, pubkey);
         wallet._operatorBoardingTimelock = toTimelock(setup.info.boardingExitDelay);
         // Re-derive signer-dependent state when the provider refetches info on DIGEST_MISMATCH.
         // Duck-typed: only RestOperatorProvider implements it.

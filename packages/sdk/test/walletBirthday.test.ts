@@ -37,6 +37,8 @@ const SINGLEKEY_HEX = "ce66c68f8875c0c98a502c666303dc183a21600130013c06f9d1edf60
 const MNEMONIC =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
+const OTHER_SINGLEKEY_HEX = "11".repeat(32);
+
 const x = (key: string) => key.slice(-64);
 const ACTIVE = x(ARKADE_SIGNER);
 const PINNED = [x(PINNED_A), x(PINNED_B)];
@@ -88,6 +90,7 @@ type BootOpts = {
     delegateKey?: string;
     hd?: boolean;
     identity?: AezeedIdentity;
+    key?: string;
     fundedOnchain?: Set<string>;
 };
 
@@ -96,10 +99,7 @@ async function boot(opts: BootOpts = {}) {
     const hd = opts.hd || opts.identity !== undefined;
     const wallet = await Wallet.create({
         identity:
-            opts.identity ??
-            (hd
-                ? MnemonicIdentity.fromMnemonic(MNEMONIC, { isMainnet: false })
-                : SingleKey.fromHex(SINGLEKEY_HEX)),
+            opts.identity ?? (hd ? hdIdentity() : SingleKey.fromHex(opts.key ?? SINGLEKEY_HEX)),
         walletMode: hd ? "hd" : "static",
         arkProvider: new RestOperatorProvider("http://localhost:7070"),
         indexerProvider: makeMockIndexer(new Set()),
@@ -119,8 +119,16 @@ async function boot(opts: BootOpts = {}) {
     return { wallet, repos };
 }
 
-const storedBirthday = async (repos: Repos) =>
+const storedValue = async (repos: Repos) =>
     (await repos.walletRepository.getWalletState())?.settings?.birthday;
+const storedBirthday = async (repos: Repos) => (await storedValue(repos))?.seconds;
+
+const hdIdentity = () => MnemonicIdentity.fromMnemonic(MNEMONIC, { isMainnet: false });
+/** The stored shape, tied to the HD test identity unless told otherwise. */
+const stored = async (
+    seconds: unknown,
+    identity: { xOnlyPublicKey(): Promise<Uint8Array> } = hdIdentity(),
+) => ({ pubkey: hex.encode(await identity.xOnlyPublicKey()), seconds });
 
 const rows = (repos: Repos) => collectContracts(repos.contractRepository, {});
 // Boarding rows are never pruned. Equal delays here: the active signer's is its default row.
@@ -278,7 +286,7 @@ describe("wallet birthday", () => {
             const first = await boot({ birthday: at(PIN + 1), hd: true });
             const { repos } = first;
             await first.wallet.dispose();
-            expect(await storedBirthday(repos)).toBe(PIN + 1);
+            expect(await storedValue(repos)).toEqual(await stored(PIN + 1));
 
             const second = await boot({ repos, hd: true });
             try {
@@ -317,7 +325,7 @@ describe("wallet birthday", () => {
                 const before = (await repos.walletRepository.getWalletState()) ?? {};
                 if (!raced && updater(structuredClone(before)).settings?.birthday !== undefined) {
                     raced = true;
-                    await seed(repos, PIN - 5);
+                    await seed(repos, await stored(PIN - 5));
                 }
                 return update(updater);
             });
@@ -334,7 +342,17 @@ describe("wallet birthday", () => {
 
         it("a malformed stored value means the full set", async () => {
             const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-            for (const bad of ["soon", 1.5, -1, null, Number.NaN, { s: 1 }]) {
+            for (const bad of [
+                "soon",
+                1.5,
+                -1,
+                null,
+                Number.NaN,
+                { s: 1 },
+                PIN + 1,
+                await stored("soon"),
+                await stored(1.5),
+            ]) {
                 const repos = freshRepos();
                 await seed(repos, bad);
                 const { wallet } = await boot({ repos, hd: true });
@@ -346,7 +364,7 @@ describe("wallet birthday", () => {
                 }
             }
             expect(warn).toHaveBeenCalled();
-        });
+        }, 20_000);
 
         it("a passed birthday replaces a malformed stored one", async () => {
             vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -355,6 +373,66 @@ describe("wallet birthday", () => {
             const { wallet } = await boot({ repos, birthday: at(PIN + 1), hd: true });
             try {
                 expect(await storedBirthday(repos)).toBe(PIN + 1);
+            } finally {
+                await wallet.dispose();
+            }
+        });
+
+        it("another identity's stored birthday is ignored until it passes its own", async () => {
+            const repos = freshRepos();
+            const first = await boot({ repos, birthday: at(PIN + 1) });
+            await first.wallet.dispose();
+
+            const other = await boot({ repos, key: OTHER_SINGLEKEY_HEX });
+            try {
+                expect(internals(other.wallet)._storedBirthday).toBeUndefined();
+                expect(watched(other.wallet).signers).toEqual(PINNED);
+                expect(await storedBirthday(repos)).toBe(PIN + 1);
+            } finally {
+                await other.wallet.dispose();
+            }
+
+            // Later than the first's: "earliest wins" is per identity.
+            const own = await boot({ repos, key: OTHER_SINGLEKEY_HEX, birthday: at(PIN + 10) });
+            try {
+                expect(await storedValue(repos)).toEqual(
+                    await stored(PIN + 10, SingleKey.fromHex(OTHER_SINGLEKEY_HEX)),
+                );
+            } finally {
+                await own.wallet.dispose();
+            }
+        });
+
+        it("a pre-1970 birthday is read back", async () => {
+            const first = await boot({ birthday: at(-1), hd: true });
+            await first.wallet.dispose();
+            const second = await boot({ repos: first.repos, hd: true });
+            try {
+                expect(internals(second.wallet)._storedBirthday).toEqual(at(-1));
+            } finally {
+                await second.wallet.dispose();
+            }
+        });
+
+        it("a failed write keeps an earlier birthday the updater saw", async () => {
+            vi.spyOn(console, "warn").mockImplementation(() => {});
+            const repos = freshRepos();
+            const atomic = repos.walletRepository.atomicWalletState!;
+            const update = atomic.update.bind(atomic);
+            const earlier = await stored(PIN - 5);
+            vi.spyOn(atomic, "update").mockImplementation(async (updater) => {
+                const before = (await repos.walletRepository.getWalletState()) ?? {};
+                if (updater(structuredClone(before)).settings?.birthday === undefined) {
+                    return update(updater);
+                }
+                // Another tab's date is read, then the commit fails.
+                updater({ ...before, settings: { ...before.settings, birthday: earlier } });
+                throw new Error("storage unavailable");
+            });
+            const { wallet } = await boot({ repos, birthday: at(PIN + 1), hd: true });
+            try {
+                expect(internals(wallet)._storedBirthday).toEqual(at(PIN - 5));
+                expect(watched(wallet).signers).toEqual(PINNED);
             } finally {
                 await wallet.dispose();
             }
