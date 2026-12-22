@@ -866,21 +866,22 @@ export class ArkadeCashOperatorMismatchError extends Error {
     }
 }
 
-/** `WalletState.settings` key holding a {@link StoredBirthday}. */
-const BIRTHDAY_KEY = "birthday";
+/**
+ * `WalletState.settings` key holding birthdays (Unix seconds) by identity x-only key: wallets can
+ * share a database.
+ */
+const BIRTHDAYS_KEY = "birthdays";
 
-/** Unix seconds, tied to the identity's x-only key: wallets can share a database. */
-type StoredBirthday = { pubkey: string; seconds: number };
-
-/** Lenient: a malformed value, or another identity's, is ignored and the full set watched. */
-function parseBirthday(value: unknown, pubkey: string): number | undefined {
-    if (value === undefined) return undefined;
-    const stored = (value ?? {}) as Partial<StoredBirthday>;
-    if (typeof stored.pubkey !== "string" || !Number.isInteger(stored.seconds)) {
-        console.warn("Ignoring a malformed stored wallet birthday", value);
-        return undefined;
+/** Lenient: a malformed value is ignored and the full set watched. */
+function parseBirthday(stored: unknown, pubkey: string): number | undefined {
+    if (stored === undefined) return undefined;
+    if (typeof stored === "object" && stored !== null) {
+        const seconds = (stored as Record<string, unknown>)[pubkey];
+        if (seconds === undefined) return undefined;
+        if (Number.isInteger(seconds)) return seconds as number;
     }
-    return stored.pubkey === pubkey ? stored.seconds : undefined;
+    console.warn("Ignoring a malformed stored wallet birthday", stored);
+    return undefined;
 }
 
 /**
@@ -1114,7 +1115,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
         return times.length > 0 ? new Date(Math.min(...times)) : undefined;
     }
 
-    /** The birthday kept in `settings.birthday`, see {@link loadBirthday}. */
+    /** This identity's entry in `settings.birthdays`, see {@link loadBirthday}. */
     protected _storedBirthday?: Date;
 
     /**
@@ -1127,18 +1128,24 @@ export class ReadonlyWallet implements IReadonlyWallet {
         let kept: number | undefined;
         try {
             kept = parseBirthday(
-                (await this.walletRepository.getWalletState())?.settings?.[BIRTHDAY_KEY],
+                (await this.walletRepository.getWalletState())?.settings?.[BIRTHDAYS_KEY],
                 owner,
             );
             if (wanted !== undefined && (kept === undefined || wanted < kept)) {
                 // The earliest wins, so a concurrent tab cannot move it later.
                 kept = wanted;
                 await updateWalletState(this.walletRepository, (state) => {
-                    const current = parseBirthday(state.settings?.[BIRTHDAY_KEY], owner);
+                    const stored = state.settings?.[BIRTHDAYS_KEY];
+                    const current = parseBirthday(stored, owner);
                     kept = current === undefined ? wanted : Math.min(current, wanted);
                     if (current === kept) return state;
-                    const birthday: StoredBirthday = { pubkey: owner, seconds: kept };
-                    return { ...state, settings: { ...state.settings, [BIRTHDAY_KEY]: birthday } };
+                    // A malformed value is dropped, not merged into.
+                    const others = typeof stored === "object" ? stored : undefined;
+                    const birthdays = { ...others, [owner]: kept };
+                    return {
+                        ...state,
+                        settings: { ...state.settings, [BIRTHDAYS_KEY]: birthdays },
+                    };
                 });
             }
         } catch (e) {
@@ -4311,7 +4318,8 @@ export class Wallet
      * @param opts.ignoreBirthday - Also probe the signers and delegators an aezeed identity's
      * birthday rules out, for funds that look missing. The stored `birthday` never narrows a scan,
      * but the boot baseline and the look-ahead band, including the one this restore refills, stay
-     * pruned by both: a later payment under a ruled-out signer needs another such restore.
+     * pruned by both: a later payment under a ruled-out signer needs another such restore, or an
+     * earlier `birthday` at create.
      *
      * @note Concurrent calls coalesce onto the running scan and their `gapLimit` is ignored,
      * except that `ignoreBirthday` never joins a pruned scan: it runs once that one settles.

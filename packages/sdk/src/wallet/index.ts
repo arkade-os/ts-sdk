@@ -173,10 +173,11 @@ export interface ReadonlyWalletConfig extends BaseWalletConfig {
     lazyInitialization?: boolean;
     /**
      * When this wallet's seed was generated. Pass it from a create flow; omit it on import unless
-     * the date is known. A later date than the real one hides coins under keys Arkade retired in
-     * between until `Wallet.restore()`; a readonly wallet is recreated with an earlier birthday
-     * (omitting it keeps the stored one). Boarding addresses are not pruned. Stored per identity;
-     * the earliest one passed wins.
+     * the date is known. Stored per identity and the earliest one passed wins, so omitting it keeps
+     * the stored one. A later date than the real one hides coins under keys Arkade retired in
+     * between. To watch them for good, create the wallet again with an earlier date
+     * (`new Date(0)` prunes nothing); `Wallet.restore()` only finds those already paid. Boarding
+     * addresses are not pruned.
      */
     birthday?: Date;
     /** Readonly identity used to derive wallet addresses. */
