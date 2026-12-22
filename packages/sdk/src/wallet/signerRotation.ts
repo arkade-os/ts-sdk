@@ -140,8 +140,8 @@ export function retiredBeforeBirth(retiredAt: number, birthday: Date | undefined
  * True when a deprecated signer retired before the wallet's birthday, so discovery can skip it:
  * its advertised cutoff passed over 30 days before, or `pinnedRetiredAt` (no margin) is earlier.
  * Fails open (false) without a date, and for a birthday that is missing, invalid or in the future.
- * A clock over 30 days fast at minting fails open only until that date: after it, a signer the
- * wallet used can be skipped.
+ * A birthday from a fast clock fails open only until then: after it, a signer the wallet used can
+ * be skipped.
  */
 export function signerRetiredBefore(
     cutoffDate: bigint,
