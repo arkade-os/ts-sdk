@@ -121,6 +121,8 @@ style and have not been backfilled.
 
 - **A bundled Executor template for offline unified HTLC claims.** `UNIFIED_CLAIM_TEMPLATE_ID` names the Executor's default `htlc` template, which an Executor registers at startup. The Executor claims only a lockup holding at least `minClaimSat`, the least the contract's claim pays out. Needs executor 0.0.7, the first release to ship the template. The id is frozen with this release.
 
+- **New package `@arkade-os/vault`.** The accounting around a vault contract, in plain functions over `bigint` amounts. `quoteVaultDeposit`, `quoteVaultWithdrawal` and `quoteVaultPosition` price shares. `planVaultRedemptions` and `quoteReserveRedemption` plan redemptions from a vault that holds less cash than its shares are worth. `composeVaultTransitions` checks which transactions may move the vault's control assets, and `advanceVaultSubmission` follows a send that got no answer. `traceVaultLineage` and `createTxidBatchReader` read the vault's history from an indexer. TLA+ models of these rules are in `spec/tla`.
+
 - **`unifiedClaimDelegation`** builds an Executor delegation that claims a unified HTLC with the sealed preimage, checked locally against the lockup before it is sent. `assertClaimDelegation` checks that the registered delegation is an active claim watching the lockup; both throw `UnifiedClaimDelegationError`.
 
 - **`unifiedClaimDelegation` claims a Bitcoin-rail `UnifiedHTLC` too.** It returns `UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID`, the Executor's default `htlc_onchain` template, which claims after one confirmation for at most `claimFeeCapSat`, and refuses a Bitcoin-rail lockup that carries an asset. `assertClaimDelegation` takes the template id the delegation must run, the Arkade claim's by default.
