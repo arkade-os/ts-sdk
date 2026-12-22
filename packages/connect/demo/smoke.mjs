@@ -37,7 +37,8 @@ try {
         await app.getByText(/Could not reach/).waitFor();
         await shot(app, "reconnect");
         close = await startDemo();
-        await wallet.getByText("Local relay", { exact: true }).waitFor();
+        // The wallet waits up to 30 seconds between two attempts.
+        await wallet.getByText("Local relay", { exact: true }).waitFor({ timeout: 40_000 });
         await retry.click();
         await app.getByText(/Connected. Your wallet/).waitFor();
         await app.getByText("12,250 sats", { exact: true }).waitFor();

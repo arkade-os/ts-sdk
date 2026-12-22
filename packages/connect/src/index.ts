@@ -5,6 +5,7 @@ export { connectEmbedded, hostEmbedded, type Connection } from "./client.js";
 export * from "./links.js";
 export * from "./messages.js";
 export * from "./pairing.js";
+export { relayBus } from "./bus.js";
 export type { EventBus, RelayHooks } from "./relay.js";
 export {
     buildContractReturn,

@@ -7,6 +7,7 @@ import {
     hostEmbedded,
     parsePairing,
     parseBrowse,
+    relayBus,
     unwrapWebLink,
     walletLink,
     type WalletOptions,
@@ -14,7 +15,6 @@ import {
     type Payment,
     type Peer,
 } from "../src/index.js";
-import { openBus } from "./bus.js";
 import { demoReturnPolicy } from "./covenant.js";
 import { element, app, relay, operatorPubkey, address, showDetails, notice } from "./common.js";
 
@@ -238,8 +238,10 @@ async function start() {
         const { relays, name } = parsePairing(link);
         if (relays.length !== 1 || relays[0] !== relay)
             throw new Error("Only the local demo relay is allowed.");
-        const bus = await openBus(undefined, (online) => {
-            element("mode").textContent = online ? "Local relay" : "Relay offline · Retrying…";
+        const bus = relayBus([relay], {
+            onState(online) {
+                element("mode").textContent = online ? "Local relay" : "Relay offline · Retrying…";
+            },
         });
         try {
             const handle = await answerPairing(bus, generateSecretKey(), link, options, {

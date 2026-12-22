@@ -67,7 +67,7 @@ try {
 }
 ```
 
-For the relay path see [app.ts](demo/app.ts). Generate a fresh **communication** key and at least 16 random bytes of state per pairing attempt. Persist the original link, secret and start time before opening another tab. Call `pairWallet` with a [bus](demo/bus.ts) bound to the chosen relays. Its callback must get explicit confirmation of the address. Save the returned binding only after approval. `resumeRelay` uses the original app key, service pubkey, grant, signing key and payout program. It never rediscovers a replacement wallet.
+For the relay path see [app.ts](demo/app.ts). Generate a fresh **communication** key and at least 16 random bytes of state per pairing attempt. Persist the original link, secret and start time before opening another tab. Call `pairWallet` with a [relayBus](src/bus.ts) for the chosen relays, or with your own [EventBus](src/relay.ts). Its callback must get explicit confirmation of the address. Save the returned binding only after approval. `resumeRelay` uses the original app key, service pubkey, grant, signing key and payout program. It never rediscovers a replacement wallet.
 
 Keep communication secrets protected. The demo uses tab-scoped session storage to demonstrate reloads. A client secret authorizes requests within the grant. It never belongs in a link, log or return URL. Calling `close()` on the client ends local communication. `logout()` also ends the grant in a wallet behind a relay.
 
@@ -75,7 +75,7 @@ Keep communication secrets protected. The demo uses tab-scoped session storage t
 
 Use [hostEmbedded](src/client.ts) for a frame. For a relay, call [approvePairing](src/pairing.ts), store its result with a fresh service key, then call `servePairing`, also after each restart. `answerPairing` does both in a row for a wallet that stores nothing. All of them take the same [WalletOptions](src/wallet.ts). [wallet.ts](demo/wallet.ts) shows approval, decline and revocation. A wallet must supply its own signer, review UI, payout address and optional operations.
 
-The TSDoc of [servePairing](src/pairing.ts) describes the wallet announcement, its deadline and its failures. The [demo adapter](demo/bus.ts) gives up on a relay after five seconds.
+The TSDoc of [servePairing](src/pairing.ts) describes the wallet announcement, its deadline and its failures. Use one [relayBus](src/bus.ts) per connection. It keeps the relays connected and says when all of them are gone.
 
 * Handle one peer per host. Scope by exact frame origin or authenticated relay pubkey. Treat app labels, icons, field meanings and relay URLs as claims. Show the selected wallet key mode, requested methods, prefix, network, operator and expiration. Wallet mode shares a key across apps. The optional key-mode preference grants no key isolation.
 * Use a stable, wallet-owned payout destination. `servePairing` always serves the one that the user approved. Revoke on signer, operator or frame changes. Connect exposes one payout program and one x-only signing key. An address prefix alone cannot distinguish the test networks.

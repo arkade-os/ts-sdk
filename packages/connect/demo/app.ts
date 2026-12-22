@@ -14,8 +14,8 @@ import {
     type RelayBinding,
     ConnectError,
     isSettled,
+    relayBus,
 } from "../src/index.js";
-import { openBus } from "./bus.js";
 import { buildDemoReturn, completeDemoReturn } from "./covenant.js";
 import {
     element,
@@ -55,7 +55,7 @@ function page(id: string) {
         element(name).hidden = name !== id;
 }
 let connection: Connection | undefined;
-let bus: Awaited<ReturnType<typeof openBus>> | undefined;
+let bus: ReturnType<typeof relayBus> | undefined;
 const storage = "skyvault.connection";
 const gliderPrice = 250;
 let availableSats: number | undefined;
@@ -155,7 +155,7 @@ async function resume(secret: Uint8Array, link: string, binding: RelayBinding) {
     page("reconnect");
     element("forget").onclick = () => stop.abort(new Error(disconnected));
     try {
-        bus = await openBus(stop.signal);
+        bus = relayBus([relay]);
         return await resumeRelay(bus, secret, link, binding, stop.signal);
     } catch (error) {
         const unavailable =
@@ -184,7 +184,7 @@ async function pair() {
               relays: [relay],
           });
     const abort = new AbortController();
-    bus = await openBus();
+    bus = relayBus([relay]);
     sessionStorage.setItem(storage, JSON.stringify({ key: hex.encode(secret), link, startedAt }));
     element<HTMLImageElement>("qr").src = await QRCode.toDataURL(link, {
         width: 380,

@@ -15,7 +15,11 @@ import {
     type Transport,
 } from "./protocol.js";
 
-/** Transport adapter. Install the subscription before publishing on the same connection. */
+/** The relays of one connection. Do not share a bus, or a relay can link the connections.
+ * `relayBus` keeps this contract: a subscription reaches a relay before any later event, and again
+ * after a reconnect, then with the last 300 seconds. `publish` resolves only when a relay has
+ * accepted the event, and rejects after some seconds. An event may arrive twice and unverified.
+ * Relays that want a login (NIP-42) are not supported. */
 export interface EventBus {
     publish(event: Event): Promise<void>;
     subscribe(filter: Filter, receive: (event: Event) => void): () => void;
