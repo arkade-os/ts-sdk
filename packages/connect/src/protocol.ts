@@ -33,6 +33,8 @@ export interface Metadata {
     prefix?: string;
     url?: string;
     keyMode?: "wallet" | "app" | "any";
+    /** Relay only: 16 random bytes in lowercase hex, which `pairingLink` adds. */
+    nonce?: string;
 }
 export interface ConnectParams {
     name: string;
@@ -55,6 +57,8 @@ export interface Info {
         capabilities: string[];
         /** A new frame grant supersedes older clients on that origin. */
         grantId?: string;
+        /** Relay only: HMAC-SHA256(nonce, "arkade-connect/pair" ‖ service key ‖ app key). */
+        proof?: string;
     };
 }
 /** Arkade balances in integer sats and unsigned decimal asset units. The outer
@@ -179,7 +183,9 @@ export function checkPrefix(
 /** Drops fields that it does not know, so that a later app can add a hint. */
 export function parseConnect(value: unknown): ConnectParams {
     const { name, request_methods: methods, metadata, expires_at } = record(value);
-    const { network, operatorPubkey, prefix, keyMode, url } = record(record(metadata).arkade);
+    const { network, operatorPubkey, prefix, keyMode, url, nonce } = record(
+        record(metadata).arkade,
+    );
     requireThat(
         typeof name === "string" && /^[ -~]{1,80}$/.test(name) && name.trim(),
         "Invalid app name",
@@ -215,7 +221,11 @@ export function parseConnect(value: unknown): ConnectParams {
                 expires_at <= 253402300799),
         "Invalid or expired connection",
     );
-    const arkade = { network, operatorPubkey, prefix, keyMode, url };
+    requireThat(
+        nonce === undefined || (typeof nonce === "string" && /^[0-9a-f]{32}$/.test(nonce)),
+        "Invalid nonce",
+    );
+    const arkade = { network, operatorPubkey, prefix, keyMode, url, nonce };
     return {
         name,
         request_methods: methods.slice(),

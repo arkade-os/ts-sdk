@@ -41,7 +41,7 @@ element("review").onclick = () => {
             "noopener,noreferrer",
         );
     } catch {
-        notice("Expected a public arkade+walletauth pairing link.");
+        notice("Expected an arkade+walletauth pairing link.");
     }
 };
 

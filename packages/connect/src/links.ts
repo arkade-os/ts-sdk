@@ -1,3 +1,4 @@
+import { hex } from "@scure/base";
 import { type ConnectParams, parseConnect, point } from "./protocol.js";
 
 export interface Pairing extends ConnectParams {
@@ -57,13 +58,18 @@ function validate({ pubkey, state, relays, returnTo, ...params }: Pairing): Pair
     });
     if (new Set(urls).size !== relays.length) throw new Error("Duplicate relay");
     if (returnTo !== undefined) returnTo = endpoint(returnTo, "http").href;
-    return { pubkey, state, relays: urls, returnTo, ...parseConnect(params) };
+    const grant = parseConnect(params);
+    if (!grant.metadata.arkade.nonce) throw new Error("Expected a nonce");
+    return { pubkey, state, relays: urls, returnTo, ...grant };
 }
 
-/** Build the public URI with a fresh app communication pubkey and random state. */
+/** Build the link with a fresh app communication pubkey and random state. It holds no secret key,
+ * but anyone who reads it can answer as a wallet. */
 export function pairingLink(pairing: Pairing, wallet?: string): string {
+    const { arkade } = pairing.metadata;
+    const nonce = arkade.nonce ?? hex.encode(crypto.getRandomValues(new Uint8Array(16)));
     const { pubkey, state, relays, returnTo, name, request_methods, expires_at, metadata } =
-        validate(pairing);
+        validate({ ...pairing, metadata: { arkade: { ...arkade, nonce } } });
     const query = new URLSearchParams({ state, name, request_methods: request_methods.join(" ") });
     for (const relay of relays) query.append("relay", relay);
     if (returnTo !== undefined) query.set("return_to", returnTo);

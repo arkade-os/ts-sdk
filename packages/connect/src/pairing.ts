@@ -1,8 +1,20 @@
+import { hmac } from "@noble/hashes/hmac.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { concatBytes, utf8ToBytes } from "@noble/hashes/utils.js";
+import { hex } from "@scure/base";
 import { finalizeEvent, getPublicKey, verifyEvent, type Event } from "nostr-tools/pure";
 import { tag } from "./chunks.js";
 import { client, call, type Connection } from "./client.js";
-import { parsePairing } from "./links.js";
-import { checkInfo, ConnectError, endOf, refusal, requireThat, type Info } from "./protocol.js";
+import { type Pairing, parsePairing } from "./links.js";
+import {
+    checkInfo,
+    ConnectError,
+    endOf,
+    refusal,
+    requireThat,
+    type Info,
+    type Transport,
+} from "./protocol.js";
 import {
     type EventBus,
     type RelayHooks,
@@ -51,6 +63,21 @@ export interface ServedPairing {
     close(): void;
 }
 
+function proofOf({ pubkey, metadata }: Pairing, service: string) {
+    const text = concatBytes(utf8ToBytes("arkade-connect/pair"), hex.decode(service + pubkey));
+    return hex.encode(hmac(sha256, hex.decode(metadata.arkade.nonce!), text));
+}
+
+/** A relay sees each event but never the link, so it cannot answer with a wallet of its own. */
+async function readInfo(transport: Transport, pairing: Pairing, service: string) {
+    const info = checkInfo(await call(transport, "get_info"), pairing);
+    requireThat(
+        info.arkade.proof === proofOf(pairing, service),
+        "This wallet did not open this link",
+    );
+    return info;
+}
+
 async function start<T>(signal: AbortSignal | undefined, stop: () => void, run: () => Promise<T>) {
     signal?.addEventListener("abort", stop, { once: true });
     try {
@@ -79,7 +106,7 @@ export async function resumeRelay(
     requireThat(getPublicKey(secret) === pairing.pubkey, "Pairing key mismatch");
     const transport = relayTransport(bus, secret, saved.service);
     return start(signal, transport.close, async () => {
-        const info = checkInfo(await call(transport, "get_info"), pairing);
+        const info = await readInfo(transport, pairing, saved.service);
         requireThat(
             info.arkade.key === saved.key && info.arkade.payoutProgram === saved.payoutProgram,
             "Wallet changed. Confirm a fresh pairing.",
@@ -119,7 +146,8 @@ export async function servePairing(
 ): Promise<ServedPairing> {
     const pairing = parsePairing(saved.link);
     const { pubkey, state } = pairing;
-    const connection = session(wallet, { pubkey }, saved);
+    const proof = proofOf(pairing, getPublicKey(secret));
+    const connection = session(wallet, { pubkey }, { ...saved, proof });
     let announcing = options.announce;
     let release!: () => void;
     const announced = new Promise<void>((resolve) => (release = resolve));
@@ -247,7 +275,7 @@ export async function pairWallet(
             );
             const transportForWallet = relayTransport(bus, secret, event.pubkey);
             transport = transportForWallet;
-            const info = checkInfo(await call(transportForWallet, "get_info"), pairing);
+            const info = await readInfo(transportForWallet, pairing, event.pubkey);
             if (stop.signal.aborted) return;
             if ((await confirm(structuredClone(info), stop.signal)) !== true)
                 throw new ConnectError("USER_REJECTED", "Payout address declined");

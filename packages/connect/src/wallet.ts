@@ -110,7 +110,7 @@ function checked<T>(read: () => T): T {
 export function session(
     options: WalletOptions,
     peer: Peer,
-    saved?: { key: string; payoutAddress: string },
+    saved?: { key: string; payoutAddress: string; proof: string },
 ) {
     const { network, operatorPubkey, alias, signer, prefixes } = options;
     const { payoutAddress } = saved ?? options;
@@ -236,6 +236,7 @@ export function session(
                     payoutProgram,
                     payoutAddress,
                     ...("origin" in peer ? { grantId: crypto.randomUUID() } : {}),
+                    ...(saved ? { proof: saved.proof } : {}),
                     capabilities: methods.includes("ark_sign_tx") ? ["contract_return_v1"] : [],
                 },
             },

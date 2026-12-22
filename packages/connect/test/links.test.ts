@@ -22,6 +22,7 @@ const pairing: Pairing = {
             operatorPubkey: "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
             url: "https://heroes.example",
             prefix: "arkade-heroes",
+            nonce: "0f".repeat(16),
         },
     },
 };
@@ -56,6 +57,18 @@ describe("pairing", () => {
             const back = "&return_to=" + encodeURIComponent(uri);
             expect(parsePairing(link + back).returnTo).toBeUndefined();
             expect(() => pairingLink({ ...pairing, returnTo: uri })).toThrow();
+        }
+    });
+
+    it("gives each link a fresh nonce and refuses a link without one", () => {
+        const { nonce: _, ...arkade } = pairing.metadata.arkade;
+        const fresh = () => parsePairing(pairingLink({ ...pairing, metadata: { arkade } }));
+        expect(fresh().metadata.arkade.nonce).toMatch(/^[0-9a-f]{32}$/);
+        expect(fresh()).not.toEqual(fresh());
+        for (const nonce of [undefined, "0F".repeat(16), "0f"]) {
+            const metadata = encodeURIComponent(JSON.stringify({ arkade: { ...arkade, nonce } }));
+            const link = pairingLink(pairing).replace(/metadata=[^&]+/, "metadata=" + metadata);
+            expect(() => parsePairing(link)).toThrow("nonce");
         }
     });
 

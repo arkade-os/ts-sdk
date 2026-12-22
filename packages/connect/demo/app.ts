@@ -194,9 +194,9 @@ async function pair() {
     element("copy").onclick = async () => {
         try {
             await navigator.clipboard.writeText(link);
-            notice("Public pairing link copied.");
+            notice("Pairing link copied.");
         } catch {
-            showDetails("Copy the public link", link);
+            showDetails("Copy the link", link);
         }
     };
     element("cancel").onclick = () => abort.abort(new Error("Pairing cancelled"));
