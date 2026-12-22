@@ -8,6 +8,7 @@ import {
     RestArkProvider,
     VtxoReservedError,
     Wallet,
+    SettlementEventType,
     InMemoryBatchRegistrationRepository,
     type BatchRegistration,
     type Contract,
@@ -615,8 +616,8 @@ describe("a collab exit the Executor does not process", () => {
         const recordOf = async (wallet: any, script: string) =>
             (await rowOf(wallet, script)).metadata?.collabExitRecovery;
 
-        /** `wallet.settle` on `coins`, real up to the operator; `join` is the batch. */
-        async function settling(wallet: Wallet, coins: unknown[], join: () => Promise<string>) {
+        /** `wallet.settle` on `coins`, real up to the operator; `join`, if given, is the batch. */
+        async function settling(wallet: Wallet, coins: unknown[], join?: () => Promise<string>) {
             const w = wallet as any;
             vi.spyOn(w, "makeRegisterIntentSignature").mockResolvedValue({
                 proof: "",
@@ -628,7 +629,7 @@ describe("a collab exit the Executor does not process", () => {
             vi.spyOn(w.arkProvider, "getEventStream").mockImplementation(async function* () {});
             const register = vi.spyOn(w.arkProvider, "registerIntent").mockResolvedValue("intent");
             const release = vi.spyOn(w.arkProvider, "deleteIntent").mockResolvedValue(undefined);
-            vi.spyOn(Batch, "join").mockImplementation(join);
+            if (join) vi.spyOn(Batch, "join").mockImplementation(join);
             const address = await wallet.getAddress();
             const settle = () =>
                 wallet.settle({ inputs: coins as never, outputs: [{ address, amount: 10_000n }] });
@@ -724,6 +725,46 @@ describe("a collab exit the Executor does not process", () => {
 
             const record = await recordOf(wallet, contract.script);
             expect(Object.values(record[outpoint])).toEqual([outpoint]);
+            await wallet.dispose();
+        });
+
+        const batch = (type: SettlementEventType, id: string) => ({
+            type,
+            id,
+            intentIdHashes: [],
+            batchExpiry: 0n,
+            commitmentTx: "",
+            reason: "batch failed",
+        });
+        const started = (id: string) => batch(SettlementEventType.BatchStarted, id);
+        const failed = (id: string) => batch(SettlementEventType.BatchFailed, id);
+        // out of order for `join`, with no tree signed: it must count all the same
+        const signaturesAsked = batch(SettlementEventType.BatchFinalization, "ours");
+
+        it.each([
+            ["takes the intent and fails", [started("ours"), failed("ours")], "exited"],
+            [
+                "fails after asking for signatures",
+                [started("ours"), signaturesAsked, failed("ours")],
+                "pending",
+            ],
+            ["left the intent out and fails", [started("other"), failed("other")], "pending"],
+        ])("reads a later exit after a batch that %s", async (_, events, status) => {
+            const { wallet, contract, swept } = await sweptExit();
+            const { settle, release } = await settling(wallet, [swept]);
+            release.mockRejectedValue(noMatchingIntents());
+            const w = wallet as any;
+            w.createBatchHandler.mockReturnValue({
+                onBatchStarted: async ({ id }: { id: string }) => ({ skip: id !== "ours" }),
+            });
+            w.arkProvider.getEventStream.mockImplementation(async function* () {
+                yield* events;
+            });
+
+            await expect(settle()).rejects.toThrow("batch failed");
+
+            const row = await rowOf(wallet, contract.script);
+            expect(collabExitOutcome({ ...swept, settledBy: "txEXIT" }, row).status).toBe(status);
             await wallet.dispose();
         });
 
