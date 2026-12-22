@@ -1,6 +1,6 @@
 import type { Identity } from "@arkade-os/sdk";
 import { hex } from "@scure/base";
-import { checkPrefix, reviewMessage, verifySignature } from "./messages.js";
+import { reviewMessage, verifySignature } from "./messages.js";
 import {
     type Balance,
     type ConnectParams,
@@ -12,6 +12,8 @@ import {
     checkBalance,
     checkInfo,
     checkPayment,
+    checkPrefix,
+    overlaps,
     parseConnect,
     programOf,
     record,
@@ -25,7 +27,12 @@ import {
 
 export type Peer = { origin: string } | { pubkey: string };
 export type Approval = { peer: Peer; grant: ConnectParams; wallet: Info["arkade"] } & (
-    | { method: "connect" }
+    | {
+          method: "connect";
+          /** Other apps that hold this signing name, or one that starts like it. Name them in the
+           * prompt: each of these apps can use the messages that the user signs for the other. */
+          prefixOwners: string[];
+      }
     | { method: "ark_pay"; payment: Payment }
     | { method: "ark_sign_message"; message: ReturnType<typeof reviewMessage> }
     | { method: "ark_sign_tx"; transaction: ContractReturnReview }
@@ -38,8 +45,11 @@ export interface WalletOptions {
     payoutAddress: string;
     /** Wallet-owned signer. signMessage MUST use fresh BIP340 auxiliary randomness. */
     signer: Pick<Identity, "xOnlyPublicKey" | "signMessage">;
-    /** Shared across peers for this key. Preload internal and historical domains, retain on revoke. */
-    prefixes: Map<string, string>;
+    /** The owners of each signing name under this key: app origins and pubkeys. Share one map
+     * between all peers. Keep it on disk, also after a revoke, because signatures stay valid. */
+    prefixes: Map<string, string[]>;
+    /** Texts that this wallet signs itself. No signing name can start like one of them. */
+    reservedPrefixes?: readonly string[];
     approve: (request: Approval, signal: AbortSignal) => Promise<boolean>;
     balance?: (signal: AbortSignal) => Promise<Balance>;
     /** Execute once after fee review. Any failure here is uncertain. Reconcile before a retry. */
@@ -55,7 +65,8 @@ function restricted(message: string): never {
 function checked<T>(read: () => T): T {
     try {
         return read();
-    } catch {
+    } catch (error) {
+        if (error instanceof ConnectError) throw error;
         throw new ConnectError("UNEXPLAINED", "Wallet could not verify the request");
     }
 }
@@ -124,6 +135,7 @@ export function session(options: WalletOptions, peer: Peer) {
         live(grant);
         const { arkade } = grant.metadata;
         const { prefix } = arkade;
+        if (prefix) checkPrefix(prefix, options.reservedPrefixes);
         requireThat(
             arkade.network === network && arkade.operatorPubkey === operatorPubkey,
             "Network or operator mismatch",
@@ -168,23 +180,19 @@ export function session(options: WalletOptions, peer: Peer) {
             },
             grant,
         );
-        function checkDomain() {
-            if (prefix)
-                checked(() =>
-                    checkPrefix(
-                        prefix,
-                        Array.from(prefixes)
-                            .filter(([, id]) => id !== owner)
-                            .map(([domain]) => domain),
-                    ),
-                );
-        }
-        checkDomain();
-        await prompt({ method: "connect", peer, wallet: info.arkade, grant });
+        const others = () => {
+            const names = Array.from(prefixes).filter(([name]) => prefix && overlaps(name, prefix));
+            return [...new Set(names.flatMap(([, ids]) => ids))].filter((id) => id !== owner);
+        };
+        const prefixOwners = others();
+        await prompt({ method: "connect", peer, wallet: info.arkade, grant, prefixOwners });
         live(grant);
-        // An approval in another frame may have claimed this domain while the prompt was open.
-        checkDomain();
-        if (prefix) prefixes.set(prefix, owner);
+        // An approval in another frame may have claimed this name while the prompt was open.
+        requireThat(
+            others().every((id) => prefixOwners.includes(id)),
+            "Another app took this signing name. Connect again.",
+        );
+        if (prefix) prefixes.set(prefix, [...new Set([...(prefixes.get(prefix) ?? []), owner])]);
         active = { grant, info };
         return info;
     }

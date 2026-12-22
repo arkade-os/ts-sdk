@@ -81,6 +81,9 @@ export async function answerPairing(
     wallet: WalletOptions,
 ) {
     const { pubkey, state, relays, ...params } = parsePairing(link);
+    const { prefixes } = wallet;
+    const prefix = params.metadata.arkade.prefix ?? "";
+    const held = prefixes.get(prefix)?.includes(pubkey);
     const connection = session(wallet, { pubkey });
     const info = await connection.grantAccess(params);
     // A relay can forward the announcement and deliver get_info before acknowledging publication.
@@ -129,6 +132,10 @@ export async function answerPairing(
     } catch (error) {
         connection.revoke();
         close();
+        // Nothing was signed under this name, and the app pairs again with a new key.
+        const owners = prefixes.get(prefix)?.filter((id) => held || id !== pubkey);
+        if (owners?.length) prefixes.set(prefix, owners);
+        else prefixes.delete(prefix);
         throw error;
     } finally {
         release?.();

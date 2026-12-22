@@ -1,7 +1,8 @@
 import { ArkAddress, asset, networks, type NetworkName } from "@arkade-os/sdk";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { utf8ToBytes } from "@noble/hashes/utils.js";
 import { hex } from "@scure/base";
-import { checkPrefix } from "./messages.js";
 
 export interface Request {
     method: string;
@@ -106,6 +107,38 @@ export function point(value: unknown): asserts value is string {
     secp256k1.Point.fromHex("02" + value);
 }
 
+const sighashDomains = ["TapSighash", "ArkadeTapSighash"].map((tag) =>
+    hex.encode(sha256(utf8ToBytes(tag))).repeat(2),
+);
+// Texts that a wallet key signs elsewhere start with these: Nostr events and delegations, the
+// SDK's swap secrets, LNURL sessions and exchange logins.
+const reservedNames = [
+    "[0,",
+    "Arkade-",
+    "nostr:delegation:",
+    "lnurl-session:",
+    "By_signing_this_message",
+];
+
+/** An app with one of the names can reproduce the signed bytes of an app with the other. */
+export const overlaps = (a: string, b: string) => a.startsWith(b) || b.startsWith(a);
+
+export function checkPrefix(
+    prefix: unknown,
+    reserved: readonly string[] = [],
+): asserts prefix is string {
+    requireThat(
+        typeof prefix === "string" && /^[ -~]{4,64}$/.test(prefix),
+        "Expected a signing name of 4–64 printable ASCII characters",
+    );
+    const bytes = hex.encode(utf8ToBytes(prefix));
+    requireThat(
+        !sighashDomains.some((tag) => tag.startsWith(bytes)) &&
+            ![...reservedNames, ...reserved].some((name) => overlaps(name, prefix)),
+        "This signing name is reserved",
+    );
+}
+
 /** Drops fields that it does not know, so that a later app can add a hint. */
 export function parseConnect(value: unknown): ConnectParams {
     const { name, request_methods: methods, metadata, expires_at } = record(value);
@@ -132,10 +165,7 @@ export function parseConnect(value: unknown): ConnectParams {
         keyMode === undefined || keyMode === "wallet" || keyMode === "app" || keyMode === "any",
         "Invalid key mode",
     );
-    if (prefix !== undefined || methods.includes("ark_sign_message")) {
-        requireThat(typeof prefix === "string", "Expected a signing prefix");
-        checkPrefix(prefix);
-    }
+    if (prefix !== undefined || methods.includes("ark_sign_message")) checkPrefix(prefix);
     if (url !== undefined) {
         requireThat(typeof url === "string", "Expected an origin");
         checkOrigin(url);

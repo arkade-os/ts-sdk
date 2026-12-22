@@ -3,7 +3,7 @@ import { hex } from "@scure/base";
 import { afterEach, expect, it, vi } from "vitest";
 import { call, client } from "../src/client.js";
 import { checkInfo, ConnectError, type ConnectParams } from "../src/protocol.js";
-import { session, type WalletOptions } from "../src/wallet.js";
+import { type Approval, session, type WalletOptions } from "../src/wallet.js";
 
 const origin = "https://game.example";
 const signer = SingleKey.fromHex("01".repeat(32));
@@ -21,6 +21,10 @@ const grant: ConnectParams = {
     request_methods: ["get_info", "get_balance", "ark_pay", "ark_sign_message"],
     metadata: { arkade: { ...meta, prefix: "arkade-heroes" } },
 };
+const named = (prefix: string): ConnectParams => ({
+    ...grant,
+    metadata: { arkade: { ...grant.metadata.arkade, prefix } },
+});
 const payment = { address, amount: 330 };
 const txid = "ab".repeat(32);
 
@@ -97,8 +101,41 @@ it("reuses identical grants and retains the narrower grant after a declined upgr
     expect(await send("get_balance")).toMatchObject({ balance: 550_000 });
 });
 
-it("rechecks prefix ownership if another origin claimed and revoked it during approval", async () => {
-    const prefixes = new Map<string, string>();
+it.each([
+    '[0,"',
+    "Arka",
+    "Arkade-RFQ-Preimage-v1",
+    "nostr:delegation:",
+    "lnurl-session:1",
+    "By_signing_this_message",
+    "home-consent",
+])("refuses the reserved signing name %s before prompting", async (prefix) => {
+    const approve = vi.fn(async () => true);
+    const { connect } = wallet({ approve, reservedPrefixes: ["home-"] });
+    await expect(connect(named(prefix))).rejects.toMatchObject({
+        code: "UNEXPLAINED",
+        message: "This signing name is reserved",
+    });
+    expect(approve).not.toHaveBeenCalled();
+});
+
+it("shows every other owner of a signing name and lets the user share it", async () => {
+    const other = "https://other.example";
+    const prefixes = new Map([["arkade-heroes", [other]]]);
+    const shown: string[][] = [];
+    const approve = async (request: Approval) => {
+        if (request.method === "connect") shown.push(request.prefixOwners);
+        return true;
+    };
+    for (const prefix of ["arkade-heroes", "arkade-heroes", "arkade", "arkade-heroes-2", "pass"])
+        await wallet({ prefixes, approve }).connect(named(prefix));
+    expect(shown).toEqual([[other], [other], [other], [other], []]);
+    expect(prefixes.get("arkade-heroes")).toEqual([other, origin]);
+    expect(prefixes.get("arkade")).toEqual([origin]);
+});
+
+it("refuses a signing name that another origin took and revoked during approval", async () => {
+    const prefixes = new Map<string, string[]>();
     const other = wallet({ prefixes }, "https://other.example");
     const first = wallet({
         prefixes,
@@ -108,8 +145,8 @@ it("rechecks prefix ownership if another origin claimed and revoked it during ap
             return true;
         },
     });
-    await expect(first.connect()).rejects.toMatchObject({ code: "UNEXPLAINED" });
-    expect(prefixes.get("arkade-heroes")).toBe("https://other.example");
+    await expect(first.connect()).rejects.toThrow("Another app took this signing name");
+    expect(prefixes.get("arkade-heroes")).toEqual(["https://other.example"]);
 });
 
 it("keeps identical frame grants but refuses the previous client before prompting for a different domain", async () => {
@@ -117,10 +154,7 @@ it("keeps identical frame grants but refuses the previous client before promptin
     const { connect } = wallet({ approve });
     const first = await connect();
     expect((await connect()).info.arkade.grantId).toBe(first.info.arkade.grantId);
-    const replacement = await connect({
-        ...grant,
-        metadata: { arkade: { ...grant.metadata.arkade, prefix: "new-domain" } },
-    });
+    const replacement = await connect(named("new-domain"));
     const fields = [{ name: "kind", size: 1, type: "uint" as const, value: "2" }];
     await expect(first.signMessage({ fields })).rejects.toMatchObject({ code: "RESTRICTED" });
     expect(approve).toHaveBeenCalledTimes(2);

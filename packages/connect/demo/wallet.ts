@@ -123,6 +123,8 @@ function approve(request: Approval, signal: AbortSignal) {
             element("title").textContent = "Connect to " + grant.name + "?";
             fact("Access", grant.request_methods.join(", "));
             fact("Signing domain", wallet.prefix ?? "None");
+            if (request.prefixOwners.length)
+                fact("Also signed for", request.prefixOwners.join(", "));
             fact("Key", "Shared wallet key · apps can link this identity");
             fact("Network", grant.metadata.arkade.network + " · operator checked");
             fact(

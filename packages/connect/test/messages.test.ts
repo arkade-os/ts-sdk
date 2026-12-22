@@ -1,13 +1,8 @@
 import { MnemonicIdentity } from "@arkade-os/sdk";
 import { hex } from "@scure/base";
 import { expect, test } from "vitest";
-import {
-    appKeyPath,
-    checkPrefix,
-    type Field,
-    reviewMessage,
-    verifySignature,
-} from "../src/messages.js";
+import { appKeyPath, type Field, reviewMessage, verifySignature } from "../src/messages.js";
+import { checkPrefix } from "../src/protocol.js";
 
 const prefix = "arkade-heroes";
 const kind: Field = { name: "kind", type: "uint", size: 1, value: "2" };
@@ -48,10 +43,10 @@ test("the draft app path binds a canonical origin and network coin type", () => 
 
 test("prefix reservations exclude collisions in both directions", () => {
     for (const other of ["arkade", prefix, prefix + "-v2"]) {
-        expect(() => checkPrefix(prefix, [other])).toThrow();
+        expect(() => checkPrefix(prefix, [other])).toThrow("reserved");
     }
     for (const invalid of ["abc", "x".repeat(65), "abcd\n", "café"]) {
-        expect(() => checkPrefix(invalid)).toThrow();
+        expect(() => checkPrefix(invalid)).toThrow("printable ASCII");
     }
     checkPrefix(prefix, ["arkade-wallet"]);
 });

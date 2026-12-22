@@ -32,7 +32,7 @@ async function setup() {
         ...meta,
         alias: "Local wallet",
         signer,
-        prefixes: new Map<string, string>(),
+        prefixes: new Map<string, string[]>(),
         payoutAddress: new ArkAddress(
             operator,
             await signer.xOnlyPublicKey(),
@@ -172,7 +172,7 @@ test("releases the wallet subscription if the grant expires during publication",
     expect(listeners.size).toBe(0);
 });
 
-test("resumes only a confirmed wallet and keeps prefix ownership across relay keys", async () => {
+test("resumes only a confirmed wallet and names the earlier key when the app pairs again", async () => {
     const { app, bus, link, wallet, listeners } = await setup();
     const paired = pairWallet(bus, app, link, Date.now(), async () => true);
     const service = await answerPairing(bus, generateSecretKey(), link, wallet);
@@ -189,10 +189,28 @@ test("resumes only a confirmed wallet and keeps prefix ownership across relay ke
     same.close();
     service.close();
     const replacement = link.replace(getPublicKey(app), getPublicKey(generateSecretKey()));
-    await expect(
-        answerPairing(bus, generateSecretKey(), replacement, wallet),
-    ).rejects.toMatchObject({ code: "UNEXPLAINED" });
+    const approve = vi.fn(async () => true);
+    await answerPairing(bus, generateSecretKey(), replacement, { ...wallet, approve });
+    expect(approve).toHaveBeenCalledWith(
+        expect.objectContaining({ prefixOwners: [getPublicKey(app)] }),
+        expect.any(AbortSignal),
+    );
 });
+
+test.each([undefined, "https://other.example", "app"])(
+    "gives the signing name back after a failed announcement (earlier owner: %s)",
+    async (earlier) => {
+        const { app, bus, link, wallet, listeners } = await setup();
+        const owners = earlier && [earlier === "app" ? getPublicKey(app) : earlier];
+        if (owners) wallet.prefixes.set("demo", owners);
+        const offline = { ...bus, publish: () => Promise.reject(new Error("Relay offline")) };
+        await expect(answerPairing(offline, generateSecretKey(), link, wallet)).rejects.toThrow(
+            "Relay offline",
+        );
+        expect(wallet.prefixes.get("demo")).toEqual(owners);
+        expect(listeners.size).toBe(0);
+    },
+);
 
 test("cancelling a resume releases its subscription and never starts another request", async () => {
     vi.useFakeTimers();
