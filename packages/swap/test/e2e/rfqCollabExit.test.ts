@@ -14,6 +14,7 @@ import { execFileSync, execSync } from "child_process";
 import { base64, hex } from "@scure/base";
 import { Address, OutScript, RawWitness } from "@scure/btc-signer";
 import {
+    ArkAddress,
     ArkadeContractHandler,
     COLLAB_EXIT_RAIL,
     EmulatorPacket,
@@ -273,19 +274,16 @@ const funded = (handle: PaymentHandle): Promise<RouteResult> =>
         if (over) unsubscribe();
     });
 
-/** What `wallet` knows of the exit that `fundingTxid` paid to its contract for `destination`. */
+/** What `wallet` knows of the exit of a payment, from what its result carried. */
 const exitStatus = async (
     wallet: Wallet,
-    destination: string,
-    fundingTxid: string,
+    { contractAddress, txid }: RouteResult,
 ): Promise<CollabExitStatus> => {
     const manager = await wallet.getContractManager();
-    const [row] = (await manager.getContracts({ type: "arkade" })).filter(
-        (c) => c.metadata?.collabExitDestination === destination,
-    );
     // The indexer is where a coin spent while the wallet was closed shows up.
-    await manager.refreshVtxos({ scripts: [row.script] });
-    return (await wallet.getExecutorManager())!.collabExitStatus(row.address!, fundingTxid);
+    const script = hex.encode(ArkAddress.decode(contractAddress!).pkScript);
+    await manager.refreshVtxos({ scripts: [script] });
+    return (await wallet.getExecutorManager())!.collabExitStatus(contractAddress!, txid!);
 };
 
 /** One poll of the wallet's executor upkeep with its clock at `at`: the VtxoManager's, each cycle. */
@@ -401,7 +399,7 @@ describe("an onchain send the solver cannot take (regtest)", () => {
             const reopened = await createWallet({ identity, storage });
             let status: CollabExitStatus = { status: "pending" };
             await waitFor("the reopened wallet to see the exit", async () => {
-                status = await exitStatus(reopened, destination, result.txid!);
+                status = await exitStatus(reopened, result);
                 return status.status !== "pending";
             });
             expect(status).toEqual({
@@ -715,7 +713,7 @@ describe("an executor that never exits the coin (regtest)", () => {
         const quote = await routerOf(wallet).route({ raw: destination, amount: EXIT_SATS });
         expect(quote.railId).toBe(COLLAB_EXIT_RAIL);
         const handle = await quote.send();
-        const fundingTxid = (await funded(handle)).txid!;
+        const result = await funded(handle);
         const fundedAt = Date.now();
         await waitFor("the contract's coin", async () => (await exitCoins(wallet)).length === 1);
         // Held by the contract: not the wallet's to spend, and still listed.
@@ -737,7 +735,7 @@ describe("an executor that never exits the coin (regtest)", () => {
         // The payment failed: the money came back, by the transaction that took it.
         let status: CollabExitStatus = { status: "pending" };
         await waitFor("the reopened wallet to see the return", async () => {
-            status = await exitStatus(reopened, destination, fundingTxid);
+            status = await exitStatus(reopened, result);
             return status.status !== "pending";
         });
         expect(status).toEqual({

@@ -48,6 +48,8 @@ const events = () => {
     };
 };
 const contractScript = hex.encode(ArkAddress.decode(contract).pkScript);
+/** The result of a payment that funded `contract`: what an app needs to ask after a restart. */
+const funded = { railId: "collab-exit", txid: "txFUND", contractAddress: contract };
 
 const rail = (ex: ReturnType<typeof executor> | null = executor()) =>
     collabExitRail({ executor: async () => ex ?? undefined });
@@ -185,7 +187,7 @@ describe("collabExitRail", () => {
         expect(quote).toMatchObject({ amount: 10_000, fee: 304, total: 10_304 });
 
         const handle = await quote.send();
-        expect(await handle.settled()).toEqual({ railId: "collab-exit", txid: "txFUND" });
+        expect(await handle.settled()).toEqual(funded);
         expect(handle.status).toBe("settled");
         expect(ex.registerCollabExit).toHaveBeenCalledWith(segwit, { maxFee: 804 });
         expect(send).toHaveBeenCalledWith({ address: contract, amount: 10_304 });
@@ -235,7 +237,7 @@ describe("collabExitRail", () => {
                 req,
                 ctx(undefined, undefined, limits(), world.manager),
             );
-            const updates: { status: string; error?: unknown }[] = [];
+            const updates: { status: string; result?: unknown; error?: unknown }[] = [];
             const handle = await quote.send();
             handle.subscribe((u) => updates.push(u));
             // subscribe replays the current update
@@ -248,11 +250,11 @@ describe("collabExitRail", () => {
             const { ex, world, handle, updates } = await paying({ status: "pending" }, exited);
             await flush();
             expect(handle.status).toBe("sent");
-            expect(updates.map((u) => u.status)).toEqual(["sent"]);
+            expect(updates).toEqual([{ status: "sent", result: funded }]);
             expect(ex.collabExitStatus).toHaveBeenCalledWith(contract, "txFUND");
 
             world.emit({ type: "vtxo_spent", contractScript, vtxos: [], timestamp: 1 });
-            expect(await handle.settled()).toEqual({ railId: "collab-exit", txid: "txFUND" });
+            expect(await handle.settled()).toEqual(funded);
             expect(updates.map((u) => u.status)).toEqual(["sent", "settled"]);
             expect(world.listeners.size).toBe(0);
         });

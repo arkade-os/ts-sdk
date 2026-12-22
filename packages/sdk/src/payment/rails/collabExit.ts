@@ -249,7 +249,8 @@ function exitFee(fees: FeeInfo, amount: number, script: Uint8Array, expiry?: Dat
  *
  * The handle reports `sent` once the contract is funded, `settled` once the recipient is paid, and
  * `failed` with {@link CollabExitReturnedError} once the money came back. **`settled()` waits for
- * the batch, or over an hour when the exit fails**: unblock a UI on `sent`. After a restart, ask
+ * the batch, or over an hour when the exit fails**: unblock a UI on `sent`. To ask after a
+ * restart, store `contractAddress` and `txid` of the `sent` result and pass them to
  * {@link IExecutorManager.collabExitStatus}.
  */
 export function collabExitRail(deps: {
@@ -326,7 +327,11 @@ export function collabExitRail(deps: {
                                   selectedVtxos,
                               })
                             : await ctx.wallet.send({ address: contract, amount: total });
-                        const result = { railId: COLLAB_EXIT_RAIL, txid };
+                        const result = {
+                            railId: COLLAB_EXIT_RAIL,
+                            txid,
+                            contractAddress: contract,
+                        };
                         emit({ status: "sent", result });
                         await untilExitLands(ctx.wallet, executor, contract, txid);
                         emit({ status: "settled", result });

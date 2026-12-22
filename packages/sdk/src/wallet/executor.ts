@@ -748,8 +748,9 @@ export interface IExecutorManager {
     ): Promise<CollabExitRegistration>;
     /**
      * What became of the coin `fundingTxid` paid to the collab-exit contract at `address`, for an
-     * app that lost the payment's handle. `txid` is the batch that exited the coin, or the
-     * transaction that took it back. Throws when the wallet holds no such contract.
+     * app that lost the payment's handle: the `txid` and `contractAddress` of its result. The
+     * returned `txid` is the batch that exited the coin, or the transaction that took it back.
+     * Throws when the wallet holds no such contract.
      */
     collabExitStatus(address: string, fundingTxid: string): Promise<CollabExitStatus>;
 }
