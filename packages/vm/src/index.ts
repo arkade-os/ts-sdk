@@ -12,7 +12,10 @@ export interface ExecuteRequest {
     script: string;
     /** Hex initial stack, bottom first (a witness); an item over 520 bytes fails the run. */
     stack?: string[];
-    /** Hex serialized wire transaction; may hold no outputs. */
+    /**
+     * Hex serialized wire transaction; may hold no outputs. The emulator packet is read from its
+     * ARK extension output; one that does not parse fails the run.
+     */
     tx: string;
     /** The input whose context the script runs in. */
     inputIndex: number;

@@ -11,6 +11,7 @@ const OP = {
     DROP: "75",
     VERIFY: "69",
     NUMINPUTS: "d4",
+    INPUTARKADESCRIPTHASH: "c8",
     INPUTVALUE: "c9",
     PUSHEXPIRY: "db",
     NUMASSETGROUPS: "e5",
@@ -70,6 +71,22 @@ test("asset packet", async () => {
         "01010000000000000000000000000000000000000000000000000000000000000011000001010000f40301010000f403";
     assert.deepEqual((await run({ script: script("NUMASSETGROUPS"), assetPacket })).stack, ["01"]);
     assert.deepEqual((await run({ script: script("NUMASSETGROUPS") })).stack, [""]);
+});
+
+test("the emulator packet is read from the tx", async () => {
+    const reads = (extension) =>
+        run({
+            tx: "02000000" + "01" + input(1) + "01" + "00".repeat(8) + extension + "00000000",
+            prevouts: [prevouts[0]],
+            script: script(0, "INPUTARKADESCRIPTHASH"),
+        });
+    // An extension output whose packet gives input 0 the script OP_1.
+    const res = await reads("106a0e41524b0109010000015103010107");
+    assert.deepEqual(res.stack, [
+        "7b96efa0ce630de0802dd38e8c9c8510af4d65c4a782d6841d98fbea039d56d4",
+    ]);
+    const malformed = await reads("086a0641524b0101ff");
+    assert.match(malformed.error, /failed to parse emulator packet/);
 });
 
 test("a failing script reports the error and the stack", async () => {

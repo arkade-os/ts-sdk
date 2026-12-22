@@ -200,6 +200,12 @@ func execute(raw []byte) (any, error) {
 		arkade.WithExpiry(*r.Expiry)(vm)
 	}
 	vm.SetAssetPacket(packet)
+	emulatorPacket, err := arkade.FindEmulatorPacket(tx)
+	if err != nil {
+		res.Error = fmt.Sprintf("failed to parse emulator packet: %v", err)
+		return res, nil
+	}
+	vm.SetEmulatorPacket(emulatorPacket)
 	// As in BIP342 and the emulator, witness items obey the push size limit.
 	for i, item := range witness {
 		if len(item) > txscript.MaxScriptElementSize {
