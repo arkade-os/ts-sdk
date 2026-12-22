@@ -131,7 +131,7 @@ export async function registerExecutorRenewals<K extends string>(
             delegation.templateId !== template.id ||
             delegation.status !== "active" ||
             delegation.inputs.length !== 1 ||
-            input.address.toLowerCase() !== contract.address ||
+            input.address.toLowerCase() !== contract.address.toLowerCase() ||
             input.script.toLowerCase() !== bytesToHex(contract.pkScript)
         ) {
             throw new Error("Executor returned a different renewal contract");

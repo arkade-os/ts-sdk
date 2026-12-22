@@ -248,13 +248,17 @@ describe("registerExecutorRenewals", () => {
         );
     });
 
-    it("accepts the contract's address and script in upper case", async () => {
+    it.each([
+        ["Executor", input.address, input.address.toUpperCase()],
+        ["caller", input.address.toUpperCase(), input.address],
+    ])("accepts an address that the %s wrote in upper case", async (_, address, returned) => {
         const config = fakeExecutor();
         config.executor.registerDelegation.mockResolvedValueOnce({
             ...activeDelegation,
-            inputs: [{ address: input.address.toUpperCase(), script: script.toUpperCase() }],
+            inputs: [{ address: returned, script: script.toUpperCase() }],
         });
-        const registered = await registerExecutorRenewals(config, { active: watches.active });
-        expect(registered.active.address).toBe(input.address);
+        const active = { ...watches.active, contract: { ...contract, address } };
+        const registered = await registerExecutorRenewals(config, { active });
+        expect(registered.active.address).toBe(address);
     });
 });
