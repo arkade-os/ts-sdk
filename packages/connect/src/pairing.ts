@@ -43,9 +43,10 @@ export interface WalletBinding {
 }
 
 export interface ServeOptions extends RelayHooks {
-    /** Announce the wallet to the app. Needed until a relay has accepted it once. That can take 55
-     * seconds (then `EXPIRED`). Meanwhile each `get_info` is held, because a relay can forward the
-     * announcement before it confirms it, and any other request gets `RATE_LIMITED`. */
+    /** Announce the wallet to the app. Needed until a relay has accepted it once. `relayBus` gives
+     * up after five seconds (`NetworkError`), any other bus has 55 (then `EXPIRED`). Meanwhile each
+     * `get_info` is held, because a relay can forward the announcement before it confirms it, and
+     * any other request gets `RATE_LIMITED`. */
     announce?: boolean;
     /** Cancels the start only. */
     signal?: AbortSignal;
