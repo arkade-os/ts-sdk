@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -74,4 +75,31 @@ func TestSpendChecksSignatures(t *testing.T) {
 			}
 		})
 	}
+
+	// In an Ark tx the prevout is a checkpoint: the signature commits to its script, and
+	// introspection reads the script of the vtxo behind it.
+	t.Run("a vtxo behind a checkpoint", func(t *testing.T) {
+		vtxo := []byte{txscript.OP_1, txscript.OP_DATA_32, 33: 2}
+		req, _ := json.Marshal(map[string]any{
+			"script": hex.EncodeToString(slices.Concat(
+				checksig(user.PubKey()),
+				[]byte{txscript.OP_VERIFY, txscript.OP_0, arkade.OP_INSPECTINPUTSCRIPTPUBKEY, txscript.OP_DROP},
+				vtxo[1:], []byte{txscript.OP_EQUAL},
+			)),
+			"stack":      []string{hex.EncodeToString(sig.Serialize())},
+			"tx":         hex.EncodeToString(raw.Bytes()),
+			"inputIndex": 0,
+			"prevouts": []map[string]string{{
+				"amount": "5000", "script": hex.EncodeToString(prevout.PkScript), "vtxoScript": hex.EncodeToString(vtxo),
+			}},
+			"leaf": hex.EncodeToString(leaf),
+		})
+		out, err := execute(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res := out.(executeResult); !res.Valid {
+			t.Fatal(res.Error)
+		}
+	})
 }

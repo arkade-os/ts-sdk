@@ -13,6 +13,7 @@ const OP = {
     NUMINPUTS: "d4",
     INPUTARKADESCRIPTHASH: "c8",
     INPUTVALUE: "c9",
+    INPUTSCRIPTPUBKEY: "ca",
     PUSHEXPIRY: "db",
     NUMASSETGROUPS: "e5",
     INTENTMESSAGE: "f8",
@@ -58,6 +59,8 @@ test("introspection reads the tx and prevouts", async () => {
     assert.deepEqual((await run({ script: script("NUMINPUTS"), inputIndex: 1 })).stack, ["02"]);
     const res = await run({ script: script(0, "INPUTVALUE", 1, "INPUTVALUE") });
     assert.deepEqual(res.stack, ["8813", "bc02"]);
+    const spk = await run({ script: script(0, "INPUTSCRIPTPUBKEY") });
+    assert.deepEqual(spk.stack, ["01".repeat(32), "01"]);
 });
 
 test("expiry", async () => {

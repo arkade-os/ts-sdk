@@ -34,9 +34,10 @@ func vmVersion() string {
 
 type prevoutJSON struct {
 	// Satoshis as a decimal string.
-	Amount string `json:"amount"`
-	Script string `json:"script"`
-	ArkTx  string `json:"arkTx"`
+	Amount     string `json:"amount"`
+	Script     string `json:"script"`
+	VtxoScript string `json:"vtxoScript"`
+	ArkTx      string `json:"arkTx"`
 }
 
 type executeRequest struct {
@@ -77,20 +78,16 @@ type executeResult struct {
 
 // fetcher serves the prevouts of the transaction being run, by outpoint.
 type fetcher struct {
-	outs   map[wire.OutPoint]*wire.TxOut
-	arkTxs map[wire.OutPoint]*wire.MsgTx
+	outs        map[wire.OutPoint]*wire.TxOut
+	vtxoScripts map[wire.OutPoint][]byte
+	arkTxs      map[wire.OutPoint]*wire.MsgTx
 }
 
 func (f *fetcher) FetchPrevOutput(op wire.OutPoint) *wire.TxOut { return f.outs[op] }
 
 func (f *fetcher) FetchPrevOutArkTx(op wire.OutPoint) *wire.MsgTx { return f.arkTxs[op] }
 
-func (f *fetcher) FetchVtxoPrevOutPkScript(op wire.OutPoint) []byte {
-	if out := f.outs[op]; out != nil {
-		return out.PkScript
-	}
-	return nil
-}
+func (f *fetcher) FetchVtxoPrevOutPkScript(op wire.OutPoint) []byte { return f.vtxoScripts[op] }
 
 // ops are the operations main exposes, by name.
 var ops = map[string]func([]byte) (any, error){
@@ -163,7 +160,11 @@ func execute(raw []byte) (any, error) {
 	if len(r.Prevouts) != len(tx.TxIn) {
 		return nil, fmt.Errorf("%d prevouts for %d inputs", len(r.Prevouts), len(tx.TxIn))
 	}
-	f := &fetcher{outs: map[wire.OutPoint]*wire.TxOut{}, arkTxs: map[wire.OutPoint]*wire.MsgTx{}}
+	f := &fetcher{
+		outs:        map[wire.OutPoint]*wire.TxOut{},
+		vtxoScripts: map[wire.OutPoint][]byte{},
+		arkTxs:      map[wire.OutPoint]*wire.MsgTx{},
+	}
 	for i, p := range r.Prevouts {
 		op := tx.TxIn[i].PreviousOutPoint
 		// The prevouts are served by outpoint, so a repeated one would answer for the wrong input.
@@ -179,6 +180,12 @@ func execute(raw []byte) (any, error) {
 			return nil, fmt.Errorf("prevout %d script: %w", i, err)
 		}
 		f.outs[op] = &wire.TxOut{Value: amount, PkScript: pkScript}
+		f.vtxoScripts[op] = pkScript
+		if p.VtxoScript != "" {
+			if f.vtxoScripts[op], err = hex.DecodeString(p.VtxoScript); err != nil {
+				return nil, fmt.Errorf("prevout %d vtxoScript: %w", i, err)
+			}
+		}
 		if p.ArkTx != "" {
 			if f.arkTxs[op], err = decodeTx(p.ArkTx); err != nil {
 				return nil, fmt.Errorf("prevout %d arkTx: %w", i, err)

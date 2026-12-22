@@ -1,9 +1,20 @@
 export interface Prevout {
     /** Satoshis. */
     amount: bigint;
-    /** Hex scriptPubKey of the coin being spent. */
+    /**
+     * Hex scriptPubKey of the output the input spends, which signatures commit to; in an Ark tx,
+     * that output is a checkpoint's.
+     */
     script: string;
-    /** Hex serialized previous ark transaction, for the opcodes that read it. */
+    /**
+     * In an Ark tx, hex scriptPubKey of the vtxo behind the checkpoint, which introspection
+     * reads; absent means `script`.
+     */
+    vtxoScript?: string;
+    /**
+     * Hex serialized tx that created the coin, for the opcodes that read it; in an Ark tx, the
+     * coin is the vtxo behind the checkpoint.
+     */
     arkTx?: string;
 }
 

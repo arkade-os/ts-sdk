@@ -32,7 +32,10 @@ const { valid, error, stack } = await execute({
     stack: [signatureHex], // bottom first
     tx: spendingTxHex,
     inputIndex: 0,
-    prevouts: [{ amount: 100_000n, script: prevoutScriptHex, arkTx: previousArkTxHex }],
+    prevouts: [
+        // An Ark tx spends the vtxo through a checkpoint.
+        { amount: 100_000n, script: checkpointScriptHex, vtxoScript: vtxoScriptHex, arkTx: previousArkTxHex },
+    ],
     leaf: tapscriptHex, // the closure the input spends through
     trace: true,
 });
