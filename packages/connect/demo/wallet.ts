@@ -2,14 +2,16 @@ import { SingleKey } from "@arkade-os/sdk";
 import { hex } from "@scure/base";
 import { generateSecretKey } from "nostr-tools/pure";
 import {
-    answerPairing,
+    approvePairing,
     ConnectError,
     hostEmbedded,
     parsePairing,
     parseBrowse,
     relayBus,
+    servePairing,
     unwrapWebLink,
     walletLink,
+    type WalletBinding,
     type WalletOptions,
     type Approval,
     type Payment,
@@ -18,7 +20,26 @@ import {
 import { demoReturnPolicy } from "./covenant.js";
 import { element, app, relay, operatorPubkey, address, showDetails, notice } from "./common.js";
 
-const signer = SingleKey.fromRandomBytes();
+/** What a paired wallet needs after a reload. A real wallet encrypts it. */
+const saved: {
+    signer: string;
+    service: string;
+    payments: (Payment & { peer: string; receipt: string; at: string })[];
+    handled: Record<string, number>;
+    binding?: WalletBinding;
+    announced?: boolean;
+    ended?: string;
+} = JSON.parse(sessionStorage.getItem(location.search) ?? "null") ?? {
+    signer: hex.encode(generateSecretKey()),
+    service: hex.encode(generateSecretKey()),
+    payments: [],
+    handled: {},
+};
+function save() {
+    if (saved.binding) sessionStorage.setItem(location.search, JSON.stringify(saved));
+}
+
+const signer = SingleKey.fromHex(saved.signer);
 const publicKey = await signer.xOnlyPublicKey();
 const payout = address(publicKey);
 const payoutAddress = payout.encode();
@@ -45,9 +66,9 @@ element("review").onclick = () => {
     }
 };
 
-const journal = new Map<string, Payment & { receipt: string }>();
-const entry = (peer: Peer, { id }: Payment) =>
-    ("origin" in peer ? peer.origin : peer.pubkey) + " " + id;
+const nameOf = (peer: Peer) => ("origin" in peer ? peer.origin : peer.pubkey);
+const paid = (peer: Peer, { id }: Payment) =>
+    saved.payments.find((payment) => payment.id === id && payment.peer === nameOf(peer));
 
 function fact(label: string, value: string, list = element("facts")) {
     const term = document.createElement("dt");
@@ -80,22 +101,22 @@ function showMessage({ message, wallet }: Extract<Approval, { method: "ark_sign_
     element("preimage").textContent = message.preimage;
     element("digest").textContent = message.digest;
 }
-function recordPayment(amount: number, recipient: string, receipt: string) {
+function showPayment({ amount, address, receipt, at }: (typeof saved.payments)[number]) {
+    available -= amount;
+    display();
     const receipts = element("receipts");
     const entry = document.createElement("details");
     const line = document.createElement("summary");
-    line.textContent =
-        amount.toLocaleString("en-US") + " sats sent · " + new Date().toLocaleTimeString();
+    line.textContent = amount.toLocaleString("en-US") + " sats sent · " + at;
     const facts = document.createElement("dl");
-    fact("Recipient", recipient, facts);
+    fact("Recipient", address, facts);
     fact("Simulated receipt", receipt, facts);
     fact("Balance after payment", available.toLocaleString("en-US") + " sats", facts);
     entry.append(line, facts);
     receipts.prepend(entry);
-    element("payment-note").textContent =
-        "Open a payment to check its receipt. Reloading this wallet clears the list.";
-    notice("Payment recorded in this wallet.");
+    element("payment-note").textContent = "Open a payment to check its receipt.";
 }
+saved.payments.forEach(showPayment);
 function granted(name: string, compare: boolean) {
     element("payments").hidden = false;
     element("heading").textContent = "Access granted to " + name;
@@ -105,19 +126,24 @@ function granted(name: string, compare: boolean) {
     element("revoke").hidden = false;
     element<HTMLDetailsElement>("payout").open = true;
 }
+const paired = () => document.body.classList.contains("solo");
 function ended(heading: string) {
+    saved.ended = heading;
+    save();
     element("revoke").hidden = true;
     element("heading").textContent = heading;
-    element("hint").textContent = "Reload to start a new demo wallet.";
+    element("hint").textContent = paired()
+        ? "Start a fresh connection from Skyvault."
+        : "Reload to start a new demo wallet.";
     notice("");
 }
 function approve(request: Approval, signal: AbortSignal) {
     if (request.method === "ark_pay") {
         const { payment, peer } = request;
-        const paid = journal.get(entry(peer, payment));
-        if (paid && (paid.address !== payment.address || paid.amount !== payment.amount))
+        const earlier = paid(peer, payment);
+        if (earlier && (earlier.address !== payment.address || earlier.amount !== payment.amount))
             throw new Error("Another payment has this id");
-        if (paid) return Promise.resolve(true);
+        if (earlier) return Promise.resolve(true);
         if (payment.amount > available) {
             const message = "Not enough simulated sats. No payment was sent.";
             notice(message);
@@ -216,14 +242,15 @@ const options: WalletOptions = {
         return { available, settled: available, preconfirmed: 0, recoverable: 0, assets: [] };
     },
     async pay(payment, { peer }) {
-        const paid = journal.get(entry(peer, payment));
-        if (paid) return paid.receipt;
-        const { amount, address } = payment;
+        const earlier = paid(peer, payment);
+        if (earlier) return earlier.receipt;
         const receipt = hex.encode(crypto.getRandomValues(new Uint8Array(32)));
-        journal.set(entry(peer, payment), { ...payment, receipt });
-        available -= amount;
-        display();
-        recordPayment(amount, address, receipt);
+        const at = new Date().toLocaleTimeString();
+        const entry = { ...payment, peer: nameOf(peer), receipt, at };
+        saved.payments.push(entry);
+        save();
+        showPayment(entry);
+        notice("Payment recorded in this wallet.");
         return receipt;
     },
 };
@@ -235,18 +262,39 @@ async function start() {
         document.body.classList.add("solo");
         element("mode").textContent = "Local relay";
         element("switch").hidden = true;
+        if (saved.ended) return void ended(saved.ended);
         const { relays, name } = parsePairing(link);
         if (relays.length !== 1 || relays[0] !== relay)
             throw new Error("Only the local demo relay is allowed.");
+        saved.binding ??= await approvePairing(link, options);
+        save();
         const bus = relayBus([relay], {
             onState(online) {
                 element("mode").textContent = online ? "Local relay" : "Relay offline · Retrying…";
             },
         });
         try {
-            const handle = await answerPairing(bus, generateSecretKey(), link, options, {
-                onLogout: () => ended(name + " ended the connection"),
-            });
+            const handle = await servePairing(
+                bus,
+                hex.decode(saved.service),
+                saved.binding,
+                options,
+                {
+                    announce: !saved.announced,
+                    claim(id, expiresAtMs) {
+                        const { handled } = saved;
+                        for (const old in handled)
+                            if (handled[old] <= Date.now()) delete handled[old];
+                        if (id in handled) return false;
+                        handled[id] = expiresAtMs;
+                        save();
+                        return true;
+                    },
+                    onLogout: () => ended(name + " ended the connection"),
+                },
+            );
+            saved.announced = true;
+            save();
             return { ...handle, name };
         } catch (error) {
             bus.close();
@@ -261,14 +309,14 @@ async function start() {
 try {
     const handle = await start();
     element("revoke").onclick = () => {
-        handle.revoke();
+        handle?.revoke();
         ended("Access revoked");
     };
-    if ("name" in handle) granted(handle.name, true);
+    if (handle && "name" in handle) granted(handle.name, true);
 } catch (error) {
     element("heading").textContent = "Connection closed";
-    element("hint").textContent = document.body.classList.contains("solo")
-        ? "Choose Cancel pairing in Skyvault, then start a fresh connection."
+    element("hint").textContent = paired()
+        ? "Reload to try again, or choose Cancel pairing in Skyvault and start a fresh connection."
         : "Start a fresh connection from Skyvault.";
     notice(error instanceof Error ? error.message : "Pairing failed");
 }

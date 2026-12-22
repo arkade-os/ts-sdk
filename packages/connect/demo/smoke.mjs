@@ -42,6 +42,14 @@ try {
         await retry.click();
         await app.getByText(/Connected. Your wallet/).waitFor();
         await app.getByText("12,250 sats", { exact: true }).waitFor();
+        await reloadWallet(wallet);
+        await app.locator("#refresh").click();
+        await app.getByText("Balance updated.").waitFor();
+    }
+    async function reloadWallet(wallet) {
+        await wallet.reload();
+        await wallet.getByText("Access granted to Skyvault").waitFor();
+        assert.equal(await wallet.locator("#approval").isVisible(), false);
     }
     async function exercise(game, wallet) {
         await game.getByText("12,500 sats", { exact: true }).waitFor();
@@ -125,7 +133,9 @@ try {
     await app.locator("#connect").click();
     await app.locator("#open").waitFor();
     const refused = await context.newPage();
+    let refuse = true;
     await refused.routeWebSocket(/:4175\/?$/, (socket) => {
+        if (!refuse) return socket.connectToServer();
         socket.onMessage((raw) => {
             const [op, event] = JSON.parse(String(raw));
             if (op === "EVENT" && event.kind === 13194)
@@ -137,10 +147,16 @@ try {
     await refused.getByText("Connection closed").waitFor();
     assert.equal(await refused.locator("#revoke").isVisible(), false);
     await refused.getByText(/Cancel pairing in Skyvault/).waitFor();
+    refuse = false;
+    await reloadWallet(refused);
+    await app.locator("#decline").click();
+    await app.getByText("Payout address declined").waitFor();
+    await refused.getByText("Skyvault ended the connection").waitFor();
     await refused.close();
+    await app.locator("#connect").click();
     await app.locator("#cancel").click();
     await app.locator("#connect:enabled").waitFor();
-    console.log("Failed relay announcement and cancellation passed");
+    console.log("Failed relay announcement, second attempt, decline and cancellation passed");
 
     async function openWallet() {
         await app.locator("#connect").click();
@@ -183,6 +199,7 @@ try {
     await shot(lost, "receipt");
     assert.equal(await app.locator("#pay").isVisible(), false);
     await shot(app, "missing-reply");
+    await reloadWallet(lost);
     // The wallet knows the payment id and answers without a prompt or a second debit.
     await app.getByRole("button", { name: "Ask the wallet again" }).click();
     await app.getByText(/Glider purchased/).waitFor();
@@ -235,10 +252,12 @@ try {
     await app.locator("#disconnect").click();
     await app.getByText(/Disconnected/).waitFor();
     await left.getByText("Skyvault ended the connection").waitFor();
+    await left.reload();
+    await left.getByText("Skyvault ended the connection").waitFor();
     assert.equal(await left.locator("#revoke").isVisible(), false);
     assert.deepEqual(errors, []);
     console.log(
-        "Relay resume after outage, address comparison, decline, pass, payment, contract return, revoke, forget and logout passed",
+        "Relay resume after an outage and a wallet reload, address comparison, decline, pass, payment, contract return, revoke, forget and logout passed",
     );
 } finally {
     await browser?.close();
