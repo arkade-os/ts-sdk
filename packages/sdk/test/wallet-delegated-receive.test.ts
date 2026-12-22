@@ -588,7 +588,8 @@ describe("a collab exit the Executor does not process", () => {
         expect(handle.status).toBe("sent");
     });
 
-    it("does not start the contract manager again for a payment disposed while funding", async () => {
+    it("does not watch a payment disposed while funding", async () => {
+        // the rail alone: the real `send`, mocked here, starts a new manager to record its spend
         const { wallet, executor, quote, send, funding } = await quotedExit();
         let restarted: ReturnType<typeof restarts> | undefined;
         send.mockImplementation(async () => {
