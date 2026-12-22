@@ -1089,17 +1089,20 @@ export class ReadonlyWallet implements IReadonlyWallet {
         this._deprecatedSigners = next;
     }
 
+    /** The aezeed birthday the identity carries, if any. `restore()` prunes by this alone. */
+    protected get identityBirthday(): Date | undefined {
+        const identity = this.identity;
+        return identity instanceof AezeedIdentity || identity instanceof ReadonlyDescriptorIdentity
+            ? identity.birthday
+            : undefined;
+    }
+
     /**
-     * The wallet's birthday: the earlier of the identity's (aezeed) and the stored one. An earlier
-     * birthday only widens the watch set.
+     * What the watch set is pruned by: the earlier of {@link identityBirthday} and the stored one.
+     * An earlier birthday only widens it.
      */
     protected get walletBirthday(): Date | undefined {
-        const identity = this.identity;
-        const own =
-            identity instanceof AezeedIdentity || identity instanceof ReadonlyDescriptorIdentity
-                ? identity.birthday
-                : undefined;
-        const times = [own, this._storedBirthday]
+        const times = [this.identityBirthday, this._storedBirthday]
             .map((d) => d?.getTime())
             .filter((t): t is number => t !== undefined && Number.isFinite(t));
         return times.length > 0 ? new Date(Math.min(...times)) : undefined;
@@ -4301,10 +4304,10 @@ export class Wallet
      *
      * @param opts.gapLimit - Consecutive-unused-index window. Default 20. A non-positive /
      * non-integer value throws synchronously.
-     * @param opts.ignoreBirthday - Probe every deprecated signer and retired delegator in this
-     * scan, including those the wallet's birthday rules out. For funds that look missing. The boot
-     * baseline and the look-ahead band, including the one this restore refills, stay pruned: a
-     * later payment under a ruled-out signer needs another such restore.
+     * @param opts.ignoreBirthday - Also probe the signers and delegators an aezeed identity's
+     * birthday rules out, for funds that look missing. The stored `birthday` never narrows a scan,
+     * but the boot baseline and the look-ahead band, including the one this restore refills, stay
+     * pruned by both: a later payment under a ruled-out signer needs another such restore.
      *
      * @note Concurrent calls coalesce onto the running scan and their `gapLimit` is ignored,
      * except that `ignoreBirthday` never joins a pruned scan: it runs once that one settles.
@@ -4408,7 +4411,8 @@ export class Wallet
             hex.decode(arkInfo.signerPubkey),
             "operator signer key",
         );
-        const birthday = ignoreBirthday ? undefined : this.walletBirthday;
+        // Not `walletBirthday`: the stored one is a creation property, not a limit on a scan.
+        const birthday = ignoreBirthday ? undefined : this.identityBirthday;
         const deprecatedSignerPubKeys = arkInfo.deprecatedSigners
             .filter(
                 (s) =>

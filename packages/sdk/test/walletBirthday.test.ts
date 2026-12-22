@@ -266,7 +266,7 @@ describe("wallet birthday", () => {
                 await wallet.restore({ gapLimit: 2 });
                 const deps = scan.mock.calls[0][0].deps;
                 expect(hex.encode(deps.delegatePubKey!)).toBe(RETIRED_DELEGATE);
-                expect(deps.retiredDelegatePubKeys).toEqual([]);
+                expect(keys(deps.retiredDelegatePubKeys)).toEqual([RETIRED_DELEGATE]);
             } finally {
                 await wallet.dispose();
             }
@@ -458,8 +458,21 @@ describe("wallet birthday", () => {
             return scan.mock.calls.at(-1)![0].deps;
         };
 
-        it("prunes by the birthday, and ignoreBirthday probes everything", async () => {
+        it("ignores the stored birthday, which still prunes the look-ahead band", async () => {
             const { wallet } = await boot({ birthday: at(PIN + 1), hd: true });
+            try {
+                const scan = await scanDeps(wallet, {});
+                expect(keys(scan.deprecatedSignerPubKeys)).toEqual(PINNED);
+                expect(keys(scan.retiredDelegatePubKeys)).toEqual([RETIRED_DELEGATE]);
+                expect(watched(wallet).signers).toEqual([]);
+                expect(watched(wallet).delegates).toEqual([]);
+            } finally {
+                await wallet.dispose();
+            }
+        }, 20_000);
+
+        it("prunes by an aezeed birthday, and ignoreBirthday lifts it", async () => {
+            const { wallet } = await boot({ identity: aezeedBornAt(PIN + 10 * DAY) });
             try {
                 const pruned = await scanDeps(wallet, {});
                 expect(pruned.deprecatedSignerPubKeys).toEqual([]);

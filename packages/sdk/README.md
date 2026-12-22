@@ -1806,8 +1806,9 @@ plugin should register before an application calls `restore()` and keep its norm
 reconciliation for state that arrives later.
 
 A create flow passes `birthday: new Date()` for a seed it generated just now, which cuts the watch
-set several-fold on Arkade's operator by skipping keys Arkade retired before then. See the
-`birthday` option of `ReadonlyWalletConfig` for what it skips and how to lift it.
+set several-fold on Arkade's operator by skipping receive scripts under keys Arkade retired before
+then. The option never narrows `restore()`. See `birthday` on `ReadonlyWalletConfig` for what it
+can hide.
 
 For advanced use cases, you can access the ContractManager directly to register external contracts:
 
