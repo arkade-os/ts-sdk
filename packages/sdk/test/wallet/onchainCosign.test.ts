@@ -297,6 +297,52 @@ describe("wallet.sendOnchain", () => {
     });
 });
 
+describe("wallet.canSendOnchain", () => {
+    const pay = (amount: number) => ({ outputs: [{ address: externalAddress, amount }] });
+
+    it("says yes for a spend the onchain coins can fund, and signs and submits nothing", async () => {
+        const { wallet, arkProvider, onchainProvider, walletRepository, boardingScriptHex } =
+            await makeWallet();
+        const signed = vi.spyOn(wallet as any, "_cosignOnchainTxImpl");
+
+        expect(await wallet.canSendOnchain(pay(20_000))).toBe(true);
+
+        expect(signed).not.toHaveBeenCalled();
+        expect(arkProvider.cosignOnchainTx).not.toHaveBeenCalled();
+        expect(onchainProvider.broadcastTransaction).not.toHaveBeenCalled();
+        const [row] = await collectScriptVtxos(walletRepository, boardingScriptHex);
+        expect(row.spentBy).toBeFalsy();
+    });
+
+    it("says no when the coins cannot fund the amount", async () => {
+        const { wallet } = await makeWallet();
+        expect(await wallet.canSendOnchain(pay(60_000))).toBe(false);
+    });
+
+    it("says no for a malformed request, as sendOnchain refuses it", async () => {
+        const { wallet } = await makeWallet();
+        expect(await wallet.canSendOnchain({ outputs: [] })).toBe(false);
+        expect(await wallet.canSendOnchain({ ...pay(1_000), sweepTo: externalAddress })).toBe(
+            false,
+        );
+    });
+
+    it("skips the sync, the chain tip and the fee rate with no stored onchain coin", async () => {
+        const { wallet, onchainProvider } = await makeWallet();
+        onchainProvider.getCoins.mockImplementation(async () => []);
+        const manager = await wallet.getContractManager();
+        const sync = vi.spyOn(manager, "syncOnchain");
+        onchainProvider.getChainTip.mockClear();
+        onchainProvider.getFeeRate.mockClear();
+
+        expect(await wallet.canSendOnchain(pay(1_000))).toBe(false);
+
+        expect(sync).not.toHaveBeenCalled();
+        expect(onchainProvider.getChainTip).not.toHaveBeenCalled();
+        expect(onchainProvider.getFeeRate).not.toHaveBeenCalled();
+    });
+});
+
 describe("cosign outcomes through Ramps.offboardExact", () => {
     afterEach(() => vi.unstubAllGlobals());
 

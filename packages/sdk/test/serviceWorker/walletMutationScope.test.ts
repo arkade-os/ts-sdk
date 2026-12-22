@@ -395,6 +395,7 @@ describe("wallet request scope", () => {
         "COSIGN_ONCHAIN_TX",
         "COSIGN_ONCHAIN_TX_WITH_DEADLINE",
         "SEND_ONCHAIN",
+        "CAN_SEND_ONCHAIN",
         "MIGRATE_DEPRECATED_SIGNER_VTXOS",
         "RESTORE_WALLET",
         "CLEAR",

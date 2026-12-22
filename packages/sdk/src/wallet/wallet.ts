@@ -15,7 +15,8 @@ import {
     pinnedEmulatorPubkeys,
     retiredDelegatePubKeys,
 } from "../networks";
-import { ESPLORA_URL, EsploraProvider, OnchainProvider } from "../providers/onchain";
+import { defaultOnchainProvider } from "../providers/electrum";
+import { OnchainProvider } from "../providers/onchain";
 import {
     OperatorInfo,
     OperatorProvider,
@@ -211,11 +212,17 @@ import type {
     CreateContractParams,
 } from "../contracts/contractManager";
 import { contractHandlers } from "../contracts/handlers";
-import { migrateLegacyUtxos, offchainSnapshot, onchainRows } from "../contracts/onchainCoins";
+import {
+    isUnrolledExit,
+    migrateLegacyUtxos,
+    offchainSnapshot,
+    onchainRows,
+} from "../contracts/onchainCoins";
 import { BoardingContractHandler } from "../contracts/handlers/boarding";
 import { ExecutorContractHandler, executorKeysOf } from "../contracts/handlers/executor";
 import { scopeOf } from "../contracts/scope";
 import {
+    COLLAB_EXIT_DESTINATION_KEY,
     delegatedContracts,
     type DelegatedContractWatch,
     type DelegationOptions,
@@ -398,6 +405,8 @@ const EXECUTOR_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const EXECUTOR_REFRESHED_KEY = "executorRefreshedAt";
 /** How long a failed registration of the receive key's twin waits before the poll tries again. */
 const EXECUTOR_RECEIVE_RETRY_MS = 10 * 60 * 1000;
+/** The executor exits a collab-exit coin in its next batch: one older than this, it is failing to. */
+const COLLAB_EXIT_RECLAIM_AFTER_MS = 60 * 60 * 1000;
 
 function dedupeTimelocks(timelocks: RelativeTimelock[]): RelativeTimelock[] {
     const seen = new Set<string>();
@@ -610,13 +619,6 @@ async function refreshSweptStateOfExpiredInputs(
 const PENDING_RECOVERY_REASON =
     "is past its operator signer's rotation cutoff — the operator will not co-sign it until it recovers";
 
-/**
- * Reported from the raw snapshot, not via the other exclusions: {@link filterSnapshotVtxos}
- * removes unrolled coins first, so an exclusion there could never match.
- */
-const UNROLLED_REASON =
-    "was unilaterally exited and lives onchain — `Unroll.completeUnroll` is the only spend that reaches it";
-
 /** The script a send's change is locked to, and the contract bucket (address) it is stored under. */
 type ChangeDestination = {
     tapscript: DefaultVtxo.Script | DelegateVtxo.Script;
@@ -725,6 +727,11 @@ export interface BoardingUtxoGroup {
     coins: ExtendedCoin[];
     /** A live executor boarding watch: the executor boards these, settle leaves them alone. */
     delegated?: true;
+    /**
+     * The exit delay is shorter than the operator's current one, which it refuses as a settle
+     * input. Only the expired-boarding sweep takes these.
+     */
+    shortDelay?: true;
 }
 
 /**
@@ -935,6 +942,9 @@ export class ReadonlyWallet implements IReadonlyWallet {
      * Updated on every {@link getOperatorInfo} read so recovery (or a fresh fallback) is reflected.
      */
     protected _serverInfoSource: ServerInfoSource = "live";
+
+    /** The operator's `boardingExitDelay`; a `boardingTimelock` override may exceed it. */
+    protected _operatorBoardingTimelock?: RelativeTimelock;
 
     /**
      * Epoch-ms of the last live operator contact, or the cached snapshot's `savedAt` when the
@@ -1324,9 +1334,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
         const onchainProvider =
             typeof config.onchainProvider === "function"
                 ? config.onchainProvider(info.network as NetworkName)
-                : config.onchainProvider ||
-                  resolvedService?.onchainProvider ||
-                  new EsploraProvider(ESPLORA_URL[info.network as NetworkName]);
+                : config.onchainProvider || defaultOnchainProvider(info.network as NetworkName);
 
         if (config.exitTimelock) {
             const { value, type } = config.exitTimelock;
@@ -1452,6 +1460,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
             wallet._serverInfoLastOnlineAt = setup.serverInfoLastOnlineAt;
         }
         wallet.refreshDeprecatedSigners(setup.info);
+        wallet._operatorBoardingTimelock = toTimelock(setup.info.boardingExitDelay);
         return wallet;
     }
 
@@ -1668,8 +1677,8 @@ export class ReadonlyWallet implements IReadonlyWallet {
         );
         const locked = await this.lockedOutpoints();
         const unlocked = selectable.filter((coin) => !locked.has(`${coin.txid}:${coin.vout}`));
+        // Only coins that will come back: the gate is structural and the scan runs every poll.
         logExcludedVtxos("getSpendableVtxos", vtxos, [
-            gateExclusion(gated),
             outpointExclusion(pendingRecovery, PENDING_RECOVERY_REASON),
             outpointExclusion(this._heldOutpoints, "is held by reserveVtxos"),
             outpointExclusion(
@@ -1677,17 +1686,6 @@ export class ReadonlyWallet implements IReadonlyWallet {
                 "is locked by an in-flight settlement intent",
             ),
         ]);
-        // Separate call: widening the set above to the raw snapshot would report every
-        // terminally-spent coin under a gated contract as gated. A completed unroll stays out.
-        if (!filter?.withUnrolled) {
-            logExcludedVtxos(
-                "getSpendableVtxos",
-                snapshot
-                    .flatMap((contract) => contract.vtxos)
-                    .filter((vtxo) => vtxo.isUnrolled && !isVtxoSpent(vtxo)),
-                [() => UNROLLED_REASON],
-            );
-        }
         return unlocked;
     }
 
@@ -1949,6 +1947,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
         const utxos: NormalizedVirtualCoin[] = [];
         const commitmentsToIgnore = new Set<string>();
         const tapscripts = await this.getBoardingTapscripts(this.watchedBoardingSigners());
+        const exits = await this.unrolledExitOutpoints(tapscripts);
 
         // One in-flight promise per provider call. A sequential cache never overlapped the
         // round trips, and two outputs of one tx would each refetch `/outspends`.
@@ -2021,6 +2020,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
                 for (let i = 0; i < tx.vout.length; i++) {
                     const vout = tx.vout[i];
                     if (vout.scriptpubkey_address !== boardingAddress) continue;
+                    if (exits.has(`${tx.txid}:${i}`)) continue;
                     const commitmentFromVin = commitmentByOutpoint.get(`${tx.txid}:${i}`);
                     outputs.push({
                         txid: tx.txid,
@@ -2110,8 +2110,8 @@ export class ReadonlyWallet implements IReadonlyWallet {
 
     /**
      * Every boarding tapscript whose UTXOs belong to this wallet (rotation spreads them over
-     * several addresses), deduplicated by scriptPubKey. Includes index-0 `default` rows when a
-     * baseline boarding script coalesced with one.
+     * several addresses), deduplicated by scriptPubKey. Includes `default` rows that a boarding
+     * script coalesced onto (scope `both`), at their own historical delay.
      *
      * @param allowedSigners - x-only operator keys whose persisted boarding rows are included;
      *   defaults to the current signer (the foreign-ASP guard). Migration widens it to old signers.
@@ -2141,8 +2141,9 @@ export class ReadonlyWallet implements IReadonlyWallet {
         }
         // Current display boarding tapscript (may be a rotated index).
         add(this.boardingTapscript);
-        // The baseline boarding script can coalesce onto a `default` row when their CSV delays
-        // match. Read those index-zero defaults too, preserving the historical delay after rotation.
+        // A boarding script that coalesced onto a `default` row widens it to `both`: that row is a
+        // boarding address at its own historical delay, for any signer and key. Rows from before
+        // widening carry no marker, so only the baseline key under a deprecated signer is read.
         const baselinePubkeyHex = toXOnlySignerHex(hex.encode(baselinePubkey));
         const allowed = signers;
         const boardingContracts = await collectContracts(this.contractRepository, {
@@ -2156,6 +2157,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
                 if (!allowed.has(serverSigner)) continue;
                 if (
                     c.type === "default" &&
+                    scopeOf(c) !== "both" &&
                     (serverSigner === currentServerSigner ||
                         toXOnlySignerHex(c.params.pubKey) !== baselinePubkeyHex)
                 ) {
@@ -2226,11 +2228,13 @@ export class ReadonlyWallet implements IReadonlyWallet {
         return Promise.all(
             tapscripts.map(async (tapscript, i) => {
                 const contract = contracts.get(scripts[i]);
-                // The fetch is the coin list; stored rows only veto spent (incl. pending) outpoints.
+                // The fetch is the coin list; stored rows only veto spent (incl. pending) outpoints,
+                // and an unrolled VTXO: a unilateral exit lands on its own address, which a `both`
+                // row shares with boarding, and re-boarding it would undo the exit.
                 const spent = new Set(
                     contract
                         ? (await getVtxosForContract(this.walletRepository, contract))
-                              .filter(isVtxoSpent)
+                              .filter((v) => isVtxoSpent(v) || isUnrolledExit(v))
                               .map(vtxoOutpoint)
                         : [],
                 );
@@ -2250,6 +2254,17 @@ export class ReadonlyWallet implements IReadonlyWallet {
                 };
             }),
         );
+    }
+
+    /** Outpoints of VTXOs unrolled onto these addresses, which history must not read as deposits. */
+    private async unrolledExitOutpoints(tapscripts: DefaultVtxo.Script[]): Promise<Set<string>> {
+        const contracts = await collectContracts(this.contractRepository, {
+            script: tapscripts.map((t) => hex.encode(t.pkScript)),
+        });
+        const vtxos = await Promise.all(
+            contracts.map((c) => getVtxosForContract(this.walletRepository, c)),
+        );
+        return new Set(vtxos.flat().filter(isUnrolledExit).map(vtxoOutpoint));
     }
 
     /** `undefined` when a lookup under one of `skipFailedSigners` failed or timed out. */
@@ -2291,26 +2306,47 @@ export class ReadonlyWallet implements IReadonlyWallet {
      * recovery goes through the deprecated-signer migration API.
      */
     async getBoardingUtxos(): Promise<ExtendedCoin[]> {
+        return (await this.currentSignerBoardingGroups()).flatMap((g) => g.coins);
+    }
+
+    private async currentSignerBoardingGroups(): Promise<BoardingUtxoGroup[]> {
         const currentOnly = new Set([
             toXOnlySignerHex(hex.encode(this.boardingTapscript.options.serverPubKey)),
         ]);
         const groups = await this.getBoardingUtxosForSigners(currentOnly);
         this.boardingLoaded = true;
-        return groups.flatMap((g) => g.coins);
+        return groups;
+    }
+
+    /**
+     * Whether a boarding address's exit delay is shorter than the operator's current one. A
+     * delay of the other unit counts as short: it cannot be compared, and a wrong guess here
+     * fails every settle that includes the coin, where the sweep still recovers it.
+     */
+    private hasShortDelay(csv: RelativeTimelock): boolean {
+        const current =
+            this._operatorBoardingTimelock ??
+            this.boardingTapscript.options.csvTimelock ??
+            DefaultVtxo.Script.DEFAULT_TIMELOCK;
+        return csv.type !== current.type || csv.value < current.value;
     }
 
     /**
      * @internal {@link getBoardingUtxos} minus those an in-flight settle is spending, an
-     * unresolved intent locks or a live executor watch leaves to the executor, for SDK picks. The getter itself lists them: callers that mirror it
-     * (the worker's cache and broadcasts, balances) must not see a settle's inputs vanish, and then
-     * stay gone if it fails.
+     * unresolved intent locks, a live executor watch leaves to the executor or an exit delay
+     * below the operator's current one makes unsettleable, for SDK picks. `getBoardingUtxos`
+     * still lists them: callers that mirror it (the worker's cache and broadcasts, balances) must
+     * not see a settle's inputs vanish, and then stay gone if it fails.
      */
     async getSelectableBoardingUtxos(): Promise<ExtendedCoin[]> {
-        const [utxos, locked, delegated] = await Promise.all([
-            this.getBoardingUtxos(),
+        const [groups, locked, delegated] = await Promise.all([
+            this.currentSignerBoardingGroups(),
             this.lockedOutpoints(),
             this.liveDelegatedBoardingTrees(),
         ]);
+        const utxos = groups
+            .filter((g) => !this.hasShortDelay(g.csvTimelock))
+            .flatMap((g) => g.coins);
         return excludeUnselectable(
             delegated.size === 0
                 ? utxos
@@ -2323,7 +2359,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
     /**
      * @internal {@link getSelectableBoardingUtxos} for every boarding address history shows,
      * current and deprecated signers, grouped by signer. The periodic settle takes the current
-     * signer's groups except `delegated` ones; the boarding sweep takes them all: a unilateral
+     * signer's groups except `delegated` and `shortDelay` ones; the boarding sweep takes them all: a unilateral
      * exit needs no operator, so it recovers coins that `settle` must not take.
      */
     async getSelectableBoardingUtxoGroups(): Promise<BoardingUtxoGroup[]> {
@@ -2345,6 +2381,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
             ...(delegated.size > 0 && delegated.has(hex.encode(group.tapscript.encode()))
                 ? { delegated: true as const }
                 : {}),
+            ...(this.hasShortDelay(group.csvTimelock) ? { shortDelay: true as const } : {}),
         }));
     }
 
@@ -2942,8 +2979,12 @@ export class Wallet
         checkpointTapscript: string;
         // without cutoffDate a past-cutoff signer reads as DUE_NOW
         deprecatedSigners?: readonly { pubkey?: string; cutoffDate?: bigint }[];
+        boardingExitDelay?: bigint;
     }): Promise<void> {
         this.refreshDeprecatedSigners(info);
+        if (info.boardingExitDelay !== undefined) {
+            this._operatorBoardingTimelock = toTimelock(info.boardingExitDelay);
+        }
         try {
             const newActive = toXOnlySignerHex(info.signerPubkey);
             const current = toXOnlySignerHex(hex.encode(this.operatorPubkey));
@@ -3381,10 +3422,46 @@ export class Wallet
     refreshExecutorWatches(): Promise<void> {
         this._executorRefreshing ??= this.refreshExecutorWatchesNow()
             .then(() => this.syncReceiveDelegation())
+            .then(() => this.reclaimCollabExits())
             .finally(() => {
                 this._executorRefreshing = undefined;
             });
         return this._executorRefreshing;
+    }
+
+    private async reclaimCollabExits(): Promise<void> {
+        if (!this._executorManager) return;
+        try {
+            const manager = await this.getContractManager();
+            const scripts = new Set(
+                (await manager.getContracts({ type: "arkade" }))
+                    .filter((c) => typeof c.metadata?.[COLLAB_EXIT_DESTINATION_KEY] === "string")
+                    .map((c) => c.script),
+            );
+            if (scripts.size === 0) return;
+            const overdue = Date.now() - COLLAB_EXIT_RECLAIM_AFTER_MS;
+            const stuck = (await this.getStoredVtxos({ withRecoverable: false })).filter(
+                (vtxo) => scripts.has(vtxo.script) && vtxo.createdAt.getTime() <= overdue,
+            );
+            if (stuck.length === 0) return;
+            const address = await this.getAddress();
+            for (const vtxo of stuck) {
+                if (this._executorStopping) return;
+                try {
+                    await this.send({
+                        recipients: [{ address, amount: vtxo.value }],
+                        selectedVtxos: [vtxo],
+                    });
+                } catch (e) {
+                    console.warn(
+                        `Failed to send back the collab exit coin ${vtxo.txid}:${vtxo.vout}`,
+                        e,
+                    );
+                }
+            }
+        } catch (e) {
+            console.warn("Failed to send back the collab exits the executor did not process", e);
+        }
     }
 
     private async refreshExecutorWatchesNow(): Promise<void> {
@@ -4702,6 +4779,7 @@ export class Wallet
             wallet._serverInfoLastOnlineAt = setup.serverInfoLastOnlineAt;
         }
         wallet.refreshDeprecatedSigners(setup.info);
+        wallet._operatorBoardingTimelock = toTimelock(setup.info.boardingExitDelay);
         // Re-derive signer-dependent state when the provider refetches info on DIGEST_MISMATCH.
         // Duck-typed: only RestOperatorProvider implements it.
         {
@@ -4814,6 +4892,9 @@ export class Wallet
         // boarding watch path and spendability split match the source wallet's.
         (readonly as unknown as { _deprecatedSigners: Map<string, bigint> })._deprecatedSigners =
             new Map(this._deprecatedSigners);
+        (
+            readonly as unknown as { _operatorBoardingTimelock?: RelativeTimelock }
+        )._operatorBoardingTimelock = this._operatorBoardingTimelock;
         return readonly;
     }
 
@@ -5767,6 +5848,24 @@ export class Wallet
         await build(true);
         // No second sync: the wallet's own spends while this waited are already stored.
         return this._withTxLock(async () => this._cosignOnchainTxImpl(await build(false)));
+    }
+
+    /**
+     * Whether {@link sendOnchain} could build this spend now: the same preflight, signing and
+     * submitting nothing. With no stored onchain coin it answers without a network call.
+     * @internal
+     */
+    async canSendOnchain(params: SendOnchainParams): Promise<boolean> {
+        if (params.sweepTo ? params.outputs.length > 0 : params.outputs.length === 0) return false;
+        try {
+            if ((await this.onchainCoins(await this.getContractManager())).length === 0) {
+                return false;
+            }
+            await this._buildOnchainSpend(params, true);
+            return true;
+        } catch {
+            return false;
+        }
     }
 
     private async _buildOnchainSpend(

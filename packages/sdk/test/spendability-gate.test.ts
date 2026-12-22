@@ -1029,74 +1029,19 @@ describe("logUngatedInputs", () => {
     });
 });
 
-describe("getSpendableVtxos reports the exited coins it dropped", () => {
+describe("getSpendableVtxos narrates only coins that will come back", () => {
+    const DEPRECATED_KEY = "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+    const EXPIRED_SCRIPT = "51200000000000000000000000000000000000000000000000000000000000000004";
     const UNROLLED_TXID = "e7".repeat(32);
 
-    /** The seeded wallet plus one exited coin of its own. */
-    const withExitedCoin = async (over?: { isSpent?: boolean }) => {
-        const seeded = await seededWallet();
-        await seeded.walletRepository.saveVtxos(await seeded.wallet.getAddress(), [
-            createMockExtendedVtxo({
-                txid: UNROLLED_TXID,
-                vout: 0,
-                value: 12_000,
-                script: seeded.defaultScript,
-                isSpent: over?.isSpent ?? false,
-                isUnrolled: true,
-            }),
-        ]);
-        return seeded;
-    };
+    const spendabilityLines = async (wallet: ReadonlyWallet, filter?: GetVtxosFilter) =>
+        (
+            await captureDebug(async () => {
+                await wallet.getSpendableVtxos(filter);
+            })
+        ).filter((line) => line.includes("[spendability]"));
 
-    const linesFor = async (filter?: GetVtxosFilter) => {
-        const { wallet } = await withExitedCoin();
-        return captureDebug(async () => {
-            await wallet.getSpendableVtxos(filter);
-        });
-    };
-
-    it("names the outpoint and the remedy that reaches it", async () => {
-        const lines = await linesFor();
-        const line = lines.find((l) => l.includes(UNROLLED_TXID));
-        expect(line).toContain(`${UNROLLED_TXID}:0`);
-        expect(line).toContain("unilaterally exited");
-        expect(line).toContain("Unroll.completeUnroll");
-    });
-
-    it("stays quiet when the caller asked for unrolled coins", async () => {
-        // Nothing was excluded, so describing it as excluded would be wrong.
-        const lines = await linesFor({ withRecoverable: true, withUnrolled: true });
-        expect(lines.join("\n")).not.toContain(UNROLLED_TXID);
-    });
-
-    it("stays quiet about a completed unroll", async () => {
-        // The exit output is already spent: `completeUnroll` does not reach it
-        // either, so the line would name a remedy that throws.
-        const { wallet } = await withExitedCoin({ isSpent: true });
-        const lines = await captureDebug(async () => {
-            await wallet.getSpendableVtxos();
-        });
-        expect(lines.join("\n")).not.toContain(UNROLLED_TXID);
-    });
-
-    it("says nothing on the reads that are not spending", async () => {
-        // The other placement the design rejects: logging inside
-        // `filterSnapshotVtxos` would make `getVtxos` — a raw reporting read
-        // where an exited coin is out of scope, not excluded — and `getBalance`,
-        // which asks for them on purpose, both report one as excluded.
-        const { wallet } = await withExitedCoin();
-        const lines = await captureDebug(async () => {
-            await wallet.getVtxos();
-            await wallet.getVtxos({ withUnrolled: true });
-            await wallet.getBalance();
-        });
-        expect(lines.join("\n")).not.toContain(UNROLLED_TXID);
-    });
-
-    it("does not report a terminally-spent coin under a gated contract as gated", async () => {
-        // The regression the separate call exists to prevent: reporting the raw
-        // snapshot through the gate exclusion would emit a `gated` line for every
-        // spent coin under an escrow contract, none of which was ever a candidate.
+    it("emits nothing for gated coins, live or spent", async () => {
         const spentEscrowTxid = "e8".repeat(32);
         const { wallet, walletRepository } = await seededWallet();
         await walletRepository.saveVtxos(contract(ESCROW_SCRIPT, "arkade").address, [
@@ -1109,14 +1054,63 @@ describe("getSpendableVtxos reports the exited coins it dropped", () => {
             }),
         ]);
 
-        const lines = await captureDebug(async () => {
-            await wallet.getSpendableVtxos();
+        expect(await spendabilityLines(wallet)).toEqual([]);
+    });
+
+    it("emits nothing for an unrolled coin", async () => {
+        const seeded = await seededWallet();
+        await seeded.walletRepository.saveVtxos(await seeded.wallet.getAddress(), [
+            createMockExtendedVtxo({
+                txid: UNROLLED_TXID,
+                vout: 0,
+                value: 12_000,
+                script: seeded.defaultScript,
+                isUnrolled: true,
+            }),
+        ]);
+
+        expect(await spendabilityLines(seeded.wallet)).toEqual([]);
+    });
+
+    it("emits only the intent-lock line next to a gated coin", async () => {
+        const intents = new InMemoryBatchRegistrationRepository();
+        const { wallet, defaultScript } = await seededWallet({ intents });
+        const lockedTxid = defaultScript.slice(-2).repeat(32);
+        await intents.saveBatchRegistration({
+            proofTxId: "i",
+            createdAt: 1,
+            updatedAt: 1,
+            registerProof: "",
+            registerProofMessage: "",
+            deleteProof: "",
+            deleteProofMessage: "",
+            partialForfeits: [],
+            state: "batch_in_progress",
+            proofInputs: [{ txid: lockedTxid, vout: 0 }],
         });
 
-        // The live escrow coin is still reported — the gate line is not gone,
-        // just not extended to coins that are already spent.
-        expect(lines.join("\n")).toContain("is not generically spendable");
-        expect(lines.join("\n")).not.toContain(spentEscrowTxid);
+        const lines = await spendabilityLines(wallet);
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toContain(`${lockedTxid}:0`);
+        expect(lines[0]).toContain("in-flight settlement intent");
+    });
+
+    it("still reports a coin pending recovery", async () => {
+        const { wallet, contractRepository, walletRepository } = await seededWallet();
+        const expired = {
+            ...contract(EXPIRED_SCRIPT, "default"),
+            params: { ...createDefaultContractParams(), serverPubKey: DEPRECATED_KEY },
+        };
+        await contractRepository.saveContract(expired);
+        await walletRepository.saveVtxos(expired.address, [vtxo(EXPIRED_SCRIPT, 10_000)]);
+        wallet.refreshDeprecatedSigners({
+            deprecatedSigners: [{ pubkey: DEPRECATED_KEY, cutoffDate: 1n }],
+        });
+
+        const lines = await spendabilityLines(wallet);
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toContain(EXPIRED_SCRIPT.slice(-2).repeat(32));
+        expect(lines[0]).toContain("rotation cutoff");
     });
 });
 

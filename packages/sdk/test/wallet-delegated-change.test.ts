@@ -8,6 +8,8 @@ import {
     Wallet,
     type ExecutorProvider,
     type ExtendedVirtualCoin,
+    ESPLORA_URL,
+    EsploraProvider,
 } from "../src";
 import { collectVtxos } from "../src/repositories/walletRepository";
 import { DELEGATION_REGISTERED_KEY, DELEGATION_STATUS_KEY } from "../src/wallet/executor";
@@ -48,6 +50,7 @@ async function walletWith(...rows: Row[]) {
     const wallet = await Wallet.create({
         identity,
         arkProvider: new RestArkProvider("http://localhost:7070"),
+        onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         storage: { walletRepository, contractRepository },
         settlementConfig: false,
         executorProvider: {} as ExecutorProvider,
