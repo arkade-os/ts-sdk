@@ -15,6 +15,7 @@ const OP = {
     INPUTVALUE: "c9",
     PUSHEXPIRY: "db",
     NUMASSETGROUPS: "e5",
+    INTENTMESSAGE: "f8",
 };
 const script = (...ops) => ops.map((o) => OP[o]).join("");
 
@@ -26,6 +27,7 @@ const prevouts = [
     { amount: 700n, script: "00" },
 ];
 const run = (req) => execute({ tx, prevouts, inputIndex: 0, ...req });
+const leaf = "2079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ac";
 
 test("concurrent first calls resolve, and version names the VM module's version", async () => {
     const [v, res] = await Promise.all([version(), run({ script: script(1) })]);
@@ -59,11 +61,13 @@ test("introspection reads the tx and prevouts", async () => {
 });
 
 test("expiry", async () => {
-    const res = await run({ script: script("PUSHEXPIRY"), expiry: 1_700_000_000 });
-    assert.deepEqual(res.stack, ["00f15365"]);
-    const unset = await run({ script: script("PUSHEXPIRY") });
-    assert.ok(unset.error);
-    assert.equal(unset.valid, false);
+    for (const mode of [{}, { leaf }]) {
+        const req = { script: script("PUSHEXPIRY"), ...mode };
+        assert.deepEqual((await run({ ...req, expiry: 1_700_000_000 })).stack, ["00f15365"]);
+        const unset = await run(req);
+        assert.ok(unset.error);
+        assert.equal(unset.valid, false);
+    }
 });
 
 test("asset packet", async () => {
@@ -87,6 +91,15 @@ test("the emulator packet is read from the tx", async () => {
     ]);
     const malformed = await reads("086a0641524b0101ff");
     assert.match(malformed.error, /failed to parse emulator packet/);
+});
+
+test("the intent message is read with and without leaf", async () => {
+    const type = { script: "0474797065" + OP.INTENTMESSAGE };
+    for (const mode of [{}, { leaf }]) {
+        const read = await run({ ...type, ...mode, intentMessage: '{"type":"register"}' });
+        assert.deepEqual(read.stack, ["7265676973746572", "01"]);
+        assert.deepEqual((await run({ ...type, ...mode })).stack, ["", ""]);
+    }
 });
 
 test("a failing script reports the error and the stack", async () => {

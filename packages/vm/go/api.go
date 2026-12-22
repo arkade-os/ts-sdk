@@ -40,15 +40,27 @@ type prevoutJSON struct {
 }
 
 type executeRequest struct {
-	Script      string        `json:"script"`
-	Stack       []string      `json:"stack"`
-	Tx          string        `json:"tx"`
-	InputIndex  int           `json:"inputIndex"`
-	Prevouts    []prevoutJSON `json:"prevouts"`
-	Expiry      *int64        `json:"expiry"`
-	AssetPacket string        `json:"assetPacket"`
-	Leaf        string        `json:"leaf"`
-	Trace       bool          `json:"trace"`
+	Script        string        `json:"script"`
+	Stack         []string      `json:"stack"`
+	Tx            string        `json:"tx"`
+	InputIndex    int           `json:"inputIndex"`
+	Prevouts      []prevoutJSON `json:"prevouts"`
+	Expiry        *int64        `json:"expiry"`
+	IntentMessage string        `json:"intentMessage"`
+	AssetPacket   string        `json:"assetPacket"`
+	Leaf          string        `json:"leaf"`
+	Trace         bool          `json:"trace"`
+}
+
+// options are the settings a run takes with or without a leaf.
+func (r executeRequest) options() (opts []arkade.ExecuteOption) {
+	if r.Expiry != nil {
+		opts = append(opts, arkade.WithExpiry(*r.Expiry))
+	}
+	if r.IntentMessage != "" {
+		opts = append(opts, arkade.WithIntentMessage(r.IntentMessage))
+	}
+	return opts
 }
 
 type step struct {
@@ -196,8 +208,8 @@ func execute(raw []byte) (any, error) {
 		res.Error = err.Error()
 		return res, nil
 	}
-	if r.Expiry != nil {
-		arkade.WithExpiry(*r.Expiry)(vm)
+	for _, opt := range r.options() {
+		opt(vm)
 	}
 	vm.SetAssetPacket(packet)
 	emulatorPacket, err := arkade.FindEmulatorPacket(tx)
@@ -258,17 +270,14 @@ func spend(r executeRequest, script []byte, witness [][]byte, tx *wire.MsgTx, f 
 	var vm *arkade.Engine
 	var stack [][]byte
 	var next string
-	opts := []arkade.ExecuteOption{arkade.WithDebugCallback(func(info *arkade.StepInfo, e *arkade.Engine) error {
+	opts := append(r.options(), arkade.WithDebugCallback(func(info *arkade.StepInfo, e *arkade.Engine) error {
 		if r.Trace && vm != nil {
 			res.Steps = append(res.Steps, step{Opcode: next, Stack: hexStack(info.Stack)})
 		}
 		vm, stack = e, info.Stack
 		next, _ = e.DisasmPC()
 		return nil
-	})}
-	if r.Expiry != nil {
-		opts = append(opts, arkade.WithExpiry(*r.Expiry))
-	}
+	}))
 	if err := s.Execute(tx, f, r.InputIndex, opts...); err != nil {
 		res.Error = err.Error()
 	} else {

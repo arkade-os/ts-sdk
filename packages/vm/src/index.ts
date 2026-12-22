@@ -23,6 +23,11 @@ export interface ExecuteRequest {
     prevouts: Prevout[];
     /** Unix seconds: the coin's expiry, read by `OP_PUSHEXPIRY`. */
     expiry?: number;
+    /**
+     * When `tx` is an intent proof, the JSON message it commits to, read by
+     * `OP_INSPECTINTENTMESSAGE`. Absent, the opcode finds no field, as in an Ark tx.
+     */
+    intentMessage?: string;
     /** Hex serialized asset packet of the assets the inputs hold; absent means an empty one. */
     assetPacket?: string;
     /**
