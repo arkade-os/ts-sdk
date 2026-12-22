@@ -73,7 +73,7 @@ Keep communication secrets protected. The demo uses tab-scoped session storage t
 
 ## Wallet integration
 
-Use [hostEmbedded](src/client.ts) for a frame. For a relay, call [approvePairing](src/pairing.ts), store its result with a fresh service key, then call `servePairing`, also after each restart. `answerPairing` does both in a row for a wallet that stores nothing. All of them take the same [WalletOptions](src/wallet.ts). [wallet.ts](demo/wallet.ts) shows approval, decline and revocation. A wallet must supply its own signer, review UI, payout address and optional operations.
+Use [hostEmbedded](src/client.ts) for a frame. For a relay, call [approvePairing](src/pairing.ts), store its result with a fresh service key, then call `servePairing`, also after each restart. `answerPairing` does both in a row for a wallet that stores nothing. All of them take the same [WalletOptions](src/wallet.ts). [wallet.ts](demo/wallet.ts) shows approval, decline, revocation and a restart. A wallet must supply its own signer, review UI, payout address and optional operations.
 
 The TSDoc of [servePairing](src/pairing.ts) describes the wallet announcement, its deadline and its failures. Use one [relayBus](src/bus.ts) per connection. It keeps the relays connected and says when all of them are gone.
 
