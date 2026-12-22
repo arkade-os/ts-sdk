@@ -359,6 +359,26 @@ describe("collabExitRail", () => {
             });
         });
 
+        it("leaves a payment pending when the wallet is disposed as the contract is funded", async () => {
+            const ex = executor();
+            const manager = {
+                isDisposed: false,
+                // as the service-worker proxy does once its wallet is disposed
+                onContractEvent: vi.fn(() => {
+                    throw new Error("Service worker wallet is disposed");
+                }),
+            };
+            const quote = await rail(ex).quote(req, ctx(undefined, undefined, limits(), manager));
+            const handle = await quote.send();
+            handle.subscribe((u) => {
+                if (u.status === "sent") manager.isDisposed = true;
+            });
+            await flush();
+
+            expect(handle.status).toBe("sent");
+            expect(ex.collabExitStatus).not.toHaveBeenCalled();
+        });
+
         it("does not fail a payment whose status could not be read", async () => {
             const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
             try {

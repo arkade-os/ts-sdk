@@ -529,34 +529,79 @@ describe("a collab exit the Executor does not process", () => {
         await wallet.dispose();
     });
 
-    it("does not start the contract manager again for a payment pending at dispose", async () => {
-        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    /**
+     * A quoted payment through the rail that `send` funds into an exit contract, reading its exit
+     * from the wallet for real. The contract already holds the coin of txid `funding`.
+     */
+    async function quotedExit() {
         const { wallet, contract, coin, give } = await withExitContract();
         const funding = coin("aa", 0);
         await give(funding);
-        vi.spyOn(wallet, "send").mockResolvedValue(funding.txid);
+        const send = vi.spyOn(wallet, "send").mockResolvedValue(funding.txid);
         const status = new ExecutorManagerImpl({} as never, wallet);
         const executor = {
             supportsCollabExit: async () => true,
             registerCollabExit: async () => ({ address: contract.address }),
             collabExitStatus: vi.fn(status.collabExitStatus.bind(status)),
         };
-        const rail = collabExitRail({
-            executor: async () => executor as never,
-        });
-        const quote = await rail.quote(
+        const quote = await collabExitRail({ executor: async () => executor as never }).quote(
             { raw: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", amount: 10_000 },
             { wallet, prefs: {} } as never,
         );
+        return { wallet, executor, quote, send, funding };
+    }
+    const restarts = (wallet: Wallet) => vi.spyOn(wallet as any, "initializeContractManager");
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    it("does not start the contract manager again for a payment pending at dispose", async () => {
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        const { wallet, executor, quote } = await quotedExit();
         const handle = await quote.send();
         await vi.waitFor(() => expect(executor.collabExitStatus).toHaveBeenCalled());
 
         await wallet.dispose();
-        const getManager = vi.spyOn(wallet, "getContractManager");
+        const restarted = restarts(wallet);
         await vi.advanceTimersByTimeAsync(5 * 60_000);
 
-        expect(getManager).not.toHaveBeenCalled();
+        expect(restarted).not.toHaveBeenCalled();
         expect(handle.status).toBe("sent");
+    });
+
+    it("does not start the contract manager again for a read queued before dispose", async () => {
+        const { wallet, executor, quote } = await quotedExit();
+        let answer!: (status: { status: "pending" }) => void;
+        executor.collabExitStatus.mockReturnValueOnce(new Promise((r) => (answer = r)));
+        const subscribe = vi.spyOn(await wallet.getContractManager(), "onContractEvent");
+        const handle = await quote.send();
+        await vi.waitFor(() => expect(executor.collabExitStatus).toHaveBeenCalled());
+        // an event during the first read queues a second behind it
+        subscribe.mock.calls.at(-1)![0]({ type: "connection_reset", timestamp: 1 });
+
+        await wallet.dispose();
+        const restarted = restarts(wallet);
+        answer({ status: "pending" });
+        await flush();
+
+        expect(restarted).not.toHaveBeenCalled();
+        expect(executor.collabExitStatus).toHaveBeenCalledTimes(1);
+        expect(handle.status).toBe("sent");
+    });
+
+    it("does not start the contract manager again for a payment disposed while funding", async () => {
+        const { wallet, executor, quote, send, funding } = await quotedExit();
+        let restarted: ReturnType<typeof restarts> | undefined;
+        send.mockImplementation(async () => {
+            await wallet.dispose();
+            restarted = restarts(wallet);
+            return funding.txid;
+        });
+
+        const handle = await quote.send();
+        await vi.waitFor(() => expect(handle.status).toBe("sent"));
+        await flush();
+
+        expect(restarted).not.toHaveBeenCalled();
+        expect(executor.collabExitStatus).not.toHaveBeenCalled();
     });
 
     describe("the record of a wallet spend of a collab-exit coin", () => {

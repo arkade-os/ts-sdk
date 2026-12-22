@@ -17,6 +17,7 @@ import { canSpendOffchain, type NormalizedExtendedVirtualCoin } from "../../wall
 import { segwitProgram } from "../../script/executor/executorTemplate";
 import type { CollabExitStatus, IExecutorManager } from "../../wallet/executor";
 import { ArkAddress } from "../../script/address";
+import type { IContractManager } from "../../contracts/contractManager";
 
 export const COLLAB_EXIT_RAIL = "collab-exit";
 
@@ -60,13 +61,14 @@ const EXIT_REREADS = 3 * 60;
  * disposed first.
  */
 async function untilExitLands(
-    wallet: RouterContext["wallet"],
+    manager: IContractManager,
     executor: CollabExitExecutor,
     address: string,
     fundingTxid: string,
 ): Promise<CollabExitStatus> {
     const script = hex.encode(ArkAddress.decode(address).pkScript);
-    const manager = await wallet.getContractManager();
+    // Nothing to watch: the payment stays pending, as its outcome is not known.
+    if (manager.isDisposed) return new Promise<never>(() => {});
     return new Promise<CollabExitStatus>((resolve, reject) => {
         let finished = false;
         let reading = false;
@@ -84,8 +86,6 @@ async function untilExitLands(
         };
         // One read at a time; an event during a read asks for one more after it.
         const read = async (): Promise<void> => {
-            // The status comes from the wallet's contract manager, which a read would start again.
-            if (manager.isDisposed) return stop();
             if (reading) {
                 again = true;
                 return;
@@ -93,6 +93,8 @@ async function untilExitLands(
             reading = true;
             try {
                 do {
+                    // A read asks the wallet for its contract manager, which would start it again.
+                    if (manager.isDisposed) return stop();
                     again = false;
                     try {
                         const status = await executor.collabExitStatus(address, fundingTxid);
@@ -321,6 +323,8 @@ export function collabExitRail(deps: {
                         const { address: contract } = await executor.registerCollabExit(address, {
                             maxFee,
                         });
+                        // Taken before funding: asked after a dispose, the wallet starts a new one.
+                        const manager = await ctx.wallet.getContractManager();
                         const txid = selectedVtxos
                             ? await ctx.wallet.send({
                                   recipients: [{ address: contract, amount: total }],
@@ -333,7 +337,7 @@ export function collabExitRail(deps: {
                             contractAddress: contract,
                         };
                         emit({ status: "sent", result });
-                        await untilExitLands(ctx.wallet, executor, contract, txid);
+                        await untilExitLands(manager, executor, contract, txid);
                         emit({ status: "settled", result });
                         return result;
                     }),
