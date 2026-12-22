@@ -43,7 +43,7 @@ contract ClaimVault(AssetId controlId, AssetId claimId, AssetId counterId, int s
 }
 ```
 
-[test/fixtures/claim-vault.ark](../../test/fixtures/claim-vault.ark) is the whole contract, and the integration test runs it.
+[claim-vault.ark](https://github.com/arkade-os/ts-sdk/blob/master/packages/spellbook/test/fixtures/claim-vault.ark) is the whole contract, and the integration test runs it.
 
 ## What your contract still checks
 
