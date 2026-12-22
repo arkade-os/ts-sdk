@@ -8,11 +8,13 @@ import {
     DEFAULT_TEMPLATE_IDS,
 } from "../src/script/executor/executorTemplate";
 import {
+    collabExitMark,
     collabExitOutcome,
     delegatedContracts,
     COLLAB_EXIT_RECOVERY_KEY,
     COLLAB_EXIT_SUPPORT_TTL_MS,
     ExecutorManagerImpl,
+    type CollabExitRecoveryMark,
     watchExecutorContracts,
 } from "../src/wallet/executor";
 import { ExecutorContractHandler } from "../src/contracts/handlers/executor";
@@ -1807,7 +1809,7 @@ describe("ExecutorManagerImpl.registerCollabExit", () => {
 describe("collabExitOutcome", () => {
     const coin = { txid: "ff".repeat(32), vout: 1 };
     const outpoint = `${coin.txid}:${coin.vout}`;
-    const marked = (marks: Record<string, string>) => ({
+    const marked = (marks: Record<string, CollabExitRecoveryMark>) => ({
         metadata: { [COLLAB_EXIT_RECOVERY_KEY]: marks },
     });
 
@@ -1852,11 +1854,17 @@ describe("collabExitOutcome", () => {
         [
             "a batch spend of a coin the row lists before its recovery ended",
             { settledBy: "txBATCH" },
-            marked({ [outpoint]: "" }),
+            marked({ [outpoint]: { attempt: "proof" } }),
             { status: "pending" },
         ],
     ])("reads %s", (_, spent, contract, expected) => {
         expect(collabExitOutcome({ ...coin, ...spent }, contract)).toEqual(expected);
+    });
+});
+
+describe("collabExitMark", () => {
+    it("does not list an attempt over a recorded commitment", () => {
+        expect(collabExitMark.begin("attempt", "proof")("txBATCH")).toBe("txBATCH");
     });
 });
 

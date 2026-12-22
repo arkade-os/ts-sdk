@@ -8,6 +8,8 @@ import {
     RestArkProvider,
     VtxoReservedError,
     Wallet,
+    InMemoryBatchRegistrationRepository,
+    type BatchRegistration,
     type Contract,
     type ExtendedVirtualCoin,
     type SendParams,
@@ -18,12 +20,19 @@ import {
 import { serializeArkadeContractParams } from "../src/arkade/program";
 import { RETIRED_EMULATOR_PUBKEYS } from "../src/networks";
 import { collabExitContract, DEFAULT_TEMPLATE_IDS } from "../src/script/executor/executorTemplate";
-import { COLLAB_EXIT_DESTINATION_KEY, ExecutorManagerImpl } from "../src/wallet/executor";
+import {
+    COLLAB_EXIT_DESTINATION_KEY,
+    collabExitMark,
+    collabExitOutcome,
+    ExecutorManagerImpl,
+    type CollabExitMarkEdit,
+} from "../src/wallet/executor";
 import { collabExitRail } from "../src/payment/rails/collabExit";
 import { ArkError } from "../src/providers/errors";
 import { Batch } from "../src/wallet/batch";
 import { saveVtxosForContract } from "../src/contracts/vtxoOwnership";
 import { collectContracts } from "../src/repositories/contractRepository";
+import { collectBatchRegistrations } from "../src/repositories/intentRepository";
 import { HDDescriptorProvider } from "../src/wallet/hdDescriptorProvider";
 import vectors from "./fixtures/executor/vectors.json";
 import { createMockExtendedVtxo } from "./contracts/helpers";
@@ -555,8 +564,8 @@ describe("a collab exit the Executor does not process", () => {
         // `settle({ inputs })` or anything else.
         const rowOf = async (wallet: any, script: string) =>
             (await (await wallet.getContractManager()).getContracts({ script }))[0];
-        const mark = (wallet: any, coins: unknown[], txid?: string) =>
-            wallet.markCollabExitRecovery(coins, txid);
+        const edit = (wallet: any, coins: unknown[], change: CollabExitMarkEdit) =>
+            wallet.editCollabExitRecovery(coins, change);
 
         const recordOf = async (wallet: any, script: string) =>
             (await rowOf(wallet, script)).metadata?.collabExitRecovery;
@@ -590,7 +599,7 @@ describe("a collab exit the Executor does not process", () => {
 
         it("lists the outpoint before the batch of a manual settle, and the commitment after it", async () => {
             const { wallet, contract, swept, outpoint } = await sweptExit();
-            let during: unknown;
+            let during: any;
             const { settle } = await settling(wallet, [swept], async () => {
                 during = await recordOf(wallet, contract.script);
                 return "txCOMMIT";
@@ -598,7 +607,8 @@ describe("a collab exit the Executor does not process", () => {
 
             await settle();
 
-            expect(during).toEqual({ [outpoint]: "" });
+            // one entry, under the attempt's id; the unreadable stub proof falls back to the outpoint
+            expect(Object.values(during[outpoint])).toEqual([outpoint]);
             const { metadata } = await rowOf(wallet, contract.script);
             expect(metadata?.collabExitRecovery).toEqual({ [outpoint]: "txCOMMIT" });
             // the destination that marks the row is kept
@@ -609,9 +619,9 @@ describe("a collab exit the Executor does not process", () => {
         it("refuses a hold placed while the record is written", async () => {
             const { wallet, swept } = await sweptExit();
             const { settle } = await settling(wallet, [swept], async () => "txCOMMIT");
-            const real = (wallet as any).markCollabExitRecovery.bind(wallet);
+            const real = (wallet as any).editCollabExitRecovery.bind(wallet);
             let hold: unknown;
-            vi.spyOn(wallet as any, "markCollabExitRecovery").mockImplementationOnce(
+            vi.spyOn(wallet as any, "editCollabExitRecovery").mockImplementationOnce(
                 async (...args: unknown[]) => {
                     try {
                         hold = wallet.reserveVtxos([{ txid: swept.txid, vout: 0 }]);
@@ -667,7 +677,8 @@ describe("a collab exit the Executor does not process", () => {
 
             await expect(settle()).rejects.toThrow("event stream closed");
 
-            expect(await recordOf(wallet, contract.script)).toEqual({ [outpoint]: "" });
+            const record = await recordOf(wallet, contract.script);
+            expect(Object.values(record[outpoint])).toEqual([outpoint]);
             await wallet.dispose();
         });
 
@@ -676,17 +687,128 @@ describe("a collab exit the Executor does not process", () => {
             const other = coin("cc", 2 * HOUR_MS, { isSwept: true });
             await give(other);
             // an earlier settle that ended before its txid was stored, and one that stored it
-            await mark(wallet, [swept]);
-            await mark(wallet, [other], "txONE");
+            await edit(wallet, [swept], collabExitMark.begin("earlier", "proof"));
+            await edit(wallet, [other], collabExitMark.commit("txONE"));
             const { settle, register } = await settling(wallet, [swept, other], async () => "");
             register.mockRejectedValue(new Error("refused"));
 
             await expect(settle()).rejects.toThrow("refused");
 
             expect(await recordOf(wallet, contract.script)).toEqual({
-                [outpoint]: "",
+                [outpoint]: { earlier: "proof" },
                 [`${other.txid}:0`]: "txONE",
             });
+            await wallet.dispose();
+        });
+
+        it("keeps one attempt's entry when another on the same coin is abandoned", async () => {
+            const { wallet, contract, swept } = await sweptExit();
+            // what a batch spend of the coin reads as, given the record as it stands
+            const outcome = async () =>
+                collabExitOutcome(
+                    { ...swept, settledBy: "txCOMMIT" },
+                    await rowOf(wallet, contract.script),
+                );
+            await edit(wallet, [swept], collabExitMark.begin("first", "proof"));
+            let during: unknown;
+            const { settle } = await settling(wallet, [swept], async () => {
+                await edit(wallet, [swept], collabExitMark.abandon("first"));
+                during = await outcome();
+                return "txCOMMIT";
+            });
+
+            await settle();
+
+            expect(during).toEqual({ status: "pending" });
+            expect(await outcome()).toEqual({ status: "returned", txid: "txCOMMIT" });
+            await wallet.dispose();
+        });
+
+        /** {@link sweptExit} and a second exit contract holding a swept coin of its own. */
+        async function twoSweptExits() {
+            const exit = await sweptExit();
+            const second = await addExit(exit.wallet, "11".repeat(20));
+            const other = exit.coin("cc", 2 * HOUR_MS, { isSwept: true, script: second.script });
+            await saveVtxosForContract(exit.wallet.walletRepository, second, [other]);
+            return { ...exit, second, other };
+        }
+
+        /** Fails the first write of a row's record that `when` picks. */
+        async function failOneWrite(
+            wallet: Wallet,
+            when: (script: string, record: object) => boolean,
+        ) {
+            const manager = await wallet.getContractManager();
+            const update = manager.updateContract.bind(manager);
+            let failed = false;
+            vi.spyOn(manager, "updateContract").mockImplementation(async (script, updates) => {
+                const record = updates.metadata?.collabExitRecovery as object;
+                if (!failed && when(script, record)) {
+                    failed = true;
+                    throw new Error("repository down");
+                }
+                return update(script, updates);
+            });
+        }
+
+        it("registers nothing and leaves no mark when one of two rows cannot be written", async () => {
+            const { wallet, contract, second, swept, other } = await twoSweptExits();
+            const { settle, register } = await settling(wallet, [swept, other], async () => "");
+            await failOneWrite(wallet, (script) => script === second.script);
+
+            await expect(settle()).rejects.toThrow("repository down");
+
+            expect(register).not.toHaveBeenCalled();
+            expect(await recordOf(wallet, contract.script)).toEqual({});
+            expect(await recordOf(wallet, second.script)).toBeUndefined();
+            // so an exit of either coin that follows reads as one
+            const exit = { ...swept, settledBy: "txEXIT" };
+            expect(collabExitOutcome(exit, await rowOf(wallet, contract.script))).toEqual({
+                status: "exited",
+                txid: "txEXIT",
+            });
+            await wallet.dispose();
+        });
+
+        it("clears the other rows when one cannot be cleared", async () => {
+            const { wallet, contract, second, swept, other } = await twoSweptExits();
+            const { settle, register } = await settling(wallet, [swept, other], async () => "");
+            register.mockRejectedValue(new Error("refused"));
+            const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+            // the first row's record emptied, which only taking the mark off does
+            await failOneWrite(
+                wallet,
+                (script, record) => script === contract.script && !Object.keys(record).length,
+            );
+
+            await expect(settle()).rejects.toThrow("refused");
+
+            expect(await recordOf(wallet, second.script)).toEqual({});
+            expect(warn).toHaveBeenCalledWith(
+                "Failed to clear the record of a failed collab exit recovery",
+                expect.any(Error),
+            );
+            await wallet.dispose();
+        });
+
+        it("stores the intent before it marks the coin", async () => {
+            const { wallet, swept, outpoint } = await sweptExit();
+            const intents = new InMemoryBatchRegistrationRepository();
+            wallet.intentRepository = intents;
+            const { settle } = await settling(wallet, [swept], async () => "txCOMMIT");
+            const manager = await wallet.getContractManager();
+            const update = manager.updateContract.bind(manager);
+            let stored: BatchRegistration[] = [];
+            vi.spyOn(manager, "updateContract").mockImplementationOnce(async (script, updates) => {
+                stored = await collectBatchRegistrations(intents, {});
+                return update(script, updates);
+            });
+
+            await settle();
+
+            expect(stored.map((i) => [i.proofTxId, i.state])).toEqual([
+                [outpoint, "waiting_to_submit"],
+            ]);
             await wallet.dispose();
         });
 
@@ -694,7 +816,7 @@ describe("a collab exit the Executor does not process", () => {
             const { wallet, contract, coin } = await withExitContract({ settlementConfig: {} });
             const stranger = { ...coin("dd", 2 * HOUR_MS), script: "ee".repeat(34) };
 
-            await expect(mark(wallet, [stranger])).resolves.toEqual([]);
+            await edit(wallet, [stranger], collabExitMark.commit("txONE"));
 
             expect((await rowOf(wallet, contract.script)).metadata?.collabExitRecovery).toBe(
                 undefined,

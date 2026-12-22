@@ -2219,7 +2219,7 @@ describe("Wallet._settleImpl", () => {
             getContractManager: vi.fn().mockResolvedValue({
                 assertAnnotatable: vi.fn().mockResolvedValue(undefined),
             }),
-            markCollabExitRecovery: vi.fn().mockResolvedValue([]),
+            editCollabExitRecovery: vi.fn().mockResolvedValue(undefined),
             safeRegisterIntent,
             createBatchHandler,
             updateDbAfterSettle,
@@ -2307,7 +2307,7 @@ describe("Wallet._settleImpl", () => {
             getContractManager: vi.fn().mockResolvedValue({
                 assertAnnotatable: vi.fn().mockResolvedValue(undefined),
             }),
-            markCollabExitRecovery: vi.fn().mockResolvedValue([]),
+            editCollabExitRecovery: vi.fn().mockResolvedValue(undefined),
             safeRegisterIntent: Wallet.prototype.safeRegisterIntent,
             createBatchHandler: vi.fn(),
             updateDbAfterSettle: vi.fn(),
@@ -2383,7 +2383,7 @@ describe("Wallet._settleImpl", () => {
             getContractManager: vi.fn().mockResolvedValue({
                 assertAnnotatable: vi.fn().mockResolvedValue(undefined),
             }),
-            markCollabExitRecovery: vi.fn().mockResolvedValue([]),
+            editCollabExitRecovery: vi.fn().mockResolvedValue(undefined),
             safeRegisterIntent: Wallet.prototype.safeRegisterIntent,
             persistIntentSnapshot: vi.fn(),
         };
@@ -2432,7 +2432,7 @@ describe("Wallet._settleImpl", () => {
             getContractManager: vi.fn().mockResolvedValue({
                 assertAnnotatable: vi.fn().mockResolvedValue(undefined),
             }),
-            markCollabExitRecovery: vi.fn().mockResolvedValue([]),
+            editCollabExitRecovery: vi.fn().mockResolvedValue(undefined),
             safeRegisterIntent: vi.fn().mockRejectedValue(new Error("register failed")),
             persistIntentSnapshot: vi.fn(async (_id: string, state: string) => {
                 claimedAt[state] = settling.has(key);
@@ -2484,7 +2484,7 @@ describe("Wallet._settleImpl", () => {
             getContractManager: vi.fn().mockResolvedValue({
                 assertAnnotatable: vi.fn().mockResolvedValue(undefined),
             }),
-            markCollabExitRecovery: vi.fn().mockResolvedValue([]),
+            editCollabExitRecovery: vi.fn().mockResolvedValue(undefined),
             safeRegisterIntent: vi.fn().mockResolvedValue("intent-id"),
             createBatchHandler: vi.fn().mockReturnValue({} as Batch.Handler),
             updateDbAfterSettle: vi.fn().mockRejectedValue(new Error("db write failed")),
@@ -2543,7 +2543,7 @@ describe("Wallet._settleImpl", () => {
                 message: { type: "delete", expire_at: 0 },
             }),
             logUngatedInputs: vi.fn().mockResolvedValue(undefined),
-            markCollabExitRecovery: vi.fn().mockResolvedValue([]),
+            editCollabExitRecovery: vi.fn().mockResolvedValue(undefined),
             getContractManager: vi.fn().mockResolvedValue({
                 assertAnnotatable: vi.fn().mockResolvedValue(undefined),
                 annotateVtxos: vi.fn().mockResolvedValue([]),

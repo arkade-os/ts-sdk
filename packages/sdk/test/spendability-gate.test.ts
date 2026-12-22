@@ -862,7 +862,7 @@ describe("gated reads stay ungated (D1b/D1d)", () => {
                 message: { type: "delete", expire_at: 0 },
             }),
             logUngatedInputs: vi.fn().mockResolvedValue(undefined),
-            markCollabExitRecovery: vi.fn().mockResolvedValue([]),
+            editCollabExitRecovery: vi.fn().mockResolvedValue(undefined),
             // Gated, but still annotatable — the pre-submission check must let
             // the deliberate recovery spend through.
             getContractManager: vi.fn().mockResolvedValue({

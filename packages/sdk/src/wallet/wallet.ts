@@ -166,6 +166,7 @@ import {
     assertRecipientArkadeAddress,
     extendCoinWithTapscript,
     getDustAmount,
+    getRandomId,
     isSdkPicked,
     validateRecipients,
     type RecipientArkadeAddressContext,
@@ -235,6 +236,9 @@ import {
     extensionOf,
     sameDelegation,
     withCollabExitRows,
+    collabExitMark,
+    type CollabExitMarkEdit,
+    type CollabExitRecoveryMark,
 } from "./executor";
 import { timelockToSequence } from "../utils/timelock";
 import { clearSyncCursor, updateWalletState } from "../utils/syncCursors";
@@ -4942,40 +4946,14 @@ export class Wallet
     }
 
     /**
-     * Records on the contract row that a batch of the wallet's own spends these collab-exit coins:
-     * an empty txid before the batch, then the commitment. `collabExitOutcome` relies on it, so
-     * every settle writes it, a manual one included.
-     *
-     * @returns The coins this call listed first, for {@link unmarkCollabExitRecovery}.
+     * Changes the mark of each collab-exit coin on its contract row, by which `collabExitOutcome`
+     * tells the wallet's own batch from the executor's: every settle does, a manual one included.
+     * A row that cannot be written does not keep the others from being written; the first failure
+     * is thrown after them.
      */
-    private async markCollabExitRecovery(
-        coins: readonly ExtendedVirtualCoin[],
-        txid = "",
-    ): Promise<ExtendedVirtualCoin[]> {
-        const added: ExtendedVirtualCoin[] = [];
-        await this.editCollabExitRecovery(coins, (marks, outpoint, coin) => {
-            if (!(outpoint in marks)) added.push(coin);
-            else if (!txid) return;
-            marks[outpoint] = txid;
-        });
-        return added;
-    }
-
-    /**
-     * Takes back the empty records of a failed settle, or a later exit would read as `pending` for
-     * good. Only for coins that settle listed itself: an older empty record may be of a batch that
-     * committed.
-     */
-    private async unmarkCollabExitRecovery(coins: readonly ExtendedVirtualCoin[]): Promise<void> {
-        await this.editCollabExitRecovery(coins, (marks, outpoint) => {
-            if (marks[outpoint] === "") delete marks[outpoint];
-        });
-    }
-
-    /** Runs `edit` on the recovery record of each collab-exit coin's contract row, and saves it. */
     private async editCollabExitRecovery(
         coins: readonly ExtendedVirtualCoin[],
-        edit: (marks: Record<string, unknown>, outpoint: string, coin: ExtendedVirtualCoin) => void,
+        edit: CollabExitMarkEdit,
     ): Promise<void> {
         const scripts = [...new Set(coins.map((c) => c.script))];
         if (scripts.length === 0) return;
@@ -4983,22 +4961,33 @@ export class Wallet
         const exits = (await manager.getContracts({ script: scripts })).filter(
             (row) => typeof row.metadata?.[COLLAB_EXIT_DESTINATION_KEY] === "string",
         );
+        const failures: unknown[] = [];
         for (const { script } of exits) {
             await withCollabExitRows(async () => {
                 // Read under the lock: a registration since the check above may have rewritten it.
                 const [row] = await manager.getContracts({ script });
                 if (!row) return;
                 const stored = row.metadata?.[COLLAB_EXIT_RECOVERY_KEY];
-                const marks: Record<string, unknown> =
-                    typeof stored === "object" && stored !== null ? { ...stored } : {};
+                const marks = {
+                    ...(typeof stored === "object" ? stored : undefined),
+                } as Record<string, CollabExitRecoveryMark>;
+                let changed = false;
                 for (const coin of coins) {
-                    if (coin.script === script) edit(marks, `${coin.txid}:${coin.vout}`, coin);
+                    if (coin.script !== script) continue;
+                    const outpoint = `${coin.txid}:${coin.vout}`;
+                    const next = edit(marks[outpoint]);
+                    if (next === marks[outpoint]) continue;
+                    changed = true;
+                    if (next === undefined) delete marks[outpoint];
+                    else marks[outpoint] = next;
                 }
+                if (!changed) return;
                 await manager.updateContract(script, {
                     metadata: { ...row.metadata, [COLLAB_EXIT_RECOVERY_KEY]: marks },
                 });
-            });
+            }).catch((e) => failures.push(e));
         }
+        if (failures.length > 0) throw failures[0];
     }
 
     private async _settleImpl(
@@ -5298,7 +5287,9 @@ export class Wallet
         // Set just before registering: a failure earlier has no batch registration to delete.
         let registering = false;
         let recoveryProofStored = false;
-        let collabExitMarks: ExtendedVirtualCoin[] = [];
+        // Names this attempt's entry on the collab-exit rows. Not the proof txid: two settles of
+        // the same inputs to the same onchain outputs can share that.
+        const attemptId = getRandomId();
         // Set just before Batch.join: from then on a batch may commit although the join fails.
         let joining = false;
         // Set once Batch.join returns: the batch is committed on-chain and no
@@ -5307,8 +5298,6 @@ export class Wallet
         let committedTxid: string | undefined;
 
         try {
-            // With the inputs pending, so no hold is placed on them while it writes.
-            collabExitMarks = await this.markCollabExitRecovery(settleInputVtxos);
             await this.persistIntentSnapshot(
                 intentTxId,
                 "waiting_to_submit",
@@ -5319,6 +5308,11 @@ export class Wallet
                 true,
             );
             recoveryProofStored = true;
+            // After the intent is stored, so a mark never lacks one, and before registering.
+            await this.editCollabExitRecovery(
+                settleInputVtxos,
+                collabExitMark.begin(attemptId, intentTxId),
+            );
             stream = this.arkProvider.getEventStream(abortController.signal, topics);
             // Subscribe before safeRegisterIntent can trigger operator-side batch events.
             const primedStream = Batch.prime(stream);
@@ -5358,7 +5352,10 @@ export class Wallet
             committedTxid = commitmentTxid;
 
             // Bookkeeping only: the batch is committed, so a failed write must not fail the settle.
-            await this.markCollabExitRecovery(settleInputVtxos, commitmentTxid).catch((e) =>
+            await this.editCollabExitRecovery(
+                settleInputVtxos,
+                collabExitMark.commit(commitmentTxid),
+            ).catch((e) =>
                 console.warn(`Failed to record the collab exit recovery ${commitmentTxid}`, e),
             );
             await this.updateDbAfterSettle(params.inputs, commitmentTxid);
@@ -5403,8 +5400,12 @@ export class Wallet
                     }
                 }
             }
-            if (unspent && collabExitMarks.length > 0) {
-                await this.unmarkCollabExitRecovery(collabExitMarks).catch((e) =>
+            // Takes off only what this attempt listed, so a partial `begin` goes too.
+            if (unspent) {
+                await this.editCollabExitRecovery(
+                    settleInputVtxos,
+                    collabExitMark.abandon(attemptId),
+                ).catch((e) =>
                     console.warn("Failed to clear the record of a failed collab exit recovery", e),
                 );
             }

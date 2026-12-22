@@ -69,10 +69,41 @@ export const DELEGATION_LOCAL_STATUS = "local";
 /** Metadata key: the onchain address a collab-exit contract pays, which marks its row. */
 export const COLLAB_EXIT_DESTINATION_KEY = "collabExitDestination";
 /**
- * Metadata key: the coins a batch of the wallet's own spent, as `{ [outpoint]: commitmentTxid }`.
- * The txid is empty until the batch ends.
+ * Metadata key: the coins the wallet's own batches spend, a {@link CollabExitRecoveryMark} by
+ * outpoint.
  */
 export const COLLAB_EXIT_RECOVERY_KEY = "collabExitRecovery";
+/**
+ * The commitment txid once a batch of the wallet's own spent the coin. Until then
+ * `{ [attemptId]: proofTxId }`, one entry per settle still running or unresolved.
+ */
+export type CollabExitRecoveryMark = string | Record<string, string>;
+/** Changes one outpoint's mark: returns it as is to leave it, `undefined` to remove it. */
+export type CollabExitMarkEdit = (
+    mark: CollabExitRecoveryMark | undefined,
+) => CollabExitRecoveryMark | undefined;
+
+/** The changes a settle makes to the mark of a coin it spends. */
+export const collabExitMark = {
+    /** Before registering: lists this attempt. A commitment already recorded stays. */
+    begin:
+        (attemptId: string, proofTxId: string): CollabExitMarkEdit =>
+        (mark) =>
+            typeof mark === "string" ? mark : { ...mark, [attemptId]: proofTxId },
+    /** The batch ended: its txid replaces whatever was listed. */
+    commit:
+        (commitmentTxid: string): CollabExitMarkEdit =>
+        () =>
+            commitmentTxid,
+    /** No batch of this attempt can have spent the coin: takes off its own entry, no other. */
+    abandon:
+        (attemptId: string): CollabExitMarkEdit =>
+        (mark) => {
+            if (typeof mark !== "object" || !(attemptId in mark)) return mark;
+            const { [attemptId]: _, ...others } = mark;
+            return Object.keys(others).length > 0 ? others : undefined;
+        },
+};
 const COLLAB_EXIT_ROWS_LOCK_NAME = "arkade-collab-exit-rows";
 
 let collabExitRowsChain: Promise<unknown> = Promise.resolve();
