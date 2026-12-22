@@ -208,9 +208,6 @@ export async function pairWallet(
             try {
                 if (
                     event.kind !== INFO ||
-                    !Number.isSafeInteger(event.created_at) ||
-                    event.created_at * 1000 < startedAt - 30_000 ||
-                    event.created_at * 1000 > Date.now() + 30_000 ||
                     tag(event, "p")?.[1] !== pubkey ||
                     tag(event, "state")?.[1] !== state ||
                     !tag(event, "extensions")?.[1].split(" ").includes("ark") ||

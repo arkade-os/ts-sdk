@@ -2,7 +2,7 @@ import { ArkAddress, networks, SingleKey } from "@arkade-os/sdk";
 import { hex } from "@scure/base";
 import { matchFilter } from "nostr-tools/filter";
 import { v2 as nip44 } from "nostr-tools/nip44";
-import { generateSecretKey, getPublicKey, type Event } from "nostr-tools/pure";
+import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from "nostr-tools/pure";
 import { afterEach, expect, test, vi } from "vitest";
 import { pairingLink } from "../src/links.js";
 import { answerPairing, pairWallet, resumeRelay } from "../src/pairing.js";
@@ -81,6 +81,21 @@ test("ignores another state and closes discovery once the payout is confirmed", 
     connection.close();
     first.close();
     late.close();
+    expect(listeners.size).toBe(0);
+});
+
+test.each([-3600, 3600])("pairs with a wallet whose clock is %i seconds off", async (skew) => {
+    const { app, bus, link, wallet, listeners } = await setup();
+    const key = generateSecretKey();
+    const wrong: EventBus = {
+        ...bus,
+        publish: (event) =>
+            bus.publish(finalizeEvent({ ...event, created_at: event.created_at + skew }, key)),
+    };
+    const paired = pairWallet(bus, app, link, Date.now(), async () => true);
+    const service = await answerPairing(wrong, key, link, wallet);
+    (await paired).close();
+    service.close();
     expect(listeners.size).toBe(0);
 });
 

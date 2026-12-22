@@ -55,7 +55,6 @@ function channel(
             typeof sig !== "string" ||
             sig.length !== 128 ||
             !Number.isSafeInteger(created_at) ||
-            created_at * 1000 > now + 30_000 ||
             typeof content !== "string" ||
             content.length > 88_000 ||
             !Array.isArray(tags) ||
@@ -75,14 +74,15 @@ function channel(
         if (kind === RESPONSE ? !reply || !/^[0-9a-f]{64}$/.test(reply) : reply != null) return;
         const expiration = tag(event, "expiration")?.[1];
         if (expiration != null && !/^\d{1,12}$/.test(expiration)) return;
-        const expires = Math.min(
-            created_at * 1000 + MAX_REQUEST_MS,
-            Number(expiration ?? Infinity) * 1000,
-        );
-        if (!Number.isSafeInteger(expires) || expires <= now) return;
-
         // A bus may deliver a mutated object with nostr-tools' verification cache attached.
         if (!verifyEvent({ pubkey, kind, created_at, tags, content, id, sig })) return;
+        let expires = now + 120_000;
+        // The clock of a wallet does not matter for a reply: its `e` tag names an open request.
+        if (kind === REQUEST) {
+            const sent = created_at * 1000;
+            expires = Math.min(sent + MAX_REQUEST_MS, Number(expiration ?? Infinity) * 1000);
+            if (sent > now + 120_000 || expires <= now) return;
+        }
         for (const [hash, end] of seen) if (end <= now) seen.delete(hash);
         if (seen.size >= 2048) return;
         seen.set(id, expires);
@@ -199,7 +199,7 @@ export function serveRelay(
     async function respond(request: Request, id: string, expires: number) {
         let response: Response;
         try {
-            response = await handle(request, expires);
+            response = await handle(request, Math.min(expires, Date.now() + MAX_REQUEST_MS));
         } catch {
             response = {
                 result_type: request.method,

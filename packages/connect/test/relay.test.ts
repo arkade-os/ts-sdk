@@ -118,6 +118,23 @@ test.each([
     close();
 });
 
+test("accepts a request from a clock that is up to two minutes ahead", async () => {
+    vi.useFakeTimers({ now: 1_800_000_000_000 });
+    const handle = vi.fn<Handler>(async () => ({ result_type: "ark_pay", result: {} }));
+    const { client, sent, deliver, close } = setup(handle);
+    const closed = expect(client.request({ method: "ark_pay", params: {} })).rejects.toThrow();
+    const now = Date.now();
+    vi.setSystemTime(now - 121_000);
+    deliver(sent[0]);
+    expect(handle).not.toHaveBeenCalled();
+    vi.setSystemTime(now - 120_000);
+    deliver(sent[0]);
+    expect(handle).toHaveBeenCalledExactlyOnceWith(expect.anything(), now + 180_000);
+    client.close();
+    close();
+    await closed;
+});
+
 test("keeps the deadline of a request that comes in parts", async () => {
     vi.useFakeTimers({ now: 1_800_000_000_000 });
     const handle = vi.fn<Handler>(async () => ({ result_type: "ark_sign_tx", result: {} }));
