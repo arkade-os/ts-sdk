@@ -5,7 +5,13 @@ import { v2 as nip44 } from "nostr-tools/nip44";
 import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from "nostr-tools/pure";
 import { afterEach, expect, test, vi } from "vitest";
 import { pairingLink } from "../src/links.js";
-import { answerPairing, pairWallet, resumeRelay } from "../src/pairing.js";
+import {
+    answerPairing,
+    approvePairing,
+    pairWallet,
+    resumeRelay,
+    servePairing,
+} from "../src/pairing.js";
 import { relayTransport, type EventBus } from "../src/relay.js";
 
 async function setup() {
@@ -49,7 +55,8 @@ async function setup() {
         request_methods: ["get_info", "ark_sign_message"],
     });
     const requests = () => events.filter((e) => e.kind === 23194);
-    return { app, link, bus, wallet, requests, listeners };
+    const announcements = () => events.filter((e) => e.kind === 13194);
+    return { app, link, bus, wallet, requests, announcements, listeners };
 }
 
 afterEach(() => {
@@ -99,7 +106,7 @@ test.each([-3600, 3600])("pairs with a wallet whose clock is %i seconds off", as
     expect(listeners.size).toBe(0);
 });
 
-test("holds the first get_info until the relay acknowledges the wallet announcement", async () => {
+test("holds each get_info until the relay acknowledges the wallet announcement", async () => {
     vi.useFakeTimers();
     const { app, bus, link, wallet, requests, listeners } = await setup();
     const confirm = vi.fn(async () => true);
@@ -121,8 +128,10 @@ test("holds the first get_info until the relay acknowledges the wallet announcem
     await expect(early.request({ method: "ark_sign_message", params: {} })).resolves.toMatchObject({
         error: { code: "RATE_LIMITED" },
     });
-    early.close();
+    const second = early.request({ method: "get_info", params: {} });
     acknowledge();
+    await expect(second).resolves.toMatchObject({ error: null });
+    early.close();
     const service = await answering;
     const connection = await result;
     expect(confirm).toHaveBeenCalledOnce();
@@ -148,7 +157,8 @@ test.each([10, undefined])(
             expires ? link + "&expires_at=" + expires : link,
             wallet,
         );
-        const rejected = expect(answer).rejects.toThrow(expires ? "Grant expired" : "timed out");
+        const code = expires ? "UNAUTHORIZED" : "EXPIRED";
+        const rejected = expect(answer).rejects.toMatchObject({ code });
         await vi.advanceTimersByTimeAsync(0);
         const probe = relayTransport(bus, app, getPublicKey(key));
         const waiting = expect(probe.request({ method: "get_info", params: {} })).rejects.toThrow(
@@ -183,7 +193,7 @@ test("releases the wallet subscription if the grant expires during publication",
     };
     await expect(
         answerPairing(late, generateSecretKey(), link + "&expires_at=" + expires, wallet),
-    ).rejects.toThrow("Grant expired");
+    ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
     expect(listeners.size).toBe(0);
 });
 
@@ -226,6 +236,93 @@ test.each([undefined, "https://other.example", "app"])(
         expect(listeners.size).toBe(0);
     },
 );
+
+test("serves a saved pairing after a restart without a prompt or an announcement", async () => {
+    const { app, bus, link, wallet, requests, announcements, listeners } = await setup();
+    const key = generateSecretKey();
+    const paired = pairWallet(bus, app, link, Date.now(), async () => true);
+    const saved = JSON.parse(JSON.stringify(await approvePairing(link, wallet)));
+    expect(announcements()).toHaveLength(0);
+    const claimed = new Map<string, number>();
+    const claim = vi.fn((id: string, expiresAtMs: number) => {
+        return !claimed.has(id) && !!claimed.set(id, expiresAtMs);
+    });
+    const onRequest = vi.fn();
+    const first = await servePairing(bus, key, saved, wallet, { announce: true, claim, onRequest });
+    const connection = await paired;
+    connection.close();
+    first.close();
+
+    // The wallet has moved on to another receive address, and lost its signing names.
+    const approve = vi.fn(async () => true);
+    const { payoutAddress } = (await setup()).wallet;
+    const restarted = { ...wallet, approve, payoutAddress, prefixes: new Map() };
+    const again = await servePairing(bus, key, saved, restarted, { claim, onRequest });
+    const resumed = await resumeRelay(bus, app, link, connection.binding);
+    expect(resumed.info).toEqual(connection.info);
+    expect(restarted.prefixes.get("demo")).toEqual([getPublicKey(app)]);
+    expect(announcements()).toHaveLength(1);
+    expect(approve).not.toHaveBeenCalled();
+
+    // A relay delivers the last five minutes again to a new subscription.
+    for (const event of requests()) for (const receive of listeners) receive(event);
+    await vi.waitFor(() => expect(claim).toHaveBeenCalledTimes(3));
+    const [event] = requests();
+    expect(claimed.get(event.id)).toBe((event.created_at + 60) * 1000);
+    expect(onRequest.mock.calls).toEqual([["get_info"], ["get_info"]]);
+
+    again.revoke();
+    const fields = [{ name: "move", type: "uint" as const, size: 1, value: "2" }];
+    await expect(resumed.signMessage({ fields })).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    resumed.close();
+    again.close();
+    expect(listeners.size).toBe(0);
+});
+
+test("refuses to serve a saved pairing that no longer fits the wallet", async () => {
+    vi.useFakeTimers();
+    const { bus, link, wallet, listeners } = await setup();
+    const expires = Math.floor(Date.now() / 1000) + 60;
+    const saved = await approvePairing(link + "&expires_at=" + expires, wallet);
+    const other = (await setup()).wallet;
+    for (const change of [
+        { signer: other.signer },
+        { network: "signet" },
+        { operatorPubkey: other.operatorPubkey },
+    ])
+        await expect(
+            servePairing(bus, generateSecretKey(), saved, { ...wallet, ...change }),
+        ).rejects.toMatchObject({ code: "UNEXPLAINED" });
+    vi.setSystemTime(expires * 1000);
+    await expect(servePairing(bus, generateSecretKey(), saved, wallet)).rejects.toThrow("expired");
+    expect(listeners.size).toBe(0);
+});
+
+test("the signal cancels a prompt or an announcement, but not a served pairing", async () => {
+    const { bus, link, wallet, listeners } = await setup();
+    const key = generateSecretKey();
+    const reason = new Error("Wallet locked");
+    const cancel = () => {
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(reason));
+        return controller.signal;
+    };
+    const waiting = { ...wallet, approve: () => new Promise<boolean>(() => {}) };
+    await expect(approvePairing(link, waiting, cancel())).rejects.toBe(reason);
+    const saved = await approvePairing(link, wallet);
+    const stalled = { ...bus, publish: () => new Promise<void>(() => {}) };
+    await expect(
+        servePairing(stalled, key, saved, wallet, { announce: true, signal: cancel() }),
+    ).rejects.toBe(reason);
+    expect(listeners.size).toBe(0);
+    // The approval is still good for a second attempt.
+    const controller = new AbortController();
+    const options = { announce: true, signal: controller.signal };
+    const service = await servePairing(bus, key, saved, wallet, options);
+    controller.abort();
+    expect(listeners.size).toBe(1);
+    service.close();
+});
 
 test("cancelling a resume releases its subscription and never starts another request", async () => {
     vi.useFakeTimers();

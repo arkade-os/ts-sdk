@@ -8,6 +8,7 @@ import {
     isRequest,
     isResponse,
     MAX_REQUEST_MS,
+    refusal,
     type Handler,
     type Request,
     type Response,
@@ -18,6 +19,18 @@ import {
 export interface EventBus {
     publish(event: Event): Promise<void>;
     subscribe(filter: Filter, receive: (event: Event) => void): () => void;
+}
+
+export interface RelayHooks {
+    /** Runs before each authentic request. Return false if this id was handled before, also before
+     * a restart, because a relay can deliver a request again. Remember it until `expiresAtMs`.
+     * After a rejection the request stays unanswered. */
+    claim?: (id: string, expiresAtMs: number) => boolean | Promise<boolean>;
+    /** Runs for each claimed request, for example to show that the app is there. */
+    onRequest?: (method: string) => void;
+    /** An authentic request stays unanswered: it is more than two minutes ahead of this device's
+     * clock, or it came after its deadline. */
+    onDrop?: (reason: "clock" | "expired") => void;
 }
 
 export async function releaseSubscription(unsubscribe?: () => void) {
@@ -37,6 +50,7 @@ function channel(
     peer: string,
     kind: number,
     receive: (body: unknown, id: string, expires: number) => void,
+    drop?: RelayHooks["onDrop"],
 ) {
     const self = getPublicKey(secret);
     const key = nip44.utils.getConversationKey(secret, peer);
@@ -76,16 +90,18 @@ function channel(
         if (expiration != null && !/^\d{1,12}$/.test(expiration)) return;
         // A bus may deliver a mutated object with nostr-tools' verification cache attached.
         if (!verifyEvent({ pubkey, kind, created_at, tags, content, id, sig })) return;
+        for (const [hash, end] of seen) if (end <= now) seen.delete(hash);
+        if (seen.size >= 2048) return;
         let expires = now + 120_000;
         // The clock of a wallet does not matter for a reply: its `e` tag names an open request.
         if (kind === REQUEST) {
             const sent = created_at * 1000;
             expires = Math.min(sent + MAX_REQUEST_MS, Number(expiration ?? Infinity) * 1000);
-            if (sent > now + 120_000 || expires <= now) return;
-        }
-        for (const [hash, end] of seen) if (end <= now) seen.delete(hash);
-        if (seen.size >= 2048) return;
-        seen.set(id, expires);
+            if (sent > now + 120_000) return drop?.("clock");
+            // Until then a relay can deliver a request again. Do not report it as late.
+            seen.set(id, sent + MAX_REQUEST_MS);
+            if (expires <= now) return drop?.("expired");
+        } else seen.set(id, expires);
         const message = inbox.add(event, nip44.decrypt(content, key), expires);
         if (!message) return;
         receive(JSON.parse(message.text), reply ?? message.first, message.expires);
@@ -189,32 +205,32 @@ export function relayTransport(bus: EventBus, secret: Uint8Array, wallet: string
     };
 }
 
-/** Serve one approved peer. Replay protection lasts for this subscription only. */
+/** Serve one approved peer. Without `claim`, replay protection ends with this subscription. */
 export function serveRelay(
     bus: EventBus,
     secret: Uint8Array,
     app: string,
     handle: Handler,
+    { claim, onRequest, onDrop }: RelayHooks = {},
 ): () => void {
     async function respond(request: Request, id: string, expires: number) {
+        if (claim && !(await claim(id, expires))) return;
+        onRequest?.(request.method);
         let response: Response;
         try {
             response = await handle(request, Math.min(expires, Date.now() + MAX_REQUEST_MS));
         } catch {
-            response = {
-                result_type: request.method,
-                result: null,
-                error: { code: "INTERNAL", message: "Wallet request failed" },
-            };
+            response = refusal(request.method, "INTERNAL", "Wallet request failed");
         }
         await socket.send(socket.encode(response, ["e", id]));
     }
 
-    const socket = channel(bus, secret, app, REQUEST, (body, id, expires) => {
+    function receive(body: unknown, id: string, expires: number) {
         if (!isRequest(body)) return;
         respond(body, id, expires).catch(() => {
             // There is no safe automatic retry after dispatch to a wallet.
         });
-    });
+    }
+    const socket = channel(bus, secret, app, REQUEST, receive, onDrop);
     return socket.close;
 }

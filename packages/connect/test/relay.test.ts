@@ -2,11 +2,11 @@ import { v2 as nip44 } from "nostr-tools/nip44";
 import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from "nostr-tools/pure";
 import { afterEach, expect, test, vi } from "vitest";
 import type { Handler } from "../src/protocol.js";
-import { type EventBus, relayTransport, serveRelay } from "../src/relay.js";
+import { type EventBus, type RelayHooks, relayTransport, serveRelay } from "../src/relay.js";
 
 const request = { method: "get_info", params: {} };
 
-function setup(handler?: Handler) {
+function setup(handler?: Handler, hooks?: RelayHooks) {
     const app = generateSecretKey();
     const wallet = generateSecretKey();
     const listeners = new Set<(event: Event) => void>();
@@ -30,6 +30,7 @@ function setup(handler?: Handler) {
                 calls.push(params);
                 return { result_type: method, result: params, error: null };
             }),
+        hooks,
     );
     const client = relayTransport(bus, app, getPublicKey(wallet));
     function deliver(event: Event) {
@@ -121,18 +122,36 @@ test.each([
 test("accepts a request from a clock that is up to two minutes ahead", async () => {
     vi.useFakeTimers({ now: 1_800_000_000_000 });
     const handle = vi.fn<Handler>(async () => ({ result_type: "ark_pay", result: {} }));
-    const { client, sent, deliver, close } = setup(handle);
+    const onDrop = vi.fn();
+    const { client, sent, deliver, close } = setup(handle, { onDrop });
     const closed = expect(client.request({ method: "ark_pay", params: {} })).rejects.toThrow();
     const now = Date.now();
     vi.setSystemTime(now - 121_000);
     deliver(sent[0]);
     expect(handle).not.toHaveBeenCalled();
+    expect(onDrop).toHaveBeenCalledExactlyOnceWith("clock");
     vi.setSystemTime(now - 120_000);
     deliver(sent[0]);
     expect(handle).toHaveBeenCalledExactlyOnceWith(expect.anything(), now + 180_000);
     client.close();
     close();
     await closed;
+});
+
+test("reports a request that came too late, but not one that a relay repeats", async () => {
+    vi.useFakeTimers({ now: 1_800_000_000_000 });
+    const onDrop = vi.fn();
+    const { client, sent, deliver, calls, close } = setup(undefined, { onDrop });
+    const pending = Promise.allSettled([client.request(request), client.request(request)]);
+    deliver(sent[0]);
+    expect(calls).toHaveLength(1);
+    vi.setSystemTime(Date.now() + 60_000);
+    for (const event of [sent[0], sent[1], sent[1]]) deliver(event);
+    expect(onDrop).toHaveBeenCalledExactlyOnceWith("expired");
+    expect(calls).toHaveLength(1);
+    client.close();
+    close();
+    await pending;
 });
 
 test("keeps the deadline of a request that comes in parts", async () => {

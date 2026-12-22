@@ -4,6 +4,7 @@ import {
     checkOrigin,
     deadline,
     MAX_REQUEST_MS,
+    refusal,
     type Handler,
     type Response,
     type Transport,
@@ -107,11 +108,7 @@ export function serveEmbedded(
         try {
             response = await handle(payload, Math.min(expiresAtMs, now + MAX_REQUEST_MS));
         } catch {
-            response = {
-                result_type: payload.method,
-                result: null,
-                error: { code: "INTERNAL", message: "Wallet request failed" },
-            };
+            response = refusal(payload.method, "INTERNAL", "Wallet request failed");
         } finally {
             pending.delete(id);
         }

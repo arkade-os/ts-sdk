@@ -7,7 +7,6 @@ import {
     type Info,
     type NotSent,
     type Payment,
-    type Response,
     ConnectError,
     checkBalance,
     checkInfo,
@@ -20,6 +19,7 @@ import {
     parseConnect,
     programOf,
     record,
+    refusal,
     requireThat,
 } from "./protocol.js";
 import {
@@ -71,7 +71,8 @@ export interface WalletOptions {
         ): Promise<Uint8Array>;
     };
     /** The owners of each signing name under this key: app origins and pubkeys. Share one map
-     * between all peers. Keep it on disk, also after a revoke, because signatures stay valid. */
+     * between all peers and store it before the app gets a signature. Keep it after a revoke,
+     * because signatures stay valid. */
     prefixes: Map<string, string[]>;
     /** Texts that this wallet signs itself. No signing name can start like one of them. */
     reservedPrefixes?: readonly string[];
@@ -79,15 +80,11 @@ export interface WalletOptions {
      * refuse with another code than `USER_REJECTED`, for example `INSUFFICIENT_BALANCE`. */
     approve: (request: Approval, signal: AbortSignal) => Promise<boolean>;
     balance?: (signal: AbortSignal) => Promise<Balance>;
-    /**
-     * Pay once per peer and id, and return the transaction id, also when it was paid before. Any
-     * exception means that the outcome is unknown. Until this settles, the wallet answers any other
-     * request for the user with `RATE_LIMITED`.
-     *
-     * `approve` runs first. For an id in the wallet's journal it returns `true` without asking, and
-     * throws if the address or the amount differs. A refusal is final for the app, so it never
-     * returns `false` while an outcome is unknown.
-     */
+    /** Pay once per peer and id, and return the transaction id, also when it was paid before. Any
+     * exception means that the outcome is unknown. Until this settles, any other request for the
+     * user gets `RATE_LIMITED`. `approve` runs first: for an id in the wallet's journal it returns
+     * `true` without asking, and throws if the address or the amount differs. The app takes a
+     * refusal as final, so never return `false` while an outcome is unknown. */
     pay?: (payment: Payment, context: RequestContext) => Promise<string | NotSent>;
     /** The wallet supplies its own independently registered coin, never the app's policy. */
     contract?: ContractReturnPolicy;
@@ -108,9 +105,15 @@ function checked<T>(read: () => T): T {
     }
 }
 
-/** Internal. Each session belongs to one verified frame origin or Nostr peer. */
-export function session(options: WalletOptions, peer: Peer) {
-    const { network, operatorPubkey, alias, payoutAddress, signer, prefixes } = options;
+/** Internal. Each session belongs to one verified frame origin or Nostr peer. With `saved`, the
+ * user has approved the grant before. */
+export function session(
+    options: WalletOptions,
+    peer: Peer,
+    saved?: { key: string; payoutAddress: string },
+) {
+    const { network, operatorPubkey, alias, signer, prefixes } = options;
+    const { payoutAddress } = saved ?? options;
     const owner = "origin" in peer ? peer.origin : peer.pubkey;
     const meta = { network, operatorPubkey };
     const payoutProgram = programOf(payoutAddress, meta);
@@ -208,6 +211,7 @@ export function session(options: WalletOptions, peer: Peer) {
         const key = hex.encode(
             await bounded(grant, expiresAtMs, async () => signer.xOnlyPublicKey()),
         );
+        requireThat(!saved || saved.key === key, "Signing key changed");
         if (methods.includes("ark_sign_tx")) {
             const policy = options.contract!;
             requireThat(
@@ -241,20 +245,22 @@ export function session(options: WalletOptions, peer: Peer) {
             const names = Array.from(prefixes).filter(([name]) => prefix && overlaps(name, prefix));
             return [...new Set(names.flatMap(([, ids]) => ids))].filter((id) => id !== owner);
         };
-        const prefixOwners = others();
-        await prompt({
-            method: "connect",
-            peer,
-            wallet: info.arkade,
-            grant,
-            prefixOwners,
-            expiresAtMs: promptEnd(grant, expiresAtMs),
-        });
-        // An approval in another frame may have claimed this name while the prompt was open.
-        requireThat(
-            others().every((id) => prefixOwners.includes(id)),
-            "Another app took this signing name. Connect again.",
-        );
+        if (!saved) {
+            const prefixOwners = others();
+            await prompt({
+                method: "connect",
+                peer,
+                wallet: info.arkade,
+                grant,
+                prefixOwners,
+                expiresAtMs: promptEnd(grant, expiresAtMs),
+            });
+            // An approval in another frame may have claimed this name while the prompt was open.
+            requireThat(
+                others().every((id) => prefixOwners.includes(id)),
+                "Another app took this signing name. Connect again.",
+            );
+        }
         if (prefix) prefixes.set(prefix, [...new Set([...(prefixes.get(prefix) ?? []), owner])]);
         active = { grant, info };
         return info;
@@ -347,23 +353,25 @@ export function session(options: WalletOptions, peer: Peer) {
         restricted("Unsupported request");
     }
     const handle: Handler = async ({ method, params, grantId }, expiresAtMs) => {
-        const error = (code: string, message: string): Response => ({
-            result_type: method,
-            result: null,
-            error: { code, message, ...(code === "UNEXPLAINED" ? { reasons: [message] } : {}) },
-        });
         try {
             const result = await dispatch(method, structuredClone(params), grantId, expiresAtMs);
             return { result_type: method, result: structuredClone(result), error: null };
         } catch (e) {
             return e instanceof ConnectError
-                ? error(e.code, e.message)
-                : error("INTERNAL", "Wallet request failed");
+                ? refusal(method, e.code, e.message)
+                : refusal(method, "INTERNAL", "Wallet request failed");
         }
     };
     return {
         handle,
         grantAccess,
+        /** Leaves time to answer the app, whose minute for `get_info` may have begun. */
+        async announce(publish: () => Promise<void>) {
+            const { grant } = active!;
+            const end = Date.now() + 55_000;
+            await bounded(grant, end, publish);
+            live(grant, end);
+        },
         revoke() {
             life.abort(ended());
         },

@@ -96,6 +96,12 @@ export const isSettled = (error: unknown) =>
     error instanceof ConnectError &&
     ["USER_REJECTED", "INSUFFICIENT_BALANCE", "PAYMENT_FAILED"].includes(error.code);
 
+export const refusal = (method: string, code: string, message: string): Response => ({
+    result_type: method,
+    result: null,
+    error: { code, message, ...(code === "UNEXPLAINED" ? { reasons: [message] } : {}) },
+});
+
 export const ended = () => new ConnectError("UNAUTHORIZED", "Connection ended");
 export const endOf = (grant: ConnectParams) => (grant.expires_at ?? Infinity) * 1000;
 

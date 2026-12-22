@@ -2,8 +2,14 @@ import { finalizeEvent, getPublicKey, verifyEvent, type Event } from "nostr-tool
 import { tag } from "./chunks.js";
 import { client, call, type Connection } from "./client.js";
 import { parsePairing } from "./links.js";
-import { checkInfo, ConnectError, endOf, requireThat, type Info } from "./protocol.js";
-import { relayTransport, releaseSubscription, serveRelay, type EventBus } from "./relay.js";
+import { checkInfo, ConnectError, endOf, refusal, requireThat, type Info } from "./protocol.js";
+import {
+    type EventBus,
+    type RelayHooks,
+    relayTransport,
+    releaseSubscription,
+    serveRelay,
+} from "./relay.js";
 import { session, type WalletOptions } from "./wallet.js";
 
 const INFO = 13194;
@@ -15,6 +21,48 @@ export interface RelayBinding {
     payoutProgram: string;
 }
 
+/** What a wallet stores for a connection, next to the secret service key. */
+export interface WalletBinding {
+    link: string;
+    /** The x-only signing key that the user connected. */
+    key: string;
+    /** Served as long as the connection lives, also after the wallet has moved to a new address. */
+    payoutAddress: string;
+}
+
+export interface ServeOptions extends RelayHooks {
+    /** Announce the wallet to the app. Needed until a relay has accepted it once. That can take 55
+     * seconds (then `EXPIRED`). Meanwhile each `get_info` is held, because a relay can forward the
+     * announcement before it confirms it, and any other request gets `RATE_LIMITED`. */
+    announce?: boolean;
+    /** Cancels the start only. */
+    signal?: AbortSignal;
+}
+
+export interface ServedPairing {
+    info: Info;
+    /** Ends the grant. The app gets `UNAUTHORIZED` until `close`. Delete the stored binding too. */
+    revoke(): void;
+    /** Stops listening and cancels an open prompt. The stored binding stays valid. */
+    close(): void;
+}
+
+async function start<T>(signal: AbortSignal | undefined, stop: () => void, run: () => Promise<T>) {
+    signal?.addEventListener("abort", stop, { once: true });
+    try {
+        signal?.throwIfAborted();
+        const result = await run();
+        signal?.throwIfAborted();
+        return result;
+    } catch (error) {
+        stop();
+        signal?.throwIfAborted();
+        throw error;
+    } finally {
+        signal?.removeEventListener("abort", stop);
+    }
+}
+
 /** Re-open a confirmed session without discovery. The signal only cancels the handshake. */
 export async function resumeRelay(
     bus: EventBus,
@@ -23,88 +71,75 @@ export async function resumeRelay(
     saved: RelayBinding,
     signal?: AbortSignal,
 ): Promise<Connection> {
-    signal?.throwIfAborted();
-    const { pubkey, state, relays, ...params } = parsePairing(link);
-    requireThat(getPublicKey(secret) === pubkey, "Pairing key mismatch");
-    const { service, key, payoutProgram } = saved;
-    const transport = relayTransport(bus, secret, service);
-    signal?.addEventListener("abort", transport.close, { once: true });
-    try {
-        signal?.throwIfAborted();
-        const info = checkInfo(await call(transport, "get_info"), params);
-        signal?.throwIfAborted();
+    const pairing = parsePairing(link);
+    requireThat(getPublicKey(secret) === pairing.pubkey, "Pairing key mismatch");
+    const transport = relayTransport(bus, secret, saved.service);
+    return start(signal, transport.close, async () => {
+        const info = checkInfo(await call(transport, "get_info"), pairing);
         requireThat(
-            info.arkade.key === key && info.arkade.payoutProgram === payoutProgram,
+            info.arkade.key === saved.key && info.arkade.payoutProgram === saved.payoutProgram,
             "Wallet changed. Confirm a fresh pairing.",
         );
-        return client(transport, params, info);
-    } catch (error) {
-        transport.close();
-        signal?.throwIfAborted();
-        throw error;
-    } finally {
-        signal?.removeEventListener("abort", transport.close);
-    }
+        return client(transport, pairing, info);
+    });
 }
 
-// The relay may already have forwarded the info event. Leave time for the app's
-// 60-second get_info request, even if the bus has no acknowledgement timeout.
-async function publishInfo(bus: EventBus, event: Event, expiresAt?: number) {
-    const expiry = (expiresAt ?? Infinity) * 1000;
-    const deadline = Math.min(Date.now() + 55_000, expiry);
-    const timeout =
-        deadline === expiry
-            ? new ConnectError("UNEXPLAINED", "Grant expired during pairing")
-            : new DOMException("Wallet announcement timed out", "TimeoutError");
-    if (Date.now() >= deadline) throw timeout;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-        await Promise.race([
-            bus.publish(event),
-            new Promise<never>((_, reject) => {
-                timer = setTimeout(() => reject(timeout), deadline - Date.now());
-            }),
-        ]);
-        // A suspended tab can receive the acknowledgement before its overdue timer runs.
-        if (Date.now() >= deadline) throw timeout;
-    } finally {
-        clearTimeout(timer);
-    }
-}
-
-/** Wallet side. Use a fresh service key per pairing, since info events are replaceable by author.
- * The wallet serves requests only after the relay accepts the announcement. */
-export async function answerPairing(
-    bus: EventBus,
-    secret: Uint8Array,
+/** Asks the user to connect the app, and sends nothing. The prompt ends with the signal or the
+ * grant. Store the result with a fresh service key and the signing names, then call
+ * `servePairing`. */
+export async function approvePairing(
     link: string,
     wallet: WalletOptions,
-) {
-    const { pubkey, state, relays, ...params } = parsePairing(link);
-    const { prefixes } = wallet;
-    const prefix = params.metadata.arkade.prefix ?? "";
-    const held = prefixes.get(prefix)?.includes(pubkey);
-    const connection = session(wallet, { pubkey });
-    const info = await connection.grantAccess(params);
-    // A relay can forward the announcement and deliver get_info before acknowledging publication.
-    let active = false;
-    let release: (() => void) | undefined;
-    const close = serveRelay(bus, secret, pubkey, async (request, expires) => {
-        if (!active) {
-            if (request.method !== "get_info" || release)
-                return {
-                    result_type: request.method,
-                    result: null,
-                    error: { code: "RATE_LIMITED", message: "Pairing in progress" },
-                };
-            await new Promise<void>((resolve) => (release = resolve));
-        }
-        return connection.handle(request, expires);
-    });
-    try {
-        await publishInfo(
+    signal?: AbortSignal,
+): Promise<WalletBinding> {
+    const pairing = parsePairing(link);
+    const connection = session(wallet, { pubkey: pairing.pubkey });
+    const { arkade } = await start(signal, connection.revoke, () =>
+        connection.grantAccess(pairing),
+    );
+    return { link, key: arkade.key, payoutAddress: arkade.payoutAddress };
+}
+
+/** Serves an approved pairing, also after a restart, and never asks for the grant again. Rejects
+ * with `UNEXPLAINED` if the signing key, the network, the operator key or the expiry no longer fits.
+ * After any other failure nothing is served, but the binding is good for another try with the same
+ * service key. If you give up, take the app out of `prefixes`. Use one service key per pairing,
+ * because a later announcement replaces an earlier one of its key. */
+export async function servePairing(
+    bus: EventBus,
+    secret: Uint8Array,
+    saved: WalletBinding,
+    wallet: WalletOptions,
+    options: ServeOptions = {},
+): Promise<ServedPairing> {
+    const pairing = parsePairing(saved.link);
+    const { pubkey, state } = pairing;
+    const connection = session(wallet, { pubkey }, saved);
+    let announcing = options.announce;
+    let release!: () => void;
+    const announced = new Promise<void>((resolve) => (release = resolve));
+    let unsubscribe: (() => void) | undefined;
+    function close() {
+        connection.revoke();
+        unsubscribe?.();
+        release();
+    }
+    return start(options.signal, close, async () => {
+        const info = await connection.grantAccess(pairing);
+        unsubscribe = serveRelay(
             bus,
-            finalizeEvent(
+            secret,
+            pubkey,
+            async (request, expires) => {
+                if (announcing && request.method !== "get_info")
+                    return refusal(request.method, "RATE_LIMITED", "Pairing in progress");
+                if (announcing) await announced;
+                return connection.handle(request, expires);
+            },
+            options,
+        );
+        if (announcing) {
+            const event = finalizeEvent(
                 {
                     kind: INFO,
                     created_at: Math.floor(Date.now() / 1000),
@@ -117,28 +152,37 @@ export async function answerPairing(
                     content: info.methods.join(" "),
                 },
                 secret,
-            ),
-            params.expires_at,
-        );
-        active = true;
-        return {
-            info,
-            revoke: connection.revoke,
-            close() {
-                connection.revoke();
-                close();
-            },
-        };
+            );
+            await connection.announce(() => bus.publish(event));
+            announcing = false;
+        }
+        release();
+        return { info, revoke: connection.revoke, close };
+    });
+}
+
+/** `approvePairing` and `servePairing` in a row, for a wallet that does not store connections. After
+ * a failure it takes the app out of `prefixes`. */
+export async function answerPairing(
+    bus: EventBus,
+    secret: Uint8Array,
+    link: string,
+    wallet: WalletOptions,
+    options: ServeOptions = {},
+): Promise<ServedPairing> {
+    const { prefixes } = wallet;
+    const { pubkey, metadata } = parsePairing(link);
+    const prefix = metadata.arkade.prefix ?? "";
+    const held = prefixes.get(prefix)?.includes(pubkey);
+    const saved = await approvePairing(link, wallet, options.signal);
+    try {
+        return await servePairing(bus, secret, saved, wallet, { ...options, announce: true });
     } catch (error) {
-        connection.revoke();
-        close();
         // Nothing was signed under this name, and the app pairs again with a new key.
         const owners = prefixes.get(prefix)?.filter((id) => held || id !== pubkey);
         if (owners?.length) prefixes.set(prefix, owners);
         else prefixes.delete(prefix);
         throw error;
-    } finally {
-        release?.();
     }
 }
 
@@ -151,9 +195,10 @@ export async function pairWallet(
     confirm: (info: Info, signal: AbortSignal) => Promise<boolean>,
     signal?: AbortSignal,
 ): Promise<Connection & { binding: RelayBinding }> {
-    const { pubkey, state, relays, ...params } = parsePairing(link);
+    const pairing = parsePairing(link);
+    const { pubkey, state } = pairing;
     requireThat(getPublicKey(secret) === pubkey, "Pairing key mismatch");
-    const deadline = Math.min(startedAt + 600_000, endOf(params));
+    const deadline = Math.min(startedAt + 600_000, endOf(pairing));
     requireThat(
         Number.isSafeInteger(startedAt) && startedAt <= Date.now() && deadline > Date.now(),
         "Expired pairing",
@@ -183,14 +228,14 @@ export async function pairWallet(
             requireThat(!event.tags.some((t) => t[0] === "relay"), "Relay redirection unsupported");
             requireThat(
                 tag(event, "encryption")?.[1].split(" ").includes("nip44_v2") &&
-                    params.request_methods.every((method) =>
+                    pairing.request_methods.every((method) =>
                         event.content.split(" ").includes(method),
                     ),
                 "Unsupported wallet",
             );
             const transportForWallet = relayTransport(bus, secret, event.pubkey);
             transport = transportForWallet;
-            const info = checkInfo(await call(transportForWallet, "get_info"), params);
+            const info = checkInfo(await call(transportForWallet, "get_info"), pairing);
             if (stop.signal.aborted) return;
             if ((await confirm(structuredClone(info), stop.signal)) !== true)
                 throw new ConnectError("USER_REJECTED", "Payout address declined");
@@ -199,7 +244,7 @@ export async function pairWallet(
             done();
             const { key, payoutProgram } = info.arkade;
             resolve({
-                ...client(transportForWallet, params, info),
+                ...client(transportForWallet, pairing, info),
                 binding: { service: event.pubkey, key, payoutProgram },
             });
         }
