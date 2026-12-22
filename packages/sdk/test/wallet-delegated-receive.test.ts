@@ -609,8 +609,8 @@ describe("a collab exit the Executor does not process", () => {
         // `settle({ inputs })` or anything else.
         const rowOf = async (wallet: any, script: string) =>
             (await (await wallet.getContractManager()).getContracts({ script }))[0];
-        const edit = (wallet: any, coins: unknown[], change: CollabExitMarkEdit) =>
-            wallet.editCollabExitRecovery(coins, change);
+        const edit = async (wallet: any, coins: unknown[], change: CollabExitMarkEdit) =>
+            wallet.editCollabExitRecovery(await wallet.getContractManager(), coins, change);
 
         const recordOf = async (wallet: any, script: string) =>
             (await rowOf(wallet, script)).metadata?.collabExitRecovery;
@@ -834,6 +834,24 @@ describe("a collab exit the Executor does not process", () => {
                 expect.any(Error),
             );
             await wallet.dispose();
+        });
+
+        it("takes the mark off a disposed wallet without starting a new contract manager", async () => {
+            const { wallet, contract, swept } = await sweptExit();
+            const { settle, register } = await settling(wallet, [swept], async () => "unused");
+            const manager = await wallet.getContractManager();
+            let restarted: ReturnType<typeof restarts> | undefined;
+            register.mockImplementation(async () => {
+                await wallet.dispose();
+                restarted = restarts(wallet);
+                throw new Error("refused");
+            });
+
+            await expect(settle()).rejects.toThrow("refused");
+
+            expect(restarted).not.toHaveBeenCalled();
+            const [row] = await manager.getContracts({ script: contract.script });
+            expect(row.metadata?.collabExitRecovery).toEqual({});
         });
 
         it("stores the intent before it marks the coin", async () => {

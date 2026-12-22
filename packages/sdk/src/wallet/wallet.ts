@@ -4952,12 +4952,13 @@ export class Wallet
      * is thrown after them.
      */
     private async editCollabExitRecovery(
+        /** The settle's own: asked again after a dispose, the wallet would start a new one. */
+        manager: ContractManager,
         coins: readonly ExtendedVirtualCoin[],
         edit: CollabExitMarkEdit,
     ): Promise<void> {
         const scripts = [...new Set(coins.map((c) => c.script))];
         if (scripts.length === 0) return;
-        const manager = await this.getContractManager();
         const exits = (await manager.getContracts({ script: scripts })).filter(
             (row) => typeof row.metadata?.[COLLAB_EXIT_DESTINATION_KEY] === "string",
         );
@@ -5310,6 +5311,7 @@ export class Wallet
             recoveryProofStored = true;
             // After the intent is stored, so a mark never lacks one, and before registering.
             await this.editCollabExitRecovery(
+                contractManager,
                 settleInputVtxos,
                 collabExitMark.begin(attemptId, intentTxId),
             );
@@ -5353,6 +5355,7 @@ export class Wallet
 
             // Bookkeeping only: the batch is committed, so a failed write must not fail the settle.
             await this.editCollabExitRecovery(
+                contractManager,
                 settleInputVtxos,
                 collabExitMark.commit(commitmentTxid),
             ).catch((e) =>
@@ -5403,6 +5406,7 @@ export class Wallet
             // Takes off only what this attempt listed, so a partial `begin` goes too.
             if (unspent) {
                 await this.editCollabExitRecovery(
+                    contractManager,
                     settleInputVtxos,
                     collabExitMark.abandon(attemptId),
                 ).catch((e) =>
