@@ -26,9 +26,7 @@ const position = quoteVaultPosition(
 console.log(position.payoutSats, position.pnlSats); // 29632n -368n
 ```
 
-The net asset value (NAV) is what all shares are worth together. Leave out the sats of the coin that carries the control asset, and stakes that are not settled yet.
-
-Rounding favors the vault, and fees stay in it for the remaining holders. The last burn pays the whole NAV without a fee.
+The net asset value (NAV) is what all shares are worth together. Leave out the sats of the coin that carries the control asset, and stakes that are not settled yet. [`shares.ts`](https://github.com/arkade-os/ts-sdk/blob/master/packages/vault/src/shares.ts) says how each quote rounds, where the fees go and what the last burn pays.
 
 These quotes need a positive NAV and supply. If a lender or another senior claim comes before the shareholders, split the balance first. That also works when nothing is left for the shares:
 
@@ -44,7 +42,7 @@ const payment = vaultProRata(residual, 1n, 3n); // 3333n
 A vault can hold less cash than its shares are worth, because the rest is lent out or invested.
 
 - `quoteReserveRedemption` prices one burn at the NAV you give it, such as one that an issuer attests. It throws if the redemption window is closed or the reserve cannot pay in full.
-- `planVaultRedemptions` goes through a queue without fees, and prices each request at what the previous ones leave. If the cash runs short, it fills a request in part when the holder allowed that.
+- `planVaultRedemptions` goes through a queue of requests and decides for each one whether to pay it, in full or in part, to refund it or to let it wait.
 
 ```ts
 import { planVaultRedemptions } from "@arkade-os/vault";
@@ -57,7 +55,7 @@ const { decisions, next } = planVaultRedemptions(
 // burns 6,000 shares for 6,000 sats and returns 4,000 shares to their owner
 ```
 
-Both take a `floorSats` that stays in the reserve, such as the dust limit of the coin that continues it. The contract has to enforce the price, the minimum, the deadline and the returned shares itself.
+The contract has to enforce the price, the minimum, the deadline and the returned shares itself.
 
 ## Move the control assets
 
@@ -72,11 +70,9 @@ const next = composeVaultTransitions(heads, [merge, payout], [
 ]);
 ```
 
-One transaction may move several controls, and transactions that share none can run in parallel. It throws if two of them spend the same control, if one spends an old head, or if a control comes back under another script or does not come back at all without being listed in `retire`. Your own rules go into the last argument.
+It throws if two transactions spend the same control, if one spends an old head, or if a control comes back under another script or does not come back at all without being listed in `retire`. Your own rules go into the last argument.
 
-All transactions start from the same heads, so one that spends another's output needs a second call.
-
-Sending can also end without an answer. `advanceVaultSubmission` has the states for that. Store the state, the transaction ID and the spent outpoints before you send. After a timeout they stay reserved until the index has the transaction or it was definitely rejected. An index that does not know it yet is not a rejection.
+Sending can also end without an answer. `advanceVaultSubmission` has the states for that. Read [its documentation](https://github.com/arkade-os/ts-sdk/blob/master/packages/vault/src/control.ts) before you send, since it says what to store first and what may free the spent coins again.
 
 ## Read the history
 
@@ -90,9 +86,9 @@ const read = createTxidBatchReader(fetchTransactions, (tx) => tx.id, 12);
 const transactions = await read.requireAll(lineage.map((output) => output.txid));
 ```
 
-`traceVaultLineage` orders the vault's outputs from the first to the head, through spends and renewals. It throws if a link is missing or ambiguous. `pin.matchesPrefix` tells you later whether a fresh lineage still begins with the one you have verified.
+`traceVaultLineage` throws if a link is missing or ambiguous. `pin.matchesPrefix` tells you later whether a fresh lineage still begins with the one you have verified.
 
-`createTxidBatchReader` joins single lookups into a few requests to your indexer. `read(txid)` gives one row or `undefined`, and `requireAll` gives every row or fails. If you can already guess some of the transactions that a check will ask for, `withTxidPrefetch` loads them while the check runs.
+`createTxidBatchReader` joins single lookups into a few requests to your indexer. If you can already guess some of the transactions that a check will ask for, `withTxidPrefetch` loads them while the check runs.
 
 ## Models
 
