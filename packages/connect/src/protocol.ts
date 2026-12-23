@@ -56,9 +56,6 @@ export interface Info {
         capabilities: string[];
         /** A new frame grant supersedes older clients on that origin. */
         grantId?: string;
-        /** Relay only: HMAC-SHA256(nonce, "arkade-connect/pair" ‖ service key ‖ app key) in
-         * lowercase hex. The nonce and both x-only keys go in as bytes. */
-        proof?: string;
     };
 }
 /** Arkade balances in integer sats and unsigned decimal asset units. The outer

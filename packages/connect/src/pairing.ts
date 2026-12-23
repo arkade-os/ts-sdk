@@ -66,26 +66,16 @@ export interface ServedPairing {
     close(): void;
 }
 
+/** The `proof` tag of an announcement: HMAC-SHA256(nonce, "arkade-connect/pair" ‖ service key ‖ app
+ * key) in lowercase hex. The nonce and both x-only keys go in as bytes. Anyone who reads from the
+ * relay sees the announcement, but never the link, so nobody can make a proof for another key. */
 function proofOf({ pubkey, metadata }: Pairing, service: string) {
     const text = concatBytes(utf8ToBytes("arkade-connect/pair"), hex.decode(service + pubkey));
     return hex.encode(hmac(sha256, hex.decode(metadata.arkade.nonce!), text));
 }
 
-/** A relay sees each event but never the link, so it cannot answer with a wallet of its own. */
-async function readInfo(
-    transport: Transport,
-    pairing: Pairing,
-    service: string,
-    waitUntil?: number,
-) {
-    const result = await call(transport, "get_info", {}, undefined, waitUntil);
-    const info = checkInfo(result, pairing);
-    requireThat(
-        info.arkade.proof === proofOf(pairing, service),
-        "This wallet did not open this link",
-    );
-    return info;
-}
+const readInfo = async (transport: Transport, pairing: Pairing, waitUntil?: number) =>
+    checkInfo(await call(transport, "get_info", {}, undefined, waitUntil), pairing);
 
 async function start<T>(signal: AbortSignal | undefined, stop: () => void, run: () => Promise<T>) {
     signal?.addEventListener("abort", stop, { once: true });
@@ -115,7 +105,7 @@ export async function resumeRelay(
     requireThat(getPublicKey(secret) === pairing.pubkey, "Pairing key mismatch");
     const transport = relayTransport(bus, secret, saved.service);
     return start(signal, transport.close, async () => {
-        const info = await readInfo(transport, pairing, saved.service);
+        const info = await readInfo(transport, pairing);
         requireThat(
             info.arkade.key === saved.key && info.arkade.payoutProgram === saved.payoutProgram,
             "Wallet changed. Confirm a fresh pairing.",
@@ -155,8 +145,7 @@ export async function servePairing(
 ): Promise<ServedPairing> {
     const pairing = parsePairing(saved.link);
     const { pubkey, state } = pairing;
-    const proof = proofOf(pairing, getPublicKey(secret));
-    const connection = session(wallet, { pubkey }, { ...saved, proof });
+    const connection = session(wallet, { pubkey }, saved);
     let announcing = options.announce;
     let release!: () => void;
     const announced = new Promise<void>((resolve) => (release = resolve));
@@ -193,6 +182,7 @@ export async function servePairing(
                     tags: [
                         ["p", pubkey],
                         ["state", state],
+                        ["proof", proofOf(pairing, getPublicKey(secret))],
                         ["extensions", "08 14 ark"],
                         ["encryption", "nip44_v2"],
                     ],
@@ -265,8 +255,7 @@ export async function pairWallet(
             transport = transportForWallet;
             const info = await new Promise<Info>((resolve, reject) => {
                 // An answer to an earlier request counts too: a phone suspends the app or the wallet.
-                const ask = () =>
-                    readInfo(transportForWallet, pairing, event.pubkey, deadline).then(resolve);
+                const ask = () => readInfo(transportForWallet, pairing, deadline).then(resolve);
                 ask().catch(reject);
                 repeat = setInterval(() => {
                     ask().catch((error) => error instanceof ConnectError && reject(error));
@@ -292,6 +281,7 @@ export async function pairWallet(
                     event.kind !== INFO ||
                     tag(event, "p")?.[1] !== pubkey ||
                     tag(event, "state")?.[1] !== state ||
+                    tag(event, "proof")?.[1] !== proofOf(pairing, event.pubkey) ||
                     !tag(event, "extensions")?.[1].split(" ").includes("ark") ||
                     !verifyEvent(structuredClone(event))
                 )

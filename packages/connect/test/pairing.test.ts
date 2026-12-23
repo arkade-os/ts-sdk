@@ -5,7 +5,7 @@ import { hex } from "@scure/base";
 import { matchFilter } from "nostr-tools/filter";
 import { isEphemeralKind } from "nostr-tools/kinds";
 import { v2 as nip44 } from "nostr-tools/nip44";
-import { generateSecretKey, getPublicKey, type Event } from "nostr-tools/pure";
+import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from "nostr-tools/pure";
 import { afterEach, expect, test, vi } from "vitest";
 import { pairingLink, parsePairing } from "../src/links.js";
 import {
@@ -125,35 +125,30 @@ test("ignores another state and closes discovery once the payout is confirmed", 
     expect(listeners.size).toBe(0);
 });
 
-test("refuses a relay that answers with a wallet of its own", async () => {
-    const { app, bus, link, wallet, listeners } = await setup();
+test("a stranger who reads from the relay can neither answer nor stop a pairing", async () => {
+    const { app, bus, link, wallet, announcements, listeners } = await setup();
     const pairing = parsePairing(link);
     const { nonce, ...arkade } = pairing.metadata.arkade;
-    // The relay has seen the app key and the state, but not the link.
-    const guess = pairingLink({ ...pairing, metadata: { arkade } });
-    const confirm = vi.fn(async () => true);
-    const fooled = expect(pairWallet(bus, app, link, Date.now(), confirm)).rejects.toThrow(
-        "did not open this link",
-    );
-    const stranger = await answerPairing(bus, generateSecretKey(), guess, wallet);
-    await fooled;
-    stranger.close();
-    expect(confirm).not.toHaveBeenCalled();
-
+    const stranger = generateSecretKey();
+    const confirm = vi.fn(async () => {
+        const copy = finalizeEvent({ ...announcements()[1] }, stranger);
+        await bus.publish(copy);
+        return true;
+    });
     const paired = pairWallet(bus, app, link, Date.now(), confirm);
+    const guess = pairingLink({ ...pairing, metadata: { arkade } });
+    const other = await answerPairing(bus, stranger, guess, wallet);
     const key = generateSecretKey();
     const service = await answerPairing(bus, key, link, wallet);
     const connection = await paired;
-    connection.close();
+    expect(connection.binding.service).toBe(getPublicKey(key));
+    expect(confirm).toHaveBeenCalledOnce();
     const proof = createHmac("sha256", hex.decode(nonce!))
         .update("arkade-connect/pair")
         .update(hex.decode(getPublicKey(key) + getPublicKey(app)))
         .digest("hex");
-    expect(connection.info.arkade.proof).toBe(proof);
-    await expect(resumeRelay(bus, app, guess, connection.binding)).rejects.toThrow(
-        "did not open this link",
-    );
-    service.close();
+    expect(announcements()[1].tags).toContainEqual(["proof", proof]);
+    for (const side of [connection, service, other]) side.close();
     expect(listeners.size).toBe(0);
 });
 
