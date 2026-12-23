@@ -697,6 +697,33 @@ describe("an operator that charges for the exit (regtest)", () => {
         });
         expect(await exitCoins(wallet)).toHaveLength(0);
     }, 480_000);
+
+    it("leaves the coin to the wallet restored from its seed too", async () => {
+        setOnchainOutputFee(FEE);
+        const identity = SingleKey.fromRandomBytes();
+        const lost = await createWallet({ identity, executorProvider: dyingAfterRegistering() });
+        await fund(lost);
+        const destination = bitcoin("getnewaddress", "", "bech32");
+        const quote = await routerOf(lost).route({ raw: destination, amount: EXIT_SATS });
+        const result = await funded(await quote.send());
+        const fundedAt = Date.now();
+        await lost.dispose();
+        // Past the cap: the executor is back, to be asked, and still cannot exit the coin.
+        setOnchainOutputFee(FEE + 501);
+        await startExecutor();
+
+        const restored = await createWallet({ identity });
+        expect(await exitCoins(restored)).toHaveLength(0);
+        await restored.restore();
+        expect((await exitCoins(restored)).map((c) => c.value)).toEqual([EXIT_SATS + FEE]);
+        expect(await exitStatus(restored, result)).toEqual({ status: "pending" });
+
+        await waitFor("the coin to come back", async () => {
+            await pollAt(restored, fundedAt + RECLAIM_AFTER_MS + 60_000);
+            return (await restored.getBalance()).available === FAUCET_SATS;
+        });
+        expect(await paidTo(destination)).toEqual([]);
+    }, 480_000);
 });
 
 describe("an executor that never exits the coin (regtest)", () => {

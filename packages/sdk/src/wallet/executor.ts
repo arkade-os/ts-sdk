@@ -1,5 +1,5 @@
 import { hex } from "@scure/base";
-import { Address, OutScript } from "@scure/btc-signer";
+import { Address, OutScript, ScriptNum } from "@scure/btc-signer";
 import { equalBytes } from "@scure/btc-signer/utils.js";
 import type { IWallet, VirtualCoin } from ".";
 import {
@@ -18,7 +18,7 @@ import {
     executorKeysOf,
 } from "../contracts/handlers/executor";
 import { ArkadeContractHandler } from "../contracts/handlers/arkade";
-import { serializeArkadeContractParams } from "../arkade/program";
+import { serializeArkadeContractParams, type ArkadeProgramScript } from "../arkade/program";
 import { deriveDescriptorLeafPubKey, identityDescriptor } from "../identity/descriptor";
 import {
     type Network,
@@ -878,6 +878,56 @@ export class ExecutorManagerImpl implements IExecutorManager {
         if (delegation.status !== "active") {
             throw new Error(`executor collab exit ${address} is ${delegation.status}`);
         }
+        await this.storeCollabExit(script, address, destination);
+        return { address, templateId: COLLAB_EXIT_TEMPLATE_ID, variables, delegation };
+    }
+
+    /**
+     * @internal Store again the collab-exit contract at `address`, for a wallet restored from its
+     * seed: the destination and fee cap it derives from are held by the executor alone. Its answer
+     * is not trusted: the contract is stored only if this wallet's key derives `address` from it.
+     * Returns whether it was. Throws when the executor cannot say.
+     */
+    async restoreCollabExit(address: string): Promise<boolean> {
+        const variables = await this.collabExitVariables(address);
+        if (!variables) return false;
+        const { info, network, hrp, serverPubKey } = await this.lazyReads().context();
+        const int = (name: string) => Number(ScriptNum().decode(hex.decode(variables[name])));
+        const payout = hex.decode(variables.dest_script);
+        const { script } = collabExitContract(
+            { batchCosignerPubkey: info.batchCosignerPubkey, operatorPubkey: info.operatorPubkey },
+            await this.wallet.identity.compressedPublicKey(),
+            payout,
+            { maxFee: int("max_fee"), exitDelay: int("exit_delay") },
+        );
+        if (script.address(hrp, serverPubKey).encode() !== address) return false;
+        const destination = Address(network).encode(OutScript.decode(payout));
+        await this.storeCollabExit(script, address, destination);
+        return true;
+    }
+
+    /** The variables of the collab exit the executor holds at `address`, if it holds one. */
+    private async collabExitVariables(
+        address: string,
+    ): Promise<Record<string, string> | undefined> {
+        try {
+            const { delegation } = await this.executorProvider.getDelegation(address, {
+                signal: timeoutSignal(EXECUTOR_REQUEST_TIMEOUT_MS),
+            });
+            return delegation.templateId === COLLAB_EXIT_TEMPLATE_ID
+                ? delegation.variables
+                : undefined;
+        } catch (e) {
+            if (e instanceof ExecutorRequestError && e.status === 404) return undefined;
+            throw e;
+        }
+    }
+
+    private async storeCollabExit(
+        script: ArkadeProgramScript,
+        address: string,
+        destination: string,
+    ): Promise<void> {
         const manager = await this.wallet.getContractManager();
         await manager.createContract({
             type: ArkadeContractHandler.type,
@@ -891,7 +941,6 @@ export class ExecutorManagerImpl implements IExecutorManager {
             label: "Delegated collaborative exit",
             metadata: { [COLLAB_EXIT_DESTINATION_KEY]: destination },
         });
-        return { address, templateId: COLLAB_EXIT_TEMPLATE_ID, variables, delegation };
     }
 
     async registerRenewal(
