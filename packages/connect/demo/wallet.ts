@@ -25,7 +25,7 @@ const saved: {
     signer: string;
     service: string;
     payments: (Payment & { peer: string; receipt: string; at: string })[];
-    handled: Record<string, number>;
+    answered: Record<string, number>;
     binding?: WalletBinding;
     announced?: boolean;
     ended?: string;
@@ -33,7 +33,7 @@ const saved: {
     signer: hex.encode(generateSecretKey()),
     service: hex.encode(generateSecretKey()),
     payments: [],
-    handled: {},
+    answered: {},
 };
 function save() {
     if (saved.binding) sessionStorage.setItem(location.search, JSON.stringify(saved));
@@ -281,14 +281,13 @@ async function start() {
                 options,
                 {
                     announce: !saved.announced,
-                    claim(id, expiresAtMs) {
-                        const { handled } = saved;
-                        for (const old in handled)
-                            if (handled[old] <= Date.now()) delete handled[old];
-                        if (id in handled) return false;
-                        handled[id] = expiresAtMs;
+                    isAnswered: (id) => id in saved.answered,
+                    onAnswer(id, expiresAtMs) {
+                        const { answered } = saved;
+                        for (const old in answered)
+                            if (answered[old] <= Date.now()) delete answered[old];
+                        answered[id] = expiresAtMs;
                         save();
-                        return true;
                     },
                     onLogout: () => ended(name + " ended the connection"),
                 },

@@ -27,11 +27,12 @@ export interface EventBus {
 }
 
 export interface RelayHooks {
-    /** Runs before each authentic request. Return false if this id was handled before, also before
-     * a restart, because a relay can deliver a request again. Remember it until `expiresAtMs`.
-     * After a rejection the request stays unanswered. */
-    claim?: (id: string, expiresAtMs: number) => boolean | Promise<boolean>;
-    /** Runs for each claimed request, for example to show that the app is there. */
+    /** Return true if `onAnswer` has stored this id, also before a restart, because a relay can
+     * deliver a request again. After a rejection the request stays unanswered. */
+    isAnswered?: (id: string) => boolean | Promise<boolean>;
+    /** A relay has taken the answer. Remember the id until `expiresAtMs`. */
+    onAnswer?: (id: string, expiresAtMs: number) => void | Promise<void>;
+    /** Runs for each request without an answer, for example to show that the app is there. */
     onRequest?: (method: string) => void;
     /** An authentic request stays unanswered: it is more than two minutes ahead of this device's
      * clock, or more than five minutes old, which can also mean that this clock is fast. */
@@ -215,16 +216,16 @@ export function relayTransport(bus: EventBus, secret: Uint8Array, wallet: string
     };
 }
 
-/** Serve one approved peer. Without `claim`, replay protection ends with this subscription. */
+/** Serve one approved peer. Without `isAnswered`, replay protection ends with this subscription. */
 export function serveRelay(
     bus: EventBus,
     secret: Uint8Array,
     app: string,
     handle: Handler,
-    { claim, onRequest, onDrop }: RelayHooks = {},
+    { isAnswered, onAnswer, onRequest, onDrop }: RelayHooks = {},
 ): () => void {
     async function respond(request: Request, id: string, expires: number) {
-        if (claim && !(await claim(id, expires))) return;
+        if (isAnswered && (await isAnswered(id))) return;
         onRequest?.(request.method);
         let response: Response;
         try {
@@ -233,6 +234,7 @@ export function serveRelay(
             response = refusal(request.method, "INTERNAL", "Wallet request failed");
         }
         await socket.send(socket.encode(response, ["e", id]));
+        await onAnswer?.(id, expires);
     }
 
     function receive(body: unknown, id: string, expires: number) {

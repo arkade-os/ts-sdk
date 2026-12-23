@@ -33,7 +33,8 @@ export interface RelayBinding {
     payoutProgram: string;
 }
 
-/** What a wallet stores for a connection, next to the secret service key. */
+/** What a wallet stores for a connection, next to the secret service key. Serve it from one tab at a
+ * time, or the user gets each prompt twice. */
 export interface WalletBinding {
     link: string;
     /** The x-only signing key that the user connected. */
@@ -60,7 +61,8 @@ export interface ServedPairing {
     info: Info;
     /** Ends the grant. The app gets `UNAUTHORIZED` until `close`. Delete the stored binding too. */
     revoke(): void;
-    /** Stops listening and cancels an open prompt. The stored binding stays valid. */
+    /** Stops listening and cancels an open prompt. The stored binding stays valid. A strfry relay
+     * delivers the open request again if you serve the pairing within five minutes. */
     close(): void;
 }
 

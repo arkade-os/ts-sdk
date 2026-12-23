@@ -84,6 +84,14 @@ async function answerPairing(
     return servePairing(bus, secret, saved, wallet, { ...options, announce: true });
 }
 
+/** What a wallet remembers over a restart. */
+function memory() {
+    const answered = new Map<string, number>();
+    const isAnswered = vi.fn(async (id: string) => answered.has(id));
+    const onAnswer = (id: string, expiresAtMs: number) => void answered.set(id, expiresAtMs);
+    return { answered, hooks: { isAnswered, onAnswer } };
+}
+
 afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -305,12 +313,10 @@ test("serves a saved pairing after a restart without a prompt or an announcement
     const paired = pairWallet(bus, app, link, Date.now(), async () => true);
     const saved = JSON.parse(JSON.stringify(await approvePairing(link, wallet)));
     expect(announcements()).toHaveLength(0);
-    const claimed = new Map<string, number>();
-    const claim = vi.fn((id: string, expiresAtMs: number) => {
-        return !claimed.has(id) && !!claimed.set(id, expiresAtMs);
-    });
+    const { answered, hooks } = memory();
     const onRequest = vi.fn();
-    const first = await servePairing(bus, key, saved, wallet, { announce: true, claim, onRequest });
+    const options = { ...hooks, onRequest };
+    const first = await servePairing(bus, key, saved, wallet, { ...options, announce: true });
     const connection = await paired;
     connection.close();
     first.close();
@@ -319,7 +325,7 @@ test("serves a saved pairing after a restart without a prompt or an announcement
     const approve = vi.fn(async () => true);
     const { payoutAddress } = (await setup()).wallet;
     const restarted = { ...wallet, approve, payoutAddress, prefixes: new Map() };
-    const again = await servePairing(bus, key, saved, restarted, { claim, onRequest });
+    const again = await servePairing(bus, key, saved, restarted, options);
     const resumed = await resumeRelay(bus, app, link, connection.binding);
     expect(resumed.info).toEqual(connection.info);
     expect(restarted.prefixes.get("demo")).toEqual([getPublicKey(app)]);
@@ -327,9 +333,9 @@ test("serves a saved pairing after a restart without a prompt or an announcement
     expect(approve).not.toHaveBeenCalled();
 
     replay();
-    await vi.waitFor(() => expect(claim).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(hooks.isAnswered).toHaveBeenCalledTimes(3));
     const [event] = requests();
-    expect(claimed.get(event.id)).toBe((event.created_at + 300) * 1000);
+    expect(answered.get(event.id)).toBe((event.created_at + 300) * 1000);
     expect(onRequest.mock.calls).toEqual([["get_info"], ["get_info"]]);
 
     again.revoke();
@@ -338,6 +344,51 @@ test("serves a saved pairing after a restart without a prompt or an announcement
     resumed.close();
     again.close();
     expect(listeners.size).toBe(0);
+});
+
+test("a second try answers what the app asked during a failed announcement", async () => {
+    const { app, bus, link, wallet, requests, replay } = await setup();
+    const key = generateSecretKey();
+    const paired = pairWallet(bus, app, link, Date.now(), async () => true);
+    const saved = await approvePairing(link, wallet);
+    const options = { ...memory().hooks, announce: true };
+    const unconfirmed: EventBus = {
+        ...bus,
+        async publish(event) {
+            await bus.publish(event);
+            throw new Error("Confirmation lost");
+        },
+    };
+    await expect(servePairing(unconfirmed, key, saved, wallet, options)).rejects.toThrow("lost");
+    expect(requests()).toHaveLength(1);
+    const service = await servePairing(bus, key, saved, wallet, options);
+    replay();
+    (await paired).close();
+    service.close();
+});
+
+test("a request that was open when the wallet was locked comes back", async () => {
+    vi.useFakeTimers();
+    const { app, bus, link, wallet, replay } = await setup();
+    const key = generateSecretKey();
+    const { hooks } = memory();
+    const paired = pairWallet(bus, app, link, Date.now(), async () => true);
+    const saved = await approvePairing(link, wallet);
+    const approve = vi.fn(() => new Promise<boolean>(() => {}));
+    const asking = { ...wallet, approve };
+    const locked = await servePairing(bus, key, saved, asking, { ...hooks, announce: true });
+    const connection = await paired;
+    const fields = [{ name: "move", type: "uint" as const, size: 1, value: "2" }];
+    const signed = connection.signMessage({ fields });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(approve).toHaveBeenCalledOnce();
+    locked.close();
+    await vi.advanceTimersByTimeAsync(120_000);
+    const service = await servePairing(bus, key, saved, wallet, hooks);
+    replay();
+    await expect(signed).resolves.toHaveProperty("signature");
+    connection.close();
+    service.close();
 });
 
 test("refuses to serve a saved pairing that no longer fits the wallet", async () => {
