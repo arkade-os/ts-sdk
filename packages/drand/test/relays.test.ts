@@ -108,7 +108,8 @@ it.each([
     const result = expect(fetchRound({ fetch, retryNotFound })).resolves.toEqual(beacon);
     await Promise.all([result, vi.advanceTimersByTimeAsync(5600)]);
     expect(times).toEqual(expected);
-    const again = [url, { signal: expect.any(AbortSignal), cache: "no-store" }];
+    const signal = expect.any(AbortSignal);
+    const again = [url, { signal, redirect: "manual", cache: "no-store" }];
     expect(fetch.mock.calls.slice(1)).toEqual([again, again, again]);
 });
 

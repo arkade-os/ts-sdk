@@ -181,6 +181,7 @@ describe("waitForRound", () => {
                 client().waitForRound(beacon.round, { fetch, relays, proofRecord }),
             ).resolves.toEqual(beacon);
             expect(fetch).toHaveBeenCalledExactlyOnceWith(url, {
+                redirect: "manual",
                 signal: expect.any(AbortSignal),
             });
         }
@@ -238,7 +239,7 @@ describe("readRound", () => {
         }
         expect(fetch).toHaveBeenCalledExactlyOnceWith(
             `${relays[0]}/${chain.chainHash}/public/${round}`,
-            { signal: expect.any(AbortSignal) },
+            { redirect: "manual", signal: expect.any(AbortSignal) },
         );
         expect(proofStore.load).toHaveBeenCalledExactlyOnceWith(round);
         expect(proofStore.save).toHaveBeenCalledExactlyOnceWith({

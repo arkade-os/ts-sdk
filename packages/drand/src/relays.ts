@@ -15,7 +15,7 @@ export function drandProofUrl(chain: DrandChain, round: number, relay = DRAND_RE
 }
 
 export interface DrandFetchOptions {
-    /** Base URLs to race. Defaults to `DRAND_RELAYS`. */
+    /** Base URLs to race. Defaults to `DRAND_RELAYS`. Redirects are not followed. */
     relays?: readonly string[];
     /** Has to honor the signal it is given, which closes requests and response streams. */
     fetch?: typeof globalThis.fetch;
@@ -91,13 +91,15 @@ export async function raceRelays(
 
     async function ask(relay: string): Promise<DrandProof> {
         const url = drandProofUrl(chain, round, relay);
-        let reply = await fetch(url, { signal });
+        // A relay must not pick the host that gets a request. Some runtimes refuse "error" here.
+        const init = { signal, redirect: "manual" } as const;
+        let reply = await fetch(url, init);
         for (const delay of options.retryNotFound ? [200, 400, 800] : []) {
             if (reply.status !== 404 && reply.status !== 425) break;
             discard(reply);
             // A relay that calls the round too early can be seconds behind the caller's clock.
             await sleep(reply.status === 425 ? 4 * delay : delay, signal);
-            reply = await fetch(url, { signal, cache: "no-store" });
+            reply = await fetch(url, { ...init, cache: "no-store" });
         }
         if (!reply.ok) {
             discard(reply);
