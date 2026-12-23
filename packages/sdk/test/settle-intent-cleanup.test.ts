@@ -98,6 +98,7 @@ describe("Wallet settlement cleanup with SQLite intent locks", () => {
                 message: deleteMessage,
             }),
             logUngatedInputs: vi.fn(),
+            editCollabExitRecovery: vi.fn().mockResolvedValue(undefined),
             getContractManager: vi.fn().mockResolvedValue({ assertAnnotatable: vi.fn() }),
             safeRegisterIntent: Wallet.prototype.safeRegisterIntent,
             createBatchHandler: vi.fn().mockReturnValue({}),
