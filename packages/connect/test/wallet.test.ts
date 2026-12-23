@@ -99,6 +99,30 @@ it("discloses only discovery data until the user grants access", async () => {
     expect(approve).not.toHaveBeenCalled();
 });
 
+it("refuses a wallet that grants something else than the app asked for", async () => {
+    const { info } = await wallet().connect();
+    const { arkade, methods } = info;
+    const outside = [
+        { network: "signet", arkade: { ...arkade, network: "signet" } },
+        { alias: undefined },
+        { methods: methods.slice(1) },
+        { methods: methods.map(() => "get_info") },
+        { methods: [...methods, "another"] },
+    ];
+    const inside = [
+        { network: "signet" },
+        { operatorPubkey: hex.encode(pubKey) },
+        { prefix: "another" },
+        { keyMode: "app" },
+        { capabilities: undefined },
+        { capabilities: [1] },
+    ].map((change) => ({ arkade: { ...arkade, ...change } }));
+    for (const change of [...outside, ...inside])
+        expect(() => checkInfo({ ...info, ...change }, grant)).toThrow("differs from request");
+    const wider = { ...grant, request_methods: [...methods, "ark_sign_tx"] };
+    expect(() => checkInfo({ ...info, methods: wider.request_methods }, wider)).toThrow("differs");
+});
+
 it("leaves the end of a frame connection to the wallet", async () => {
     const app = await wallet().connect();
     expect(app.info.methods).toEqual(grant.request_methods);

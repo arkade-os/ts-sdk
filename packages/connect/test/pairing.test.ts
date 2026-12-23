@@ -283,9 +283,10 @@ test("resumes only a confirmed wallet and names the earlier key when the app pai
     const service = await answerPairing(bus, generateSecretKey(), link, wallet);
     const connection = await paired;
     connection.close();
-    await expect(
-        resumeRelay(bus, app, link, { ...connection.binding, payoutProgram: "00".repeat(32) }),
-    ).rejects.toThrow("Wallet changed");
+    for (const change of [{ payoutProgram: "00".repeat(32) }, { key: "00".repeat(32) }])
+        await expect(
+            resumeRelay(bus, app, link, { ...connection.binding, ...change }),
+        ).rejects.toThrow("Wallet changed");
     const controller = new AbortController();
     const same = await resumeRelay(bus, app, link, connection.binding, controller.signal);
     controller.abort();
@@ -538,6 +539,24 @@ test("an app that gives up early ends the announcement of the wallet", async () 
     expect(listeners.size).toBe(0);
 });
 
+test("an app behind a relay cannot change its grant", async () => {
+    const { app, bus, link, wallet } = await setup();
+    const paired = pairWallet(bus, app, link, Date.now(), async () => true);
+    const key = generateSecretKey();
+    const service = await answerPairing(bus, key, link, wallet);
+    (await paired).close();
+    const { name, request_methods, metadata } = parsePairing(link);
+    const arkade = { ...metadata.arkade, prefix: "name of another app" };
+    const params = { name, request_methods, metadata: { arkade } };
+    const transport = relayTransport(bus, app, getPublicKey(key));
+    await expect(transport.request({ method: "connect", params })).resolves.toMatchObject({
+        error: { code: "RESTRICTED" },
+    });
+    expect([...wallet.prefixes.keys()]).toEqual(["demo"]);
+    transport.close();
+    service.close();
+});
+
 test("cancelling a resume releases its subscription and never starts another request", async () => {
     vi.useFakeTimers();
     const { app, bus, link, wallet, listeners, requests } = await setup();
@@ -587,18 +606,20 @@ test("asks only for get_info pending confirmation and aborts on a competing auth
 test("waits for the user as long as the grant lives", async () => {
     vi.useFakeTimers();
     const { bus, link, wallet, listeners } = await setup();
-    const expires = Math.floor(Date.now() / 1000) + 3600;
-    const answer = (minutes: number) =>
-        answerPairing(bus, generateSecretKey(), link + "&expires_at=" + expires, {
+    const hour = link + "&expires_at=" + (Math.floor(Date.now() / 1000) + 3600);
+    const answer = (uri: string, minutes: number) =>
+        answerPairing(bus, generateSecretKey(), uri, {
             ...wallet,
             approve: () =>
                 new Promise((resolve) => setTimeout(() => resolve(true), minutes * 60_000)),
         });
-    const patient = answer(20);
+    for (const uri of [link, hour]) {
+        const patient = answer(uri, 20);
+        await vi.advanceTimersByTimeAsync(20 * 60_000);
+        (await patient).close();
+    }
+    const late = expect(answer(hour, 50)).rejects.toMatchObject({ code: "UNAUTHORIZED" });
     await vi.advanceTimersByTimeAsync(20 * 60_000);
-    (await patient).close();
-    const late = expect(answer(50)).rejects.toMatchObject({ code: "UNAUTHORIZED" });
-    await vi.advanceTimersByTimeAsync(40 * 60_000);
     await late;
     expect(listeners.size).toBe(0);
 });
