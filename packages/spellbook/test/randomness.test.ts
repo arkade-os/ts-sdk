@@ -83,8 +83,10 @@ describe.each(chains)("$name", ({ spell, rounds, genesis, source, compilers, mal
 
     it("bounds rounds and times them as the contract does", () => {
         const last = 0x7fffffff;
-        expect(spell.files[spell.path]).toContain(`return ${genesis} + (round - 1) * 3;`);
-        expect(spell.files[spell.path]).toContain(`round > 0 && round <= ${last}`);
+        const library = spell.files[spell.path];
+        const bound = `round > 0 && round <= ${last}`;
+        expect(library).toContain(`return ${genesis} + (round - 1) * 3;`);
+        expect(library.match(/round > 0 && round <= \d+/g)).toEqual([bound, bound]);
         expect(spell.timeOfRound(1)).toBe(genesis);
         expect(spell.timeOfRound(last)).toBe(genesis + (last - 1) * 3);
         for (const round of [0, -1, 1.5, NaN, last + 1]) {
@@ -103,6 +105,7 @@ it("maps the inputs with a zero SvdW denominator to opposite valid points", () =
     const half = Fp.inv(2n);
     const point = mapToG1(half);
     point.assertValidity();
+    expect(point.toAffine().x).toBe(Fp.neg(half));
     expect(point.toAffine().y & 1n).toBe(half & 1n);
     expect(mapToG1(Fp.neg(half)).equals(point.negate())).toBe(true);
 });
