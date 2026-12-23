@@ -61,6 +61,8 @@ function channel(
     const key = nip44.utils.getConversationKey(secret, peer);
     const inbox = new Inbox();
     const seen = new Map<string, number>();
+    // How far the clock of the peer is ahead. A strfry relay refuses a reply that is a minute old.
+    let ahead = 0;
     let closed = false;
 
     function read(event: Event) {
@@ -106,6 +108,8 @@ function channel(
             // Until then a relay can deliver a request again. Do not report it as late.
             seen.set(id, sent + MAX_REQUEST_MS);
             if (expires <= now) return drop?.("expired");
+            // A late delivery must not make it smaller.
+            ahead = Math.max(ahead, sent - now);
         } else seen.set(id, expires);
         const message = inbox.add(event, nip44.decrypt(content, key), expires);
         if (!message) return;
@@ -124,7 +128,7 @@ function channel(
         encode(body: Request | Response, extra: string[]) {
             if (closed) throw new Error("Relay closed");
             const parts = split(body);
-            const created_at = Math.floor(Date.now() / 1000);
+            const created_at = Math.floor((Date.now() + ahead) / 1000);
             const common = [["p", peer], ["encryption", "nip44_v2"], extra];
             if (parts.length > 1) {
                 const id = crypto.getRandomValues(new Uint8Array(16));

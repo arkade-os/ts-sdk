@@ -1,9 +1,11 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHmac } from "node:crypto";
 import { ArkAddress, networks, SingleKey } from "@arkade-os/sdk";
 import { hex } from "@scure/base";
 import { matchFilter } from "nostr-tools/filter";
+import { isEphemeralKind } from "nostr-tools/kinds";
 import { v2 as nip44 } from "nostr-tools/nip44";
-import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from "nostr-tools/pure";
+import { generateSecretKey, getPublicKey, type Event } from "nostr-tools/pure";
 import { afterEach, expect, test, vi } from "vitest";
 import { pairingLink, parsePairing } from "../src/links.js";
 import {
@@ -16,19 +18,25 @@ import {
 import { relayTransport, type EventBus } from "../src/relay.js";
 import type { WalletOptions } from "../src/wallet.js";
 
+/** How many seconds the clock of the running side is off. */
+const skew = new AsyncLocalStorage<number>();
+
 async function setup() {
     const app = generateSecretKey();
     const events: Event[] = [];
     const listeners = new Set<(event: Event) => void>();
     const bus: EventBus = {
         async publish(event) {
+            // The default time limits of a strfry relay.
+            const age = skew.exit(Date.now) / 1000 - event.created_at;
+            if (age < -900 || (age > 60 && isEphemeralKind(event.kind))) throw new Error("Refused");
             events.push(event);
             for (const receive of [...listeners]) receive(event);
         },
         subscribe(filter, receive) {
-            const listener = (e: Event) => {
+            const listener = AsyncLocalStorage.bind((e: Event) => {
                 if (matchFilter(filter, e)) receive(e);
-            };
+            });
             listeners.add(listener);
             return () => listeners.delete(listener);
         },
@@ -78,6 +86,7 @@ async function answerPairing(
 
 afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
 });
 
 test("ignores another state and closes discovery once the payout is confirmed", async () => {
@@ -140,17 +149,15 @@ test("refuses a relay that answers with a wallet of its own", async () => {
     expect(listeners.size).toBe(0);
 });
 
-test.each([-3600, 3600])("pairs with a wallet whose clock is %i seconds off", async (skew) => {
+test.each([-119, 240])("works with a wallet whose clock is %i seconds off", async (seconds) => {
+    const { now } = Date;
+    vi.spyOn(Date, "now").mockImplementation(() => now() + (skew.getStore() ?? 0) * 1000);
     const { app, bus, link, wallet, listeners } = await setup();
-    const key = generateSecretKey();
-    const wrong: EventBus = {
-        ...bus,
-        publish: (event) =>
-            bus.publish(finalizeEvent({ ...event, created_at: event.created_at + skew }, key)),
-    };
     const paired = pairWallet(bus, app, link, Date.now(), async () => true);
-    const service = await answerPairing(wrong, key, link, wallet);
-    (await paired).close();
+    const service = await skew.run(seconds, () =>
+        answerPairing(bus, generateSecretKey(), link, wallet),
+    );
+    await (await paired).logout();
     service.close();
     expect(listeners.size).toBe(0);
 });
