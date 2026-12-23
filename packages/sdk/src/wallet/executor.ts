@@ -740,8 +740,9 @@ export interface IExecutorManager {
     supportsCollabExit(): Promise<boolean>;
     /**
      * Register a collaborative exit to `destination`, a segwit address, that the executor runs in
-     * its next batch. The contract is persisted, not generically spendable, so the wallet sends
-     * back to itself a coin the executor has not exited after an hour.
+     * its next batch. While open, the wallet takes back a coin the executor has not exited an hour
+     * after it was funded; one that expired or was swept needs a batch, so that is skipped when
+     * `settlementConfig` is `false`.
      */
     registerCollabExit(
         destination: string,

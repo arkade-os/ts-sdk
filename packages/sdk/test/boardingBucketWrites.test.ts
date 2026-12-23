@@ -56,13 +56,13 @@ describe("updateDbAfterSettle boarding writes", () => {
         await manager.syncOnchain();
         const thisArg = {
             walletRepository,
-            getContractManager: async () => manager,
             boardingTapscript: script,
             network: networks.regtest,
         };
         const settle = (input: ReturnType<typeof utxo>) =>
             (Wallet.prototype as any).updateDbAfterSettle.call(
                 thisArg,
+                manager,
                 [{ ...input, tapTree: script.encode() }],
                 "commitment",
             );

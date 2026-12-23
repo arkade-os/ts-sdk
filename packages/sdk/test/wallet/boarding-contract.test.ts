@@ -372,7 +372,11 @@ describe("boarding contract: UTXOs through the merged VTXO store", () => {
         const { wallet } = await fundedWallet();
         const [input] = await wallet.getBoardingUtxos();
 
-        await (wallet as any).updateDbAfterSettle([input], "ef".repeat(32));
+        await (wallet as any).updateDbAfterSettle(
+            await wallet.getContractManager(),
+            [input],
+            "ef".repeat(32),
+        );
 
         expect(await wallet.getBoardingUtxos()).toEqual([]);
         const balance = await wallet.getBalance();
@@ -386,7 +390,11 @@ describe("boarding contract: UTXOs through the merged VTXO store", () => {
         const unstored = { ...input, txid: "77".repeat(32) };
         vi.spyOn(console, "warn").mockImplementation(() => {});
 
-        await (wallet as any).updateDbAfterSettle([input, unstored], "ef".repeat(32));
+        await (wallet as any).updateDbAfterSettle(
+            await wallet.getContractManager(),
+            [input, unstored],
+            "ef".repeat(32),
+        );
 
         expect(await wallet.getBoardingUtxos()).toEqual([]);
     });
@@ -395,7 +403,11 @@ describe("boarding contract: UTXOs through the merged VTXO store", () => {
         const { wallet, onchainProvider } = await fundedWallet();
         const [input] = await wallet.getBoardingUtxos();
         const commitment = "ef".repeat(32);
-        await (wallet as any).updateDbAfterSettle([input], commitment);
+        await (wallet as any).updateDbAfterSettle(
+            await wallet.getContractManager(),
+            [input],
+            commitment,
+        );
 
         onchainProvider.getCoins.mockResolvedValue([]);
         onchainProvider.getTxOutspends.mockResolvedValue([

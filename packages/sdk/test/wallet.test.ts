@@ -2205,6 +2205,7 @@ describe("Wallet._settleImpl", () => {
             },
             _addPendingSpends: vi.fn(),
             _removePendingSpends: vi.fn(),
+            _assertNotInFlight: vi.fn(),
             _settlingOutpoints: new Set<string>(),
             getAddress: vi.fn().mockResolvedValue(walletAddress),
             makeRegisterIntentSignature: vi.fn().mockResolvedValue({
@@ -2247,7 +2248,11 @@ describe("Wallet._settleImpl", () => {
         expect(stream.next).toHaveBeenCalledTimes(2);
         expect(stream.return).toHaveBeenCalledTimes(1);
         expect(createBatchHandler).toHaveBeenCalledWith("intent-id", [input], [], undefined);
-        expect(updateDbAfterSettle).toHaveBeenCalledWith([input], "commitment-txid");
+        expect(updateDbAfterSettle).toHaveBeenCalledWith(
+            expect.anything(),
+            [input],
+            "commitment-txid",
+        );
         // A successful settle feeds its resolved inputs to the rotate-on-board
         // hook (which decides whether a boarding UTXO was consumed).
         expect(thisArg.maybeRotateBoardingAfterBoard).toHaveBeenCalledWith([input]);
@@ -2293,6 +2298,7 @@ describe("Wallet._settleImpl", () => {
             },
             _addPendingSpends: vi.fn(),
             _removePendingSpends: vi.fn(),
+            _assertNotInFlight: vi.fn(),
             _settlingOutpoints: new Set<string>(),
             getAddress: vi.fn().mockResolvedValue(walletAddress),
             makeRegisterIntentSignature: vi.fn().mockResolvedValue({
@@ -2369,6 +2375,7 @@ describe("Wallet._settleImpl", () => {
             },
             _addPendingSpends: vi.fn(),
             _removePendingSpends: vi.fn(),
+            _assertNotInFlight: vi.fn(),
             _settlingOutpoints: new Set<string>(),
             getAddress: vi.fn().mockResolvedValue(walletAddress),
             makeRegisterIntentSignature: vi.fn().mockResolvedValue({
@@ -2418,6 +2425,7 @@ describe("Wallet._settleImpl", () => {
             },
             _addPendingSpends: vi.fn(),
             _removePendingSpends: vi.fn(),
+            _assertNotInFlight: vi.fn(),
             _settlingOutpoints: settling,
             getAddress: vi.fn().mockResolvedValue(walletAddress),
             makeRegisterIntentSignature: vi.fn().mockResolvedValue({
@@ -2470,6 +2478,7 @@ describe("Wallet._settleImpl", () => {
             },
             _addPendingSpends: vi.fn(),
             _removePendingSpends: vi.fn(),
+            _assertNotInFlight: vi.fn(),
             _settlingOutpoints: new Set<string>(),
             getAddress: vi.fn().mockResolvedValue(walletAddress),
             makeRegisterIntentSignature: vi.fn().mockResolvedValue({
@@ -2532,6 +2541,7 @@ describe("Wallet._settleImpl", () => {
             },
             _addPendingSpends: vi.fn(),
             _removePendingSpends: vi.fn(),
+            _assertNotInFlight: vi.fn(),
             _settlingOutpoints: new Set<string>(),
             getAddress: vi.fn().mockResolvedValue(walletAddress),
             makeRegisterIntentSignature: vi.fn().mockResolvedValue({
@@ -2659,6 +2669,7 @@ describe("Wallet._settleImpl", () => {
                     message: { type: "delete", expire_at: 0 },
                 }),
                 _addPendingSpends: vi.fn(),
+                _assertNotInFlight: vi.fn(),
             };
             return { thisArg, sentinel, getCaptured: () => capturedInputs };
         };
@@ -3222,18 +3233,18 @@ describe("Wallet.updateDbAfterSettle", () => {
         const syncOnchain = vi.fn().mockResolvedValue(undefined);
         const markOnchainSpendPending = vi.fn().mockResolvedValue(undefined);
         const getContracts = vi.fn().mockResolvedValue(overrides.contracts);
-        const getContractManager = vi.fn().mockResolvedValue({
+        const manager = {
             annotateVtxos: overrides.annotateVtxos,
             getContracts,
             syncOnchain,
             markOnchainSpendPending,
-        });
+        };
         return {
             thisArg: {
                 walletRepository: { saveVtxos },
-                getContractManager,
                 network: { bech32: "bcrt", hrp: "tark" },
             } as any,
+            manager,
             saveVtxos,
             syncOnchain,
             markOnchainSpendPending,
@@ -3280,12 +3291,17 @@ describe("Wallet.updateDbAfterSettle", () => {
     it("saves single-contract settle rows under the primary bucket", async () => {
         const input = makeVtxoInput(PRIMARY_SCRIPT, "1");
         const annotateVtxos = vi.fn().mockResolvedValue([input]);
-        const { thisArg, saveVtxos } = makeThisArg({
+        const { thisArg, manager, saveVtxos } = makeThisArg({
             annotateVtxos,
             contracts: [{ script: PRIMARY_SCRIPT, address: PRIMARY_ADDR }],
         });
 
-        await (Wallet.prototype as any).updateDbAfterSettle.call(thisArg, [input], "commitment-tx");
+        await (Wallet.prototype as any).updateDbAfterSettle.call(
+            thisArg,
+            manager,
+            [input],
+            "commitment-tx",
+        );
 
         expect(saveVtxos).toHaveBeenCalledTimes(1);
         const [addr, vtxos] = saveVtxos.mock.calls[0];
@@ -3301,7 +3317,7 @@ describe("Wallet.updateDbAfterSettle", () => {
         const primaryInput = makeVtxoInput(PRIMARY_SCRIPT, "1");
         const delegateInput = makeVtxoInput(DELEGATE_SCRIPT, "2");
         const annotateVtxos = vi.fn().mockResolvedValue([primaryInput, delegateInput]);
-        const { thisArg, saveVtxos } = makeThisArg({
+        const { thisArg, manager, saveVtxos } = makeThisArg({
             annotateVtxos,
             contracts: [
                 { script: PRIMARY_SCRIPT, address: PRIMARY_ADDR },
@@ -3311,6 +3327,7 @@ describe("Wallet.updateDbAfterSettle", () => {
 
         await (Wallet.prototype as any).updateDbAfterSettle.call(
             thisArg,
+            manager,
             [primaryInput, delegateInput],
             "commitment-tx",
         );
@@ -3331,13 +3348,14 @@ describe("Wallet.updateDbAfterSettle", () => {
         });
         const boardingInput = makeBoardingCoin(boardingScript, "b");
         const annotateVtxos = vi.fn().mockResolvedValue([]);
-        const { thisArg, saveVtxos, syncOnchain, markOnchainSpendPending } = makeThisArg({
+        const { thisArg, manager, saveVtxos, syncOnchain, markOnchainSpendPending } = makeThisArg({
             annotateVtxos,
             contracts: [{ script: PRIMARY_SCRIPT, address: PRIMARY_ADDR }],
         });
 
         await (Wallet.prototype as any).updateDbAfterSettle.call(
             thisArg,
+            manager,
             [boardingInput],
             "commitment-tx",
         );
@@ -3365,13 +3383,14 @@ describe("Wallet.updateDbAfterSettle", () => {
         expect(previousScript.pkScript).not.toEqual(currentScript.pkScript);
         const previousInput = makeBoardingCoin(previousScript, "d");
         const annotateVtxos = vi.fn().mockResolvedValue([]);
-        const { thisArg, syncOnchain } = makeThisArg({
+        const { thisArg, manager, syncOnchain } = makeThisArg({
             annotateVtxos,
             contracts: [{ script: PRIMARY_SCRIPT, address: PRIMARY_ADDR }],
         });
 
         await (Wallet.prototype as any).updateDbAfterSettle.call(
             thisArg,
+            manager,
             [previousInput],
             "commitment-tx",
         );
@@ -3382,13 +3401,18 @@ describe("Wallet.updateDbAfterSettle", () => {
     it("rethrows when a settled VTXO has no script", async () => {
         const input = makeVtxoInput(PRIMARY_SCRIPT, "1");
         const annotateVtxos = vi.fn().mockResolvedValue([{ ...input, script: undefined }]);
-        const { thisArg, saveVtxos } = makeThisArg({
+        const { thisArg, manager, saveVtxos } = makeThisArg({
             annotateVtxos,
             contracts: [{ script: PRIMARY_SCRIPT, address: PRIMARY_ADDR }],
         });
 
         await expect(
-            (Wallet.prototype as any).updateDbAfterSettle.call(thisArg, [input], "commitment-tx"),
+            (Wallet.prototype as any).updateDbAfterSettle.call(
+                thisArg,
+                manager,
+                [input],
+                "commitment-tx",
+            ),
         ).rejects.toThrow(/has no script/);
 
         expect(saveVtxos).not.toHaveBeenCalled();
@@ -3398,13 +3422,18 @@ describe("Wallet.updateDbAfterSettle", () => {
         const input = makeVtxoInput(PRIMARY_SCRIPT, "1");
         const orphan = { ...input, script: "ee".repeat(34) };
         const annotateVtxos = vi.fn().mockResolvedValue([orphan]);
-        const { thisArg, saveVtxos } = makeThisArg({
+        const { thisArg, manager, saveVtxos } = makeThisArg({
             annotateVtxos,
             contracts: [{ script: PRIMARY_SCRIPT, address: PRIMARY_ADDR }],
         });
 
         await expect(
-            (Wallet.prototype as any).updateDbAfterSettle.call(thisArg, [orphan], "commitment-tx"),
+            (Wallet.prototype as any).updateDbAfterSettle.call(
+                thisArg,
+                manager,
+                [orphan],
+                "commitment-tx",
+            ),
         ).rejects.toThrow(/no contract owns script/);
 
         expect(saveVtxos).not.toHaveBeenCalled();

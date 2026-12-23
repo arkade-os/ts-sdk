@@ -14,6 +14,8 @@ import type { FeeInfo } from "../../providers/ark";
 import { offboardDestinationScript } from "../../wallet/ramps";
 import { DUST_AMOUNT } from "../../wallet/utils";
 import { canSpendOffchain, type NormalizedExtendedVirtualCoin } from "../../wallet/vtxo";
+import { meetsInputExpiryFloor } from "../../wallet/sendInputExpiry";
+import type { InputExpiryFloor } from "../../wallet";
 import { segwitProgram } from "../../script/executor/executorTemplate";
 import type { CollabExitStatus, IExecutorManager } from "../../wallet/executor";
 import { ArkAddress } from "../../script/address";
@@ -26,6 +28,22 @@ const MAX_FEE_ROUNDS = 32;
 
 /** Sats the executor may charge over the quote at least: room for the operator to raise its fee. */
 const MIN_FEE_HEADROOM = 500;
+
+/** Minutes the funding send may take to reach the operator, a wait for the wallet included. */
+const FUNDING_WAIT_MINUTES = 5;
+
+/**
+ * Minutes a funding coin must outlive the send, so it can still be sent back offchain: the
+ * reclaim takes it after 60, its loop runs every 10, and the send's own wait is the margin.
+ */
+const FUNDING_EXPIRY_MARGIN_MINUTES = 60 + 10 + FUNDING_WAIT_MINUTES;
+
+const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+/** The floor from `now`: the reclaim's hour counts from the send, so `send` takes its own. */
+function fundingFloor(now = nowSeconds()): InputExpiryFloor {
+    return { kind: "time", value: BigInt(now + FUNDING_EXPIRY_MARGIN_MINUTES * 60) };
+}
 
 type CollabExitExecutor = Pick<
     IExecutorManager,
@@ -197,16 +215,26 @@ function segwitScript(address: string): Uint8Array | undefined {
     }
 }
 
-/** The coins `send` can fund the contract with: the named ones, else those it would pick from. */
+/**
+ * The coins `send` can fund the contract with. All must outlive `floor`, since the contract's coin
+ * takes its earliest input's expiry: one named coin under it leaves none.
+ */
 async function fundingCoins(
     wallet: RouterContext["wallet"],
     selected: NormalizedExtendedVirtualCoin[] | undefined,
+    floor: InputExpiryFloor,
 ): Promise<NormalizedExtendedVirtualCoin[]> {
     if (selected) {
         const now = { timestamp: new Date() };
-        return selected.every((coin) => canSpendOffchain(coin, now)) ? selected : [];
+        return selected.every(
+            (coin) => canSpendOffchain(coin, now) && meetsInputExpiryFloor(coin, floor),
+        )
+            ? selected
+            : [];
     }
-    return wallet.getSpendableVtxos({ withRecoverable: false, genericallySpendableOnly: true });
+    return (
+        await wallet.getSpendableVtxos({ withRecoverable: false, genericallySpendableOnly: true })
+    ).filter((coin) => meetsInputExpiryFloor(coin, floor));
 }
 
 /**
@@ -282,7 +310,7 @@ export function collabExitRail(deps: {
             const executor = await deps.executor();
             if (!executor) return false;
             if (!(await executor.supportsCollabExit())) return false;
-            const coins = await fundingCoins(ctx.wallet, selectionOf(req));
+            const coins = await fundingCoins(ctx.wallet, selectionOf(req), fundingFloor());
             const balance = coins.reduce((sum, coin) => sum + coin.value, 0);
             if (balance < amount) return false;
             const { limits, fees } = await operatorTerms(ctx.wallet);
@@ -311,7 +339,9 @@ export function collabExitRail(deps: {
                 fees,
                 amount,
                 script,
-                fundingExpiry(selectedVtxos ?? (await fundingCoins(ctx.wallet, undefined))),
+                fundingExpiry(
+                    selectedVtxos ?? (await fundingCoins(ctx.wallet, undefined, fundingFloor())),
+                ),
             );
             const late = limitViolation(limits, amount, fee);
             if (late) throw new Error(`${COLLAB_EXIT_RAIL}: ${late}`);
@@ -328,17 +358,31 @@ export function collabExitRail(deps: {
                 total,
                 send: async () =>
                     makeHandle(COLLAB_EXIT_RAIL, async (emit) => {
+                        const now = nowSeconds();
+                        const inputExpiryFloor = fundingFloor(now);
+                        // Before registering: a quote held a while can find its coins short of a
+                        // floor taken from now, and a contract must not be left unfunded.
+                        const coins = await fundingCoins(
+                            ctx.wallet,
+                            selectedVtxos,
+                            inputExpiryFloor,
+                        );
+                        if (coins.reduce((sum, coin) => sum + coin.value, 0) < total) {
+                            throw new Error(
+                                `${COLLAB_EXIT_RAIL}: too few coins outlive the reclaim to fund ${total} sats`,
+                            );
+                        }
                         const { address: contract } = await executor.registerCollabExit(address, {
                             maxFee,
                         });
                         // Taken before funding: asked after a dispose, the wallet starts a new one.
                         const manager = await ctx.wallet.getContractManager();
-                        const txid = selectedVtxos
-                            ? await ctx.wallet.send({
-                                  recipients: [{ address: contract, amount: total }],
-                                  selectedVtxos,
-                              })
-                            : await ctx.wallet.send({ address: contract, amount: total });
+                        const txid = await ctx.wallet.send({
+                            recipients: [{ address: contract, amount: total }],
+                            ...(selectedVtxos ? { selectedVtxos } : {}),
+                            inputExpiryFloor,
+                            validUntil: now + FUNDING_WAIT_MINUTES * 60,
+                        });
                         const result = {
                             railId: COLLAB_EXIT_RAIL,
                             txid,
