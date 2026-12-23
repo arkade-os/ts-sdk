@@ -192,7 +192,7 @@ export function relayTransport(bus: EventBus, secret: Uint8Array, wallet: string
     });
 
     return {
-        async request(request) {
+        async request(request, waitUntil = deadline(request.method)) {
             if (!isRequest(request)) throw new TypeError("Invalid request");
             if (pending.size >= 32) throw new Error("Too many pending requests");
             // Longer than the app waits for a read, or a closed wallet would never see a `logout`.
@@ -202,7 +202,7 @@ export function relayTransport(bus: EventBus, secret: Uint8Array, wallet: string
             return new Promise<Response>((resolve, reject) => {
                 const timer = setTimeout(
                     () => fail(id, new DOMException("Wallet request timed out", "TimeoutError")),
-                    deadline(request.method) - Date.now(),
+                    waitUntil - Date.now(),
                 );
                 pending.set(id, { method: request.method, resolve, reject, timer });
                 socket.send(events).catch((error) => fail(id, error));

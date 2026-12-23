@@ -70,8 +70,14 @@ function proofOf({ pubkey, metadata }: Pairing, service: string) {
 }
 
 /** A relay sees each event but never the link, so it cannot answer with a wallet of its own. */
-async function readInfo(transport: Transport, pairing: Pairing, service: string) {
-    const info = checkInfo(await call(transport, "get_info"), pairing);
+async function readInfo(
+    transport: Transport,
+    pairing: Pairing,
+    service: string,
+    waitUntil?: number,
+) {
+    const result = await call(transport, "get_info", {}, undefined, waitUntil);
+    const info = checkInfo(result, pairing);
     requireThat(
         info.arkade.proof === proofOf(pairing, service),
         "This wallet did not open this link",
@@ -200,7 +206,9 @@ export async function servePairing(
     });
 }
 
-/** Resume with the original start time in milliseconds. Use a trusted bus for the selected relays. */
+/** Waits up to ten minutes, also for a wallet that is closed after it has announced itself. Resume
+ * with the original start time in milliseconds. Use a trusted bus for the selected relays. After a
+ * failure make a new key, state and link, because this one asks the wallet to end the connection. */
 export async function pairWallet(
     bus: EventBus,
     secret: Uint8Array,
@@ -222,12 +230,14 @@ export async function pairWallet(
         let author: string | undefined;
         let transport: ReturnType<typeof relayTransport> | undefined;
         let unsubscribe: (() => void) | undefined;
+        let repeat: ReturnType<typeof setInterval> | undefined;
         const stop = new AbortController();
         const timer = setTimeout(() => fail(new Error("Pairing timed out")), deadline - Date.now());
         const cancel = () => fail(signal?.reason);
         signal?.addEventListener("abort", cancel, { once: true });
         function done() {
             clearTimeout(timer);
+            clearInterval(repeat);
             signal?.removeEventListener("abort", cancel);
             stop.abort();
             void releaseSubscription(unsubscribe);
@@ -251,7 +261,16 @@ export async function pairWallet(
             );
             const transportForWallet = relayTransport(bus, secret, event.pubkey);
             transport = transportForWallet;
-            const info = await readInfo(transportForWallet, pairing, event.pubkey);
+            const info = await new Promise<Info>((resolve, reject) => {
+                // An answer to an earlier request counts too: a phone suspends the app or the wallet.
+                const ask = () =>
+                    readInfo(transportForWallet, pairing, event.pubkey, deadline).then(resolve);
+                ask().catch(reject);
+                repeat = setInterval(() => {
+                    ask().catch((error) => error instanceof ConnectError && reject(error));
+                }, 60_000);
+            });
+            clearInterval(repeat);
             if (stop.signal.aborted) return;
             if ((await confirm(structuredClone(info), stop.signal)) !== true)
                 throw new ConnectError("USER_REJECTED", "Payout address declined");

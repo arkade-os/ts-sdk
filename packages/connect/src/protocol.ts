@@ -14,7 +14,8 @@ export interface Response {
 }
 export type Handler = (request: Request, expiresAtMs: number) => Promise<Response>;
 export interface Transport {
-    request(request: Request): Promise<Response>;
+    /** Behind a relay the app can wait longer than `deadline`. */
+    request(request: Request, waitUntil?: number): Promise<Response>;
     close(): void;
 }
 

@@ -25,8 +25,10 @@ export async function call(
     method: string,
     params: unknown = {},
     grantId?: string,
+    waitUntil?: number,
 ) {
-    const reply = await transport.request({ method, params, ...(grantId ? { grantId } : {}) });
+    const request = { method, params, ...(grantId ? { grantId } : {}) };
+    const reply = await transport.request(request, waitUntil);
     requireThat(reply.result_type === method, "Unexpected response");
     if (reply.error) throw new ConnectError(reply.error.code, reply.error.message);
     return record(reply.result);

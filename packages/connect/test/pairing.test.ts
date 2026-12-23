@@ -162,6 +162,27 @@ test.each([-119, 240])("works with a wallet whose clock is %i seconds off", asyn
     expect(listeners.size).toBe(0);
 });
 
+test("asks a wallet again that was closed after the approval, and takes a late answer", async () => {
+    vi.useFakeTimers();
+    const { app, bus, link, wallet, requests, listeners } = await setup();
+    const paired = pairWallet(bus, app, link, Date.now(), async () => true);
+    const key = generateSecretKey();
+    const saved = await approvePairing(link, wallet);
+    const deaf: EventBus = { ...bus, subscribe: () => () => {} };
+    (await servePairing(deaf, key, saved, wallet, { announce: true })).close();
+    const offline = vi.spyOn(bus, "publish").mockRejectedValueOnce(new Error("Relay offline"));
+    await vi.advanceTimersByTimeAsync(130_000);
+    expect(offline).toHaveBeenCalledTimes(2);
+    expect(requests()).toHaveLength(2);
+    const service = await servePairing(bus, key, saved, wallet);
+    for (const receive of listeners) receive(requests()[0]);
+    const connection = await paired;
+    connection.close();
+    service.close();
+    expect(listeners.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+});
+
 test("holds each get_info until the relay acknowledges the wallet announcement", async () => {
     vi.useFakeTimers();
     const { app, bus, link, wallet, requests, listeners } = await setup();
