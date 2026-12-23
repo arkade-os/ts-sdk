@@ -80,7 +80,8 @@ export function relayBus(
             openedAt = undefined;
             if (closed) return;
             if (opened && Date.now() - opened > 30_000) failures = 0;
-            const wait = Math.min(1000 * 2 ** failures++, 30_000);
+            // An event that waits has only five seconds.
+            const wait = waiting.size ? 1000 : Math.min(1000 * 2 ** failures++, 30_000);
             timer = setTimeout(dial, wait * (0.5 + Math.random() / 2));
             if (opened && --connected === 0) onState?.(false);
         }

@@ -35,8 +35,9 @@ export interface RelayHooks {
     /** Runs for each request without an answer, for example to show that the app is there. */
     onRequest?: (method: string) => void;
     /** An authentic request stays unanswered: it is more than two minutes ahead of this device's
-     * clock, or more than five minutes old, which can also mean that this clock is fast. */
-    onDrop?: (reason: "clock" | "expired") => void;
+     * clock, or more than five minutes old, which can also mean that this clock is fast, or no
+     * relay took the answer in time. */
+    onDrop?: (reason: "clock" | "expired" | "relay") => void;
 }
 
 export async function releaseSubscription(unsubscribe?: () => void) {
@@ -227,20 +228,32 @@ export function serveRelay(
     async function respond(request: Request, id: string, expires: number) {
         if (isAnswered && (await isAnswered(id))) return;
         onRequest?.(request.method);
+        const end = Math.min(expires, deadline(request.method));
         let response: Response;
         try {
-            response = await handle(request, Math.min(expires, deadline(request.method)));
+            response = await handle(request, end);
+            split(response); // Throws if it is too large for a relay.
         } catch {
             response = refusal(request.method, "INTERNAL", "Wallet request failed");
         }
-        await socket.send(socket.encode(response, ["e", id]));
+        for (;;) {
+            // Signed again each time, because a relay refuses an old one. Throws after `close`.
+            const events = socket.encode(response, ["e", id]);
+            try {
+                await socket.send(events);
+                break;
+            } catch {
+                if (Date.now() >= end) return onDrop?.("relay");
+                await new Promise((resolve) => setTimeout(resolve, 5_000));
+            }
+        }
         await onAnswer?.(id, expires);
     }
 
     function receive(body: unknown, id: string, expires: number) {
         if (!isRequest(body)) return;
         respond(body, id, expires).catch(() => {
-            // There is no safe automatic retry after dispatch to a wallet.
+            // The wallet has stopped, or one of its hooks has failed.
         });
     }
     const socket = channel(bus, secret, app, REQUEST, receive, onDrop);

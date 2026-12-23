@@ -41,6 +41,7 @@ function setup(handler?: Handler, hooks?: RelayHooks) {
 
 afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
 });
 
 test("reassembles encrypted UTF-8 parts in either direction and replies to part zero once", async () => {
@@ -259,6 +260,52 @@ test("keeps internal handler errors in the wallet and surfaces relay failures wi
     const publish = vi.spyOn(bus, "publish").mockRejectedValue(new Error("Relay offline"));
     await expect(client.request(request)).rejects.toThrow("Relay offline");
     expect(publish).toHaveBeenCalledTimes(1);
+    client.close();
+    close();
+});
+
+test("sends an answer again until a relay takes it or the request ends", async () => {
+    vi.useFakeTimers({ now: 1_800_000_000_000 });
+    const handle = vi.fn<Handler>(async () => ({ result_type: "ark_pay", result: {} }));
+    const hooks = { onAnswer: vi.fn(), onDrop: vi.fn() };
+    const { client, sent, deliver, close, bus } = setup(handle, hooks);
+    const payment = { method: "ark_pay", params: {} };
+    const paid = client.request(payment);
+    const offline = vi.spyOn(bus, "publish").mockRejectedValue(new Error("Relay offline"));
+    deliver(sent[0]);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(hooks.onAnswer).not.toHaveBeenCalled();
+    offline.mockRestore();
+    await vi.advanceTimersByTimeAsync(5_000);
+    // A strfry relay would refuse a reply that was signed a minute ago.
+    expect(sent[1].created_at).toBeGreaterThan(sent[0].created_at + 85);
+    expect(hooks.onAnswer).toHaveBeenCalledExactlyOnceWith(sent[0].id, 1_800_000_300_000);
+    deliver(sent[1]);
+    await expect(paid).resolves.toMatchObject({ result: {} });
+
+    const lost = expect(client.request(payment)).rejects.toMatchObject({ name: "TimeoutError" });
+    vi.spyOn(bus, "publish").mockRejectedValue(new Error("Relay offline"));
+    deliver(sent[2]);
+    await vi.advanceTimersByTimeAsync(305_000);
+    await lost;
+    expect(hooks.onDrop).toHaveBeenCalledExactlyOnceWith("relay");
+    expect(hooks.onAnswer).toHaveBeenCalledOnce();
+    expect(handle).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+    client.close();
+    close();
+});
+
+test("answers with an error if the result is too large for a relay", async () => {
+    const { client, sent, deliver, close } = setup(async ({ method }) => ({
+        result_type: method,
+        result: { value: "x".repeat(960_000) },
+    }));
+    const result = client.request(request);
+    deliver(sent[0]);
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    deliver(sent[1]);
+    await expect(result).resolves.toMatchObject({ error: { code: "INTERNAL" } });
     client.close();
     close();
 });

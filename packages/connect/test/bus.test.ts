@@ -186,6 +186,9 @@ test("waits longer after each short connection, unless it has something to publi
     await outage();
     bus.publish(signed()).catch(() => {});
     expect(dial).toHaveBeenCalledOnce();
+    await outage();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(dial).toHaveBeenCalledOnce();
 });
 
 test("ends an attempt that hangs, and stops for good on close", async () => {
