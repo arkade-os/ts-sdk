@@ -7,6 +7,9 @@ export interface RouteResult {
     txid?: string;
     preimage?: string;
     swapId?: string;
+    /** The contract the payment funded, on a rail that pays through one (`collab-exit`). Store it
+     *  with {@link txid} to ask after a restart. */
+    contractAddress?: string;
 }
 
 /** An in-flight payment. Observe it — its outcome may also arrive out-of-band
