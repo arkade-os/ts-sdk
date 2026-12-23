@@ -13,13 +13,19 @@ Guides, concepts, and API examples live at [docs.arkadeos.com](https://docs.arka
 npm install @arkade-os/sdk @scure/bip39
 ```
 
-`@scure/bip39` generates the mnemonic in the first example.
+`@scure/bip39` generates the wallet's mnemonic.
 
 ## Usage
 
 ### Creating a Wallet
 
-This example runs as a Node.js script: save it as `wallet.mjs` and run `node wallet.mjs`.
+The wallet's keys come from a 12-word mnemonic. Generate it once, in your project folder:
+
+```bash
+node --input-type=module -e "import { generateMnemonic } from '@scure/bip39'; import { wordlist } from '@scure/bip39/wordlists/english.js'; console.log(generateMnemonic(wordlist))"
+```
+
+Store the mnemonic securely: anyone who has it can spend the funds. The example below reads it from the `ARKADE_MNEMONIC` environment variable. It runs as a Node.js script: save it as `wallet.mjs` and run `node wallet.mjs`.
 
 ```typescript
 import {
@@ -28,11 +34,10 @@ import {
   MnemonicIdentity,
   Wallet,
 } from '@arkade-os/sdk'
-import { generateMnemonic } from '@scure/bip39'
-import { wordlist } from '@scure/bip39/wordlists/english.js'
 
-// Generate a mnemonic once and store it: the same mnemonic restores the wallet
-const mnemonic = generateMnemonic(wordlist)
+// Load the mnemonic you stored. Don't generate a new one on each run.
+const mnemonic = process.env.ARKADE_MNEMONIC
+if (!mnemonic) throw new Error('Set ARKADE_MNEMONIC to the mnemonic you stored')
 const identity = MnemonicIdentity.fromMnemonic(mnemonic)
 
 const wallet = await Wallet.create({
@@ -994,7 +999,7 @@ await Unroll.completeUnroll(
 
 ### Exit data available offline
 
-With a `virtualTxRepository`, an exit still works when the indexer is unreachable. See [Exit data available offline](https://github.com/arkade-os/ts-sdk/blob/master/packages/sdk/ADVANCED.md#exit-data-available-offline).
+A `virtualTxRepository` with `exitDataCapture: { mode: 'full' }` stores each received output's pre-signed exit transactions, so an exit still works if the indexer later goes down. The default `lite` mode stores only the chain structure, and its exits still fetch PSBTs from the indexer. See [Exit data available offline](https://github.com/arkade-os/ts-sdk/blob/master/packages/sdk/ADVANCED.md#exit-data-available-offline).
 
 ### Running the wallet in a service worker
 
@@ -1169,8 +1174,9 @@ package. To use another implementation, set it for every provider with
 `configureEventSource((url) => new EventSource(url))`, or for one provider with
 `new RestIndexerProvider(url, { eventSource })`. The SDK tries the provider's option first,
 then `configureEventSource`, then `fetch`, then a global `EventSource`. Where none of them can
-open a stream, settlement fails with a typed `EventSourceUnavailableError`, and contract
-watching warns once and falls back to its failsafe polling.
+open a stream, settlement fails with a typed `EventSourceUnavailableError`. Contract watching
+warns once and stops listening: the wallet's own contracts update only when the wallet syncs,
+on a read or a `refreshVtxos()` call, and watch-only scripts are still polled.
 
 Call `await wallet.dispose()` when the script is done. It stops the wallet's background tasks,
 so the process can exit.
@@ -1251,7 +1257,7 @@ This is required for MuSig2 settlements and cryptographic operations.
 
 ### Contract Management
 
-`Wallet` and `ServiceWorkerWallet` watch the wallet's address, and every contract you register, through a `ContractManager`. It reconnects on its own and polls as a failsafe, and `notifyIncomingFunds()` and `waitForIncomingFunds()` use it. [Contract Management](https://github.com/arkade-os/ts-sdk/blob/master/packages/sdk/ADVANCED.md#contract-management) also covers compiler artifacts, compiling source, the HD look-ahead window and restoring plugin state.
+`Wallet` and `ServiceWorkerWallet` watch the wallet's address, and every contract you register, through a `ContractManager`, which `notifyIncomingFunds()` and `waitForIncomingFunds()` use. It reconnects on its own. Its failsafe poll replays what the wallet's syncs stored, and asks the indexer only about watch-only scripts. [Contract Management](https://github.com/arkade-os/ts-sdk/blob/master/packages/sdk/ADVANCED.md#contract-management) also covers compiler artifacts, compiling source, the HD look-ahead window and restoring plugin state.
 
 ### Repository Pattern
 
