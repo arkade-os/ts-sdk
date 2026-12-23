@@ -4122,7 +4122,8 @@ export class Wallet
 
     /**
      * Serializes `settle`/`send` so VtxoManager's background renewal can't race user
-     * transactions for the same inputs; with `concurrentSpending`, only until inputs are reserved.
+     * transactions for the same inputs. With `concurrentSpending`, and for a collab-exit recovery,
+     * only until inputs are reserved.
      */
     private _txLock: Promise<void> = Promise.resolve();
     // Every input (boarding included) of an intent a live settle owns; reconciliation skips them.
