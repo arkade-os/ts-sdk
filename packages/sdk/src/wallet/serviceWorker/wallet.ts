@@ -2037,6 +2037,11 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
                 }
             },
 
+            // The page has no manager of its own to dispose: the wallet's disposal ends this one.
+            get isDisposed(): boolean {
+                return wallet.disposed;
+            },
+
             async dispose(): Promise<void> {
                 // The worker owns this manager's lifecycle.
             },

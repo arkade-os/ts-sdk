@@ -1099,6 +1099,23 @@ describe("ServiceWorkerWallet", () => {
         });
     });
 
+    it("reports its contract manager disposed once the wallet is", async () => {
+        const { navigatorServiceWorker, serviceWorker } = createServiceWorkerHarness((message) => ({
+            id: message.id,
+            tag: messageTag,
+            type: `${message.type}_SUCCESS`,
+            payload: {},
+        }));
+        vi.stubGlobal("navigator", { serviceWorker: navigatorServiceWorker } as any);
+        const wallet = createSWWallet(serviceWorker as any, messageTag);
+        const manager = await wallet.getContractManager();
+        expect(manager.isDisposed).toBe(false);
+
+        await wallet.dispose();
+
+        expect(manager.isDisposed).toBe(true);
+    });
+
     it("cosignOnchainTx sends a Transaction as base64 PSBT and sendOnchain forwards params", async () => {
         const { navigatorServiceWorker, serviceWorker } = createServiceWorkerHarness((message) => {
             if (message.type === "COSIGN_ONCHAIN_TX" || message.type === "SEND_ONCHAIN") {
