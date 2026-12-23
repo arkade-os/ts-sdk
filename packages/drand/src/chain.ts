@@ -1,5 +1,6 @@
 /** A drand network. Its chain hash commits to the genesis, the period and the group key. */
 export interface DrandChain {
+    /** Tells chains apart. Do not compare the objects: `import` and `require` load separate ones. */
     readonly chainHash: string;
     /** Unix seconds of round 1. */
     readonly genesis: number;
