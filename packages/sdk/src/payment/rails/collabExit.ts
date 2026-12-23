@@ -29,16 +29,20 @@ const MAX_FEE_ROUNDS = 32;
 /** Sats the executor may charge over the quote at least: room for the operator to raise its fee. */
 const MIN_FEE_HEADROOM = 500;
 
-/**
- * Minutes a funding coin must outlive the quote, so it can still be sent back offchain: the
- * reclaim takes it after 60, its loop runs every 10, and 5 are margin.
- */
-const FUNDING_EXPIRY_MARGIN_MINUTES = 60 + 10 + 5;
+/** Minutes the funding send may take to reach the operator, a wait for the wallet included. */
+const FUNDING_WAIT_MINUTES = 5;
 
-/** The floor from now: the reclaim's hour counts from the send, so `send` takes its own. */
-function fundingFloor(): InputExpiryFloor {
-    const seconds = Math.floor(Date.now() / 1000) + FUNDING_EXPIRY_MARGIN_MINUTES * 60;
-    return { kind: "time", value: BigInt(seconds) };
+/**
+ * Minutes a funding coin must outlive the send, so it can still be sent back offchain: the
+ * reclaim takes it after 60, its loop runs every 10, and the send's own wait is the margin.
+ */
+const FUNDING_EXPIRY_MARGIN_MINUTES = 60 + 10 + FUNDING_WAIT_MINUTES;
+
+const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+/** The floor from `now`: the reclaim's hour counts from the send, so `send` takes its own. */
+function fundingFloor(now = nowSeconds()): InputExpiryFloor {
+    return { kind: "time", value: BigInt(now + FUNDING_EXPIRY_MARGIN_MINUTES * 60) };
 }
 
 type CollabExitExecutor = Pick<
@@ -354,7 +358,8 @@ export function collabExitRail(deps: {
                 total,
                 send: async () =>
                     makeHandle(COLLAB_EXIT_RAIL, async (emit) => {
-                        const inputExpiryFloor = fundingFloor();
+                        const now = nowSeconds();
+                        const inputExpiryFloor = fundingFloor(now);
                         // Before registering: a quote held a while can find its coins short of a
                         // floor taken from now, and a contract must not be left unfunded.
                         const coins = await fundingCoins(
@@ -376,6 +381,7 @@ export function collabExitRail(deps: {
                             recipients: [{ address: contract, amount: total }],
                             ...(selectedVtxos ? { selectedVtxos } : {}),
                             inputExpiryFloor,
+                            validUntil: now + FUNDING_WAIT_MINUTES * 60,
                         });
                         const result = {
                             railId: COLLAB_EXIT_RAIL,

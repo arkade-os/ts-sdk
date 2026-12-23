@@ -1,8 +1,9 @@
 import { hex } from "@scure/base";
 import { describe, expect, it, vi } from "vitest";
-import { ArkAddress } from "../../src";
+import { ArkAddress, SendDeadlineExceededError, type SendParams } from "../../src";
 import { collabExitRail, CollabExitReturnedError } from "../../src/payment/rails/collabExit";
 import type { CollabExitStatus } from "../../src/wallet/executor";
+import { assertSendDeadline } from "../../src/wallet/sendDeadline";
 import type { RouterContext } from "../../src/payment/types";
 
 const segwit = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
@@ -216,22 +217,22 @@ describe("collabExitRail", () => {
             expect(await named(expiring(80))).toBe(true);
         });
 
-        it("passes the floor to send, for the named coins and the unselected alike", async () => {
+        it("passes the floor and a deadline to send, for the named coins and the unselected alike", async () => {
             const send = vi.fn(async () => "txFUND");
             const quote = await rail().quote(req, ctx(send));
-            // A quote held past the margin: the floor counts from the send, not the quote.
+            // A quote held past the margin: both count from the send, not the quote.
             vi.useFakeTimers({ toFake: ["Date"] });
             vi.setSystemTime(Date.now() + 30 * 60_000);
-            const before = BigInt(Math.floor(Date.now() / 1000) + 75 * 60);
+            const now = Math.floor(Date.now() / 1000);
             try {
                 await (await quote.send()).settled();
             } finally {
                 vi.useRealTimers();
             }
-            const [[params]] = send.mock.calls as unknown as [
-                [{ inputExpiryFloor: { value: bigint } }],
-            ];
-            expect(params.inputExpiryFloor.value >= before).toBe(true);
+            const [[params]] = send.mock.calls as unknown as [[SendParams]];
+            expect(params.inputExpiryFloor).toEqual({ kind: "time", value: BigInt(now + 75 * 60) });
+            // 70 minutes under the floor: the reclaim's hour and its loop
+            expect(params.validUntil).toBe(now + 5 * 60);
 
             const coin = lasting(20_000);
             const named = await rail().quote({ ...req, selectedVtxos: [coin] as never }, ctx(send));
@@ -240,7 +241,28 @@ describe("collabExitRail", () => {
                 recipients: [{ address: contract, amount: 10_304 }],
                 selectedVtxos: [coin],
                 inputExpiryFloor: { kind: "time", value: expect.any(BigInt) },
+                validUntil: expect.any(Number),
             });
+        });
+
+        it("fails with nothing sent when the send waits past its deadline", async () => {
+            // the wallet's own check, after its lock was held for six minutes
+            const send = vi.fn(async ({ validUntil }: SendParams) => {
+                vi.setSystemTime(Date.now() + 6 * 60_000);
+                assertSendDeadline(validUntil);
+                return "txFUND";
+            });
+            const quote = await rail().quote(req, ctx(send as never));
+            vi.useFakeTimers({ toFake: ["Date"] });
+            try {
+                const handle = await quote.send();
+                const seen: string[] = [];
+                handle.subscribe((u) => seen.push(u.status));
+                await expect(handle.settled()).rejects.toThrow(SendDeadlineExceededError);
+                expect(seen).toEqual(["pending", "failed"]);
+            } finally {
+                vi.useRealTimers();
+            }
         });
 
         it("registers nothing when the coins fall under the floor between the quote and the send", async () => {
@@ -272,6 +294,7 @@ describe("collabExitRail", () => {
         expect(send).toHaveBeenCalledWith({
             recipients: [{ address: contract, amount: 10_304 }],
             inputExpiryFloor: { kind: "time", value: expect.any(BigInt) },
+            validUntil: expect.any(Number),
         });
         expect(ex.registerCollabExit.mock.invocationCallOrder[0]).toBeLessThan(
             send.mock.invocationCallOrder[0],
