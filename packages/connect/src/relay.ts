@@ -34,7 +34,7 @@ export interface RelayHooks {
     /** Runs for each claimed request, for example to show that the app is there. */
     onRequest?: (method: string) => void;
     /** An authentic request stays unanswered: it is more than two minutes ahead of this device's
-     * clock, or it came after its deadline. */
+     * clock, or more than five minutes old, which can also mean that this clock is fast. */
     onDrop?: (reason: "clock" | "expired") => void;
 }
 
@@ -188,16 +188,17 @@ export function relayTransport(bus: EventBus, secret: Uint8Array, wallet: string
     });
 
     return {
-        async request(request, expiresAtMs = deadline(request.method)) {
+        async request(request) {
             if (!isRequest(request)) throw new TypeError("Invalid request");
             if (pending.size >= 32) throw new Error("Too many pending requests");
-            const expiration = String(Math.floor(expiresAtMs / 1000));
+            // Longer than the app waits for a read, or a closed wallet would never see a `logout`.
+            const expiration = String(Math.floor((Date.now() + MAX_REQUEST_MS) / 1000));
             const events = socket.encode(request, ["expiration", expiration]);
             const id = events[0].id;
             return new Promise<Response>((resolve, reject) => {
                 const timer = setTimeout(
                     () => fail(id, new DOMException("Wallet request timed out", "TimeoutError")),
-                    expiresAtMs - Date.now(),
+                    deadline(request.method) - Date.now(),
                 );
                 pending.set(id, { method: request.method, resolve, reject, timer });
                 socket.send(events).catch((error) => fail(id, error));
@@ -223,7 +224,7 @@ export function serveRelay(
         onRequest?.(request.method);
         let response: Response;
         try {
-            response = await handle(request, Math.min(expires, Date.now() + MAX_REQUEST_MS));
+            response = await handle(request, Math.min(expires, deadline(request.method)));
         } catch {
             response = refusal(request.method, "INTERNAL", "Wallet request failed");
         }

@@ -14,7 +14,7 @@ export interface Response {
 }
 export type Handler = (request: Request, expiresAtMs: number) => Promise<Response>;
 export interface Transport {
-    request(request: Request, expiresAtMs?: number): Promise<Response>;
+    request(request: Request): Promise<Response>;
     close(): void;
 }
 

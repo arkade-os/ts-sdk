@@ -45,8 +45,9 @@ export function client(transport: Transport, params: ConnectParams, info: Info) 
         /** Ends local communication only. The grant stays valid, see `logout`. */
         close: () => transport.close(),
         /** Ends the grant in the wallet, then closes. If the wallet does not answer, this rejects and
-         * stays open for another try. Do not let the user wait for it. In a frame the wallet alone
-         * ends the grant. */
+         * stays open for another try. A wallet that is closed for the next five minutes never learns
+         * of it, so tell the user to end the connection there too. Do not let the user wait for it.
+         * In a frame the wallet alone ends the grant. */
         async logout() {
             try {
                 checkAccess("logout");

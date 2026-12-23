@@ -34,12 +34,13 @@ export function embeddedTransport(walletOrigin: string): Transport {
     let closed = false;
 
     return {
-        async request(request, expiresAtMs = deadline(request.method)) {
+        async request(request) {
             if (closed) throw new Error("Frame closed");
             if (!isRequest(request)) throw new TypeError("Invalid request");
             if (pending.size >= 32) throw new Error("Too many pending requests");
             const id = crypto.randomUUID();
             const { method } = request;
+            const expiresAtMs = deadline(method);
             return new Promise<Response>((resolve, reject) => {
                 function cleanup() {
                     clearTimeout(timer);

@@ -58,7 +58,11 @@ async function setup() {
     });
     const requests = () => events.filter((e) => e.kind === 23194);
     const announcements = () => events.filter((e) => e.kind === 13194);
-    return { app, link, bus, wallet, requests, announcements, listeners };
+    // A strfry relay delivers the last five minutes again to a new subscription.
+    const replay = () => {
+        for (const event of requests()) for (const receive of listeners) receive(event);
+    };
+    return { app, link, bus, wallet, requests, announcements, listeners, replay };
 }
 
 async function answerPairing(
@@ -268,7 +272,7 @@ test("resumes only a confirmed wallet and names the earlier key when the app pai
 });
 
 test("serves a saved pairing after a restart without a prompt or an announcement", async () => {
-    const { app, bus, link, wallet, requests, announcements, listeners } = await setup();
+    const { app, bus, link, wallet, requests, announcements, listeners, replay } = await setup();
     const key = generateSecretKey();
     const paired = pairWallet(bus, app, link, Date.now(), async () => true);
     const saved = JSON.parse(JSON.stringify(await approvePairing(link, wallet)));
@@ -294,11 +298,10 @@ test("serves a saved pairing after a restart without a prompt or an announcement
     expect(announcements()).toHaveLength(1);
     expect(approve).not.toHaveBeenCalled();
 
-    // A relay delivers the last five minutes again to a new subscription.
-    for (const event of requests()) for (const receive of listeners) receive(event);
+    replay();
     await vi.waitFor(() => expect(claim).toHaveBeenCalledTimes(3));
     const [event] = requests();
-    expect(claimed.get(event.id)).toBe((event.created_at + 60) * 1000);
+    expect(claimed.get(event.id)).toBe((event.created_at + 300) * 1000);
     expect(onRequest.mock.calls).toEqual([["get_info"], ["get_info"]]);
 
     again.revoke();
@@ -387,6 +390,30 @@ test("an app ends the connection in the wallet before it gets an answer", async 
     again.close();
     service.close();
     expect(listeners.size).toBe(0);
+});
+
+test("a wallet that was closed for some minutes still learns of a logout", async () => {
+    vi.useFakeTimers();
+    const { app, bus, link, wallet, replay } = await setup();
+    const key = generateSecretKey();
+    const paired = pairWallet(bus, app, link, Date.now(), async () => true);
+    const saved = await approvePairing(link, wallet);
+    const first = await servePairing(bus, key, saved, wallet, { announce: true });
+    const connection = await paired;
+    first.close();
+    const unanswered = expect(connection.logout()).rejects.toMatchObject({ name: "TimeoutError" });
+    await vi.advanceTimersByTimeAsync(240_000);
+    await unanswered;
+    const onLogout = vi.fn();
+    const onDrop = vi.fn();
+    const again = await servePairing(bus, key, saved, wallet, { onLogout, onDrop });
+    replay();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onLogout).toHaveBeenCalledOnce();
+    // The get_info of the pairing came again too, and it was answered before.
+    expect(onDrop).not.toHaveBeenCalled();
+    connection.close();
+    again.close();
 });
 
 test.each(["declines", "gives up"])("tells the wallet when the app %s", async (action) => {

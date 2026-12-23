@@ -95,22 +95,18 @@ test("accepts parts of up to 60,000 bytes", () => {
 });
 
 test.each([
-    ["get_balance", 60, 60],
-    ["ark_pay", 300, 300],
-    ["ark_pay", 500, 300],
-])("gives %s a deadline (seconds: %i, accepted: %i)", async (method, seconds, accepted) => {
+    ["get_balance", 60],
+    ["ark_pay", 300],
+])("waits for %s for %i seconds, but a relay can deliver it for 300", async (method, seconds) => {
     vi.useFakeTimers({ now: 1_800_000_000_000 });
     const handle = vi.fn<Handler>(async () => ({ result_type: method, result: {} }));
     const { client, sent, deliver, close } = setup(handle);
     const now = Date.now();
-    const result = client.request(
-        { method, params: {} },
-        ...(seconds > 300 ? [now + seconds * 1000] : []),
-    );
+    const result = client.request({ method, params: {} });
     const timeout = expect(result).rejects.toMatchObject({ name: "TimeoutError" });
-    expect(sent[0].tags).toContainEqual(["expiration", String(now / 1000 + seconds)]);
+    expect(sent[0].tags).toContainEqual(["expiration", String(now / 1000 + 300)]);
     deliver(sent[0]);
-    expect(handle).toHaveBeenCalledExactlyOnceWith(expect.anything(), now + accepted * 1000);
+    expect(handle).toHaveBeenCalledExactlyOnceWith(expect.anything(), now + seconds * 1000);
     await vi.advanceTimersByTimeAsync(seconds * 1000 - 1);
     expect(vi.getTimerCount()).toBe(1);
     await vi.advanceTimersByTimeAsync(1);
@@ -145,7 +141,7 @@ test("reports a request that came too late, but not one that a relay repeats", a
     const pending = Promise.allSettled([client.request(request), client.request(request)]);
     deliver(sent[0]);
     expect(calls).toHaveLength(1);
-    vi.setSystemTime(Date.now() + 60_000);
+    vi.setSystemTime(Date.now() + 300_000);
     for (const event of [sent[0], sent[1], sent[1]]) deliver(event);
     expect(onDrop).toHaveBeenCalledExactlyOnceWith("expired");
     expect(calls).toHaveLength(1);
@@ -233,7 +229,7 @@ test("drops partial messages, limits size and cleans up pending requests on clos
         name: "TimeoutError",
         message: "Wallet request timed out",
     });
-    await vi.advanceTimersByTimeAsync(120_000);
+    await vi.advanceTimersByTimeAsync(300_000);
     await timeout;
     expect(vi.getTimerCount()).toBe(0);
     deliver(sent[1]);
