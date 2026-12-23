@@ -200,31 +200,6 @@ export async function servePairing(
     });
 }
 
-/** `approvePairing` and `servePairing` in a row, for a wallet that does not store connections. After
- * a failure it takes the app out of `prefixes`. */
-export async function answerPairing(
-    bus: EventBus,
-    secret: Uint8Array,
-    link: string,
-    wallet: WalletOptions,
-    options: ServeOptions = {},
-): Promise<ServedPairing> {
-    const { prefixes } = wallet;
-    const { pubkey, metadata } = parsePairing(link);
-    const prefix = metadata.arkade.prefix ?? "";
-    const held = prefixes.get(prefix)?.includes(pubkey);
-    const saved = await approvePairing(link, wallet, options.signal);
-    try {
-        return await servePairing(bus, secret, saved, wallet, { ...options, announce: true });
-    } catch (error) {
-        // Nothing was signed under this name, and the app pairs again with a new key.
-        const owners = prefixes.get(prefix)?.filter((id) => held || id !== pubkey);
-        if (owners?.length) prefixes.set(prefix, owners);
-        else prefixes.delete(prefix);
-        throw error;
-    }
-}
-
 /** Resume with the original start time in milliseconds. Use a trusted bus for the selected relays. */
 export async function pairWallet(
     bus: EventBus,

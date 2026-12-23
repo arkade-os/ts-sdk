@@ -126,10 +126,9 @@ it.each([
     "nostr:delegation:",
     "lnurl-session:1",
     "By_signing_this_message",
-    "home-consent",
 ])("refuses the reserved signing name %s before prompting", async (prefix) => {
     const approve = vi.fn(async () => true);
-    const { connect } = wallet({ approve, reservedPrefixes: ["home-"] });
+    const { connect } = wallet({ approve });
     await expect(connect(named(prefix))).rejects.toMatchObject({
         code: "UNEXPLAINED",
         message: "This signing name is reserved",

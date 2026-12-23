@@ -1,7 +1,5 @@
 import { ArkAddress, asset, networks, type NetworkName } from "@arkade-os/sdk";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
-import { sha256 } from "@noble/hashes/sha2.js";
-import { utf8ToBytes } from "@noble/hashes/utils.js";
 import { hex } from "@scure/base";
 
 export interface Request {
@@ -149,11 +147,9 @@ export function point(value: unknown): asserts value is string {
     secp256k1.Point.fromHex("02" + value);
 }
 
-const sighashDomains = ["TapSighash", "ArkadeTapSighash"].map((tag) =>
-    hex.encode(sha256(utf8ToBytes(tag))).repeat(2),
-);
 // Texts that a wallet key signs elsewhere start with these: Nostr events and delegations, the
-// SDK's swap secrets, LNURL sessions and exchange logins.
+// SDK's swap secrets, LNURL sessions and exchange logins. No name can start like a Taproot sighash,
+// whose tag hash begins with a byte outside of ASCII.
 const reservedNames = [
     "[0,",
     "Arkade-",
@@ -165,18 +161,13 @@ const reservedNames = [
 /** An app with one of the names can reproduce the signed bytes of an app with the other. */
 export const overlaps = (a: string, b: string) => a.startsWith(b) || b.startsWith(a);
 
-export function checkPrefix(
-    prefix: unknown,
-    reserved: readonly string[] = [],
-): asserts prefix is string {
+export function checkPrefix(prefix: unknown): asserts prefix is string {
     requireThat(
         typeof prefix === "string" && /^[ -~]{4,64}$/.test(prefix),
         "Expected a signing name of 4–64 printable ASCII characters",
     );
-    const bytes = hex.encode(utf8ToBytes(prefix));
     requireThat(
-        !sighashDomains.some((tag) => tag.startsWith(bytes)) &&
-            ![...reservedNames, ...reserved].some((name) => overlaps(name, prefix)),
+        !reservedNames.some((name) => overlaps(name, prefix)),
         "This signing name is reserved",
     );
 }

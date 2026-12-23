@@ -41,14 +41,11 @@ test("the draft app path binds a canonical origin and network coin type", () => 
     expect(() => appKeyPath(origin + "/game", true)).toThrow();
 });
 
-test("prefix reservations exclude collisions in both directions", () => {
-    for (const other of ["arkade", prefix, prefix + "-v2"]) {
-        expect(() => checkPrefix(prefix, [other])).toThrow("reserved");
-    }
+test("a signing name is 4 to 64 printable ASCII characters", () => {
     for (const invalid of ["abc", "x".repeat(65), "abcd\n", "café"]) {
         expect(() => checkPrefix(invalid)).toThrow("printable ASCII");
     }
-    checkPrefix(prefix, ["arkade-wallet"]);
+    for (const valid of ["pass", "x".repeat(64)]) checkPrefix(valid);
 });
 
 test("all-digit hex and fixed-width little-endian uint have explicit interpretations", () => {

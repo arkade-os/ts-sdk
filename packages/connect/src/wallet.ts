@@ -11,7 +11,6 @@ import {
     checkBalance,
     checkInfo,
     checkPayment,
-    checkPrefix,
     ended,
     endOf,
     isSettled,
@@ -74,8 +73,6 @@ export interface WalletOptions {
      * between all peers and store it before the app gets a signature. Keep it after a revoke,
      * because signatures stay valid. */
     prefixes: Map<string, string[]>;
-    /** Texts that this wallet signs itself. No signing name can start like one of them. */
-    reservedPrefixes?: readonly string[];
     /** Ask the user, and close the prompt when the signal aborts. Throw a `ConnectError` to
      * refuse with another code than `USER_REJECTED`, for example `INSUFFICIENT_BALANCE`. */
     approve: (request: Approval, signal: AbortSignal) => Promise<boolean>;
@@ -192,7 +189,6 @@ export function session(
         live(grant, expiresAtMs);
         const { arkade } = grant.metadata;
         const { prefix } = arkade;
-        if (prefix) checkPrefix(prefix, options.reservedPrefixes);
         requireThat(
             arkade.network === network && arkade.operatorPubkey === operatorPubkey,
             "Network or operator mismatch",

@@ -7,13 +7,14 @@ import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from "nost
 import { afterEach, expect, test, vi } from "vitest";
 import { pairingLink, parsePairing } from "../src/links.js";
 import {
-    answerPairing,
     approvePairing,
     pairWallet,
     resumeRelay,
     servePairing,
+    type ServeOptions,
 } from "../src/pairing.js";
 import { relayTransport, type EventBus } from "../src/relay.js";
+import type { WalletOptions } from "../src/wallet.js";
 
 async function setup() {
     const app = generateSecretKey();
@@ -58,6 +59,17 @@ async function setup() {
     const requests = () => events.filter((e) => e.kind === 23194);
     const announcements = () => events.filter((e) => e.kind === 13194);
     return { app, link, bus, wallet, requests, announcements, listeners };
+}
+
+async function answerPairing(
+    bus: EventBus,
+    secret: Uint8Array,
+    link: string,
+    wallet: WalletOptions,
+    options?: ServeOptions,
+) {
+    const saved = await approvePairing(link, wallet);
+    return servePairing(bus, secret, saved, wallet, { ...options, announce: true });
 }
 
 afterEach(() => {
@@ -254,21 +266,6 @@ test("resumes only a confirmed wallet and names the earlier key when the app pai
         expect.any(AbortSignal),
     );
 });
-
-test.each([undefined, "https://other.example", "app"])(
-    "gives the signing name back after a failed announcement (earlier owner: %s)",
-    async (earlier) => {
-        const { app, bus, link, wallet, listeners } = await setup();
-        const owners = earlier && [earlier === "app" ? getPublicKey(app) : earlier];
-        if (owners) wallet.prefixes.set("demo", owners);
-        const offline = { ...bus, publish: () => Promise.reject(new Error("Relay offline")) };
-        await expect(answerPairing(offline, generateSecretKey(), link, wallet)).rejects.toThrow(
-            "Relay offline",
-        );
-        expect(wallet.prefixes.get("demo")).toEqual(owners);
-        expect(listeners.size).toBe(0);
-    },
-);
 
 test("serves a saved pairing after a restart without a prompt or an announcement", async () => {
     const { app, bus, link, wallet, requests, announcements, listeners } = await setup();
