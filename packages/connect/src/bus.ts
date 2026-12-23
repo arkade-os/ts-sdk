@@ -5,8 +5,9 @@ import { MAX_REQUEST_MS } from "./protocol.js";
 import type { EventBus } from "./relay.js";
 
 /** An `EventBus` with one socket per relay. It dials again with back-off, or at once if there is
- * something to publish. `publish` gives each relay five seconds. The bus starts offline. `onState`
- * runs when the first relay is connected and when the last one is gone. */
+ * something to publish. `publish` gives each relay five seconds, and its error ends with the text of
+ * a relay that refused. The bus starts offline. `onState` runs when the first relay is connected and
+ * when the last one is gone. */
 export function relayBus(
     relays: string[],
     { onState }: { onState?: (online: boolean) => void } = {},
@@ -17,7 +18,8 @@ export function relayBus(
     let closed = false;
 
     function relay(url: string) {
-        const waiting = new Set<{ event: Event; settle: (accepted: boolean) => void }>();
+        type Settle = (accepted: boolean, reason?: unknown) => void;
+        const waiting = new Set<{ event: Event; settle: Settle }>();
         let socket: WebSocket | undefined;
         let openedAt: number | undefined;
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -62,10 +64,10 @@ export function relayBus(
             if (++connected === 1) onState?.(true);
         }
 
-        function read([type, id, value]: [string, string, never]) {
+        function read([type, id, value, reason]: [string, string, never, unknown]) {
             if (type === "EVENT") subscriptions.get(id)?.receive(value);
             if (type === "OK" && typeof value === "boolean")
-                for (const { event, settle } of waiting) if (event.id === id) settle(value);
+                for (const { event, settle } of waiting) if (event.id === id) settle(value, reason);
             if (type === "CLOSED" && subscriptions.has(id)) drop();
         }
 
@@ -98,11 +100,11 @@ export function relayBus(
                         // The network can be gone without a close event.
                         if (opened && opened === openedAt) drop();
                     }, 5_000);
-                    function settle(accepted: boolean) {
+                    function settle(accepted: boolean, reason?: unknown) {
                         clearTimeout(limit);
                         waiting.delete(item);
                         if (accepted) resolve();
-                        else reject();
+                        else reject(reason);
                     }
                     waiting.add(item);
                     if (!socket) dial();
@@ -122,8 +124,13 @@ export function relayBus(
             if (closed) throw new Error("Relay closed");
             try {
                 await Promise.any(all.map(({ publish }) => publish(event)));
-            } catch {
-                throw new DOMException("No relay accepted the event", "NetworkError");
+            } catch (error) {
+                const { errors } = error as AggregateError;
+                const reason = errors.find((text) => text && typeof text === "string");
+                throw new DOMException(
+                    "No relay accepted the event" + (reason ? ": " + reason.slice(0, 200) : ""),
+                    "NetworkError",
+                );
             }
         },
         subscribe(filter, receive) {

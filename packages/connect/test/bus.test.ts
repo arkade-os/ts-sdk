@@ -81,10 +81,15 @@ test("subscribes before it publishes, and waits for a relay that accepts", async
         );
 });
 
-test("rejects once every relay has refused", async () => {
-    const refuse = ([, { id }]: any[], send: (reply: unknown) => void) => send(["OK", id, false]);
-    const bus = open([await relay(refuse), await relay(refuse)]);
-    await expect(bus.publish(signed())).rejects.toMatchObject(failure);
+test("rejects once every relay has refused, and says why", async () => {
+    const refuse = (...reason: unknown[]) =>
+        relay(([, { id }], send) => send(["OK", id, false, ...reason]));
+    const reason = "invalid: ephemeral event expired".padEnd(500, "!");
+    const bus = open([await refuse(), await refuse(reason)]);
+    await expect(bus.publish(signed())).rejects.toMatchObject({
+        ...failure,
+        message: "No relay accepted the event: " + reason.slice(0, 200),
+    });
 });
 
 test("is online while one relay is connected", async () => {
