@@ -1319,22 +1319,6 @@ describe("VtxoManager - recovery destination pins the active signer (Section 6)"
         expect(settle.mock.calls[0][0].outputs[0].address).toBe(ACTIVE_ADDRESS);
     });
 
-    it("recoverCollabExitCoin rotates to the active signer before settling a deprecated-signer coin", async () => {
-        const coin = makeVtxo("default-" + DEP_A, 5000, "swept");
-        const { wallet, settle, rotateServerSigner } = createRecoveryMockWallet({
-            walletSigner: DEP_A,
-            info: makeInfo(ACTIVE, [{ pubkey: DEP_A, cutoffDate: BigInt(NOW_S + 5000) }]),
-            contractsWithVtxos: [cwv(DEP_A, [coin])],
-        });
-
-        await newManager(wallet).recoverCollabExitCoin(coin as never, (params) =>
-            wallet.settle(params),
-        );
-
-        expect(rotateServerSigner).toHaveBeenCalledOnce();
-        expect(settle.mock.calls[0][0].outputs[0].address).toBe(ACTIVE_ADDRESS);
-    });
-
     it("recoverVtxos does NOT rotate on a current-snapshot wallet (guard is a no-op)", async () => {
         const script = "default-" + ACTIVE;
         const { wallet, settle, rotateServerSigner } = createRecoveryMockWallet({

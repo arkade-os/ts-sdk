@@ -1617,9 +1617,6 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
         const info = await this.getInfoProvider()?.getInfo();
         const estimator = new Estimator(info?.fees.intentFee ?? {});
         const { payable, net } = priceSettlementInputs([coin], estimator);
-        // As the other recoveries: a coin under a deprecated signer re-mints under the active one.
-        // Not once disposed: the check reads the contracts, which starts a new contract manager.
-        if (info && !this.disposed) await this.rotateForRecoverableInputs([coin], info);
         const address = await wallet.getAddress();
         const amount =
             payable.length > 0

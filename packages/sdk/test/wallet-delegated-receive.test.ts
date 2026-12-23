@@ -689,14 +689,9 @@ describe("a collab exit the Executor does not process", () => {
 
     it("registers nothing when disposed while a recovery prices its coin", async () => {
         const { wallet, register, sign } = await batchPending();
-        // the signer has rotated meanwhile: pricing would read the contracts to move to the new one
         const info = await wallet.arkProvider.getInfo();
         const getInfo = vi.spyOn(wallet.arkProvider, "getInfo");
-        const release = held(getInfo, async () => ({
-            ...info,
-            signerPubkey: `02${"11".repeat(32)}`,
-            deprecatedSigners: [{ pubkey: info.signerPubkey, cutoffDate: BigInt(0) }],
-        }));
+        const release = held(getInfo, async () => info);
         const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
         const recovery = wallet.recoverCollabExits();
