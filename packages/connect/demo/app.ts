@@ -55,12 +55,14 @@ function page(id: string) {
         element(name).hidden = name !== id;
 }
 let connection: Connection | undefined;
+/** Names the connection behind a relay. */
+let appKey: string | undefined;
 let bus: ReturnType<typeof relayBus> | undefined;
 const storage = "skyvault.connection";
 const gliderPrice = 250;
 let availableSats: number | undefined;
-/** A purchase without a final answer. */
-let purchase: { id: string; at: string } | null = embedded
+/** A purchase without a final answer. Another connection would pay for it again. */
+let purchase: { id: string; at: string; appKey?: string } | null = embedded
     ? null
     : JSON.parse(sessionStorage.getItem("skyvault.purchase") ?? "null");
 function savePurchase(value: typeof purchase) {
@@ -82,7 +84,7 @@ function renderPurchase() {
             ? "Refresh your balance to check if you can buy a glider."
             : "A glider costs " + gliderPrice + " sats. You can still sign a pass or return.";
     element("check-payment").hidden = purchase === null;
-    element("again").hidden = !connection;
+    element("again").hidden = !connection || purchase?.appKey !== appKey;
     element("purchase-time").textContent = purchase?.at ?? "";
 }
 function closeTransport() {
@@ -171,13 +173,14 @@ async function resume(secret: Uint8Array, link: string, binding: RelayBinding) {
 async function pair() {
     const pending = JSON.parse(sessionStorage.getItem(storage) ?? "null");
     const secret = pending ? hex.decode(pending.key) : generateSecretKey();
+    appKey = getPublicKey(secret);
     if (pending?.binding) return resume(secret, pending.link, pending.binding);
     const startedAt = pending ? pending.startedAt : Date.now();
     const link = pending
         ? pending.link
         : pairingLink({
               ...request(),
-              pubkey: getPublicKey(secret),
+              pubkey: appKey,
               state: hex.encode(crypto.getRandomValues(new Uint8Array(16))),
               relays: [relay],
           });
@@ -280,6 +283,7 @@ async function buy() {
         savePurchase({
             id: hex.encode(crypto.getRandomValues(new Uint8Array(16))),
             at: new Date().toLocaleTimeString(),
+            appKey,
         });
     const receipt = await connection!.pay({
         id: purchase!.id,

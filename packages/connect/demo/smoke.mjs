@@ -235,6 +235,8 @@ try {
     await app.getByText("12,500 sats", { exact: true }).waitFor();
     assert.equal(await app.locator("#purchase-time").innerText(), requestedAt);
     assert.equal(await app.locator("#pay").isVisible(), false);
+    // This wallet does not know the purchase, so it would pay a second time.
+    assert.equal(await again.isVisible(), false);
     await checked.click();
     await app.locator("#pay:enabled").waitFor();
     await app.reload();

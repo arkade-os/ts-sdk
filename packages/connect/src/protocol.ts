@@ -68,7 +68,8 @@ export interface Balance {
     assets: { assetId: string; amount: string }[];
 }
 export interface Payment {
-    /** Chosen by the app: 16 random bytes in lowercase hex. The same id is always the same payment. */
+    /** Chosen by the app: 16 random bytes in lowercase hex. The same id is always the same payment,
+     * but only on one connection. After a new pairing the wallet would pay for it again. */
     id: string;
     address: string;
     amount: number;
