@@ -496,8 +496,8 @@ export class AezeedIdentity extends SeedIdentity {
     }
 
     /**
-     * Mints a new phrase dated today by the device clock; `mnemonic` is the user's backup. A clock
-     * over 30 days fast can make restore skip a retired signer the wallet used, until
+     * Mints a new phrase dated today by the device clock; `mnemonic` is the user's backup. A fast
+     * clock can date it after a signer's retirement, so restore skips that signer until
      * `restore({ ignoreBirthday: true })`.
      */
     static async generate(

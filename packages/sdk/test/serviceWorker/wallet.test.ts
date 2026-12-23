@@ -2297,6 +2297,58 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
         expect(getInitWalletMessage(serviceWorker).payload.lazyBoarding).toBe(true);
     });
 
+    it.each([false, true])(
+        "forwards the birthday in Unix seconds and replays it, for readonly=%s",
+        async (readonly) => {
+            const identity = SingleKey.fromHex(TEST_PRIVATE_KEY_HEX);
+            const { serviceWorker } = await setup(identity);
+            const factory = readonly ? ServiceWorkerReadonlyWallet : ServiceWorkerWallet;
+            const wallet = await factory.create({
+                serviceWorker: serviceWorker as any,
+                operatorUrl: "https://ark.test",
+                identity,
+                storage: storage(),
+                birthday: new Date(1797843601500),
+            });
+            expect(getInitializeMessage(serviceWorker).config.birthday).toBe(1797843601);
+
+            serviceWorker.postMessage.mockClear();
+            await (wallet as any).reinitialize();
+            expect(getInitializeMessage(serviceWorker).config.birthday).toBe(1797843601);
+        },
+    );
+
+    it.each([false, true])(
+        "rejects an invalid birthday on the page, for readonly=%s",
+        async (readonly) => {
+            const identity = SingleKey.fromHex(TEST_PRIVATE_KEY_HEX);
+            const { serviceWorker } = await setup(identity);
+            const factory = readonly ? ServiceWorkerReadonlyWallet : ServiceWorkerWallet;
+            await expect(
+                factory.create({
+                    serviceWorker: serviceWorker as any,
+                    operatorUrl: "https://ark.test",
+                    identity,
+                    storage: storage(),
+                    birthday: new Date(Number.NaN),
+                }),
+            ).rejects.toThrow(/birthday/);
+            expect(serviceWorker.postMessage).not.toHaveBeenCalled();
+        },
+    );
+
+    it("omits the birthday when unset", async () => {
+        const identity = SingleKey.fromHex(TEST_PRIVATE_KEY_HEX);
+        const { serviceWorker } = await setup(identity);
+        await ServiceWorkerWallet.create({
+            serviceWorker: serviceWorker as any,
+            operatorUrl: "https://ark.test",
+            identity,
+            storage: storage(),
+        });
+        expect(getInitializeMessage(serviceWorker).config.birthday).toBeUndefined();
+    });
+
     it("ServiceWorkerWallet.create uses the default operator URL when omitted", async () => {
         const identity = SingleKey.fromHex(TEST_PRIVATE_KEY_HEX);
         const { serviceWorker } = await setup(identity);

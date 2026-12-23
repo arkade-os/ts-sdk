@@ -1,6 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { hex } from "@scure/base";
-import { getNetwork, retiredDelegatePubKeys, type Network } from "../src/networks";
+import {
+    getNetwork,
+    pinnedSignerRetiredAt,
+    retiredDelegatePubKeys,
+    type Network,
+} from "../src/networks";
 import { DelegateContractHandler, delegateDiscoveryKeys } from "../src/contracts/handlers/delegate";
 import { DefaultVtxo } from "../src/script/default";
 import { DelegateVtxo } from "../src/script/delegate";
@@ -49,6 +54,55 @@ describe("retiredDelegatePubKeys", () => {
 
     it("matches compressed and x-only signer hex", () => {
         expect(retiredDelegatePubKeys(mutinynet, [MUTINYNET_SIGNER.slice(2)])).toHaveLength(1);
+    });
+
+    describe("with a birthday", () => {
+        const PINNED = 1797843600;
+        const at = (seconds: number) => new Date(seconds * 1000);
+        const signers = [MUTINYNET_SIGNER];
+
+        it("is empty for a birthday after the delegator retired", () => {
+            expect(retiredDelegatePubKeys(mutinynet, signers, at(PINNED + 1))).toEqual([]);
+            expect(
+                retiredDelegatePubKeys(getNetwork("bitcoin"), [BITCOIN_SIGNER], at(PINNED + 1)),
+            ).toEqual([]);
+        });
+
+        it("keeps the delegator at the retirement date and before it", () => {
+            expect(retiredDelegatePubKeys(mutinynet, signers, at(PINNED))).toHaveLength(1);
+            expect(retiredDelegatePubKeys(mutinynet, signers, at(PINNED - 1))).toHaveLength(1);
+        });
+
+        it("keeps the delegator without a usable birthday", () => {
+            expect(retiredDelegatePubKeys(mutinynet, signers, undefined)).toHaveLength(1);
+            expect(retiredDelegatePubKeys(mutinynet, signers, new Date(Number.NaN))).toHaveLength(
+                1,
+            );
+            expect(
+                retiredDelegatePubKeys(mutinynet, signers, new Date(Date.now() + 86_400_000)),
+            ).toHaveLength(1);
+        });
+    });
+
+    describe("pinnedSignerRetiredAt", () => {
+        it("answers for Arkade's deprecated signers only", () => {
+            expect(pinnedSignerRetiredAt(mutinynet, MUTINYNET_DEPRECATED_SIGNER.slice(2))).toBe(
+                1797843600,
+            );
+            expect(pinnedSignerRetiredAt(mutinynet, MUTINYNET_SIGNER.slice(2))).toBeUndefined();
+            expect(
+                pinnedSignerRetiredAt(getNetwork("bitcoin"), MUTINYNET_DEPRECATED_SIGNER.slice(2)),
+            ).toBeUndefined();
+            expect(
+                pinnedSignerRetiredAt(getNetwork("regtest"), FOREIGN_SIGNER.slice(2)),
+            ).toBeUndefined();
+        });
+
+        it("accepts a compressed key and skips a malformed one", () => {
+            expect(pinnedSignerRetiredAt(mutinynet, MUTINYNET_DEPRECATED_SIGNER)).toBe(1797843600);
+            expect(pinnedSignerRetiredAt(mutinynet, "zz")).toBeUndefined();
+            expect(pinnedSignerRetiredAt(mutinynet, "02")).toBeUndefined();
+        });
     });
 
     it("is empty for a foreign operator", () => {
