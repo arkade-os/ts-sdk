@@ -344,6 +344,20 @@ it.each(["USER_REJECTED", "INSUFFICIENT_BALANCE", "PAYMENT_FAILED", "RATE_LIMITE
     },
 );
 
+it("settles a payment that no wallet would take, also after the connection has ended", async () => {
+    vi.useFakeTimers();
+    const expires_at = Math.floor(Date.now() / 1000) + 10;
+    const app = await wallet().connect({ ...grant, expires_at });
+    const settled = (change: Partial<Payment>) =>
+        app.pay({ ...payment, ...change }).then(() => undefined, isSettled);
+    const wrong = [{ amount: 0 }, { label: "Glider\u202e" }, { address: "tark1" }, { id: "07" }];
+    for (const change of wrong) expect(await settled(change)).toBe(true);
+    vi.advanceTimersByTime(10_000);
+    expect(await settled(wrong[0])).toBe(true);
+    // An earlier request for this one may have been paid.
+    expect(await settled({})).toBe(false);
+});
+
 it("closes a stalled approval before the request times out and releases the session", async () => {
     vi.useFakeTimers();
     const approve = vi.fn(

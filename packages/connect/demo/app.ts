@@ -110,16 +110,14 @@ function action(id: string, run: () => Promise<void>) {
         try {
             await run();
         } catch (error) {
+            const ended = error instanceof ConnectError && error.code === "UNAUTHORIZED";
             if (connection && !embedded && relayUnavailable(error)) {
                 closeTransport();
                 page("reconnect");
-            } else if (
-                !connection ||
-                (error instanceof ConnectError && error.code === "UNAUTHORIZED")
-            )
-                disconnect();
+            } else if (!connection || ended) disconnect();
             const paying = id === "pay" || id === "again";
-            if (paying && isSettled(error)) savePurchase(null);
+            // Only `again` can follow a request that the wallet has paid.
+            if (paying && (isSettled(error) || (ended && id === "pay"))) savePurchase(null);
             if (error instanceof ConnectError && error.code === "INSUFFICIENT_BALANCE")
                 showBalance("Balance changed");
             if (paying && purchase) {

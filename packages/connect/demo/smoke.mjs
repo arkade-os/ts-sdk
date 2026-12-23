@@ -255,6 +255,15 @@ try {
     await left.reload();
     await left.getByText("Skyvault ended the connection").waitFor();
     assert.equal(await left.locator("#revoke").isVisible(), false);
+
+    // The grant ends before the first request of a purchase, so there is nothing to check.
+    await openWallet();
+    await app.locator("#accept").click();
+    await app.getByText("12,500 sats", { exact: true }).waitFor();
+    await app.clock.setFixedTime(new Date(Date.now() + 31 * 60_000));
+    await app.locator("#pay").click();
+    await app.getByText("Connection ended").waitFor();
+    assert.equal(await checked.isVisible(), false);
     assert.deepEqual(errors, []);
     console.log(
         "Relay resume after an outage and a wallet reload, address comparison, decline, pass, payment, contract return, revoke, forget and logout passed",
