@@ -319,6 +319,7 @@ describe("readRound", () => {
     it.each([
         ["throws", () => Promise.reject(new Error("Storage offline")), 0],
         ["never settles", () => new Promise<never>(() => {}), 500],
+        ["throws too late", () => new Promise<never>((_, reject) => setTimeout(reject, 400)), 1000],
     ])("skips a store that %s, and offers it the proof again", async (_case, broken, waited) => {
         vi.useFakeTimers({ now: 0 });
         try {
