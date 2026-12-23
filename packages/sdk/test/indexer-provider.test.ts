@@ -23,6 +23,58 @@ describe("RestIndexerProvider", () => {
         configureEventSource(undefined);
     });
 
+    describe("getAssetDetails", () => {
+        const assetId = "ab".repeat(32) + "0000";
+        const asset = { assetId, supply: "77", metadata: "01067469636b657203414243" };
+
+        it("shares only overlapping reads and decodes independent metadata", async () => {
+            mockFetch.mockImplementation(() => Promise.resolve(jsonResponse(asset)));
+            const provider = new RestIndexerProvider();
+            const results = await Promise.all(
+                Array.from({ length: 12 }, () => provider.getAssetDetails(assetId)),
+            );
+            expect(mockFetch).toHaveBeenCalledTimes(1);
+            expect(results[0].supply).toBe(77n);
+            expect(results[0].metadata).toEqual({ ticker: "ABC" });
+            expect(results[0].metadata).not.toBe(results[1].metadata);
+
+            mockFetch.mockResolvedValueOnce(jsonResponse({ ...asset, supply: "78" }));
+            expect((await provider.getAssetDetails(assetId)).supply).toBe(78n);
+            expect(mockFetch).toHaveBeenCalledTimes(2);
+        });
+
+        it("keeps different assets and provider instances separate", async () => {
+            const other = "cd".repeat(32) + "0000";
+            mockFetch.mockImplementation((url: string) =>
+                Promise.resolve(jsonResponse({ ...asset, assetId: url.split("/").pop() })),
+            );
+            const provider = new RestIndexerProvider();
+            const results = await Promise.all([
+                provider.getAssetDetails(assetId),
+                provider.getAssetDetails(other),
+                new RestIndexerProvider().getAssetDetails(assetId),
+            ]);
+            expect(results.map((result) => result.assetId)).toEqual([assetId, other, assetId]);
+            expect(mockFetch).toHaveBeenCalledTimes(3);
+        });
+
+        it("drops a failed shared read so the next call can recover", async () => {
+            mockFetch
+                .mockResolvedValueOnce(jsonResponse({}))
+                .mockResolvedValueOnce(jsonResponse(asset));
+            const provider = new RestIndexerProvider();
+            const first = provider.getAssetDetails(assetId);
+            const second = provider.getAssetDetails(assetId);
+            await Promise.all(
+                [first, second].map((read) =>
+                    expect(read).rejects.toThrow("Invalid get asset response"),
+                ),
+            );
+            expect((await provider.getAssetDetails(assetId)).supply).toBe(77n);
+            expect(mockFetch).toHaveBeenCalledTimes(2);
+        });
+    });
+
     describe("getVtxos", () => {
         it("serializes the current getVtxos query parameters", async () => {
             mockFetch.mockResolvedValueOnce(jsonResponse({ vtxos: [] }));

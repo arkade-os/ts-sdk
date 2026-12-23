@@ -8,11 +8,13 @@ import {
     DEFAULT_TEMPLATE_IDS,
 } from "../src/script/executor/executorTemplate";
 import {
+    collabExitMark,
     collabExitOutcome,
     delegatedContracts,
     COLLAB_EXIT_RECOVERY_KEY,
     COLLAB_EXIT_SUPPORT_TTL_MS,
     ExecutorManagerImpl,
+    type CollabExitRecoveryMark,
     watchExecutorContracts,
 } from "../src/wallet/executor";
 import { ExecutorContractHandler } from "../src/contracts/handlers/executor";
@@ -60,6 +62,69 @@ describe("RestExecutorProvider", () => {
             respond(body);
             await expect(provider.getInfo()).resolves.toEqual(info);
         }
+    });
+
+    it("forwards the signal when fetching executor info", async () => {
+        const info = makeInfo();
+        const { signal } = new AbortController();
+        respond(info);
+
+        await expect(
+            new RestExecutorProvider("https://executor.test").getInfo({ signal }),
+        ).resolves.toEqual(info);
+        expect(mockFetch).toHaveBeenCalledExactlyOnceWith("https://executor.test/v1/info", {
+            signal,
+        });
+    });
+
+    it("rejects promptly on abort and skips a queued info request when its slot opens", async () => {
+        const controller = new AbortController();
+        const reason = new Error("cancelled");
+        let resume!: () => void;
+        const slot = new Promise<void>((resolve) => {
+            resume = resolve;
+        });
+        let queued: Promise<Response> | undefined;
+        const gate = vi.spyOn(rateGate, "runHttp").mockImplementation((_, run) => {
+            queued = slot.then(run);
+            return queued;
+        });
+        try {
+            const provider = new RestExecutorProvider("https://executor.test");
+            const reading = provider.getInfo({ signal: controller.signal });
+            controller.abort(reason);
+            await expect(reading).rejects.toBe(reason);
+            await expect(provider.getInfo({ signal: controller.signal })).rejects.toBe(reason);
+            expect(gate).toHaveBeenCalledTimes(1);
+            resume();
+            await expect(queued).rejects.toBe(reason);
+            expect(mockFetch).not.toHaveBeenCalled();
+        } finally {
+            resume();
+            gate.mockRestore();
+        }
+    });
+
+    it("rejects an in-flight info request with the abort reason before the transport fails", async () => {
+        const controller = new AbortController();
+        const reason = new Error("cancelled");
+        let failFetch!: (error: Error) => void;
+        const pending = new Promise<Response>((_, reject) => {
+            failFetch = reject;
+        });
+        const started = new Promise<AbortSignal>((resolve) => {
+            mockFetch.mockImplementationOnce((_, init) => {
+                resolve(init.signal);
+                return pending;
+            });
+        });
+
+        const provider = new RestExecutorProvider("https://executor.test");
+        const reading = provider.getInfo({ signal: controller.signal });
+        expect(await started).toBe(controller.signal);
+        controller.abort(reason);
+        await expect(reading).rejects.toBe(reason);
+        failFetch(new Error("late transport failure"));
     });
 
     it("rejects info with a non-compressed key", async () => {
@@ -455,6 +520,14 @@ describe("RestExecutorProvider", () => {
             await expect(call()).rejects.toThrow(error);
         }
     });
+});
+
+it("forwards the wallet's info cancellation signal to the executor provider", async () => {
+    const provider = makeProvider();
+    const manager = new ExecutorManagerImpl(provider, wallet);
+    const { signal } = new AbortController();
+    await manager.getInfo({ signal });
+    expect(provider.getInfo).toHaveBeenCalledWith({ signal });
 });
 
 describe("ExecutorManagerImpl.register", () => {
@@ -1736,7 +1809,7 @@ describe("ExecutorManagerImpl.registerCollabExit", () => {
 describe("collabExitOutcome", () => {
     const coin = { txid: "ff".repeat(32), vout: 1 };
     const outpoint = `${coin.txid}:${coin.vout}`;
-    const marked = (marks: Record<string, string>) => ({
+    const marked = (marks: Record<string, CollabExitRecoveryMark>) => ({
         metadata: { [COLLAB_EXIT_RECOVERY_KEY]: marks },
     });
 
@@ -1781,11 +1854,17 @@ describe("collabExitOutcome", () => {
         [
             "a batch spend of a coin the row lists before its recovery ended",
             { settledBy: "txBATCH" },
-            marked({ [outpoint]: "" }),
+            marked({ [outpoint]: { attempt: "proof" } }),
             { status: "pending" },
         ],
     ])("reads %s", (_, spent, contract, expected) => {
         expect(collabExitOutcome({ ...coin, ...spent }, contract)).toEqual(expected);
+    });
+});
+
+describe("collabExitMark", () => {
+    it("does not list an attempt over a recorded commitment", () => {
+        expect(collabExitMark.begin("attempt", "proof")("txBATCH")).toBe("txBATCH");
     });
 });
 
@@ -1807,8 +1886,22 @@ describe("ExecutorManagerImpl.collabExitStatus", () => {
         script: pkScript,
         ...extra,
     });
-    const statusOf = (rows: object[], fundingTxid: string) => {
+    // a status that ends before its second read leaves that row queued
+    afterEach(() => void contractManager.getContracts.mockReset());
+
+    /** `marks` is the record on the row as read after the coins. */
+    const statusOf = (
+        rows: ReturnType<typeof row>[],
+        fundingTxid: string,
+        marks?: Record<string, CollabExitRecoveryMark>,
+    ) => {
         contractManager.getStoredContractsWithVtxos.mockResolvedValueOnce(rows);
+        contractManager.getContracts.mockResolvedValueOnce(
+            rows.map(({ contract }) => ({
+                ...contract,
+                metadata: { ...contract.metadata, [COLLAB_EXIT_RECOVERY_KEY]: marks },
+            })),
+        );
         return new ExecutorManagerImpl({} as never, wallet).collabExitStatus(address, fundingTxid);
     };
 
@@ -1818,6 +1911,16 @@ describe("ExecutorManagerImpl.collabExitStatus", () => {
         expect(contractManager.getStoredContractsWithVtxos).toHaveBeenLastCalledWith({
             script: pkScript,
         });
+    });
+
+    it.each([
+        ["a recorded batch", "txBATCH", { status: "returned", txid: "txBATCH" }],
+        ["a settle still in progress", { attempt: "proof" }, { status: "pending" }],
+    ])("takes the record from a row read after the coins: %s", async (_, mark, expected) => {
+        // the first read has the coin spent and the row not yet marked
+        const rows = [row(exit, [coin("bb", { settledBy: "txBATCH" })])];
+        expect(await statusOf(rows, "bb", { "bb:0": mark })).toEqual(expected);
+        expect(contractManager.getContracts).toHaveBeenLastCalledWith({ script: pkScript });
     });
 
     it("does not settle one payment with another's exit, though they share the contract", async () => {

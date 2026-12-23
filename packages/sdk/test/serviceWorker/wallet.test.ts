@@ -306,6 +306,40 @@ describe("ServiceWorkerReadonlyWallet", () => {
         await expect(wallet.getBoardingUtxos()).resolves.toEqual(utxos);
     });
 
+    it("asks for selectable boarding UTXOs without sharing the plain read", async () => {
+        const all = [{ txid: "all" }];
+        const pick = [{ txid: "pick" }];
+        const { navigatorServiceWorker, serviceWorker } = createServiceWorkerHarness((message) => {
+            if (message.type !== "GET_BOARDING_UTXOS") return null;
+            return {
+                id: message.id,
+                tag: messageTag,
+                type: "BOARDING_UTXOS",
+                payload: { utxos: message.payload?.selectable ? pick : all },
+            };
+        });
+        vi.stubGlobal("navigator", { serviceWorker: navigatorServiceWorker } as any);
+
+        const wallet = createWallet(serviceWorker as any, messageTag);
+        await expect(
+            Promise.all([wallet.getBoardingUtxos(), wallet.getSelectableBoardingUtxos()]),
+        ).resolves.toEqual([all, pick]);
+    });
+
+    it("takes the full boarding list from a worker that ignores the selectable flag", async () => {
+        const utxos = [{ txid: "all" }];
+        const { navigatorServiceWorker, serviceWorker } = createServiceWorkerHarness((message) => ({
+            id: message.id,
+            tag: messageTag,
+            type: "BOARDING_UTXOS",
+            payload: { utxos },
+        }));
+        vi.stubGlobal("navigator", { serviceWorker: navigatorServiceWorker } as any);
+
+        const wallet = createWallet(serviceWorker as any, messageTag);
+        await expect(wallet.getSelectableBoardingUtxos()).resolves.toEqual(utxos);
+    });
+
     it("asks the worker for the gated set over its own message", async () => {
         // The gate reads contract-row metadata, which exists only inside the
         // worker — so this cannot be a main-thread filter over GET_VTXOS.
@@ -1137,18 +1171,6 @@ describe("ServiceWorkerWallet", () => {
         expect(sent.map((m: any) => m.type)).toContain("CAN_SEND_ONCHAIN");
         expect(sent.map((m: any) => m.type)).not.toContain("SEND_ONCHAIN");
         expect(sent.find((m: any) => m.type === "CAN_SEND_ONCHAIN").payload).toEqual(params);
-    });
-
-    it("canSendOnchain is false against a worker that does not know the message", async () => {
-        const { navigatorServiceWorker, serviceWorker } = createServiceWorkerHarness((message) => ({
-            id: message.id,
-            tag: messageTag,
-            error: new Error("Unknown message"),
-        }));
-        vi.stubGlobal("navigator", { serviceWorker: navigatorServiceWorker } as any);
-        const wallet = createSWWallet(serviceWorker as any, messageTag);
-
-        await expect(wallet.canSendOnchain({ outputs: [] })).resolves.toBe(false);
     });
 
     it.each([

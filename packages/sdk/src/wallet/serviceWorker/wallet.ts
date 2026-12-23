@@ -1411,11 +1411,25 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
         }
     }
 
-    async getBoardingUtxos(): Promise<ExtendedCoin[]> {
+    getBoardingUtxos(): Promise<ExtendedCoin[]> {
+        return this.requestBoardingUtxos();
+    }
+
+    /**
+     * @internal See {@link Wallet.getSelectableBoardingUtxos}.
+     */
+    getSelectableBoardingUtxos(): Promise<ExtendedCoin[]> {
+        return this.requestBoardingUtxos({ selectable: true });
+    }
+
+    private async requestBoardingUtxos(
+        payload?: RequestGetBoardingUtxos["payload"],
+    ): Promise<ExtendedCoin[]> {
         const message: RequestGetBoardingUtxos = {
             id: getRandomId(),
             tag: this.messageTag,
             type: "GET_BOARDING_UTXOS",
+            payload,
         };
 
         try {
@@ -2551,11 +2565,7 @@ export class ServiceWorkerWallet
         }
     }
 
-    /**
-     * @internal
-     * Its own message, not a flag on `SEND_ONCHAIN`: an older worker would ignore the flag and send.
-     * It answers "Unknown message" to this one, which reads as false.
-     */
+    /** @internal A dry run of `sendOnchain`: its own message, so the worker never mistakes it for a send. */
     async canSendOnchain(params: SendOnchainParams): Promise<boolean> {
         const message: RequestCanSendOnchain = {
             tag: this.messageTag,
@@ -2563,13 +2573,8 @@ export class ServiceWorkerWallet
             id: getRandomId(),
             payload: params,
         };
-        try {
-            const response = await this.sendMessage(message);
-            return (response as ResponseCanSendOnchain).payload.can;
-        } catch (e) {
-            if (e instanceof Error && e.message === "Unknown message") return false;
-            throw e;
-        }
+        const response = await this.sendMessage(message);
+        return (response as ResponseCanSendOnchain).payload.can;
     }
 
     async getDelegateManager(): Promise<IDelegateManager | undefined> {

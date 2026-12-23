@@ -32,6 +32,7 @@ overrides:
   source-map-js: ">=1.2.2"
   "cross-spawn@>=7": ">=7.1.0 <8.0.0"
   terser: ">=5.51.3 <6.0.0"
+  plist: ">=5.0.1 <6.0.0"
 
 onlyBuiltDependencies:
   - canvas

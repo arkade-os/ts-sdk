@@ -25,6 +25,7 @@ import {
     acceptWallet,
     clockAt,
     feedServing,
+    regtestEsplora,
     invoiceFor,
     key,
     lightningCard,
@@ -72,6 +73,7 @@ const harness = async (policy?: SwapPolicy): Promise<Harness> => {
         emulatorPubkey: EMULATOR_PUBKEY_HEX,
         transportFor: () => solverTransport(solverFor(CLOCK)),
         fetchImpl: feedServing().fetch,
+        corridors: { onchain: { chain: regtestEsplora } },
         ...(policy === undefined ? {} : { policy }),
     });
     return { client, repository, wallet };

@@ -16,6 +16,8 @@ import {
     ForeignDescriptorError,
     resolveDescriptorSigner,
     deriveDescriptorLeafPubKey,
+    ESPLORA_URL,
+    EsploraProvider,
 } from "../src";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { deriveDescriptorLeafCompressedPubKey } from "../src/identity/descriptor";
@@ -83,6 +85,7 @@ function makeWallet(opts: { hd: boolean; contractRepo?: InMemoryContractReposito
             : SingleKey.fromHex("ce66c68f8875c0c98a502c666303dc183a21600130013c06f9d1edf60207abf2"),
         walletMode: opts.hd ? "hd" : "static",
         arkProvider: new RestOperatorProvider("http://localhost:7070"),
+        onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         storage: {
             walletRepository: new InMemoryWalletRepository(),
             contractRepository: opts.contractRepo ?? new InMemoryContractRepository(),
@@ -124,6 +127,7 @@ describe("HDWalletCapable", () => {
             identity,
             walletMode: "hd",
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
             storage: {
                 walletRepository: new InMemoryWalletRepository(),
                 contractRepository: new InMemoryContractRepository(),

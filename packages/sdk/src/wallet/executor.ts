@@ -69,10 +69,41 @@ export const DELEGATION_LOCAL_STATUS = "local";
 /** Metadata key: the onchain address a collab-exit contract pays, which marks its row. */
 export const COLLAB_EXIT_DESTINATION_KEY = "collabExitDestination";
 /**
- * Metadata key: the coins a batch of the wallet's own spent, as `{ [outpoint]: commitmentTxid }`.
- * The txid is empty until the batch ends.
+ * Metadata key: the coins the wallet's own batches spend, a {@link CollabExitRecoveryMark} by
+ * outpoint.
  */
 export const COLLAB_EXIT_RECOVERY_KEY = "collabExitRecovery";
+/**
+ * The commitment txid once a batch of the wallet's own spent the coin. Until then
+ * `{ [attemptId]: proofTxId }`, one entry per settle still running or unresolved.
+ */
+export type CollabExitRecoveryMark = string | Record<string, string>;
+/** Changes one outpoint's mark: returns it as is to leave it, `undefined` to remove it. */
+export type CollabExitMarkEdit = (
+    mark: CollabExitRecoveryMark | undefined,
+) => CollabExitRecoveryMark | undefined;
+
+/** The changes a settle makes to the mark of a coin it spends. */
+export const collabExitMark = {
+    /** Before registering: lists this attempt. A commitment already recorded stays. */
+    begin:
+        (attemptId: string, proofTxId: string): CollabExitMarkEdit =>
+        (mark) =>
+            typeof mark === "string" ? mark : { ...mark, [attemptId]: proofTxId },
+    /** The batch ended: its txid replaces whatever was listed. */
+    commit:
+        (commitmentTxid: string): CollabExitMarkEdit =>
+        () =>
+            commitmentTxid,
+    /** No batch of this attempt can have spent the coin: takes off its own entry, no other. */
+    abandon:
+        (attemptId: string): CollabExitMarkEdit =>
+        (mark) => {
+            if (typeof mark !== "object" || !(attemptId in mark)) return mark;
+            const { [attemptId]: _, ...others } = mark;
+            return Object.keys(others).length > 0 ? others : undefined;
+        },
+};
 const COLLAB_EXIT_ROWS_LOCK_NAME = "arkade-collab-exit-rows";
 
 let collabExitRowsChain: Promise<unknown> = Promise.resolve();
@@ -95,8 +126,9 @@ export function withCollabExitRows<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /**
- * `exited`: the executor paid the destination. `returned`: the wallet took the coin back.
- * `pending`: the coin is unspent, or its spend cannot be told apart.
+ * `exited`: the executor paid the destination. `returned`: the wallet spent the coin itself, taking
+ * it back; a manual `settle({ inputs, outputs })` chooses its own outputs though, so it can have
+ * paid the recipient. `pending`: the coin is unspent, or its spend cannot be told apart.
  */
 export type CollabExitOutcome = "pending" | "exited" | "returned";
 
@@ -632,7 +664,7 @@ function resolveParams(
  * offline; boarding moves onchain deposits into the corresponding renewal contract.
  */
 export interface IExecutorManager {
-    getInfo(): Promise<ExecutorInfo>;
+    getInfo(options?: { signal?: AbortSignal }): Promise<ExecutorInfo>;
     /** The default template ids; throws unless the service lists them as active. */
     defaultTemplates(): Promise<Record<ExecutorDefault, string>>;
     /**
@@ -718,8 +750,10 @@ export interface IExecutorManager {
     ): Promise<CollabExitRegistration>;
     /**
      * What became of the coin `fundingTxid` paid to the collab-exit contract at `address`, for an
-     * app that lost the payment's handle. `txid` is the batch that exited the coin, or the
-     * transaction that took it back. Throws when the wallet holds no such contract.
+     * app that lost the payment's handle: the `txid` and `contractAddress` of its result. The
+     * returned `txid` is the batch that exited the coin, or the transaction that took it back.
+     * Reports the first coin `fundingTxid` paid to the contract: the rail pays it one.
+     * Throws when the wallet holds no such contract.
      */
     collabExitStatus(address: string, fundingTxid: string): Promise<CollabExitStatus>;
 }
@@ -749,8 +783,8 @@ export class ExecutorManagerImpl implements IExecutorManager {
         readonly wallet: DelegatedWallet,
     ) {}
 
-    getInfo(): Promise<ExecutorInfo> {
-        return this.executorProvider.getInfo();
+    getInfo(options?: { signal?: AbortSignal }): Promise<ExecutorInfo> {
+        return this.executorProvider.getInfo(options);
     }
 
     async defaultTemplates(): Promise<Record<ExecutorDefault, string>> {
@@ -780,7 +814,6 @@ export class ExecutorManagerImpl implements IExecutorManager {
     async supportsCollabExit(): Promise<boolean> {
         const at = this.collabExitSupportedAt;
         if (at !== undefined && Date.now() - at < COLLAB_EXIT_SUPPORT_TTL_MS) return true;
-        this.collabExitSupportedAt = undefined;
         const templates = await this.executorProvider.listTemplates({
             signal: timeoutSignal(COLLAB_EXIT_PROBE_TIMEOUT_MS),
         });
@@ -812,7 +845,11 @@ export class ExecutorManagerImpl implements IExecutorManager {
             throw new Error(`the wallet holds no collab exit contract at ${address}`);
         }
         const coin = row.vtxos.find((v) => v.txid === fundingTxid && v.script === script);
-        return coin ? collabExitOutcome(coin, row.contract) : { status: "pending" };
+        if (!coin) return { status: "pending" };
+        // Read again, after the coins: a settle marks the row before it registers, so only a row
+        // read once a batch spend is visible is sure to carry that batch's mark.
+        const [marked] = await manager.getContracts({ script });
+        return marked ? collabExitOutcome(coin, marked) : { status: "pending" };
     }
 
     private async registerCollabExitOnce(

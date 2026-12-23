@@ -15,7 +15,8 @@ import {
     pinnedEmulatorPubkeys,
     retiredDelegatePubKeys,
 } from "../networks";
-import { ESPLORA_URL, EsploraProvider, OnchainProvider } from "../providers/onchain";
+import { defaultOnchainProvider } from "../providers/electrum";
+import { OnchainProvider } from "../providers/onchain";
 import {
     OperatorInfo,
     OperatorProvider,
@@ -165,6 +166,7 @@ import {
     assertRecipientArkadeAddress,
     extendCoinWithTapscript,
     getDustAmount,
+    getRandomId,
     isSdkPicked,
     validateRecipients,
     type RecipientArkadeAddressContext,
@@ -211,7 +213,12 @@ import type {
     CreateContractParams,
 } from "../contracts/contractManager";
 import { contractHandlers } from "../contracts/handlers";
-import { migrateLegacyUtxos, offchainSnapshot, onchainRows } from "../contracts/onchainCoins";
+import {
+    isUnrolledExit,
+    migrateLegacyUtxos,
+    offchainSnapshot,
+    onchainRows,
+} from "../contracts/onchainCoins";
 import { BoardingContractHandler } from "../contracts/handlers/boarding";
 import { ExecutorContractHandler, executorKeysOf } from "../contracts/handlers/executor";
 import { scopeOf } from "../contracts/scope";
@@ -229,6 +236,9 @@ import {
     extensionOf,
     sameDelegation,
     withCollabExitRows,
+    collabExitMark,
+    type CollabExitMarkEdit,
+    type CollabExitRecoveryMark,
 } from "./executor";
 import { timelockToSequence } from "../utils/timelock";
 import { clearSyncCursor, updateWalletState } from "../utils/syncCursors";
@@ -730,6 +740,11 @@ export interface BoardingUtxoGroup {
     coins: ExtendedCoin[];
     /** A live executor boarding watch: the executor boards these, settle leaves them alone. */
     delegated?: true;
+    /**
+     * The exit delay is shorter than the operator's current one, which it refuses as a settle
+     * input. Only the expired-boarding sweep takes these.
+     */
+    shortDelay?: true;
 }
 
 /**
@@ -940,6 +955,9 @@ export class ReadonlyWallet implements IReadonlyWallet {
      * Updated on every {@link getOperatorInfo} read so recovery (or a fresh fallback) is reflected.
      */
     protected _serverInfoSource: ServerInfoSource = "live";
+
+    /** The operator's `boardingExitDelay`; a `boardingTimelock` override may exceed it. */
+    protected _operatorBoardingTimelock?: RelativeTimelock;
 
     /**
      * Epoch-ms of the last live operator contact, or the cached snapshot's `savedAt` when the
@@ -1329,9 +1347,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
         const onchainProvider =
             typeof config.onchainProvider === "function"
                 ? config.onchainProvider(info.network as NetworkName)
-                : config.onchainProvider ||
-                  resolvedService?.onchainProvider ||
-                  new EsploraProvider(ESPLORA_URL[info.network as NetworkName]);
+                : config.onchainProvider || defaultOnchainProvider(info.network as NetworkName);
 
         if (config.exitTimelock) {
             const { value, type } = config.exitTimelock;
@@ -1457,6 +1473,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
             wallet._serverInfoLastOnlineAt = setup.serverInfoLastOnlineAt;
         }
         wallet.refreshDeprecatedSigners(setup.info);
+        wallet._operatorBoardingTimelock = toTimelock(setup.info.boardingExitDelay);
         return wallet;
     }
 
@@ -1943,6 +1960,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
         const utxos: NormalizedVirtualCoin[] = [];
         const commitmentsToIgnore = new Set<string>();
         const tapscripts = await this.getBoardingTapscripts(this.watchedBoardingSigners());
+        const exits = await this.unrolledExitOutpoints(tapscripts);
 
         // One in-flight promise per provider call. A sequential cache never overlapped the
         // round trips, and two outputs of one tx would each refetch `/outspends`.
@@ -2015,6 +2033,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
                 for (let i = 0; i < tx.vout.length; i++) {
                     const vout = tx.vout[i];
                     if (vout.scriptpubkey_address !== boardingAddress) continue;
+                    if (exits.has(`${tx.txid}:${i}`)) continue;
                     const commitmentFromVin = commitmentByOutpoint.get(`${tx.txid}:${i}`);
                     outputs.push({
                         txid: tx.txid,
@@ -2104,8 +2123,8 @@ export class ReadonlyWallet implements IReadonlyWallet {
 
     /**
      * Every boarding tapscript whose UTXOs belong to this wallet (rotation spreads them over
-     * several addresses), deduplicated by scriptPubKey. Includes index-0 `default` rows when a
-     * baseline boarding script coalesced with one.
+     * several addresses), deduplicated by scriptPubKey. Includes `default` rows that a boarding
+     * script coalesced onto (scope `both`), at their own historical delay.
      *
      * @param allowedSigners - x-only operator keys whose persisted boarding rows are included;
      *   defaults to the current signer (the foreign-ASP guard). Migration widens it to old signers.
@@ -2135,8 +2154,9 @@ export class ReadonlyWallet implements IReadonlyWallet {
         }
         // Current display boarding tapscript (may be a rotated index).
         add(this.boardingTapscript);
-        // The baseline boarding script can coalesce onto a `default` row when their CSV delays
-        // match. Read those index-zero defaults too, preserving the historical delay after rotation.
+        // A boarding script that coalesced onto a `default` row widens it to `both`: that row is a
+        // boarding address at its own historical delay, for any signer and key. Rows from before
+        // widening carry no marker, so only the baseline key under a deprecated signer is read.
         const baselinePubkeyHex = toXOnlySignerHex(hex.encode(baselinePubkey));
         const allowed = signers;
         const boardingContracts = await collectContracts(this.contractRepository, {
@@ -2150,6 +2170,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
                 if (!allowed.has(serverSigner)) continue;
                 if (
                     c.type === "default" &&
+                    scopeOf(c) !== "both" &&
                     (serverSigner === currentServerSigner ||
                         toXOnlySignerHex(c.params.pubKey) !== baselinePubkeyHex)
                 ) {
@@ -2220,11 +2241,13 @@ export class ReadonlyWallet implements IReadonlyWallet {
         return Promise.all(
             tapscripts.map(async (tapscript, i) => {
                 const contract = contracts.get(scripts[i]);
-                // The fetch is the coin list; stored rows only veto spent (incl. pending) outpoints.
+                // The fetch is the coin list; stored rows only veto spent (incl. pending) outpoints,
+                // and an unrolled VTXO: a unilateral exit lands on its own address, which a `both`
+                // row shares with boarding, and re-boarding it would undo the exit.
                 const spent = new Set(
                     contract
                         ? (await getVtxosForContract(this.walletRepository, contract))
-                              .filter(isVtxoSpent)
+                              .filter((v) => isVtxoSpent(v) || isUnrolledExit(v))
                               .map(vtxoOutpoint)
                         : [],
                 );
@@ -2244,6 +2267,17 @@ export class ReadonlyWallet implements IReadonlyWallet {
                 };
             }),
         );
+    }
+
+    /** Outpoints of VTXOs unrolled onto these addresses, which history must not read as deposits. */
+    private async unrolledExitOutpoints(tapscripts: DefaultVtxo.Script[]): Promise<Set<string>> {
+        const contracts = await collectContracts(this.contractRepository, {
+            script: tapscripts.map((t) => hex.encode(t.pkScript)),
+        });
+        const vtxos = await Promise.all(
+            contracts.map((c) => getVtxosForContract(this.walletRepository, c)),
+        );
+        return new Set(vtxos.flat().filter(isUnrolledExit).map(vtxoOutpoint));
     }
 
     /** `undefined` when a lookup under one of `skipFailedSigners` failed or timed out. */
@@ -2285,26 +2319,47 @@ export class ReadonlyWallet implements IReadonlyWallet {
      * recovery goes through the deprecated-signer migration API.
      */
     async getBoardingUtxos(): Promise<ExtendedCoin[]> {
+        return (await this.currentSignerBoardingGroups()).flatMap((g) => g.coins);
+    }
+
+    private async currentSignerBoardingGroups(): Promise<BoardingUtxoGroup[]> {
         const currentOnly = new Set([
             toXOnlySignerHex(hex.encode(this.boardingTapscript.options.serverPubKey)),
         ]);
         const groups = await this.getBoardingUtxosForSigners(currentOnly);
         this.boardingLoaded = true;
-        return groups.flatMap((g) => g.coins);
+        return groups;
+    }
+
+    /**
+     * Whether a boarding address's exit delay is shorter than the operator's current one. A
+     * delay of the other unit counts as short: it cannot be compared, and a wrong guess here
+     * fails every settle that includes the coin, where the sweep still recovers it.
+     */
+    private hasShortDelay(csv: RelativeTimelock): boolean {
+        const current =
+            this._operatorBoardingTimelock ??
+            this.boardingTapscript.options.csvTimelock ??
+            DefaultVtxo.Script.DEFAULT_TIMELOCK;
+        return csv.type !== current.type || csv.value < current.value;
     }
 
     /**
      * @internal {@link getBoardingUtxos} minus those an in-flight settle is spending, an
-     * unresolved intent locks or a live executor watch leaves to the executor, for SDK picks. The getter itself lists them: callers that mirror it
-     * (the worker's cache and broadcasts, balances) must not see a settle's inputs vanish, and then
-     * stay gone if it fails.
+     * unresolved intent locks, a live executor watch leaves to the executor or an exit delay
+     * below the operator's current one makes unsettleable, for SDK picks. `getBoardingUtxos`
+     * still lists them: callers that mirror it (the worker's cache and broadcasts, balances) must
+     * not see a settle's inputs vanish, and then stay gone if it fails.
      */
     async getSelectableBoardingUtxos(): Promise<ExtendedCoin[]> {
-        const [utxos, locked, delegated] = await Promise.all([
-            this.getBoardingUtxos(),
+        const [groups, locked, delegated] = await Promise.all([
+            this.currentSignerBoardingGroups(),
             this.lockedOutpoints(),
             this.liveDelegatedBoardingTrees(),
         ]);
+        const utxos = groups
+            .filter((g) => !this.hasShortDelay(g.csvTimelock))
+            .flatMap((g) => g.coins);
         return excludeUnselectable(
             delegated.size === 0
                 ? utxos
@@ -2317,7 +2372,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
     /**
      * @internal {@link getSelectableBoardingUtxos} for every boarding address history shows,
      * current and deprecated signers, grouped by signer. The periodic settle takes the current
-     * signer's groups except `delegated` ones; the boarding sweep takes them all: a unilateral
+     * signer's groups except `delegated` and `shortDelay` ones; the boarding sweep takes them all: a unilateral
      * exit needs no operator, so it recovers coins that `settle` must not take.
      */
     async getSelectableBoardingUtxoGroups(): Promise<BoardingUtxoGroup[]> {
@@ -2339,6 +2394,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
             ...(delegated.size > 0 && delegated.has(hex.encode(group.tapscript.encode()))
                 ? { delegated: true as const }
                 : {}),
+            ...(this.hasShortDelay(group.csvTimelock) ? { shortDelay: true as const } : {}),
         }));
     }
 
@@ -2936,8 +2992,12 @@ export class Wallet
         checkpointTapscript: string;
         // without cutoffDate a past-cutoff signer reads as DUE_NOW
         deprecatedSigners?: readonly { pubkey?: string; cutoffDate?: bigint }[];
+        boardingExitDelay?: bigint;
     }): Promise<void> {
         this.refreshDeprecatedSigners(info);
+        if (info.boardingExitDelay !== undefined) {
+            this._operatorBoardingTimelock = toTimelock(info.boardingExitDelay);
+        }
         try {
             const newActive = toXOnlySignerHex(info.signerPubkey);
             const current = toXOnlySignerHex(hex.encode(this.operatorPubkey));
@@ -4840,6 +4900,7 @@ export class Wallet
             wallet._serverInfoLastOnlineAt = setup.serverInfoLastOnlineAt;
         }
         wallet.refreshDeprecatedSigners(setup.info);
+        wallet._operatorBoardingTimelock = toTimelock(setup.info.boardingExitDelay);
         // Re-derive signer-dependent state when the provider refetches info on DIGEST_MISMATCH.
         // Duck-typed: only RestOperatorProvider implements it.
         {
@@ -4952,6 +5013,9 @@ export class Wallet
         // boarding watch path and spendability split match the source wallet's.
         (readonly as unknown as { _deprecatedSigners: Map<string, bigint> })._deprecatedSigners =
             new Map(this._deprecatedSigners);
+        (
+            readonly as unknown as { _operatorBoardingTimelock?: RelativeTimelock }
+        )._operatorBoardingTimelock = this._operatorBoardingTimelock;
         return readonly;
     }
 
@@ -4997,63 +5061,49 @@ export class Wallet
     }
 
     /**
-     * Records on the contract row that a batch of the wallet's own spends these collab-exit coins:
-     * an empty txid before the batch, then the commitment. `collabExitOutcome` relies on it, so
-     * every settle writes it, a manual one included.
-     *
-     * @returns The coins this call listed first, for {@link unmarkCollabExitRecovery}.
+     * Changes the mark of each collab-exit coin on its contract row, by which `collabExitOutcome`
+     * tells the wallet's own batch from the executor's: every settle does, a manual one included.
+     * A row that cannot be written does not keep the others from being written; the first failure
+     * is thrown after them.
      */
-    private async markCollabExitRecovery(
-        coins: readonly ExtendedVirtualCoin[],
-        txid = "",
-    ): Promise<ExtendedVirtualCoin[]> {
-        const added: ExtendedVirtualCoin[] = [];
-        await this.editCollabExitRecovery(coins, (marks, outpoint, coin) => {
-            if (!(outpoint in marks)) added.push(coin);
-            else if (!txid) return;
-            marks[outpoint] = txid;
-        });
-        return added;
-    }
-
-    /**
-     * Takes back the empty records of a failed settle, or a later exit would read as `pending` for
-     * good. Only for coins that settle listed itself: an older empty record may be of a batch that
-     * committed.
-     */
-    private async unmarkCollabExitRecovery(coins: readonly ExtendedVirtualCoin[]): Promise<void> {
-        await this.editCollabExitRecovery(coins, (marks, outpoint) => {
-            if (marks[outpoint] === "") delete marks[outpoint];
-        });
-    }
-
-    /** Runs `edit` on the recovery record of each collab-exit coin's contract row, and saves it. */
     private async editCollabExitRecovery(
+        /** The settle's own: asked again after a dispose, the wallet would start a new one. */
+        manager: ContractManager,
         coins: readonly ExtendedVirtualCoin[],
-        edit: (marks: Record<string, unknown>, outpoint: string, coin: ExtendedVirtualCoin) => void,
+        edit: CollabExitMarkEdit,
     ): Promise<void> {
         const scripts = [...new Set(coins.map((c) => c.script))];
         if (scripts.length === 0) return;
-        const manager = await this.getContractManager();
         const exits = (await manager.getContracts({ script: scripts })).filter(
             (row) => typeof row.metadata?.[COLLAB_EXIT_DESTINATION_KEY] === "string",
         );
+        const failures: unknown[] = [];
         for (const { script } of exits) {
             await withCollabExitRows(async () => {
                 // Read under the lock: a registration since the check above may have rewritten it.
                 const [row] = await manager.getContracts({ script });
                 if (!row) return;
                 const stored = row.metadata?.[COLLAB_EXIT_RECOVERY_KEY];
-                const marks: Record<string, unknown> =
-                    typeof stored === "object" && stored !== null ? { ...stored } : {};
+                const marks = {
+                    ...(typeof stored === "object" ? stored : undefined),
+                } as Record<string, CollabExitRecoveryMark>;
+                let changed = false;
                 for (const coin of coins) {
-                    if (coin.script === script) edit(marks, `${coin.txid}:${coin.vout}`, coin);
+                    if (coin.script !== script) continue;
+                    const outpoint = `${coin.txid}:${coin.vout}`;
+                    const next = edit(marks[outpoint]);
+                    if (next === marks[outpoint]) continue;
+                    changed = true;
+                    if (next === undefined) delete marks[outpoint];
+                    else marks[outpoint] = next;
                 }
+                if (!changed) return;
                 await manager.updateContract(script, {
                     metadata: { ...row.metadata, [COLLAB_EXIT_RECOVERY_KEY]: marks },
                 });
-            });
+            }).catch((e) => failures.push(e));
         }
+        if (failures.length > 0) throw failures[0];
     }
 
     private async _settleImpl(
@@ -5353,17 +5403,22 @@ export class Wallet
         // Set just before registering: a failure earlier has no batch registration to delete.
         let registering = false;
         let recoveryProofStored = false;
-        let collabExitMarks: ExtendedVirtualCoin[] = [];
+        // Names this attempt's entry on the collab-exit rows. Not the proof txid: two settles of
+        // the same inputs to the same onchain outputs can share that.
+        const attemptId = getRandomId();
         // Set just before Batch.join: from then on a batch may commit although the join fails.
         let joining = false;
+        // The batch that took the intent. Once arkd reports it failed, at any step, no batch
+        // settles the inputs: arkd settles no coin with a batch it reported failed, and never
+        // queues a started batch's intents again.
+        let batchId: string | undefined;
+        let batchFailed = false;
         // Set once Batch.join returns: the batch is committed on-chain and no
         // local cleanup failure may cancel it. Authoritative in memory even if
         // the hook's terminal repo write failed, which repo state can't tell us.
         let committedTxid: string | undefined;
 
         try {
-            // With the inputs pending, so no hold is placed on them while it writes.
-            collabExitMarks = await this.markCollabExitRecovery(settleInputVtxos);
             await this.persistIntentSnapshot(
                 intentTxId,
                 "waiting_to_submit",
@@ -5374,6 +5429,12 @@ export class Wallet
                 true,
             );
             recoveryProofStored = true;
+            // After the intent is stored, so a mark never lacks one, and before registering.
+            await this.editCollabExitRecovery(
+                contractManager,
+                settleInputVtxos,
+                collabExitMark.begin(attemptId, intentTxId),
+            );
             stream = this.arkProvider.getEventStream(abortController.signal, topics);
             // Subscribe before safeRegisterIntent can trigger operator-side batch events.
             const primedStream = Batch.prime(stream);
@@ -5398,8 +5459,22 @@ export class Wallet
                 { intentRepository: this.intentRepository, intentTxId },
             );
 
+            const tracked: Batch.Handler = {
+                ...handler,
+                onBatchStarted: async (event) => {
+                    const result = await handler.onBatchStarted(event);
+                    if (!result.skip) batchId = event.id;
+                    return result;
+                },
+                onBatchFailed: async (event) => {
+                    if (event.id === batchId) batchFailed = true;
+                    // Throws: without it `join` would carry on past the failure.
+                    await handler.onBatchFailed?.(event);
+                },
+            };
+
             joining = true;
-            const commitmentTxid = await Batch.join(primedStream, handler, {
+            const commitmentTxid = await Batch.join(primedStream, tracked, {
                 abortController,
                 skipVtxoTreeSigning: !hasOffchainOutputs,
                 // async so a synchronous throw becomes a rejection Batch.join
@@ -5413,7 +5488,11 @@ export class Wallet
             committedTxid = commitmentTxid;
 
             // Bookkeeping only: the batch is committed, so a failed write must not fail the settle.
-            await this.markCollabExitRecovery(settleInputVtxos, commitmentTxid).catch((e) =>
+            await this.editCollabExitRecovery(
+                contractManager,
+                settleInputVtxos,
+                collabExitMark.commit(commitmentTxid),
+            ).catch((e) =>
                 console.warn(`Failed to record the collab exit recovery ${commitmentTxid}`, e),
             );
             await this.updateDbAfterSettle(params.inputs, commitmentTxid);
@@ -5438,10 +5517,12 @@ export class Wallet
             // Failed deletion leaves the durable input locks for reconciliation to retry.
             const inputIds = params.inputs.map((i) => `${i.txid}:${i.vout}`).join(",");
             let released = !registering;
-            // Whether no batch can have spent the inputs. Only `Batch.join` signs for one, so
-            // before it the answer is yes whatever the delete says; after it, only a delete that
-            // worked says so, since "no matching intents" is also what a batch that took it answers.
-            let unspent = !joining;
+            // Whether no batch can have settled the inputs. Only `Batch.join` signs for one, so
+            // before it the answer is yes whatever the delete says, as after our batch was
+            // reported failed, since arkd settles no coin with such a batch. Otherwise only a
+            // delete that worked says so: "no matching intents" is also what a batch that took
+            // it answers.
+            let unspent = !joining || batchFailed;
             if (registering) {
                 try {
                     await this.arkProvider.deleteIntent(deleteIntent);
@@ -5458,8 +5539,13 @@ export class Wallet
                     }
                 }
             }
-            if (unspent && collabExitMarks.length > 0) {
-                await this.unmarkCollabExitRecovery(collabExitMarks).catch((e) =>
+            // Takes off only what this attempt listed, so a partial `begin` goes too.
+            if (unspent) {
+                await this.editCollabExitRecovery(
+                    contractManager,
+                    settleInputVtxos,
+                    collabExitMark.abandon(attemptId),
+                ).catch((e) =>
                     console.warn("Failed to clear the record of a failed collab exit recovery", e),
                 );
             }
