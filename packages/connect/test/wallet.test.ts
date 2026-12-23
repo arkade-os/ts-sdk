@@ -296,15 +296,16 @@ it("refuses an invalid genesis id in a balance", async () => {
     await expect(app.balance()).rejects.toThrow();
 });
 
-it("dispatches the reviewed payment once and refuses overlapping requests", async () => {
+it("dispatches the reviewed payment once and answers every request for it", async () => {
     vi.useFakeTimers();
     const pay = vi.fn(async () => txid);
     const app = await wallet({ pay }).connect();
     const mutable = { ...payment };
     const pending = app.pay(mutable);
     mutable.amount++;
-    await expect(app.pay(payment)).rejects.toMatchObject({ code: "RATE_LIMITED" });
-    expect(await pending).toBe(txid);
+    const repeated = app.pay(payment);
+    await expect(app.pay(mutable)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    expect(await Promise.all([pending, repeated])).toEqual([txid, txid]);
     expect(pay).toHaveBeenCalledExactlyOnceWith(payment, {
         peer: { origin },
         signal: expect.any(AbortSignal),
@@ -370,9 +371,11 @@ it("answers reads while a prompt is open, but no second prompt", async () => {
     const app = await connect();
     const paid = app.pay(payment);
     await vi.waitFor(() => expect(decide).toBeDefined());
-    expect((await app.balance()).available).toBe(550);
+    const reads = await Promise.all([app.balance(), app.balance()]);
+    expect(reads.map(({ available }) => available)).toEqual([550, 550]);
     await expect(app.signMessage({ fields: [] })).rejects.toThrow();
-    await expect(app.pay(payment)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    const other = app.pay({ ...payment, id: "08".repeat(16) });
+    await expect(other).rejects.toMatchObject({ code: "RATE_LIMITED" });
     await expect(send("connect", named("pass"))).rejects.toMatchObject({ code: "RATE_LIMITED" });
     decide(true);
     await expect(paid).resolves.toBe(txid);

@@ -115,7 +115,7 @@ export function session(
     const meta = { network, operatorPubkey };
     const payoutProgram = programOf(payoutAddress, meta);
     let active: { grant: ConnectParams; info: Info } | undefined;
-    const busy = new Set<string>();
+    const running = new Map<string, { request: string; answer: Promise<unknown> }>();
     const life = new AbortController();
 
     function live(grant: ConnectParams, expiresAtMs: number) {
@@ -161,14 +161,14 @@ export function session(
         });
     }
 
-    async function exclusive<T>(lane: "prompt" | "balance", run: () => Promise<T>) {
-        if (busy.has(lane)) throw new ConnectError("RATE_LIMITED", "Wallet busy");
-        busy.add(lane);
-        try {
-            return await run();
-        } finally {
-            busy.delete(lane);
-        }
+    /** An app that asks again meanwhile, for example after a reload, gets the same answer. */
+    function exclusive(lane: "prompt" | "balance", request: string, run: () => Promise<unknown>) {
+        const open = running.get(lane);
+        if (open?.request === request) return open.answer;
+        if (open) throw new ConnectError("RATE_LIMITED", "Wallet busy");
+        const answer = run().finally(() => running.delete(lane));
+        running.set(lane, { request, answer });
+        return answer;
     }
 
     // The answer still has to reach the app.
@@ -269,8 +269,9 @@ export function session(
         expiresAtMs: number,
     ): Promise<unknown> {
         life.signal.throwIfAborted();
+        const request = JSON.stringify([method, params]);
         if (method === "connect" && "origin" in peer)
-            return exclusive("prompt", () => grantAccess(params, expiresAtMs));
+            return exclusive("prompt", request, () => grantAccess(params, expiresAtMs));
         if (method === "get_info" || method === "get_balance") record(params, []);
         if (!active && method === "get_info" && "origin" in peer)
             return { alias, network, methods: ["connect"], arkade: meta };
@@ -281,8 +282,11 @@ export function session(
             throw new ConnectError("UNAUTHORIZED", "Grant replaced. Connect again.");
         live(grant, expiresAtMs);
         if (method === "get_info") return info;
-        if (method === "get_balance") return exclusive("balance", () => read(grant, expiresAtMs));
-        return exclusive("prompt", () => act(method, params, { info, grant }, expiresAtMs));
+        if (method === "get_balance")
+            return exclusive("balance", request, () => read(grant, expiresAtMs));
+        return exclusive("prompt", request, () =>
+            act(method, params, { info, grant }, expiresAtMs),
+        );
     }
 
     async function read(grant: ConnectParams, expiresAtMs: number) {
