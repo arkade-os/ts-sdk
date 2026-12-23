@@ -420,6 +420,8 @@ const COLLAB_EXIT_PASS_INTERVAL_MS = 10 * 60 * 1000;
 const COLLAB_EXIT_RECLAIM_LOCK_NAME = "arkade-collab-exit-reclaim";
 /** Web Locks name for the batch recoveries, which outlast a pass: one context per origin. */
 const COLLAB_EXIT_RECOVER_LOCK_NAME = "arkade-collab-exit-recover";
+/** Thrown into a recovery that `dispose` overtook: not a failure to report. */
+const COLLAB_EXIT_DISPOSED = new Error("The wallet was disposed before the recovery registered");
 
 function dedupeTimelocks(timelocks: RelativeTimelock[]): RelativeTimelock[] {
     const seen = new Set<string>();
@@ -3041,6 +3043,8 @@ export class Wallet
     private _collabExitPass?: Promise<void>;
     /** The running batch recoveries, which `dispose` does not wait for. */
     private _collabExitRecovery?: Promise<void>;
+    /** What it does wait for: a recovery reading its coins, or between the lock and reservation. */
+    private _collabExitSetup?: Promise<unknown>;
     /** Coins already warned about, so a pass every ten minutes does not repeat itself. */
     private readonly _collabExitWarned = new Set<string>();
     /**
@@ -3521,7 +3525,11 @@ export class Wallet
         this._collabExitRecovery ??= runWithCrossInstanceLock(
             COLLAB_EXIT_RECOVER_LOCK_NAME,
             async () => {
-                const coins = await this.overdueCollabExitCoins();
+                // The Web Lock can be granted after a dispose.
+                if (this._executorStopping) return;
+                const read = this.overdueCollabExitCoins();
+                this._collabExitSetup = read.catch(() => undefined);
+                const coins = await read;
                 if (coins.length === 0) return;
                 const now = await resolveTimeHeight(this.onchainProvider);
                 for (const vtxo of coins.filter((v) => canRecoverOnchain(v, now))) {
@@ -3544,6 +3552,7 @@ export class Wallet
                             this.settleCollabExitRecovery(params),
                         );
                     } catch (e) {
+                        if (e === COLLAB_EXIT_DISPOSED) return;
                         console.warn(`Failed to recover the collab exit coin ${outpoint}`, e);
                     }
                 }
@@ -4749,8 +4758,9 @@ export class Wallet
             // They queue on the chain until they end; never reject.
             await this._executorBoot;
             await this._executorRefreshing;
-            // The sends only: a recovery waits for a batch and must not hold the teardown.
+            // Not a recovery's waits, for the lock or a batch: those must not hold the teardown.
             await this._collabExitPass;
+            await this._collabExitSetup;
             this._executorBoot = undefined;
             // A task can queue another while it runs: drain until the chain stops moving. Never
             // rejects, and before the contract manager goes, which a drained rotation writes to.
@@ -5064,10 +5074,23 @@ export class Wallet
 
     /**
      * The `settle` of a collab-exit recovery: it releases the lock once the inputs are reserved,
-     * so the wait for a batch holds up neither a send nor `dispose`.
+     * so the wait for a batch holds up neither a send nor `dispose`. Nothing is registered once
+     * `dispose` has begun.
      */
     private settleCollabExitRecovery(params: SettleParams): Promise<string> {
-        return this._withTxLock((release) => this._settleImpl(params, undefined, release));
+        const assertNotDisposed = () => {
+            if (this._executorStopping) throw COLLAB_EXIT_DISPOSED;
+        };
+        return this._withTxLock((release) => {
+            assertNotDisposed();
+            let done!: () => void;
+            this._collabExitSetup = new Promise<void>((resolve) => (done = resolve));
+            const onReserved = () => {
+                release();
+                done();
+            };
+            return this._settleImpl(params, undefined, onReserved, assertNotDisposed).finally(done);
+        });
     }
 
     /**
@@ -5505,7 +5528,7 @@ export class Wallet
             ).catch((e) =>
                 console.warn(`Failed to record the collab exit recovery ${commitmentTxid}`, e),
             );
-            await this.updateDbAfterSettle(params.inputs, commitmentTxid);
+            await this.updateDbAfterSettle(contractManager, params.inputs, commitmentTxid);
 
             await this.maybeRotateBoardingAfterBoard(params.inputs);
 
@@ -8286,6 +8309,8 @@ export class Wallet
 
     // mark virtual outputs as spent/settled, remove boarding inputs
     private async updateDbAfterSettle(
+        /** The settle's own: asked again after a dispose, the wallet would start a new one. */
+        cm: ContractManager,
         inputs: ExtendedCoin[],
         commitmentTxid: string,
     ): Promise<void> {
@@ -8297,7 +8322,6 @@ export class Wallet
             const boardingOutpoints: Outpoint[] = [];
 
             const vtxoInputs = inputs.filter(isVirtualCoin);
-            const cm = await this.getContractManager();
             const annotatedVtxos = await cm.annotateVtxos(vtxoInputs);
             const annotatedByKey = new Map(annotatedVtxos.map((v) => [`${v.txid}:${v.vout}`, v]));
             for (const input of inputs) {
