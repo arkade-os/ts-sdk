@@ -24,8 +24,11 @@ export const COLLAB_EXIT_RAIL = "collab-exit";
 /** The executor's bound (`maxFeeRounds`): fewer would refuse a fee it can price. */
 const MAX_FEE_ROUNDS = 32;
 
-/** Sats the executor may charge over the quote at least: room for the operator to raise its fee. */
-const MIN_FEE_HEADROOM = 500;
+/**
+ * Sats the executor may charge over the quote at least: room for the operator to raise its fee.
+ * The payout can fall short of `quote.amount` by up to this, or by `quote.fee` if that is more.
+ */
+export const COLLAB_EXIT_MIN_FEE_HEADROOM = 500;
 
 type CollabExitExecutor = Pick<
     IExecutorManager,
@@ -318,7 +321,7 @@ export function collabExitRail(deps: {
             const total = amount + fee;
             // `amount >= minPayout`, so the cap is never under the quoted fee
             const maxFee = Math.min(
-                Math.max(fee * 2, fee + MIN_FEE_HEADROOM),
+                Math.max(fee * 2, fee + COLLAB_EXIT_MIN_FEE_HEADROOM),
                 amount + fee - limits.minPayout,
             );
             return {
