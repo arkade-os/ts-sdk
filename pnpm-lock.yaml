@@ -227,6 +227,12 @@ importers:
 
   packages/vault: {}
 
+  packages/vm:
+    devDependencies:
+      typescript:
+        specifier: 5.9.2
+        version: 5.9.2
+
 packages:
 
   '@arkade-os/compiler@0.1.0':
