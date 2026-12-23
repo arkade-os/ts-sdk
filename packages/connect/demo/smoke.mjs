@@ -185,15 +185,19 @@ try {
     await app.locator("#connect:enabled").waitFor();
 
     const lost = await openWallet();
+    const again = app.getByRole("button", { name: "Ask the wallet again" });
+    // Discards the requester while the real wallet is still reviewing the purchase.
+    async function loseReply(balance, answer) {
+        await app.locator("#pay").click();
+        await lost.getByText("Pay 250 simulated sats?").waitFor();
+        await app.reload();
+        // The wallet answers reads while its prompt is open.
+        await app.getByText(balance, { exact: true }).waitFor();
+        await lost.locator(answer).click();
+    }
     await app.locator("#accept").click();
     await app.getByText("12,500 sats", { exact: true }).waitFor();
-    // Discard the requester while the real wallet is still reviewing the purchase.
-    await app.locator("#pay").click();
-    await lost.getByText("Pay 250 simulated sats?").waitFor();
-    await app.reload();
-    // The wallet answers reads while its prompt is open.
-    await app.getByText("12,500 sats", { exact: true }).waitFor();
-    await lost.locator("#approve").click();
+    await loseReply("12,500 sats", "#approve");
     await lost.locator("#receipts summary").click();
     await lost.getByText(/250 sats sent/).waitFor();
     await shot(lost, "receipt");
@@ -201,17 +205,18 @@ try {
     await shot(app, "missing-reply");
     await reloadWallet(lost);
     // The wallet knows the payment id and answers without a prompt or a second debit.
-    await app.getByRole("button", { name: "Ask the wallet again" }).click();
+    await again.click();
     await app.getByText(/Glider purchased/).waitFor();
     await app.getByText("12,250 sats", { exact: true }).waitFor();
     assert.equal(await lost.locator("#receipts details").count(), 1);
     assert.equal(await lost.locator("#approval").isVisible(), false);
+    // It repeats a refusal in the same way.
+    await loseReply("12,250 sats", "#reject");
+    await reloadWallet(lost);
+    await again.click();
+    await app.getByText(/declined/).waitFor();
     // Lose the next reply too, and let the 30-minute grant expire before asking again.
-    await app.locator("#pay").click();
-    await lost.getByText("Pay 250 simulated sats?").waitFor();
-    await app.reload();
-    await app.getByText("12,250 sats", { exact: true }).waitFor();
-    await lost.locator("#reject").click();
+    await loseReply("12,250 sats", "#reject");
     const checked = app.getByRole("button", { name: "I checked the wallet" });
     await checked.waitFor();
     const requestedAt = await app.locator("#purchase-time").innerText();

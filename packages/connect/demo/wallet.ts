@@ -25,6 +25,8 @@ const saved: {
     signer: string;
     service: string;
     payments: (Payment & { peer: string; receipt: string; at: string })[];
+    /** By app and payment id. */
+    refused: Record<string, { code: string; message: string }>;
     answered: Record<string, number>;
     binding?: WalletBinding;
     announced?: boolean;
@@ -33,6 +35,7 @@ const saved: {
     signer: hex.encode(generateSecretKey()),
     service: hex.encode(generateSecretKey()),
     payments: [],
+    refused: {},
     answered: {},
 };
 function save() {
@@ -69,6 +72,12 @@ element("review").onclick = () => {
 const nameOf = (peer: Peer) => ("origin" in peer ? peer.origin : peer.pubkey);
 const paid = (peer: Peer, { id }: Payment) =>
     saved.payments.find((payment) => payment.id === id && payment.peer === nameOf(peer));
+/** The app takes this as final, but an older request for the same payment can still arrive. */
+function refuse(peer: Peer, { id }: Payment, code: string, message: string) {
+    saved.refused[nameOf(peer) + id] = { code, message };
+    save();
+    return new ConnectError(code, message);
+}
 
 function fact(label: string, value: string, list = element("facts")) {
     const term = document.createElement("dt");
@@ -144,10 +153,12 @@ function approve(request: Approval, signal: AbortSignal) {
         if (earlier && (earlier.address !== payment.address || earlier.amount !== payment.amount))
             throw new Error("Another payment has this id");
         if (earlier) return Promise.resolve(true);
+        const refused = saved.refused[nameOf(peer) + payment.id];
+        if (refused) throw new ConnectError(refused.code, refused.message);
         if (payment.amount > available) {
             const message = "Not enough simulated sats. No payment was sent.";
             notice(message);
-            throw new ConnectError("INSUFFICIENT_BALANCE", message);
+            throw refuse(peer, payment, "INSUFFICIENT_BALANCE", message);
         }
     }
     element("idle").hidden = true;
@@ -220,7 +231,11 @@ function approve(request: Approval, signal: AbortSignal) {
         }
         const cancel = () => settle(false);
         element("approve").onclick = () => settle(true);
-        element("reject").onclick = cancel;
+        element("reject").onclick = () => {
+            if (request.method === "ark_pay")
+                refuse(peer, request.payment, "USER_REJECTED", "Request declined");
+            cancel();
+        };
         signal.addEventListener("abort", cancel, { once: true });
     });
 }

@@ -73,15 +73,19 @@ export interface WalletOptions {
      * between all peers and store it before the app gets a signature. Keep it after a revoke,
      * because signatures stay valid. */
     prefixes: Map<string, string[]>;
-    /** Ask the user, and close the prompt when the signal aborts. Throw a `ConnectError` to
-     * refuse with another code than `USER_REJECTED`, for example `INSUFFICIENT_BALANCE`. */
+    /** Ask the user, and close the prompt when the signal aborts, which is not a refusal. Throw a
+     * `ConnectError` to refuse with another code than `USER_REJECTED`, for example
+     * `INSUFFICIENT_BALANCE`. The app takes a refused payment as final. So look for the id in the
+     * journal of this peer first: return `true` without asking if it was paid or may have been,
+     * repeat a refusal, and throw if the address or the amount differs. Warn the user if another
+     * peer has used the id, because an app gets a new key when it pairs again. */
     approve: (request: Approval, signal: AbortSignal) => Promise<boolean>;
     balance?: (signal: AbortSignal) => Promise<Balance>;
-    /** Pay once per peer and id, and return the transaction id, also when it was paid before. Any
-     * exception means that the outcome is unknown. Until this settles, any other request for the
-     * user gets `RATE_LIMITED`. `approve` runs first: for an id in the wallet's journal it returns
-     * `true` without asking, and throws if the address or the amount differs. The app takes a
-     * refusal as final, so never return `false` while an outcome is unknown. */
+    /** Pay once per peer and id, and return the transaction id, also when it was paid before. Look
+     * in the journal again before you send, because another tab can have answered while the prompt
+     * was open. Never return the transaction of another peer. Any exception means that the outcome
+     * is unknown. Until this settles, any other request of this connection for the user gets
+     * `RATE_LIMITED`. A wallet queues the prompts of several connections itself. */
     pay?: (payment: Payment, context: RequestContext) => Promise<string | NotSent>;
     /** The wallet supplies its own independently registered coin, never the app's policy. */
     contract?: ContractReturnPolicy;

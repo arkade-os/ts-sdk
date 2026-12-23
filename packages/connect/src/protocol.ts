@@ -75,7 +75,9 @@ export interface Payment {
     /** What the payment is for, in the app's words. Printable ASCII, at most 120 characters. */
     label?: string;
 }
-/** Nothing left the wallet, and nothing will for this id. */
+/** Nothing left the wallet, and nothing will for this id. An older request with the same id can still
+ * arrive, for example from another relay. So store the refusal before you answer, also one that
+ * `approve` gives, and repeat it to this peer as long as the connection lives. */
 export interface NotSent {
     sent: false;
     code: "USER_REJECTED" | "INSUFFICIENT_BALANCE" | "PAYMENT_FAILED";
