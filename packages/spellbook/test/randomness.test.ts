@@ -16,6 +16,12 @@ import quicknetRelease from "./fixtures/quicknet.ark";
 const KEY = hexToBytes("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798");
 
 const g1 = bls12_381.G1.Point;
+const signature = g1.fromHex(published.quicknet[0].signature);
+// (0, 2) has order 3, so the sum satisfies the pairing. Only a subgroup check refuses it.
+const sum = signature.add(g1.fromAffine({ x: 0n, y: 2n })).toAffine();
+const shifted = numberToBytesBE(sum.x, 48);
+shifted[0] |= sum.y > bls12_381.fields.Fp.ORDER / 2n ? 0xa0 : 0x80;
+
 const unreduced = hexToBytes(published.evmnet[0].signature);
 const x = bytesToNumberBE(unreduced.subarray(0, 32)) + bn254.fields.Fp.ORDER;
 unreduced.set(numberToBytesBE(x, 32));
@@ -28,11 +34,7 @@ const chains = [
         genesis: 1692803367,
         source: quicknetRelease,
         compilers: { "0.2": compile, "0.3": compile3 },
-        // The uncompressed form of the right signature, and infinity.
-        malformed: [
-            g1.fromHex(published.quicknet[0].signature).toBytes(false),
-            g1.ZERO.toBytes(true),
-        ],
+        malformed: [signature.toBytes(false), g1.ZERO.toBytes(true), shifted],
     },
     {
         name: "EVMnet",
@@ -63,6 +65,7 @@ describe.each(chains)("$name", ({ spell, rounds, genesis, source, compilers, mal
     it("accepts drand's published signatures, each for its own round", () => {
         expect(spell.verify(draw.round, proof)).toBe(true);
         expect(spell.verify(other.round, hexToBytes(other.signature))).toBe(true);
+        expect(spell.verify(other.round, proof)).toBe(false);
     });
 
     it("rejects every other proof", () => {
