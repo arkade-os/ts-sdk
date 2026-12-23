@@ -3540,7 +3540,9 @@ export class Wallet
                     }
                     if (this.isHeld(vtxo)) continue;
                     try {
-                        await (await this.getVtxoManager()).recoverCollabExitCoin(vtxo);
+                        await (await this.getVtxoManager()).recoverCollabExitCoin(vtxo, (params) =>
+                            this.settleCollabExitRecovery(params),
+                        );
                     } catch (e) {
                         console.warn(`Failed to recover the collab exit coin ${outpoint}`, e);
                     }
@@ -5061,6 +5063,14 @@ export class Wallet
     }
 
     /**
+     * The `settle` of a collab-exit recovery: it releases the lock once the inputs are reserved,
+     * so the wait for a batch holds up neither a send nor `dispose`.
+     */
+    private settleCollabExitRecovery(params: SettleParams): Promise<string> {
+        return this._withTxLock((release) => this._settleImpl(params, undefined, release));
+    }
+
+    /**
      * Changes the mark of each collab-exit coin on its contract row, by which `collabExitOutcome`
      * tells the wallet's own batch from the executor's: every settle does, a manual one included.
      * A row that cannot be written does not keep the others from being written; the first failure
@@ -5247,7 +5257,7 @@ export class Wallet
             ...params,
             inputs: await refreshSweptStateOfExpiredInputs(this, params.inputs),
         };
-        if (onReserved) this._assertNotInFlight(params.inputs);
+        this._assertNotInFlight(params.inputs);
 
         const onchainOutputIndexes: number[] = [];
         const outputs: TransactionOutput[] = [];
@@ -7820,7 +7830,7 @@ export class Wallet
         await assertNoIntentLockedInputs(inputs, this.intentRepository);
         assertNoPersistentReservation(inputs, this.persistentReservedOutpoints);
         if (picked) this._assertNotHeld(inputs);
-        if (onReserved) this._assertNotInFlight(inputs);
+        this._assertNotInFlight(inputs);
         this._addPendingSpends(inputs);
         onReserved?.();
         try {

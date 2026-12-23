@@ -777,7 +777,10 @@ describe("an executor that never exits the coin (regtest)", () => {
         expect((await wallet.getBalance()).available).toBe(FAUCET_SATS - EXIT_SATS);
 
         // The coin is live, not expired: a batch takes both.
-        const txid = await (await wallet.getVtxoManager()).recoverCollabExitCoin(coin);
+        const txid = await (await wallet.getVtxoManager()).recoverCollabExitCoin(coin, (params) =>
+            // the settle the recovery pass passes, private to the wallet
+            (wallet as any).settleCollabExitRecovery(params),
+        );
         expect(txid).toMatch(/^[0-9a-f]{64}$/);
 
         await waitFor("the coin to come back", async () => {

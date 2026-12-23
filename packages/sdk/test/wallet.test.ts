@@ -2205,6 +2205,7 @@ describe("Wallet._settleImpl", () => {
             },
             _addPendingSpends: vi.fn(),
             _removePendingSpends: vi.fn(),
+            _assertNotInFlight: vi.fn(),
             _settlingOutpoints: new Set<string>(),
             getAddress: vi.fn().mockResolvedValue(walletAddress),
             makeRegisterIntentSignature: vi.fn().mockResolvedValue({
@@ -2293,6 +2294,7 @@ describe("Wallet._settleImpl", () => {
             },
             _addPendingSpends: vi.fn(),
             _removePendingSpends: vi.fn(),
+            _assertNotInFlight: vi.fn(),
             _settlingOutpoints: new Set<string>(),
             getAddress: vi.fn().mockResolvedValue(walletAddress),
             makeRegisterIntentSignature: vi.fn().mockResolvedValue({
@@ -2369,6 +2371,7 @@ describe("Wallet._settleImpl", () => {
             },
             _addPendingSpends: vi.fn(),
             _removePendingSpends: vi.fn(),
+            _assertNotInFlight: vi.fn(),
             _settlingOutpoints: new Set<string>(),
             getAddress: vi.fn().mockResolvedValue(walletAddress),
             makeRegisterIntentSignature: vi.fn().mockResolvedValue({
@@ -2418,6 +2421,7 @@ describe("Wallet._settleImpl", () => {
             },
             _addPendingSpends: vi.fn(),
             _removePendingSpends: vi.fn(),
+            _assertNotInFlight: vi.fn(),
             _settlingOutpoints: settling,
             getAddress: vi.fn().mockResolvedValue(walletAddress),
             makeRegisterIntentSignature: vi.fn().mockResolvedValue({
@@ -2470,6 +2474,7 @@ describe("Wallet._settleImpl", () => {
             },
             _addPendingSpends: vi.fn(),
             _removePendingSpends: vi.fn(),
+            _assertNotInFlight: vi.fn(),
             _settlingOutpoints: new Set<string>(),
             getAddress: vi.fn().mockResolvedValue(walletAddress),
             makeRegisterIntentSignature: vi.fn().mockResolvedValue({
@@ -2532,6 +2537,7 @@ describe("Wallet._settleImpl", () => {
             },
             _addPendingSpends: vi.fn(),
             _removePendingSpends: vi.fn(),
+            _assertNotInFlight: vi.fn(),
             _settlingOutpoints: new Set<string>(),
             getAddress: vi.fn().mockResolvedValue(walletAddress),
             makeRegisterIntentSignature: vi.fn().mockResolvedValue({
@@ -2659,6 +2665,7 @@ describe("Wallet._settleImpl", () => {
                     message: { type: "delete", expire_at: 0 },
                 }),
                 _addPendingSpends: vi.fn(),
+                _assertNotInFlight: vi.fn(),
             };
             return { thisArg, sentinel, getCaptured: () => capturedInputs };
         };

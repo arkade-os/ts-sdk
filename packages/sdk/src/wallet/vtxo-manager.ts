@@ -1605,9 +1605,13 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
      * Take back one collab-exit coin that expired or was swept, which only a batch can spend. It is
      * settled alone to {@link IWallet.getAddress}, or skipped when it leaves under dust after fees.
      *
+     * @param settle - The wallet's `settle`, or one that lets go of its lock before the batch.
      * @returns The settlement's txid, or undefined for a skipped coin.
      */
-    async recoverCollabExitCoin(coin: NormalizedExtendedVirtualCoin): Promise<string | undefined> {
+    async recoverCollabExitCoin(
+        coin: NormalizedExtendedVirtualCoin,
+        settle: (params: SettleParams) => Promise<string>,
+    ): Promise<string | undefined> {
         const wallet = this.wallet;
         const outpoint = `${coin.txid}:${coin.vout}`;
         const info = await this.getInfoProvider()?.getInfo();
@@ -1626,7 +1630,7 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
             );
             return undefined;
         }
-        return wallet.settle(markSdkPicked({ inputs: [coin], outputs: [{ address, amount }] }));
+        return settle(markSdkPicked({ inputs: [coin], outputs: [{ address, amount }] }));
     }
 
     /**

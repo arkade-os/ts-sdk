@@ -1327,7 +1327,9 @@ describe("VtxoManager - recovery destination pins the active signer (Section 6)"
             contractsWithVtxos: [cwv(DEP_A, [coin])],
         });
 
-        await newManager(wallet).recoverCollabExitCoin(coin as never);
+        await newManager(wallet).recoverCollabExitCoin(coin as never, (params) =>
+            wallet.settle(params),
+        );
 
         expect(rotateServerSigner).toHaveBeenCalledOnce();
         expect(settle.mock.calls[0][0].outputs[0].address).toBe(ACTIVE_ADDRESS);

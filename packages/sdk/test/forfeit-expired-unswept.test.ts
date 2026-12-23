@@ -229,6 +229,7 @@ describe("settle refreshes the swept state of expired inputs", () => {
             getContractManager: vi.fn(async () => ({ refreshOutpoints })),
             getVtxos: vi.fn(async () => opts.fresh ?? []),
             logUngatedInputs: vi.fn(async () => {}),
+            _assertNotInFlight: vi.fn(),
             makeRegisterIntentSignature: vi.fn(async (inputs: ExtendedCoin[]) => {
                 captured.push(inputs);
                 throw new Error(STOP);

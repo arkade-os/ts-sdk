@@ -609,21 +609,69 @@ describe("a collab exit the Executor does not process", () => {
         await wallet.dispose();
     });
 
-    it("does not wait for a settle when disposed", async () => {
-        const { wallet, coin, give } = await withExitContract({ settlementConfig: {} });
-        await give(coin("aa", 2 * HOUR_MS, { isSwept: true }));
-        let release!: () => void;
-        const recover = vi.fn(() => new Promise<string>((r) => (release = () => r("tx"))));
-        vi.spyOn(wallet, "getVtxoManager").mockResolvedValue({
-            recoverCollabExitCoin: recover,
-        } as never);
+    /**
+     * A real recovery held at its batch, which `commit` ends, beside a live coin a reclaim sends
+     * back. Only the operator and the offchain submission are stubbed.
+     */
+    async function batchPending() {
+        const exit = await withExitContract({ settlementConfig: {} });
+        const { wallet, coin, give } = exit;
+        const live = coin("aa", 2 * HOUR_MS);
+        const swept = coin("bb", 2 * HOUR_MS, { isSwept: true });
+        await give(live, swept);
+        const w = wallet as any;
+        vi.spyOn(w, "makeRegisterIntentSignature").mockResolvedValue({ proof: "", message: {} });
+        vi.spyOn(w, "makeDeleteIntentSignature").mockResolvedValue({ proof: "", message: {} });
+        vi.spyOn(w, "createBatchHandler").mockReturnValue({});
+        vi.spyOn(w.arkProvider, "getEventStream").mockImplementation(async function* () {});
+        const register = vi.spyOn(w.arkProvider, "registerIntent").mockResolvedValue("intent");
+        vi.spyOn(w.arkProvider, "deleteIntent").mockResolvedValue(undefined);
+        let commit!: () => void;
+        const join = vi
+            .spyOn(Batch, "join")
+            .mockImplementation(() => new Promise((r) => (commit = () => r("txCOMMIT"))));
+        const submit = vi
+            .spyOn(w, "_buildAndSubmitOffchainTx")
+            .mockResolvedValue({ arkTxid: "txBACK", signedCheckpointTxs: [] });
+        vi.spyOn(w, "updateDbAfterOffchainTx").mockResolvedValue(undefined);
+        const start = async () => {
+            const recovery = wallet.recoverCollabExits();
+            await vi.waitFor(() => expect(join).toHaveBeenCalled());
+            return { recovery, commit: () => commit() };
+        };
+        return { ...exit, live, swept, register, submit, start };
+    }
 
-        const recovery = wallet.recoverCollabExits();
-        await vi.waitFor(() => expect(recover).toHaveBeenCalled());
+    it("sends a live coin back and disposes while a recovery waits for its batch", async () => {
+        const { wallet, live, submit, start } = await batchPending();
+        const { recovery, commit } = await start();
+
+        await wallet.reclaimCollabExits();
+
+        expect(submit).toHaveBeenCalledOnce();
+        expect((submit.mock.calls[0][0] as ExtendedVirtualCoin[]).map((c) => c.txid)).toEqual([
+            live.txid,
+        ]);
         await wallet.dispose();
-
-        release();
+        commit();
         await recovery;
+    });
+
+    it("refuses to settle the coin a recovery waiting for its batch holds", async () => {
+        const { wallet, swept, register, start } = await batchPending();
+        const { recovery, commit } = await start();
+        const outputs = [{ address: await wallet.getAddress(), amount: 10_000n }];
+
+        await expect(wallet.settle({ inputs: [swept], outputs })).rejects.toMatchObject({
+            name: "VtxoReservedError",
+            holder: "in-flight",
+        });
+
+        // a second registration would have the operator delete the recovery's intent
+        expect(register).toHaveBeenCalledOnce();
+        commit();
+        await recovery;
+        await wallet.dispose();
     });
 
     /**
@@ -777,7 +825,9 @@ describe("a collab exit the Executor does not process", () => {
             const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
             await expect(
-                (await wallet.getVtxoManager()).recoverCollabExitCoin(tiny as never),
+                (await wallet.getVtxoManager()).recoverCollabExitCoin(tiny as never, (params) =>
+                    wallet.settle(params),
+                ),
             ).resolves.toBeUndefined();
 
             expect(settle).not.toHaveBeenCalled();
