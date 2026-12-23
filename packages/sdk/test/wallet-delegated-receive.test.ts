@@ -687,6 +687,25 @@ describe("a collab exit the Executor does not process", () => {
         await wallet.dispose();
     });
 
+    it("refuses to send the coin a recovery waiting for its batch holds, and keeps it held", async () => {
+        const { wallet, swept, submit, start } = await batchPending();
+        const { recovery, commit } = await start();
+        const address = await wallet.getAddress();
+        const refused = { name: "VtxoReservedError", holder: "in-flight" };
+
+        await expect(
+            wallet.send({ recipients: [{ address, amount: swept.value }], selectedVtxos: [swept] }),
+        ).rejects.toMatchObject(refused);
+        expect(submit).not.toHaveBeenCalled();
+        await expect(
+            wallet.settle({ inputs: [swept], outputs: [{ address, amount: 10_000n }] }),
+        ).rejects.toMatchObject(refused);
+
+        commit();
+        await recovery;
+        await wallet.dispose();
+    });
+
     it("registers nothing when disposed while a recovery prices its coin", async () => {
         const { wallet, register, sign } = await batchPending();
         const info = await wallet.arkProvider.getInfo();

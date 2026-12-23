@@ -7854,7 +7854,7 @@ export class Wallet
         await assertNoIntentLockedInputs(inputs, this.intentRepository);
         assertNoPersistentReservation(inputs, this.persistentReservedOutpoints);
         if (picked) this._assertNotHeld(inputs);
-        if (onReserved) this._assertNotInFlight(inputs);
+        this._assertNotInFlight(inputs);
         this._addPendingSpends(inputs);
         onReserved?.();
         try {

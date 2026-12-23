@@ -1007,7 +1007,7 @@ With `concurrentSpending`:
   amount (soonest expiry first, as `send` picks), so the rest of the balance stays spendable. A
   full exit, and an exit that names its `vtxos`, behave as before.
 - Naming a VTXO that another operation is spending (`send({ selectedVtxos })`,
-  `settle({ inputs })`) throws `VtxoReservedError` before anything is submitted (`settle` does so
+  `settle({ inputs })`) throws `VtxoReservedError` before anything is submitted (both do so
   without the option too). Exits that pick their own VTXOs retry the pick.
 - Boarding UTXOs a settle is spending stay in `getBoardingUtxos()` and the boarding balance, but
   a bare `settle()`, `Ramps.onboard` without explicit UTXOs and the boarding poll skip them until
