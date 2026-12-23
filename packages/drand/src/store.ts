@@ -6,7 +6,7 @@ import type { DrandProofRecord } from "./proof";
  */
 export interface DrandProofStore {
     load(round: number): Promise<unknown>;
-    /** Can get the same record again, as long as no earlier call has succeeded. */
+    /** Can get a record that the store already has. */
     save(record: DrandProofRecord): Promise<void>;
 }
 
