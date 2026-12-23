@@ -1,8 +1,10 @@
 import { compile } from "@arkade-os/compiler";
 import { compile as compile3 } from "@arkade-os/compiler-0.3.0";
+import { arkade, Transaction } from "@arkade-os/sdk";
+import { execute } from "@arkade-os/vm";
 import { bls12_381 } from "@noble/curves/bls12-381.js";
 import { bn254 } from "@noble/curves/bn254.js";
-import { bytesToNumberBE, hexToBytes, numberToBytesBE } from "@noble/curves/utils.js";
+import { bytesToHex, bytesToNumberBE, hexToBytes, numberToBytesBE } from "@noble/curves/utils.js";
 import { describe, expect, it } from "vitest";
 import { Evmnet, Quicknet } from "../src";
 import { mapToG1, QUICKNET_KEY } from "../src/randomness";
@@ -10,34 +12,71 @@ import published from "./fixtures/drand.json";
 import evmnetRelease from "./fixtures/evmnet.ark";
 import quicknetRelease from "./fixtures/quicknet.ark";
 
+// Any valid x-only key.
+const KEY = hexToBytes("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798");
+
+const g1 = bls12_381.G1.Point;
+const unreduced = hexToBytes(published.evmnet[0].signature);
+const x = bytesToNumberBE(unreduced.subarray(0, 32)) + bn254.fields.Fp.ORDER;
+unreduced.set(numberToBytesBE(x, 32));
+
 const chains = [
-    { name: "Quicknet", spell: Quicknet, rounds: published.quicknet, genesis: 1692803367 },
-    { name: "EVMnet", spell: Evmnet, rounds: published.evmnet, genesis: 1727521075 },
+    {
+        name: "Quicknet",
+        spell: Quicknet,
+        rounds: published.quicknet,
+        genesis: 1692803367,
+        source: quicknetRelease,
+        compilers: { "0.2": compile, "0.3": compile3 },
+        // The uncompressed form of the right signature, and infinity.
+        malformed: [
+            g1.fromHex(published.quicknet[0].signature).toBytes(false),
+            g1.ZERO.toBytes(true),
+        ],
+    },
+    {
+        name: "EVMnet",
+        spell: Evmnet,
+        rounds: published.evmnet,
+        genesis: 1727521075,
+        source: evmnetRelease,
+        compilers: { "0.3": compile3 },
+        malformed: [unreduced],
+    },
 ];
 
-describe.each(chains)("$name", ({ spell, rounds, genesis }) => {
+describe.each(chains)("$name", ({ spell, rounds, genesis, source, compilers, malformed }) => {
     const [draw, other] = rounds;
     const proof = hexToBytes(draw.signature);
+    const flipped = proof.slice();
+    flipped[proof.length - 1] ^= 1;
+    const wrong = [
+        hexToBytes(other.signature),
+        flipped,
+        proof.subarray(1),
+        new Uint8Array([...proof, 0]),
+        new Uint8Array(),
+        new Uint8Array(proof.length),
+        ...malformed,
+    ];
 
     it("accepts drand's published signatures, each for its own round", () => {
         expect(spell.verify(draw.round, proof)).toBe(true);
         expect(spell.verify(other.round, hexToBytes(other.signature))).toBe(true);
-        expect(spell.verify(other.round, proof)).toBe(false);
     });
 
-    it("rejects a changed, cut, extended, empty or all-zero proof", () => {
-        const flipped = proof.slice();
-        flipped[proof.length - 1] ^= 1;
-        for (const bad of [
-            flipped,
-            proof.subarray(1),
-            new Uint8Array([...proof, 0]),
-            new Uint8Array(),
-            new Uint8Array(proof.length),
-        ]) {
-            expect(spell.verify(draw.round, bad)).toBe(false);
-        }
+    it("rejects every other proof", () => {
+        for (const bad of wrong) expect(spell.verify(draw.round, bad)).toBe(false);
     });
+
+    it.each(Object.entries(compilers))(
+        "gives the answers of a contract built with compiler %s",
+        async (_, build) => {
+            const releases = await contract(build, source, draw.round);
+            expect(await releases(proof)).toBe(true);
+            for (const bad of wrong) expect(await releases(bad)).toBe(false);
+        },
+    );
 
     it("bounds rounds and times them as the contract does", () => {
         const last = 0x7fffffff;
@@ -56,22 +95,6 @@ it("pins the Quicknet key the contract pins", () => {
     expect(Quicknet.files[Quicknet.path]).toContain(`0x13${QUICKNET_KEY}`);
 });
 
-it("takes only the compressed form of a Quicknet signature, and never infinity", () => {
-    const { round, signature } = published.quicknet[0];
-    const point = bls12_381.G1.Point.fromHex(signature);
-    expect(Quicknet.verify(round, point.toBytes(true))).toBe(true);
-    expect(Quicknet.verify(round, point.toBytes(false))).toBe(false);
-    expect(Quicknet.verify(round, bls12_381.G1.Point.ZERO.toBytes(true))).toBe(false);
-});
-
-it("rejects an EVMnet coordinate that is not reduced", () => {
-    const { round, signature } = published.evmnet[0];
-    const proof = hexToBytes(signature);
-    const x = bytesToNumberBE(proof.subarray(0, 32)) + bn254.fields.Fp.ORDER;
-    proof.set(numberToBytesBE(x, 32));
-    expect(Evmnet.verify(round, proof)).toBe(false);
-});
-
 it("maps the inputs with a zero SvdW denominator to opposite valid points", () => {
     const { Fp } = bn254.fields;
     const half = Fp.inv(2n);
@@ -81,16 +104,39 @@ it("maps the inputs with a zero SvdW denominator to opposite valid points", () =
     expect(mapToG1(Fp.neg(half)).equals(point.negate())).toBe(true);
 });
 
-it.each([
-    ["Quicknet on compiler 0.2", compile, quicknetRelease],
-    ["Quicknet on compiler 0.3", compile3, quicknetRelease],
-    ["EVMnet on compiler 0.3", compile3, evmnetRelease],
-])("compiles a release that verifies %s", async (_, build, source) => {
+/** Compiles `source` for `round`. The result tells whether its script accepts a proof. */
+async function contract(build: typeof compile3, source: string, round: number) {
     const { artifact, diagnostics } = await build({
         entry: "release.ark",
         files: { "release.ark": source, ...Quicknet.files },
     });
     // Compiler 0.2 warns that no key signs the release, which is what these fixtures want.
     expect(diagnostics.filter((d) => d.code !== "unsigned-spend-path")).toEqual([]);
-    expect(artifact?.functions.map((fn) => fn.name)).toContain("release");
-});
+    const program = arkade.programFromArtifact(artifact!, { singleOperatorKey: true });
+    const script = new arkade.ArkadeProgramScript(
+        program,
+        {
+            round: BigInt(round),
+            "recipient.version": 1n,
+            "recipient.program": KEY,
+            operatorKey: KEY,
+        },
+        { operatorKey: KEY, emulatorKey: KEY },
+    );
+    const release = script.functionByName("release")!;
+    const tx = new Transaction();
+    tx.addInput({ txid: KEY, index: 0 });
+    tx.addOutput({ script: new Uint8Array([0x51, 0x20, ...KEY]), amount: 12_000n });
+    for (let i = 0; i < 2; i++) tx.addOutput({ script: new Uint8Array([0x6a]), amount: 0n });
+    return async (proof: Uint8Array) => {
+        const { valid } = await execute({
+            script: bytesToHex(release.arkadeScript!),
+            stack: [bytesToHex(proof)],
+            tx: bytesToHex(tx.unsignedTx),
+            inputIndex: 0,
+            prevouts: [{ amount: 12_000n, script: bytesToHex(script.pkScript) }],
+            leaf: bytesToHex(release.leafScript),
+        });
+        return valid;
+    };
+}

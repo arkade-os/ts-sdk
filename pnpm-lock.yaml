@@ -193,6 +193,9 @@ importers:
       '@arkade-os/sdk':
         specifier: workspace:*
         version: link:../sdk
+      '@arkade-os/vm':
+        specifier: workspace:*
+        version: link:../vm
 
   packages/swap:
     dependencies:
