@@ -99,6 +99,7 @@ contract Commit(int round, ScriptPubKey recipient) {
         try {
             vi.setSystemTime(due - 1);
             expect(await commits()).toBe(true);
+            expect(await commits.inProof()).toBe(false);
             vi.setSystemTime(due);
             expect(await commits()).toBe(false);
         } finally {
@@ -158,7 +159,7 @@ async function contract(source: string, round: number) {
     tx.addInput({ txid: KEY, index: 0 });
     tx.addOutput({ script: new Uint8Array([0x51, 0x20, ...KEY]), amount: 12_000n });
     for (let i = 0; i < 2; i++) tx.addOutput({ script: new Uint8Array([0x6a]), amount: 0n });
-    return async (...witness: Uint8Array[]) => {
+    const run = async (witness: Uint8Array[], intentMessage?: string) => {
         const { valid } = await execute({
             script: bytesToHex(release.arkadeScript!),
             stack: witness.map(bytesToHex),
@@ -166,7 +167,11 @@ async function contract(source: string, round: number) {
             inputIndex: 0,
             prevouts: [{ amount: 12_000n, script: bytesToHex(script.pkScript) }],
             leaf: bytesToHex(release.leafScript),
+            intentMessage,
         });
         return valid;
     };
+    return Object.assign((...witness: Uint8Array[]) => run(witness), {
+        inProof: () => run([], '{"type":"register"}'),
+    });
 }

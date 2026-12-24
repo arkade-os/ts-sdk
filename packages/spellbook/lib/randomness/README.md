@@ -11,7 +11,7 @@ Spells that verify a round of [drand](https://drand.love), so a contract can com
 
 - `Quicknet.verify(round, proof)` fails the spend unless `proof` is Quicknet's signature over `round`.
 - `Quicknet.timeOfRound(round)` is the Unix time in seconds at which drand signs `round`.
-- `Quicknet.requireFuture(round)` makes the signer refuse to approve the spend once its clock reaches that time. It says nothing about when an approved spend becomes final.
+- `Quicknet.requireFuture(round)` makes the signer refuse to approve the spend once its clock reaches that time, and refuse an intent proof at any time. It says nothing about when an approved spend becomes final.
 
 Rounds are three seconds apart and run from 1 to 2147483647.
 
@@ -31,14 +31,9 @@ contract Draw(int round, ScriptPubKey even, ScriptPubKey odd) {
 }
 ```
 
-Fix the round, and everything else the outcome depends on, in a spend that makes these two checks, and settle by verifying that same round:
+Fix the round, and everything else the outcome depends on, in a spend that calls `requireFuture(round - 10)`, and settle by verifying `round`. The ten rounds leave 30 seconds of margin for a signer clock that runs slow. The signature is public once the round is due, so whoever can still choose the round, the chain or a nonce after that chooses the outcome.
 
-```solidity
-Quicknet.requireFuture(round - 10); // 30 seconds of margin for a signer clock that runs slow
-require(tx.version == 3); // an Ark transaction, not an intent proof
-```
-
-The signature is public once the round is due, so whoever can still choose the round, the chain or a nonce after that chooses the outcome. Without the version check, a committer can have intent proofs for several choices approved before the round and register the one that wins. The spent coin must be a VTXO, as an onchain transaction can have version 3 too.
+A committer could have intent proofs for several choices approved before the round and register the one that wins, so `requireFuture` refuses them and a coin cannot commit by joining a batch. An onchain spend can be approved early and broadcast late in the same way, so the spent coin must be a VTXO.
 
 A committer can also withhold the last step of an approved spend and back out after a loss. Treat a commitment as made only once it is final, and only if that is before the round is due.
 

@@ -8,6 +8,8 @@ library Quicknet {
 
   function requireFuture(int round) {
     require(!checkTime(timeOfRound(round)), "Quicknet round already due");
+    // An approved intent proof can be registered after the round is public.
+    require(!tx.proof.has("type"), "Quicknet commitment in an intent proof");
   }
 
   function verify(int round, bytes proof) {
