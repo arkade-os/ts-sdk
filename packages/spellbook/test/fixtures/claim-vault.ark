@@ -1,0 +1,32 @@
+pragma arkade >=0.2.0 <0.4.0;
+import { Vault } from "@arkade-os/spellbook/lib/vaults/vault.ark";
+import { VaultControl } from "@arkade-os/spellbook/lib/vaults/vault_control.ark";
+
+// Owes `senior` sats to the lender and the rest to its claims. The coin holds the control asset and
+// one counter unit for each claim outstanding.
+contract ClaimVault(AssetId controlId, AssetId claimId, AssetId counterId, int senior, ScriptPubKey lender) {
+  // Burns `units` claims for their share of what is left after the lender.
+  @allow(output-script-unchecked, "continueControl pins the vault's script")
+  function redeem(int units) {
+    require(this.activeInputIndex == 0, "vault first");
+    int total = tx.inputs[0].value;
+    int supply = tx.inputs[0].assets.lookup(counterId);
+    int payment = Vault.proRata(Vault.residual(total, senior), units, supply);
+    Vault.continueControl(controlId, 0, 0);
+    Vault.pairedDelta(claimId, counterId, -units);
+    require(tx.outputs[0].value == total - payment, "payment");
+    if (units == supply) {
+      VaultControl.soleOutput(controlId, 0);
+    } else {
+      require(tx.outputs[0].assets.lookup(counterId) == supply - units, "counter stays");
+    }
+  }
+
+  // Pays the lender and burns the control once no claim is left.
+  function close() {
+    require(this.activeInputIndex == 0, "vault first");
+    VaultControl.soleInput(controlId, 0);
+    VaultControl.retired(controlId);
+    require(tx.outputs[0].script == lender && tx.outputs[0].value == tx.inputs[0].value, "lender");
+  }
+}

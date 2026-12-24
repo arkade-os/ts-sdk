@@ -6,6 +6,10 @@ Reusable Arkade Language spells to import into your own contracts. Each spell is
 
 Write `import { DIA } from "@arkade-os/spellbook/lib/dia.ark";` in your contract and compile with `...DIA.files` in `files`. With the command line compiler, resolve the same import line from disk: `arkadec --include-path node_modules my.ark`.
 
+## Vaults
+
+`VaultControl` and `Vault` check a vault's control asset and split its balance between claims. See [lib/vaults/README.md](lib/vaults/README.md).
+
 ## DIA
 
 `DIA.verify(signer, symbol, price, timestamp, nonce, expiry, sig)` fails the spend unless `signer` signed DIA's OracleUpdate intent for `symbol` with these fields. It rebuilds the intent's EIP-712 digest the way DIA's intent registry (`0x5612599CF48032d7428399d5Fcb99eDcc75c06A7` on DIA's chain 1050) hashes it, and checks the ECDSA signature.
