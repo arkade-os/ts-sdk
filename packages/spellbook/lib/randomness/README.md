@@ -11,7 +11,7 @@ Spells that verify a round of [drand](https://drand.love), so a contract can com
 
 - `Quicknet.verify(round, proof)` fails the spend unless `proof` is Quicknet's signature over `round`.
 - `Quicknet.timeOfRound(round)` is the Unix time in seconds at which drand signs `round`.
-- `Quicknet.requireFuture(round)` fails the spend once the operator's clock reaches that time.
+- `Quicknet.requireFuture(round)` makes the signer refuse to approve the spend once its clock reaches that time. It says nothing about when an approved spend becomes final.
 
 Rounds are three seconds apart and run from 1 to 2147483647.
 
@@ -31,9 +31,18 @@ contract Draw(int round, ScriptPubKey even, ScriptPubKey odd) {
 }
 ```
 
-Fix the round, and everything else the outcome depends on, in a spend that calls `requireFuture(round)`. Settle by verifying that same round. The signature is public once the round is due, so whoever can still choose the round, the chain or a nonce after that chooses the outcome.
+Fix the round, and everything else the outcome depends on, in a spend that makes these two checks, and settle by verifying that same round:
 
-A coin that waits for a round cannot settle without its signature. Give it another way out, such as a refund after a deadline, and never a second round to draw from.
+```solidity
+Quicknet.requireFuture(round - 10); // 30 seconds of margin for a signer clock that runs slow
+require(tx.version == 3); // an Ark transaction, not an intent proof
+```
+
+The signature is public once the round is due, so whoever can still choose the round, the chain or a nonce after that chooses the outcome. Without the version check, a committer can have intent proofs for several choices approved before the round and register the one that wins. The spent coin must be a VTXO, as an onchain transaction can have version 3 too.
+
+A committer can also withhold the last step of an approved spend and back out after a loss. Treat a commitment as made only once it is final, and only if that is before the round is due.
+
+A coin that waits for a round cannot settle without its signature. Give it another way out, such as a refund after a deadline, and never a second round to draw from. Set the deadline well past `timeOfRound(round)`: the winner must settle before it, or the loser can take the refund.
 
 `Quicknet.verify` and `Quicknet.timeOfRound` run in TypeScript too, so an application can check a signature before it spends with it:
 

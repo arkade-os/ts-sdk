@@ -4,7 +4,7 @@ import { execute } from "@arkade-os/vm";
 import { bls12_381 } from "@noble/curves/bls12-381.js";
 import { bn254 } from "@noble/curves/bn254.js";
 import { bytesToHex, bytesToNumberBE, hexToBytes, numberToBytesBE } from "@noble/curves/utils.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Evmnet, Quicknet } from "../src";
 import { mapToG1, QUICKNET_KEY } from "../src/randomness";
 import published from "./fixtures/drand.json";
@@ -37,6 +37,7 @@ const chains = [
     {
         name: "EVMnet",
         spell: Evmnet,
+        // Between them, these rounds take all three branches of the BN254 map.
         rounds: published.evmnet,
         genesis: 1727521075,
         source: evmnetRelease,
@@ -73,6 +74,36 @@ describe.each(chains)("$name", ({ spell, rounds, genesis, source, malformed }) =
         const releases = await contract(source, draw.round);
         expect(await releases(proof)).toBe(true);
         for (const bad of wrong) expect(await releases(bad)).toBe(false);
+        const releasesOther = await contract(source, other.round);
+        expect(await releasesOther(hexToBytes(other.signature))).toBe(true);
+    });
+
+    it("holds a commitment to a round until the round is due", async () => {
+        const library = spell === Quicknet ? "Quicknet" : "Evmnet";
+        const commits = await contract(
+            `pragma arkade ^0.3.0;
+import { ${library} } from "${spell.path}";
+contract Commit(int round, ScriptPubKey recipient) {
+  @allow(output-script-unchecked, "the only unchecked outputs are the zero-value extension and anchor")
+  function release() {
+    ${library}.requireFuture(round);
+    require(tx.numInputs == 1 && tx.numOutputs == 3);
+    require(tx.outputs[0].script == recipient && tx.outputs[0].value == tx.inputs[0].value);
+    require(tx.outputs[1].value == 0 && tx.outputs[2].value == 0);
+  }
+}`,
+            draw.round,
+        );
+        const due = spell.timeOfRound(draw.round) * 1000;
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+            vi.setSystemTime(due - 1);
+            expect(await commits()).toBe(true);
+            vi.setSystemTime(due);
+            expect(await commits()).toBe(false);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it("bounds rounds and times them as the contract does", () => {
@@ -104,7 +135,7 @@ it("maps the inputs with a zero SvdW denominator to opposite valid points", () =
     expect(mapToG1(Fp.neg(half)).equals(point.negate())).toBe(true);
 });
 
-/** Compiles `source` for `round`. The result tells whether its script accepts a proof. */
+/** Compiles `source` for `round`. The result tells whether its script accepts a witness. */
 async function contract(source: string, round: number) {
     const { artifact, diagnostics } = await compile({
         entry: "release.ark",
@@ -127,10 +158,10 @@ async function contract(source: string, round: number) {
     tx.addInput({ txid: KEY, index: 0 });
     tx.addOutput({ script: new Uint8Array([0x51, 0x20, ...KEY]), amount: 12_000n });
     for (let i = 0; i < 2; i++) tx.addOutput({ script: new Uint8Array([0x6a]), amount: 0n });
-    return async (proof: Uint8Array) => {
+    return async (...witness: Uint8Array[]) => {
         const { valid } = await execute({
             script: bytesToHex(release.arkadeScript!),
-            stack: [bytesToHex(proof)],
+            stack: witness.map(bytesToHex),
             tx: bytesToHex(tx.unsignedTx),
             inputIndex: 0,
             prevouts: [{ amount: 12_000n, script: bytesToHex(script.pkScript) }],

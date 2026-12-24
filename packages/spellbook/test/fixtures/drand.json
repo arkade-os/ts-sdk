@@ -1,9 +1,9 @@
 {
     "evmnet": [
         {
-            "round": 22936000,
-            "signature": "0da66d02924dc2a9ae06fe60b5239afba88d0d839fab40c57f40d0f56336fa220d4619940f87043a239eb80bc266c12606cbc158fc34f2d46f685f393f595f32",
-            "randomness": "41253a3690000c41f24d91ccd8918c299638b51971831d0c5d5a89b8b9f794a1"
+            "round": 65536,
+            "signature": "0e56590bfa207c5152f15d47f9254ebe91cc9c083fec13545771e39aedb448dc18a92f63484e59ee282c4f1238f38d105992993f6a31840649d0cb12cf178c10",
+            "randomness": "96ad0a751ea7a3a6a828c9ab04d5c74e44d449ee93dc1a0030a79079a4e32f2a"
         },
         {
             "round": 22936001,
