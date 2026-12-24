@@ -75,6 +75,10 @@ Arkade Script rebuilds the signed digest, checks four distinct ECDSA signers and
 
 This proves what the pinned quorum signed. It cannot prove inclusion, finality, current authorization or that a report is the latest. Pin the observation window before accepting an order, enforce price bounds and advance a stored clock for recurring updates. Plan for missed windows and configuration changes. Other plugins and Data Streams use different report formats.
 
+## drand rounds
+
+`Quicknet` and `Evmnet` verify a drand round's signature, so a contract can commit to a future round and settle on it. See [lib/randomness/README.md](lib/randomness/README.md).
+
 ## Commit your artifacts
 
 Libraries are compiled into your contract. Spellbook versions follow semver for a library's functions and their meaning, never for the script they compile to. Compile your contracts once, commit the artifacts (with the child artifacts `compile()` returns in `contracts` for each `new`), and load them at runtime with `programFromArtifact`. Don't call `compile()` at runtime for contracts that hold funds.

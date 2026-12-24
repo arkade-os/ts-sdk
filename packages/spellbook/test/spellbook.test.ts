@@ -6,7 +6,9 @@ import priceFloor from "./fixtures/price-floor.ark";
 import { DIA } from "../src";
 
 const arkFiles = (dir: string) =>
-    readdirSync(new URL(`../${dir}/`, import.meta.url)).filter((f) => f.endsWith(".ark"));
+    readdirSync(new URL(`../${dir}/`, import.meta.url), { recursive: true })
+        .map((f) => f.toString().replaceAll("\\", "/"))
+        .filter((f) => f.endsWith(".ark"));
 
 describe("spellbook", () => {
     it.skipIf(arkFiles("contracts").length === 0)(
