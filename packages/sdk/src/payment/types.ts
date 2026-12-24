@@ -7,6 +7,9 @@ export interface RouteResult {
     txid?: string;
     preimage?: string;
     swapId?: string;
+    /** The contract the payment funded, on a rail that pays through one (`collab-exit`). Store it
+     *  with {@link txid} to ask after a restart. */
+    contractAddress?: string;
 }
 
 /** An in-flight payment. Observe it — its outcome may also arrive out-of-band
@@ -30,8 +33,9 @@ export interface PaymentHandle {
  * rails swap without changing what the recipient gets. Rails whose primitive *deducts* its fee
  * (collaborative exit) gross the amount up; a rail that can't (it doesn't choose the fee) flags
  * it via `claimFeeDeductedFromPayout`. `collab-exit` is the exception: the executor takes its
- * actual fee out of the funded `total`, up to twice `fee`, so the recipient gets `amount` only
- * when the executor charges the quoted fee.
+ * actual fee out of the funded `total`, up to twice `fee` or `fee` + 500 sats, whichever is more
+ * (never so much that the payout falls under the operator's minimum), so the recipient gets
+ * `amount` only when the executor charges the quoted fee.
  *
  * `fee` is an estimate where cost is fixed later: the collaborative exit omits per-input intent
  * fees unless {@link PaymentRequest.selectedVtxos} is named. A display/ranking figure, not a

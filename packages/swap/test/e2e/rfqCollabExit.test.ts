@@ -14,6 +14,7 @@ import { execFileSync, execSync } from "child_process";
 import { base64, hex } from "@scure/base";
 import { Address, OutScript, RawWitness } from "@scure/btc-signer";
 import {
+    ArkAddress,
     ArkadeContractHandler,
     COLLAB_EXIT_RAIL,
     EmulatorPacket,
@@ -34,6 +35,9 @@ import {
     type ExecutorDelegation,
     type ExecutorProvider,
     type NormalizedExtendedVirtualCoin,
+    type CollabExitStatus,
+    type PaymentHandle,
+    type RouteResult,
     type WalletRepository,
 } from "@arkade-os/sdk";
 import type { DiscoveredMarket } from "@arkade-os/solver-discovery";
@@ -246,6 +250,42 @@ const exitCoins = async (wallet: Wallet): Promise<NormalizedExtendedVirtualCoin[
     return (await wallet.getVtxos()).filter((v) => scripts.has(v.script) && !v.isSpent);
 };
 
+/**
+ * Resolves once the handle has funded the contract. `settled()` waits for the batch, or for the
+ * wallet to take the coin back an hour on: a test that stops the Executor, or closes the wallet,
+ * before then waits for `sent` instead.
+ */
+const funded = (handle: PaymentHandle): Promise<RouteResult> =>
+    new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("the contract was not funded")), 60_000);
+        let unsubscribe: (() => void) | undefined;
+        let over = false;
+        const end = (finish: () => void) => {
+            over = true;
+            clearTimeout(timer);
+            unsubscribe?.();
+            finish();
+        };
+        unsubscribe = handle.subscribe((update) => {
+            if (over) return;
+            if (update.status === "failed") end(() => reject(update.error));
+            else if (update.result) end(() => resolve(update.result!));
+        });
+        if (over) unsubscribe();
+    });
+
+/** What `wallet` knows of the exit of a payment, from what its result carried. */
+const exitStatus = async (
+    wallet: Wallet,
+    { contractAddress, txid }: RouteResult,
+): Promise<CollabExitStatus> => {
+    const manager = await wallet.getContractManager();
+    // The indexer is where a coin spent while the wallet was closed shows up.
+    const script = hex.encode(ArkAddress.decode(contractAddress!).pkScript);
+    await manager.refreshVtxos({ scripts: [script] });
+    return (await wallet.getExecutorManager())!.collabExitStatus(contractAddress!, txid!);
+};
+
 /** One poll of the wallet's executor upkeep with its clock at `at`: the VtxoManager's, each cycle. */
 const pollAt = async (wallet: Wallet, at: number): Promise<void> => {
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -276,8 +316,9 @@ afterAll(async () => {
 describe("an onchain send the solver cannot take (regtest)", () => {
     it("ranks the executor's exit after the swap and ahead of the interactive offboard", async () => {
         const wallet = await createWallet();
+        await fund(wallet);
         const router = routerOf(wallet);
-        const destination = bitcoin("getnewaddress", "", "bech32");
+        const destination = bitcoin("getnewaddress", "", "bech32m");
 
         const inRange = await router.options({ raw: destination, amount: IN_RANGE_SATS });
         expect(inRange.map((o) => o.railId)).toEqual([
@@ -290,13 +331,38 @@ describe("an onchain send the solver cannot take (regtest)", () => {
         expect(pastCeiling.map((o) => o.railId)).toEqual([COLLAB_EXIT_RAIL, "onchain"]);
     }, 120_000);
 
+    it("pays from a confirmed boarding coin with the onchain rail, and the offchain balance does not move", async () => {
+        const wallet = await createWallet();
+        await fund(wallet);
+        const boarding = await wallet.getBoardingAddress();
+        bitcoin("sendtoaddress", boarding, "0.0005");
+        mine();
+        await waitFor("the boarding coin", async () =>
+            (await wallet.getBoardingUtxos()).some((utxo) => utxo.status.confirmed),
+        );
+        await (await wallet.getContractManager()).syncOnchain();
+        const destination = bitcoin("getnewaddress", "", "bech32");
+
+        // Out of the solver's range, with the executor up: the coins that can pay at once go first.
+        const quote = await routerOf(wallet).route({ raw: destination, amount: EXIT_SATS });
+        expect(quote.railId).toBe("onchain");
+
+        await quote.send();
+        await waitFor("the payment", async () => (await paidTo(destination)).length > 0);
+        expect(await paidTo(destination)).toEqual([EXIT_SATS]);
+        expect((await wallet.getBalance()).available).toBe(FAUCET_SATS);
+        expect(await exitCoins(wallet)).toEqual([]);
+    }, 240_000);
+
     it.each([
         ["a segwit v0 address", "bech32"],
         ["a taproot address", "bech32m"],
     ])(
         "pays %s with the wallet gone before the batch",
         async (_, type) => {
-            const wallet = await createWallet();
+            const identity = SingleKey.fromRandomBytes();
+            const storage = newStorage();
+            const wallet = await createWallet({ identity, storage });
             await fund(wallet);
             const destination = bitcoin("getnewaddress", "", type);
 
@@ -306,8 +372,7 @@ describe("an onchain send the solver cannot take (regtest)", () => {
             expect(quote.total).toBe(quote.amount + quote.fee);
 
             const handle = await quote.send();
-            const result = await handle.settled({ timeoutMs: 60_000 });
-            expect(handle.status).toBe("sent");
+            const result = await funded(handle);
             expect(result.txid).toMatch(/^[0-9a-f]{64}$/);
             // What left the wallet is the quote's total, and the contract's coin is not its balance.
             await waitFor(
@@ -329,6 +394,18 @@ describe("an onchain send the solver cannot take (regtest)", () => {
                 async () =>
                     Number(bitcoin("getreceivedbyaddress", destination, "1")) * 1e8 === EXIT_SATS,
             );
+
+            // The app reopened on its storage learns that the exit happened, and by which batch.
+            const reopened = await createWallet({ identity, storage });
+            let status: CollabExitStatus = { status: "pending" };
+            await waitFor("the reopened wallet to see the exit", async () => {
+                status = await exitStatus(reopened, result);
+                return status.status !== "pending";
+            });
+            expect(status).toEqual({
+                status: "exited",
+                txid: expect.stringMatching(/^[0-9a-f]{64}$/),
+            });
         },
         300_000,
     );
@@ -351,6 +428,7 @@ describe("what the executor cannot take (regtest)", () => {
 
     it("drops the rail, not the router, while the executor is down", async () => {
         const wallet = await createWallet();
+        await fund(wallet);
         const router = routerOf(wallet);
         const destination = bitcoin("getnewaddress", "", "bech32");
         const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -381,6 +459,15 @@ describe("an executor that fails or cheats (regtest)", () => {
         expect(handle.status).toBe("failed");
         expect((await wallet.getBalance()).available).toBe(FAUCET_SATS);
         expect(await exitCoins(wallet)).toHaveLength(0);
+
+        // the failed registration forgot the executor's yes: the next payment is interactive
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            const next = await routerOf(wallet).route({ raw: destination, amount: EXIT_SATS });
+            expect(next.railId).toBe("onchain");
+        } finally {
+            warn.mockRestore();
+        }
     }, 240_000);
 
     it("funds nothing at an address the executor made up", async () => {
@@ -508,7 +595,10 @@ describe("an address paid more than once (regtest)", () => {
         for (const paid of [1, 2]) {
             const quote = await router.route({ raw: destination, amount: EXIT_SATS });
             expect(quote.railId).toBe(COLLAB_EXIT_RAIL);
-            await (await quote.send()).settled({ timeoutMs: 60_000 });
+            // Resolves with the batch: the Executor exits a contract's coins one at a time.
+            const handle = await quote.send();
+            await handle.settled({ timeoutMs: 180_000 });
+            expect(handle.status).toBe("settled");
             await waitFor(`exit ${paid}`, async () => (await paidTo(destination)).length === paid, {
                 timeout: 180_000,
             });
@@ -551,7 +641,7 @@ describe("an operator that charges for the exit (regtest)", () => {
             fee: FEE,
             total: EXIT_SATS + FEE,
         });
-        await (await quote.send()).settled({ timeoutMs: 60_000 });
+        await (await quote.send()).settled({ timeoutMs: 180_000 });
 
         await waitFor("the exit", async () => (await paidTo(destination)).length > 0, {
             timeout: 180_000,
@@ -560,14 +650,14 @@ describe("an operator that charges for the exit (regtest)", () => {
         expect((await wallet.getBalance()).available).toBe(FAUCET_SATS - EXIT_SATS - FEE);
     }, 480_000);
 
-    it("takes a fee raised before the batch out of the payout, up to twice the quote", async () => {
+    it("takes a fee raised before the batch out of the payout, up to the contract's cap", async () => {
         setOnchainOutputFee(FEE);
         const wallet = await createWallet({ executorProvider: dyingAfterRegistering() });
         await fund(wallet);
         const destination = bitcoin("getnewaddress", "", "bech32");
         const quote = await routerOf(wallet).route({ raw: destination, amount: EXIT_SATS });
         expect(quote.fee).toBe(FEE);
-        await (await quote.send()).settled({ timeoutMs: 60_000 });
+        await funded(await quote.send());
         expect(await executorUp()).toBe(false);
 
         setOnchainOutputFee(350);
@@ -579,19 +669,20 @@ describe("an operator that charges for the exit (regtest)", () => {
         expect(await paidTo(destination)).toEqual([EXIT_SATS + FEE - 350]);
     }, 480_000);
 
-    it("leaves the coin to the wallet when the fee is raised past twice the quote", async () => {
+    it("leaves the coin to the wallet when the fee is raised past the contract's cap", async () => {
         setOnchainOutputFee(FEE);
         const wallet = await createWallet({ executorProvider: dyingAfterRegistering() });
         await fund(wallet);
         const destination = bitcoin("getnewaddress", "", "bech32");
         const quote = await routerOf(wallet).route({ raw: destination, amount: EXIT_SATS });
         expect(quote.fee).toBe(FEE);
-        await (await quote.send()).settled({ timeoutMs: 60_000 });
+        await funded(await quote.send());
         const fundedAt = Date.now();
 
-        setOnchainOutputFee(500);
+        // The cap is max(2 * FEE, FEE + 500) = 700: one sat more is refused.
+        setOnchainOutputFee(FEE + 501);
         await startExecutor();
-        // Three batches the executor could have joined, at 2 * FEE sats of fee at most.
+        // Three batches the executor could have joined, at FEE + 500 sats of fee at most.
         await new Promise((r) => setTimeout(r, 3 * BATCH_MS));
         expect(await paidTo(destination)).toEqual([]);
         expect((await exitCoins(wallet)).map((c) => c.value)).toEqual([EXIT_SATS + FEE]);
@@ -621,7 +712,8 @@ describe("an executor that never exits the coin (regtest)", () => {
         const destination = bitcoin("getnewaddress", "", "bech32");
         const quote = await routerOf(wallet).route({ raw: destination, amount: EXIT_SATS });
         expect(quote.railId).toBe(COLLAB_EXIT_RAIL);
-        await (await quote.send()).settled({ timeoutMs: 60_000 });
+        const handle = await quote.send();
+        const result = await funded(handle);
         const fundedAt = Date.now();
         await waitFor("the contract's coin", async () => (await exitCoins(wallet)).length === 1);
         // Held by the contract: not the wallet's to spend, and still listed.
@@ -639,6 +731,17 @@ describe("an executor that never exits the coin (regtest)", () => {
             return (await reopened.getBalance()).available === FAUCET_SATS;
         });
         expect(await exitCoins(reopened)).toHaveLength(0);
+
+        // The payment failed: the money came back, by the transaction that took it.
+        let status: CollabExitStatus = { status: "pending" };
+        await waitFor("the reopened wallet to see the return", async () => {
+            status = await exitStatus(reopened, result);
+            return status.status !== "pending";
+        });
+        expect(status).toEqual({
+            status: "returned",
+            txid: expect.stringMatching(/^[0-9a-f]{64}$/),
+        });
 
         // The operator signed that spend, so the executor has nothing left to exit.
         await startExecutor();
