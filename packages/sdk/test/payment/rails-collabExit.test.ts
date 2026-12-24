@@ -466,26 +466,45 @@ describe("collabExitRail", () => {
     });
 
     describe("the fee headroom", () => {
-        const registered = async (amount: number, operator = limits()) => {
+        const registered = async (amount: number, operator = limits(), intentFee = {}) => {
             const ex = executor();
             const quote = await rail(ex).quote(
                 { raw: segwit, amount },
-                ctx(undefined, undefined, { ...operator, fees: { intentFee: {} } }),
+                ctx(undefined, undefined, { ...operator, fees: { intentFee } }),
             );
             await (await quote.send()).settled();
-            return { fee: quote.fee, maxFee: ex.registerCollabExit.mock.calls[0][1].maxFee };
+            const { maxFee } = ex.registerCollabExit.mock.calls[0][1];
+            // what the contract enforces: the payout is the funded total less `maxFee` at worst
+            expect(quote.minAmount).toBe(quote.total - maxFee);
+            return { fee: quote.fee, maxFee, minAmount: quote.minAmount };
         };
 
         it("allows 500 sats over a quote of nothing", async () => {
-            expect(await registered(10_000)).toEqual({ fee: 0, maxFee: 500 });
+            expect(await registered(10_000)).toEqual({
+                fee: 0,
+                maxFee: 500,
+                minAmount: 9_500,
+            });
+        });
+
+        it("allows twice a quote over 500 sats", async () => {
+            expect(await registered(10_000, limits(), { onchainOutput: "800.0" })).toEqual({
+                fee: 800,
+                maxFee: 1_600,
+                minAmount: 9_200,
+            });
         });
 
         it("caps it so the payout stays at the operator's minimum", async () => {
             // 600 sats can lose only 54 before it is under the 546 floor
-            expect(await registered(600)).toEqual({ fee: 0, maxFee: 54 });
-            expect(await registered(546)).toEqual({ fee: 0, maxFee: 0 });
+            expect(await registered(600)).toEqual({ fee: 0, maxFee: 54, minAmount: 546 });
+            expect(await registered(546)).toEqual({ fee: 0, maxFee: 0, minAmount: 546 });
             const floor = limits({ utxoMin: 1_000n });
-            expect(await registered(1_200, floor)).toEqual({ fee: 0, maxFee: 200 });
+            expect(await registered(1_200, floor)).toEqual({
+                fee: 0,
+                maxFee: 200,
+                minAmount: 1_000,
+            });
         });
     });
 

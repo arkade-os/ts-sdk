@@ -24,11 +24,8 @@ export const COLLAB_EXIT_RAIL = "collab-exit";
 /** The executor's bound (`maxFeeRounds`): fewer would refuse a fee it can price. */
 const MAX_FEE_ROUNDS = 32;
 
-/**
- * Sats the executor may charge over the quote at least: room for the operator to raise its fee.
- * The payout can fall short of `quote.amount` by up to this, or by `quote.fee` if that is more.
- */
-export const COLLAB_EXIT_MIN_FEE_HEADROOM = 500;
+/** Sats the executor may charge over the quote at least: room for the operator to raise its fee. */
+const MIN_FEE_HEADROOM = 500;
 
 type CollabExitExecutor = Pick<
     IExecutorManager,
@@ -253,8 +250,8 @@ function exitFee(fees: FeeInfo, amount: number, script: Uint8Array, expiry?: Dat
  * contract offchain and the executor exits it in its next batch, without the wallet online.
  *
  * The executor takes its fee from the funded total: up to twice the quote, or the quote plus 500
- * sats if that is more, and never below the operator's minimum payout. The recipient gets exactly `quote.amount`
- * only when it charges the quoted fee.
+ * sats if that is more, and never below the operator's minimum payout. The recipient gets exactly
+ * `quote.amount` only when it charges the quoted fee, and never less than `quote.minAmount`.
  *
  * Sends to one destination at one fee share a contract: the executor exits its coins one at a
  * time, so a second payment waits for the first one's batch.
@@ -321,7 +318,7 @@ export function collabExitRail(deps: {
             const total = amount + fee;
             // `amount >= minPayout`, so the cap is never under the quoted fee
             const maxFee = Math.min(
-                Math.max(fee * 2, fee + COLLAB_EXIT_MIN_FEE_HEADROOM),
+                Math.max(fee * 2, fee + MIN_FEE_HEADROOM),
                 amount + fee - limits.minPayout,
             );
             return {
@@ -329,6 +326,7 @@ export function collabExitRail(deps: {
                 amount,
                 fee,
                 total,
+                minAmount: total - maxFee,
                 send: async () =>
                     makeHandle(COLLAB_EXIT_RAIL, async (emit) => {
                         const { address: contract } = await executor.registerCollabExit(address, {
