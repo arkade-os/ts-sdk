@@ -181,6 +181,8 @@ import {
     pruneExitBranches,
 } from "./exit/capture";
 import { createExitChainResolver, ExitDataSource } from "./exit/resolver";
+import { IndexerExitDataSource } from "./exit/indexerSource";
+import { OUTPOINT_QUERY_CHUNK_SIZE } from "../contracts/constants";
 import {
     ArkError,
     ProviderUnavailableError,
@@ -197,7 +199,11 @@ import { Batch } from "./batch";
 import { Estimator } from "../arkfee";
 import { DelegateProvider } from "../providers/delegate";
 import type { ExecutorProvider } from "../providers/executor";
-import type { ExecutorDefault, ExecutorWatchTemplate } from "../script/executor/executorTemplate";
+import {
+    segwitProgram,
+    type ExecutorDefault,
+    type ExecutorWatchTemplate,
+} from "../script/executor/executorTemplate";
 import { buildTransactionHistory } from "../utils/transactionHistory";
 import { createDefaultActivityRegistry, buildActivities, type Activity } from "./activity";
 import { AssetManager, ReadonlyAssetManager } from "./asset-manager";
@@ -211,6 +217,7 @@ import { delegateDiscoveryKeys } from "../contracts/handlers/delegate";
 import { resolveOperator, resolveOperatorUrl } from "../arkade/service";
 import type {
     ContractManagerConfig,
+    IContractManager,
     ContractSyncState,
     CreateContractParams,
 } from "../contracts/contractManager";
@@ -4487,6 +4494,7 @@ export class Wallet
         // pull inherits the global cursor (already advanced by the boot reconcile) and recovers
         // only the last OVERLAP_MS of the newly discovered contracts' history.
         await manager.refreshVtxos({ includeInactive: true, after: 0 });
+        await this.restoreCollabExits(manager);
 
         const causes = result.handlerErrors.map((e) =>
             e.error instanceof Error ? e.error : new Error(String(e.error)),
@@ -4510,6 +4518,56 @@ export class Wallet
                 `restore: ${result.handlerErrors.length} discovery handler(s) failed; ` +
                     `the gap window may have closed early — retry is safe (idempotent).`,
             );
+        }
+    }
+
+    /**
+     * Find the collab-exit coins this wallet funded and the executor has not exited yet, so the
+     * reclaim can take them back. Their contracts do not derive from the seed: they are looked for
+     * among the unspent outputs of the wallet's own sends. Best-effort: an executor that is down
+     * must not fail the rest of the restore, and the next one looks again.
+     */
+    private async restoreCollabExits(manager: IContractManager): Promise<void> {
+        const executor = this._executorManager;
+        if (!executor) return;
+        try {
+            const rows = await manager.getStoredContractsWithVtxos();
+            const known = new Set(rows.map(({ contract }) => contract.script));
+            const sends = [
+                ...new Set(rows.flatMap(({ vtxos }) => vtxos.flatMap((v) => v.arkTxId || []))),
+            ];
+            const source = new IndexerExitDataSource(this.indexerProvider);
+            const outpoints: Outpoint[] = [];
+            for (let i = 0; i < sends.length; i += OUTPOINT_QUERY_CHUNK_SIZE) {
+                const txs = await source.getVirtualTxs(
+                    sends.slice(i, i + OUTPOINT_QUERY_CHUNK_SIZE),
+                );
+                for (const [txid, psbt] of txs) {
+                    const tx = Transaction.fromPSBT(base64.decode(psbt));
+                    for (let vout = 0; vout < tx.outputsLength; vout++) {
+                        const { script } = tx.getOutput(vout);
+                        // 32 bytes: the anchor output is a shorter segwit program
+                        if (!script || segwitProgram(script)?.program.length !== 32) continue;
+                        if (!known.has(hex.encode(script))) outpoints.push({ txid, vout });
+                    }
+                }
+            }
+            const unspent = new Set<string>();
+            for (let i = 0; i < outpoints.length; i += OUTPOINT_QUERY_CHUNK_SIZE) {
+                const { vtxos } = await getNormalizedVtxos(this.indexerProvider, {
+                    outpoints: outpoints.slice(i, i + OUTPOINT_QUERY_CHUNK_SIZE),
+                    pageSize: OUTPOINT_QUERY_CHUNK_SIZE,
+                });
+                for (const v of vtxos) if (!isVtxoSpent(v)) unspent.add(v.script);
+            }
+            for (const script of unspent) {
+                const key = hex.decode(script).subarray(2);
+                await executor.restoreCollabExit(
+                    new ArkAddress(this.operatorPubkey, key, this.network.hrp).encode(),
+                );
+            }
+        } catch (e) {
+            console.warn("Failed to look for collab exits to restore", e);
         }
     }
 
