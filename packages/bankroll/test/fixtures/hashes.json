@@ -1,0 +1,9 @@
+{
+    "contracts/beacon_member.ark": "sha256:c34bbf052385777647937cf65de79ad7a4761306ffd5177c315ccc89bb881295",
+    "contracts/beacon_order.ark": "sha256:71c0050e926d986fca62a15c1e7ec76644a0d5608414268306a4b3cae851ccc3",
+    "lib/beacon_elastic_bank.ark": "sha256:1adaf90c73feba49b63d4ff0e224f85707bee53328688a5ba1d07fe76069b6c3",
+    "lib/beacon_elastic_liquidity.ark": "sha256:e69834230c0243dffef92d10dfe65e21a2f250a06536e85c5f61287c8ca4ce6e",
+    "lib/beacon_elastic_partial_bank.ark": "sha256:ba8117bc6a3075e4e989c76248dc78fadbb09b241a2963dae0713444b7d89a8d",
+    "lib/beacon_elastic_partial_liquidity.ark": "sha256:96de5dcad5b7f24c587a0be496886ffa40bd11ce03eb1b90519e99b4dff3d3fd",
+    "test/fixtures/batch-vault.ark": "sha256:a918104775e24ae5425740897a53c0ae6eaf2d3f48dc6371178d78b8339d5e2e"
+}

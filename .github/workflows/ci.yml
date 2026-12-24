@@ -137,6 +137,9 @@ jobs:
           - package: spellbook
             group: all
             test_files: ""
+          - package: bankroll
+            group: all
+            test_files: ""
 
     steps:
       - uses: actions/checkout@v6

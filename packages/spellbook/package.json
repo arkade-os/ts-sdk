@@ -60,6 +60,7 @@
     },
     "devDependencies": {
         "@arkade-os/compiler": "0.2.0",
+        "@arkade-os/compiler-0.3.0": "npm:@arkade-os/compiler@0.3.0",
         "@arkade-os/sdk": "workspace:*"
     }
 }

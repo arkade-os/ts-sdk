@@ -65,6 +65,25 @@ importers:
         specifier: 4.1.12
         version: 4.1.12(@types/node@24.3.1)(@vitest/coverage-v8@4.1.12)(vite@7.3.8(@types/node@24.3.1)(lightningcss@1.32.0)(terser@5.51.4)(yaml@2.9.0))
 
+  packages/bankroll:
+    dependencies:
+      '@arkade-os/spellbook':
+        specifier: workspace:*
+        version: link:../spellbook
+      '@arkade-os/vault':
+        specifier: workspace:*
+        version: link:../vault
+      '@noble/hashes':
+        specifier: 2.4.0
+        version: 2.4.0
+    devDependencies:
+      '@arkade-os/compiler':
+        specifier: 0.3.0
+        version: 0.3.0
+      '@arkade-os/sdk':
+        specifier: workspace:*
+        version: link:../sdk
+
   packages/sdk:
     dependencies:
       '@bitcoinerlab/descriptors-scure':
@@ -187,6 +206,9 @@ importers:
       '@arkade-os/compiler':
         specifier: 0.2.0
         version: 0.2.0
+      '@arkade-os/compiler-0.3.0':
+        specifier: npm:@arkade-os/compiler@0.3.0
+        version: '@arkade-os/compiler@0.3.0'
       '@arkade-os/sdk':
         specifier: workspace:*
         version: link:../sdk
@@ -225,6 +247,8 @@ importers:
         specifier: 6.2.5
         version: 6.2.5
 
+  packages/vault: {}
+
   packages/vm:
     devDependencies:
       typescript:
@@ -239,6 +263,10 @@ packages:
 
   '@arkade-os/compiler@0.2.0':
     resolution: {integrity: sha512-gWvGNC6KLWYQ4KWXX7gFD1E9jFqUt/GLrLfC4C4sonAskOBeLAEGF5yMOZ7kuXL2jZiOP0Op8WNlaB9ZWLB7rg==}
+    engines: {node: '>=22.12.0'}
+
+  '@arkade-os/compiler@0.3.0':
+    resolution: {integrity: sha512-UOf62+Uz56kbXtXArBdpWoW+Ow9scPXdhGD2VCzE1h0uKebFmNzkISF8svEW4I42qa5DvQ+GCBEfPRWdkzIUBQ==}
     engines: {node: '>=22.12.0'}
 
   '@arkade-os/solver-discovery@0.5.0':
@@ -3718,6 +3746,8 @@ snapshots:
   '@arkade-os/compiler@0.1.0': {}
 
   '@arkade-os/compiler@0.2.0': {}
+
+  '@arkade-os/compiler@0.3.0': {}
 
   '@arkade-os/solver-discovery@0.5.0(typescript@5.9.2)':
     dependencies:
