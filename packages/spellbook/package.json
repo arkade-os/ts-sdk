@@ -59,7 +59,7 @@
         "@noble/hashes": "2.4.0"
     },
     "devDependencies": {
-        "@arkade-os/compiler": "0.3.0",
+        "@arkade-os/compiler": "0.3.1",
         "@arkade-os/sdk": "workspace:*"
     }
 }
