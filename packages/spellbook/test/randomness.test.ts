@@ -1,5 +1,4 @@
 import { compile } from "@arkade-os/compiler";
-import { compile as compile3 } from "@arkade-os/compiler-0.3.0";
 import { arkade, Transaction } from "@arkade-os/sdk";
 import { execute } from "@arkade-os/vm";
 import { bls12_381 } from "@noble/curves/bls12-381.js";
@@ -33,7 +32,6 @@ const chains = [
         rounds: published.quicknet,
         genesis: 1692803367,
         source: quicknetRelease,
-        compilers: { "0.2": compile, "0.3": compile3 },
         malformed: [signature.toBytes(false), g1.ZERO.toBytes(true), shifted],
     },
     {
@@ -42,12 +40,11 @@ const chains = [
         rounds: published.evmnet,
         genesis: 1727521075,
         source: evmnetRelease,
-        compilers: { "0.3": compile3 },
         malformed: [unreduced],
     },
 ];
 
-describe.each(chains)("$name", ({ spell, rounds, genesis, source, compilers, malformed }) => {
+describe.each(chains)("$name", ({ spell, rounds, genesis, source, malformed }) => {
     const [draw, other] = rounds;
     const proof = hexToBytes(draw.signature);
     const flipped = proof.slice();
@@ -72,14 +69,11 @@ describe.each(chains)("$name", ({ spell, rounds, genesis, source, compilers, mal
         for (const bad of wrong) expect(spell.verify(draw.round, bad)).toBe(false);
     });
 
-    it.each(Object.entries(compilers))(
-        "gives the answers of a contract built with compiler %s",
-        async (_, build) => {
-            const releases = await contract(build, source, draw.round);
-            expect(await releases(proof)).toBe(true);
-            for (const bad of wrong) expect(await releases(bad)).toBe(false);
-        },
-    );
+    it("gives the answers of the compiled contract", async () => {
+        const releases = await contract(source, draw.round);
+        expect(await releases(proof)).toBe(true);
+        for (const bad of wrong) expect(await releases(bad)).toBe(false);
+    });
 
     it("bounds rounds and times them as the contract does", () => {
         const last = 0x7fffffff;
@@ -111,13 +105,12 @@ it("maps the inputs with a zero SvdW denominator to opposite valid points", () =
 });
 
 /** Compiles `source` for `round`. The result tells whether its script accepts a proof. */
-async function contract(build: typeof compile3, source: string, round: number) {
-    const { artifact, diagnostics } = await build({
+async function contract(source: string, round: number) {
+    const { artifact, diagnostics } = await compile({
         entry: "release.ark",
         files: { "release.ark": source, ...Quicknet.files },
     });
-    // Compiler 0.2 warns that no key signs the release, which is what these fixtures want.
-    expect(diagnostics.filter((d) => d.code !== "unsigned-spend-path")).toEqual([]);
+    expect(diagnostics).toEqual([]);
     const program = arkade.programFromArtifact(artifact!, { singleOperatorKey: true });
     const script = new arkade.ArkadeProgramScript(
         program,

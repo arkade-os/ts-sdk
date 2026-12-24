@@ -1,5 +1,4 @@
 import { execSync } from "node:child_process";
-import { compile as compile3 } from "@arkade-os/compiler-0.3.0";
 import { keccak_256 } from "@noble/hashes/sha3.js";
 import { compile } from "@arkade-os/sdk/compiler";
 import {
@@ -11,7 +10,7 @@ import {
     type VirtualCoin,
 } from "@arkade-os/sdk";
 import { expect, it, vi } from "vitest";
-import { DIA, Evmnet, OCR2, Quicknet } from "../../src";
+import { DIA, Evmnet, OCR2, Quicknet, Renewable } from "../../src";
 import apple from "../fixtures/aapl-ocr2.json";
 import diaRotation from "../fixtures/dia-rotation.ark";
 import published from "../fixtures/drand.json";
@@ -173,6 +172,40 @@ it("spends only with a price DIA signed", { timeout: TIMEOUT }, async () => {
     );
 });
 
+it("renews a Renewable coin with no owner key", { timeout: TIMEOUT }, async () => {
+    const entry = "contracts/box.ark";
+    const source = `pragma arkade ^0.3.0;
+import { Renewable } from "${Renewable.path}";
+contract Box(pubkey owner) is Renewable(86400) {
+  function exit(signature ownerSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(ownerSig, owner));
+  }
+}`;
+    const { program } = await compile(
+        { entry, files: { [entry]: source, ...Renewable.files } },
+        { singleOperatorKey: true },
+    );
+    const keeper = await connect();
+    const contract = keeper.contract(program, { owner: await randomOwner() });
+    const [coin] = await fund(contract);
+
+    const { commitmentTxid } = await arkade.renewProgramContractOutputs(keeper, [
+        { contract, coin },
+    ]);
+
+    const { vtxos } = await indexer.getVtxos({ outpoints: [{ txid: coin.txid, vout: coin.vout }] });
+    expect(vtxos[0].settledBy).toBe(commitmentTxid);
+    await vi.waitFor(
+        async () => {
+            const [renewed] = await vtxosAt(contract.pkScript);
+            expect(renewed.txid).not.toBe(coin.txid);
+            expect(renewed.value).toBe(Number(AMOUNT));
+        },
+        { timeout: 30_000, interval: 250 },
+    );
+});
+
 const beacons = [
     { name: "EVMnet", spell: Evmnet, source: evmnetRelease, rounds: published.evmnet },
 ];
@@ -186,11 +219,10 @@ it.each(beacons)(
     "releases only on the committed $name round",
     { timeout: TIMEOUT },
     async ({ spell, source, rounds: [draw, other] }) => {
-        const { artifact } = await compile3({
-            entry: "release.ark",
-            files: { "release.ark": source, ...spell.files },
-        });
-        const program = arkade.programFromArtifact(artifact!, { singleOperatorKey: true });
+        const { program } = await compile(
+            { entry: "release.ark", files: { "release.ark": source, ...spell.files } },
+            { singleOperatorKey: true },
+        );
         const receiver = await randomP2TR();
         const contract = (await connect()).contract(program, {
             round: BigInt(draw.round),

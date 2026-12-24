@@ -1,4 +1,4 @@
-pragma arkade >=0.2.0 <0.4.0;
+pragma arkade ^0.3.0;
 
 library Quicknet {
   function timeOfRound(int round) int {

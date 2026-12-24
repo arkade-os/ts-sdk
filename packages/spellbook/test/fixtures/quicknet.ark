@@ -1,4 +1,4 @@
-pragma arkade >=0.2.0 <0.4.0;
+pragma arkade ^0.3.0;
 import { Quicknet } from "@arkade-os/spellbook/lib/randomness/quicknet.ark";
 
 contract RoundRelease(int round, ScriptPubKey recipient) {

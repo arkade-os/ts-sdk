@@ -45,11 +45,11 @@ if (!Quicknet.verify(round, proof)) throw new Error(`Not the signature of round 
 
 Fetching the signature is up to the application. Pass its bytes, not its hex.
 
-The library compiles with compilers 0.2 and 0.3. Its spends need a signer running Arkade Script VM 0.2.2 or later, the first that checks BLS12-381 signatures.
+It needs compiler 0.3. Its spends need a signer running Arkade Script VM 0.2.2 or later, the first that checks BLS12-381 signatures.
 
 ## EVMnet
 
-`Evmnet` has the same functions over drand's EVMnet. It needs compiler 0.3 and runs on VM 0.2.0.
+`Evmnet` has the same functions over drand's EVMnet. It runs on VM 0.2.0.
 
 BN254 is no longer secure: see the [Ethereum Foundation's warning](https://blog.ethereum.org/en/2026/12/06/bn254-security-warning). Use `Evmnet` with test funds only, to exercise a contract where the signer cannot check Quicknet yet.
 
