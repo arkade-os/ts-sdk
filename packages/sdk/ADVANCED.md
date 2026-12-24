@@ -520,6 +520,11 @@ Hooks do not run during `Wallet.create()`, `ServiceWorkerWallet.setup()`, or ord
 plugin should register before an application calls `restore()` and keep its normal incremental
 reconciliation for state that arrives later.
 
+A create flow passes `birthday: new Date()` for a seed it generated just now, which cuts the watch
+set several-fold on Arkade's operator by skipping receive scripts under keys Arkade retired before
+then. The option never narrows `restore()`. See `birthday` on `ReadonlyWalletConfig` for what it
+can hide.
+
 For advanced use cases, you can access the ContractManager directly to register external contracts:
 
 ```typescript
