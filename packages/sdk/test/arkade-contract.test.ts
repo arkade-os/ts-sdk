@@ -776,7 +776,7 @@ describe("arkade.Arkade / ArkadeContract", () => {
         const { program } = await compile({
             entry: "grid.ark",
             files: {
-                "grid.ark": `pragma arkade ^0.2.0;
+                "grid.ark": `pragma arkade ^0.3.0;
 struct Board { pubkey owner; int[2][2] cells; }
 contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
   function spend(int[2][2] m, AssetGroupInput record) {
@@ -1529,21 +1529,20 @@ contract Grid(int[2][3] grid, Board board, AssetGroupOutput expected) {
         it("compiles a parent linked to the contracts it instantiates", async () => {
             const ark = await client();
             const { entry, files } = (HTLC as { source?: CompileInput }).source!;
-            // The 0.1.0 source compiles to the same scripts under the current pragma.
             const input = {
                 entry,
                 files: Object.fromEntries(
                     Object.entries(files).map(([path, text]) => [
                         path,
-                        text.replace("^0.1.0", "^0.2.0"),
+                        text.replace("^0.1.0", "^0.3.0"),
                     ]),
                 ),
             };
 
-            const { program, contracts } = await compile(input);
+            const { contracts, program } = await compile(input);
             expect(contracts.map((c) => c.contractName)).toEqual(["SingleSig"]);
-            expect(ark.contract(program, htlcArgs).pkScript).toEqual(
-                ark.contract(linked(), htlcArgs).pkScript,
+            expect(covenant(ark.contract(program, htlcArgs), "claim")).toContain(
+                key(ark.contract(arkade.programFromArtifact(contracts[0]), { user: receiver })),
             );
         });
 

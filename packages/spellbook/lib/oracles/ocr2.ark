@@ -1,4 +1,4 @@
-pragma arkade ^0.2.0;
+pragma arkade ^0.3.0;
 
 library OCR2 {
   // Chainlink OCR2 median plugin, f=3. Pin the digest and signer addresses from one ConfigSet.

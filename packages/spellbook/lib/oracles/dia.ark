@@ -1,4 +1,4 @@
-pragma arkade ^0.2.0;
+pragma arkade ^0.3.0;
 
 // DIA OracleUpdate intents, signed with EIP-712 as OracleIntentUtils in
 // diadata-org/Spectra-interoperability hashes them, under the domain of DIA's
