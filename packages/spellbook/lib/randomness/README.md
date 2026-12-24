@@ -37,6 +37,8 @@ A committer could have intent proofs for several choices approved before the rou
 
 A committer can also withhold the last step of an approved spend and back out after a loss. Treat a commitment as made only once it is final, and only if that is before the round is due.
 
+Every contract that settles on a round sees the same signature. If their draws must differ, hash in a value that is unique to each and fixed in its commitment, such as a constructor parameter: `sha256(proof + gameId)`. The coin's outpoint does not work, as renewing the coin changes it.
+
 A coin that waits for a round cannot settle without its signature. Give it another way out, such as a refund after a deadline, and never a second round to draw from. Set the deadline well past `timeOfRound(round)`: the winner must settle before it, or the loser can take the refund.
 
 `Quicknet.verify` and `Quicknet.timeOfRound` run in TypeScript too, so an application can check a signature before it spends with it:
@@ -49,7 +51,7 @@ if (!Quicknet.verify(round, proof)) throw new Error(`Not the signature of round 
 
 Fetching the signature is up to the application. Pass its bytes, not its hex.
 
-It needs compiler 0.3. Its spends need a signer running Arkade Script VM 0.2.2 or later, the first that checks BLS12-381 signatures.
+It needs compiler 0.3. Its spends need a signer running Arkade Script VM 0.2.2 or later, the first that checks BLS12-381 signatures. The VM's default limits allow two verifications per input, for `Evmnet` too.
 
 ## EVMnet
 

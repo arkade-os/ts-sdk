@@ -1,5 +1,6 @@
 pragma arkade ^0.3.0;
 
+// BN254 is no longer secure, so this library is for test funds only.
 // Adapted from Kukks/Arkade-Heroes packages/beacon/contracts/drand.ark at 2085b04.
 // The hash to the curve is drand's bls-bn254-unchained-on-g1: the SvdW map over a KECCAK-256 XMD.
 library Evmnet {
