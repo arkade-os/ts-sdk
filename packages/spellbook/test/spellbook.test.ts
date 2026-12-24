@@ -74,49 +74,70 @@ describe("spellbook", () => {
         expect(Object.keys(program.functions)).toEqual(expect.arrayContaining(["spend", "exit"]));
     });
 
-    it("gives a contract extending Renewable the renew path written out by hand", async () => {
-        const box = (head: string, renew: string) => `pragma arkade ^0.3.0;
-${head}
-contract Box(pubkey owner, int exit_delay, int renewal_window)${renew} {
+    describe("Renewable", () => {
+        const compileBox = (is: string, body: string) =>
+            compileSource(
+                {
+                    entry: "box.ark",
+                    files: {
+                        "box.ark": `pragma arkade ^0.3.0;
+import { Renewable } from "${Renewable.path}";
+contract Box(pubkey owner, int exit_delay, int renewal_window)${is} {
+  ${body}
   function exit(signature ownerSig) tapscript {
     require(older(exit_delay));
     require(checkSig(ownerSig, owner));
   }
-}`;
-        const inherited = await compileSource(
-            {
-                entry: "box.ark",
-                files: {
-                    "box.ark": box(
-                        `import { Renewable } from "${Renewable.path}";`,
-                        " is Renewable(renewal_window)",
-                    ),
-                    ...Renewable.files,
+}`,
+                        ...Renewable.files,
+                    },
                 },
-            },
-            { debug: false },
-        );
-        const written = await compileSource(
-            {
-                entry: "box.ark",
-                files: {
-                    "box.ark": box("", "").replace(
-                        "{\n  function exit",
-                        `{
-  function renew() {
+                { debug: false },
+            );
+        const samePacket = "require(tx.packet(7) == tx.inputs[this.activeInputIndex].packet(7));";
+
+        it.each([
+            ["as is", "", ""],
+            [
+                "with checkRenewal overridden",
+                `override private function checkRenewal() { ${samePacket} }`,
+                samePacket,
+            ],
+        ])("compiles to the renew path written out by hand, %s", async (_, override, check) => {
+            const inherited = await compileBox(" is Renewable(renewal_window)", override);
+            const written = await compileBox(
+                "",
+                `function renew() {
     requireRenewal(renewal_window);
+    ${check}
   }
   function renew(signature operatorSig) tapscript {
     require(checkSig(operatorSig, tweak(operator, renew)));
-  }
-  function exit`,
-                    ),
-                },
-            },
-            { debug: false },
-        );
-        expect(inherited.diagnostics).toEqual([]);
-        expect(written.diagnostics).toEqual([]);
-        expect(inherited.artifact?.codeHash).toBe(written.artifact?.codeHash);
+  }`,
+            );
+            expect(inherited.diagnostics).toEqual([]);
+            expect(written.diagnostics).toEqual([]);
+            expect(inherited.artifact?.codeHash).toBe(written.artifact?.codeHash);
+        });
+
+        it.each([
+            ["covenant", `override function renew() { ${samePacket} }`],
+            [
+                "leaf",
+                `override function renew(signature operatorSig) tapscript {
+    require(after(blocks(900000)));
+    require(checkSig(operatorSig, tweak(operator, renew)));
+  }`,
+            ],
+        ])("refuses an override of renew's %s", async (_, override) => {
+            const { artifact, diagnostics } = await compileBox(
+                " is Renewable(renewal_window)",
+                override,
+            );
+            expect(artifact).toBeNull();
+            expect(diagnostics.map((d) => d.message)).toEqual([
+                expect.stringContaining("'renew' in 'Renewable' is not virtual"),
+            ]);
+        });
     });
 });

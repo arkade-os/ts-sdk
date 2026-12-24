@@ -70,7 +70,7 @@ style and have not been backfilled.
 
 ### Features
 
-- **`@arkade-os/spellbook` ships `Renewable`**, the abstract contract a contract extends with `is Renewable(renewal_window)` to get the delegated `renew` path and its operator-only leaf, compiling to the same artifact as the path written by hand.
+- **`@arkade-os/spellbook` ships `Renewable`**, the abstract contract a contract extends with `is Renewable(renewal_window)` to get the delegated `renew` path and its operator-only leaf, compiling to the same `codeHash` as the path written by hand. `renew` is final, so an extender cannot drop its covenant; it adds its own checks, such as carrying packet state, by overriding `checkRenewal()`.
 
 - **`@arkade-os/sdk` accepts `@arkade-os/compiler` 0.3.x as its optional peer.** Contracts recompiled with it get new addresses, while the artifacts the SDK ships stay as compiled.
 
