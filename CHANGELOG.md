@@ -132,6 +132,8 @@ style and have not been backfilled.
 
 - **Sealing for Executor template secrets.** `sealTemplateSecret(recipientPubkey, plaintext, templateId)` encrypts a value to an Executor's `sealingPubkey`, bound to one template id.
 
+- **New package `@arkade-os/drand`.** A client for contracts that settle on a drand round. `createDrandClient(chain, verify)` races drand's relays for a round's signature, checks it with the `verify` you pass in, such as the Spellbook's `Quicknet.verify`, and keeps it in memory and in your own store. `futureRound`, `drandFundingWindow` and `drandAdmissionWindow` pick a round and say how long you can still commit to it. `QUICKNET` and `EVMNET` describe the two chains, EVMnet for test funds only.
+
 - **A bundled Executor template for offline unified HTLC claims.** `UNIFIED_CLAIM_TEMPLATE_ID` names the Executor's default `htlc` template, which an Executor registers at startup. The Executor claims only a lockup holding at least `minClaimSat`, the least the contract's claim pays out. Needs executor 0.0.7, the first release to ship the template. The id is frozen with this release.
 
 - **`unifiedClaimDelegation`** builds an Executor delegation that claims a unified HTLC with the sealed preimage, checked locally against the lockup before it is sent. `assertClaimDelegation` checks that the registered delegation is an active claim watching the lockup; both throw `UnifiedClaimDelegationError`.
