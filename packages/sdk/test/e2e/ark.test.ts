@@ -484,6 +484,52 @@ describe("Common", () => {
                 expect(balanceAfterExit.total).toBe(balanceBeforeExit.total);
             });
 
+            it("should unroll preconfirmed vtxo", { timeout: 120000 }, async () => {
+                const alice = await factory();
+                const offchainAddress = await alice.wallet.getAddress();
+
+                // A direct virtual send, with no settle, leaves a preconfirmed coin.
+                execCommand(
+                    `${arkdExec} ark send --to ${offchainAddress} --amount 10000 --password secret`,
+                );
+
+                await waitFor(async () => {
+                    const v = await alice.wallet.getVtxos();
+                    return v.length > 0;
+                });
+
+                const vtxos = await alice.wallet.getVtxos();
+                expect(vtxos).toHaveLength(1);
+                const vtxo = vtxos[0];
+                expect(vtxo.isPreconfirmed).toBe(true);
+
+                const onchainAlice = await OnchainWallet.create(alice.identity, "regtest");
+                execCommand(
+                    `node regtest/regtest.mjs faucet ${onchainAlice.address} 0.001 --confirm`,
+                );
+                await waitFor(async () => (await onchainAlice.getBalance()) > 0);
+
+                const session = await Unroll.sessionFor(
+                    alice.wallet,
+                    { txid: vtxo.txid, vout: vtxo.vout },
+                    onchainAlice,
+                );
+
+                for await (const done of session) {
+                    switch (done.type) {
+                        case Unroll.StepType.WAIT:
+                        case Unroll.StepType.UNROLL:
+                            execCommand(`node regtest/regtest.mjs mine 1`);
+                            break;
+                    }
+                }
+
+                const after = await waitForUnrolledVtxos(alice.wallet);
+                expect(after).toHaveLength(1);
+                expect(after[0].isUnrolled).toBe(true);
+                expect(await alice.wallet.getVtxos()).toHaveLength(0);
+            });
+
             it("should reject complete-unroll before unilateral exit delay matures", {
                 timeout: 120000,
             }, async () => {
