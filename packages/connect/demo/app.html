@@ -31,7 +31,8 @@
 <section class="deck">
 <section id="check-payment" hidden aria-labelledby="check-title">
 <h2 id="check-title">Check your last purchase</h2>
-<p>Skyvault could not confirm your 250-sat request from <span id="purchase-time"></span>. Check <strong>Simulated payments</strong> in the original wallet before buying again.</p>
+<p>Skyvault has no final answer to your 250-sat request from <span id="purchase-time"></span>. On the same connection you can ask the wallet again, and it pays only once. After a new pairing it would pay again, so check <strong>Simulated payments</strong> in the original wallet.</p>
+<button id="again">Ask the wallet again</button>
 <button id="checked" class="secondary">I checked the wallet</button>
 </section>
 <div id="start">
@@ -42,7 +43,7 @@
 </div>
 <div id="reconnect" hidden>
 <h1>Reconnect your wallet</h1>
-<p>Keep the original wallet tab open. If you closed or reloaded it, forget this connection and pair again.</p>
+<p>Keep the original wallet tab open. If you closed it, forget this connection and pair again.</p>
 <button id="retry">Retry connection</button>
 <button id="forget" class="subtle">Forget connection</button>
 </div>

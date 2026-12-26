@@ -37,10 +37,19 @@ try {
         await app.getByText(/Could not reach/).waitFor();
         await shot(app, "reconnect");
         close = await startDemo();
-        await wallet.getByText("Local relay", { exact: true }).waitFor();
+        // The wallet waits up to 30 seconds between two attempts.
+        await wallet.getByText("Local relay", { exact: true }).waitFor({ timeout: 40_000 });
         await retry.click();
         await app.getByText(/Connected. Your wallet/).waitFor();
         await app.getByText("12,250 sats", { exact: true }).waitFor();
+        await reloadWallet(wallet);
+        await app.locator("#refresh").click();
+        await app.getByText("Balance updated.").waitFor();
+    }
+    async function reloadWallet(wallet) {
+        await wallet.reload();
+        await wallet.getByText("Access granted to Skyvault").waitFor();
+        assert.equal(await wallet.locator("#approval").isVisible(), false);
     }
     async function exercise(game, wallet) {
         await game.getByText("12,500 sats", { exact: true }).waitFor();
@@ -107,7 +116,7 @@ try {
         );
         await wallet.locator("#revoke").click();
         await game.locator("#refresh").click();
-        await game.getByText(/revoked/).waitFor();
+        await game.getByText("Connection ended").waitFor();
         assert.equal(await entries.count(), game === app ? 1 : 50);
     }
     await app.locator("#browse").click();
@@ -124,7 +133,9 @@ try {
     await app.locator("#connect").click();
     await app.locator("#open").waitFor();
     const refused = await context.newPage();
+    let refuse = true;
     await refused.routeWebSocket(/:4175\/?$/, (socket) => {
+        if (!refuse) return socket.connectToServer();
         socket.onMessage((raw) => {
             const [op, event] = JSON.parse(String(raw));
             if (op === "EVENT" && event.kind === 13194)
@@ -136,10 +147,16 @@ try {
     await refused.getByText("Connection closed").waitFor();
     assert.equal(await refused.locator("#revoke").isVisible(), false);
     await refused.getByText(/Cancel pairing in Skyvault/).waitFor();
+    refuse = false;
+    await reloadWallet(refused);
+    await app.locator("#decline").click();
+    await app.getByText("Payout address declined").waitFor();
+    await refused.getByText("Skyvault ended the connection").waitFor();
     await refused.close();
+    await app.locator("#connect").click();
     await app.locator("#cancel").click();
     await app.locator("#connect:enabled").waitFor();
-    console.log("Failed relay announcement and cancellation passed");
+    console.log("Failed relay announcement, second attempt, decline and cancellation passed");
 
     async function openWallet() {
         await app.locator("#connect").click();
@@ -168,25 +185,39 @@ try {
     await app.locator("#connect:enabled").waitFor();
 
     const lost = await openWallet();
+    const again = app.getByRole("button", { name: "Ask the wallet again" });
+    // Discards the requester while the real wallet is still reviewing the purchase.
+    async function loseReply(balance, answer) {
+        await app.locator("#pay").click();
+        await lost.getByText("Pay 250 simulated sats?").waitFor();
+        await app.reload();
+        // The wallet answers reads while its prompt is open.
+        await app.getByText(balance, { exact: true }).waitFor();
+        await lost.locator(answer).click();
+    }
     await app.locator("#accept").click();
     await app.getByText("12,500 sats", { exact: true }).waitFor();
-    // Discard the requester while the real wallet is still reviewing the purchase.
-    await app.locator("#pay").click();
-    await lost.getByText("Pay 250 simulated sats?").waitFor();
-    await app.reload();
-    await app.locator("#retry:enabled").waitFor();
-    await app.getByText(/Your wallet is busy/).waitFor();
-    await lost.locator("#approve").click();
+    await loseReply("12,500 sats", "#approve");
     await lost.locator("#receipts summary").click();
     await lost.getByText(/250 sats sent/).waitFor();
     await shot(lost, "receipt");
-    await app.locator("#retry").click();
-    await app.getByText("12,250 sats", { exact: true }).waitFor();
-    const checked = app.getByRole("button", { name: "I checked the wallet" });
-    await checked.waitFor();
     assert.equal(await app.locator("#pay").isVisible(), false);
     await shot(app, "missing-reply");
-    // Let the 30-minute grant expire without acknowledging the missing reply.
+    await reloadWallet(lost);
+    // The wallet knows the payment id and answers without a prompt or a second debit.
+    await again.click();
+    await app.getByText(/Glider purchased/).waitFor();
+    await app.getByText("12,250 sats", { exact: true }).waitFor();
+    assert.equal(await lost.locator("#receipts details").count(), 1);
+    assert.equal(await lost.locator("#approval").isVisible(), false);
+    await loseReply("12,250 sats", "#reject");
+    await reloadWallet(lost);
+    await again.click();
+    await app.getByText(/declined/).waitFor();
+    // Lose the next reply too, and let the 30-minute grant expire before asking again.
+    await loseReply("12,250 sats", "#reject");
+    const checked = app.getByRole("button", { name: "I checked the wallet" });
+    await checked.waitFor();
     const requestedAt = await app.locator("#purchase-time").innerText();
     assert.ok(requestedAt);
     await app.clock.setFixedTime(new Date(Date.now() + 31 * 60_000));
@@ -203,6 +234,8 @@ try {
     await app.getByText("12,500 sats", { exact: true }).waitFor();
     assert.equal(await app.locator("#purchase-time").innerText(), requestedAt);
     assert.equal(await app.locator("#pay").isVisible(), false);
+    // This wallet does not know the purchase, so it would pay a second time.
+    assert.equal(await again.isVisible(), false);
     await checked.click();
     await app.locator("#pay:enabled").waitFor();
     await app.reload();
@@ -211,7 +244,7 @@ try {
     assert.equal(await lost.locator("#amount").innerText(), "12,250 sats");
     assert.equal(await lost.locator("#approval").isVisible(), false);
     assert.equal(await replacement.locator("#receipts details").count(), 0);
-    console.log("Lost reply, grant expiry, fresh pairing and manual check without replay passed");
+    console.log("Lost reply, same payment id, grant expiry, fresh pairing and manual check passed");
     await lost.close();
     await replacement.close();
     await app.reload();
@@ -219,9 +252,27 @@ try {
     await app.getByText(/Disconnected/).waitFor();
     await app.reload();
     await app.locator("#connect:enabled").waitFor();
+    const left = await openWallet();
+    await app.locator("#accept").click();
+    await app.getByText("12,500 sats", { exact: true }).waitFor();
+    await app.locator("#disconnect").click();
+    await app.getByText(/Disconnected/).waitFor();
+    await left.getByText("Skyvault ended the connection").waitFor();
+    await left.reload();
+    await left.getByText("Skyvault ended the connection").waitFor();
+    assert.equal(await left.locator("#revoke").isVisible(), false);
+
+    // The grant ends before the first request of a purchase, so there is nothing to check.
+    await openWallet();
+    await app.locator("#accept").click();
+    await app.getByText("12,500 sats", { exact: true }).waitFor();
+    await app.clock.setFixedTime(new Date(Date.now() + 31 * 60_000));
+    await app.locator("#pay").click();
+    await app.getByText("Connection ended").waitFor();
+    assert.equal(await checked.isVisible(), false);
     assert.deepEqual(errors, []);
     console.log(
-        "Relay resume after outage, address comparison, decline, pass, payment, contract return, revoke and forget passed",
+        "Relay resume after an outage and a wallet reload, address comparison, decline, pass, payment, contract return, revoke, forget and logout passed",
     );
 } finally {
     await browser?.close();

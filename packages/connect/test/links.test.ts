@@ -13,7 +13,7 @@ import {
 const pairing: Pairing = {
     pubkey: "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
     state: "32".repeat(16),
-    relays: ["ws://127.0.0.1:4175", "wss://relay.example/v1"],
+    relays: ["ws://127.0.0.1:4175/", "wss://relay.example/v1"],
     name: "Heroes & Friends +1",
     request_methods: ["get_info", "get_balance", "ark_sign_message"],
     metadata: {
@@ -22,6 +22,7 @@ const pairing: Pairing = {
             operatorPubkey: "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
             url: "https://heroes.example",
             prefix: "arkade-heroes",
+            nonce: "0f".repeat(16),
         },
     },
 };
@@ -30,22 +31,61 @@ const template = "https://wallet.example/link?uri=%s";
 
 describe("pairing", () => {
     it("round-trips an Arkade-specific NWC-08 URI through a web wallet", () => {
-        const request = { ...pairing, expires_at: Math.floor(Date.now() / 1000) + 600 };
+        const request = {
+            ...pairing,
+            expires_at: Math.floor(Date.now() / 1000) + 600,
+            returnTo: "https://heroes.example/play?level=2#top",
+        };
         const link = pairingLink(request, "wallet1");
         expect(link).toContain("arkade+walletauth+wallet1://" + pairing.pubkey + "?");
         expect(link).toContain("request_methods=get_info%20get_balance%20ark_sign_message");
         const uri = new URL(walletLink(link, template)).searchParams.get("uri")!;
         expect(parsePairing(unwrapWebLink(uri))).toEqual(request);
+        const { hash, search } = new URL(walletLink(link, "https://wallet.example/#%s"));
+        expect(search).toBe("");
+        expect(unwrapWebLink(decodeURIComponent(hash.slice(1)))).toBe(link);
     });
 
-    it("refuses unsupported controls, ambiguous fields and callback data", () => {
+    it("ignores options that a wallet does not have to enforce", () => {
+        const arkade = { ...pairing.metadata.arkade, future: 1 };
+        const metadata = encodeURIComponent(JSON.stringify({ arkade, other: {} }));
+        const link =
+            pairingLink(pairing).replace(/metadata=[^&]+/, "metadata=" + metadata) +
+            "&isolated=true&icon=x&icon=y&notification_types=payment_sent&optional_request_methods=x";
+        expect(parsePairing(link)).toEqual(pairing);
+        for (const uri of ["heroes://back", "http://example.org", "javascript:alert(1)"]) {
+            const back = "&return_to=" + encodeURIComponent(uri);
+            expect(parsePairing(link + back).returnTo).toBeUndefined();
+            expect(() => pairingLink({ ...pairing, returnTo: uri })).toThrow();
+        }
+    });
+
+    it("gives each link a fresh nonce and refuses a link without one", () => {
+        const { nonce: _, ...arkade } = pairing.metadata.arkade;
+        const fresh = () => parsePairing(pairingLink({ ...pairing, metadata: { arkade } }));
+        expect(fresh().metadata.arkade.nonce).toMatch(/^[0-9a-f]{32}$/);
+        expect(fresh()).not.toEqual(fresh());
+        for (const nonce of [undefined, "0F".repeat(16), "0f"]) {
+            const metadata = encodeURIComponent(JSON.stringify({ arkade: { ...arkade, nonce } }));
+            const link = pairingLink(pairing).replace(/metadata=[^&]+/, "metadata=" + metadata);
+            expect(() => parsePairing(link)).toThrow("nonce");
+        }
+    });
+
+    it("returns the relay address that is used, without hidden characters", () => {
+        const relays = ["wss://relay.example/\u202eback", "wss://r\u0435lay.example"];
+        expect(parsePairing(pairingLink({ ...pairing, relays })).relays).toEqual([
+            "wss://relay.example/%E2%80%AEback",
+            "wss://xn--rlay-v4d.example/",
+        ]);
+    });
+
+    it("refuses spending limits and ambiguous fields", () => {
         const link = pairingLink(pairing);
         for (const extra of [
             "max_amount=1",
             "renewal_period=daily",
-            "isolated=true",
-            "return_to=https%3A%2F%2Fexample.org",
-            "secret=x",
+            "return_to=https://a.example&return_to=https://b.example",
             "s%74ate=" + pairing.state,
             "metadata=%7B%7D",
             "relay=wss://relay.example/v1",
@@ -120,7 +160,8 @@ describe("browse links", () => {
         }
         const link = browseLink("https://heroes.example/");
         expect(() => walletLink(link, "http://wallet.example/link?uri=%s")).toThrow();
-        expect(() => walletLink(link, template + "&uri=%s")).toThrow();
+        for (const invalid of ["&uri=%s", "#%s"])
+            expect(() => walletLink(link, template + invalid)).toThrow();
         expect(() => unwrapWebLink("web+arkade:" + link)).toThrow();
         expect(() => unwrapWebLink("web+arkade:javascript%3Aalert(1)")).toThrow();
     });

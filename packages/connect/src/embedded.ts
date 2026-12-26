@@ -2,12 +2,13 @@ import {
     isRequest,
     isResponse,
     checkOrigin,
+    deadline,
+    MAX_REQUEST_MS,
+    refusal,
     type Handler,
     type Response,
     type Transport,
 } from "./protocol.js";
-
-const timeoutMs = 60_000;
 
 type FrameMessage = {
     arkadeConnect: 1;
@@ -39,7 +40,7 @@ export function embeddedTransport(walletOrigin: string): Transport {
             if (pending.size >= 32) throw new Error("Too many pending requests");
             const id = crypto.randomUUID();
             const { method } = request;
-            const expiresAtMs = Date.now() + timeoutMs;
+            const expiresAtMs = deadline(method);
             return new Promise<Response>((resolve, reject) => {
                 function cleanup() {
                     clearTimeout(timer);
@@ -106,13 +107,9 @@ export function serveEmbedded(
         pending.add(id);
         let response: Response;
         try {
-            response = await handle(payload, Math.min(expiresAtMs, now + timeoutMs));
+            response = await handle(payload, Math.min(expiresAtMs, now + MAX_REQUEST_MS));
         } catch {
-            response = {
-                result_type: payload.method,
-                result: null,
-                error: { code: "INTERNAL", message: "Wallet request failed" },
-            };
+            response = refusal(payload.method, "INTERNAL", "Wallet request failed");
         } finally {
             pending.delete(id);
         }

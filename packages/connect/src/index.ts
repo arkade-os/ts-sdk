@@ -1,11 +1,12 @@
-export { ConnectError, parseConnect } from "./protocol.js";
-export type { ConnectParams, Metadata, Info, Balance, Payment } from "./protocol.js";
-export type { Peer, Approval, WalletOptions } from "./wallet.js";
+export { ConnectError, isSettled, parseConnect } from "./protocol.js";
+export type { ConnectParams, Metadata, Info, Balance, NotSent, Payment } from "./protocol.js";
+export type { Peer, Approval, RequestContext, WalletOptions } from "./wallet.js";
 export { connectEmbedded, hostEmbedded, type Connection } from "./client.js";
 export * from "./links.js";
 export * from "./messages.js";
 export * from "./pairing.js";
-export type { EventBus } from "./relay.js";
+export { relayBus } from "./bus.js";
+export type { EventBus, RelayHooks } from "./relay.js";
 export {
     buildContractReturn,
     completeContractReturn,

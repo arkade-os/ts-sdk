@@ -2,21 +2,47 @@ import { SingleKey } from "@arkade-os/sdk";
 import { hex } from "@scure/base";
 import { generateSecretKey } from "nostr-tools/pure";
 import {
-    answerPairing,
+    approvePairing,
     ConnectError,
     hostEmbedded,
     parsePairing,
     parseBrowse,
+    relayBus,
+    servePairing,
     unwrapWebLink,
     walletLink,
+    type WalletBinding,
     type WalletOptions,
     type Approval,
+    type Payment,
+    type Peer,
 } from "../src/index.js";
-import { openBus } from "./bus.js";
 import { demoReturnPolicy } from "./covenant.js";
 import { element, app, relay, operatorPubkey, address, showDetails, notice } from "./common.js";
 
-const signer = SingleKey.fromRandomBytes();
+/** What a paired wallet needs after a reload. A real wallet encrypts it. */
+const saved: {
+    signer: string;
+    service: string;
+    payments: (Payment & { peer: string; receipt: string; at: string })[];
+    /** By app and payment id. */
+    refused: Record<string, { code: string; message: string }>;
+    answered: Record<string, number>;
+    binding?: WalletBinding;
+    announced?: boolean;
+    ended?: string;
+} = JSON.parse(sessionStorage.getItem(location.search) ?? "null") ?? {
+    signer: hex.encode(generateSecretKey()),
+    service: hex.encode(generateSecretKey()),
+    payments: [],
+    refused: {},
+    answered: {},
+};
+function save() {
+    if (saved.binding) sessionStorage.setItem(location.search, JSON.stringify(saved));
+}
+
+const signer = SingleKey.fromHex(saved.signer);
 const publicKey = await signer.xOnlyPublicKey();
 const payout = address(publicKey);
 const payoutAddress = payout.encode();
@@ -39,9 +65,19 @@ element("review").onclick = () => {
             "noopener,noreferrer",
         );
     } catch {
-        notice("Expected a public arkade+walletauth pairing link.");
+        notice("Expected an arkade+walletauth pairing link.");
     }
 };
+
+const nameOf = (peer: Peer) => ("origin" in peer ? peer.origin : peer.pubkey);
+const paid = (peer: Peer, { id }: Payment) =>
+    saved.payments.find((payment) => payment.id === id && payment.peer === nameOf(peer));
+/** The app takes this as final, but an older request for the same payment can still arrive. */
+function refuse(peer: Peer, { id }: Payment, code: string, message: string) {
+    saved.refused[nameOf(peer) + id] = { code, message };
+    save();
+    return new ConnectError(code, message);
+}
 
 function fact(label: string, value: string, list = element("facts")) {
     const term = document.createElement("dt");
@@ -74,22 +110,22 @@ function showMessage({ message, wallet }: Extract<Approval, { method: "ark_sign_
     element("preimage").textContent = message.preimage;
     element("digest").textContent = message.digest;
 }
-function recordPayment(amount: number, recipient: string, receipt: string) {
+function showPayment({ amount, address, receipt, at }: (typeof saved.payments)[number]) {
+    available -= amount;
+    display();
     const receipts = element("receipts");
     const entry = document.createElement("details");
     const line = document.createElement("summary");
-    line.textContent =
-        amount.toLocaleString("en-US") + " sats sent · " + new Date().toLocaleTimeString();
+    line.textContent = amount.toLocaleString("en-US") + " sats sent · " + at;
     const facts = document.createElement("dl");
-    fact("Recipient", recipient, facts);
+    fact("Recipient", address, facts);
     fact("Simulated receipt", receipt, facts);
     fact("Balance after payment", available.toLocaleString("en-US") + " sats", facts);
     entry.append(line, facts);
     receipts.prepend(entry);
-    element("payment-note").textContent =
-        "Open a payment to check its receipt. Reloading this wallet clears the list.";
-    notice("Payment recorded in this wallet.");
+    element("payment-note").textContent = "Open a payment to check its receipt.";
 }
+saved.payments.forEach(showPayment);
 function granted(name: string, compare: boolean) {
     element("payments").hidden = false;
     element("heading").textContent = "Access granted to " + name;
@@ -99,11 +135,31 @@ function granted(name: string, compare: boolean) {
     element("revoke").hidden = false;
     element<HTMLDetailsElement>("payout").open = true;
 }
+const paired = () => document.body.classList.contains("solo");
+function ended(heading: string) {
+    saved.ended = heading;
+    save();
+    element("revoke").hidden = true;
+    element("heading").textContent = heading;
+    element("hint").textContent = paired()
+        ? "Start a fresh connection from Skyvault."
+        : "Reload to start a new demo wallet.";
+    notice("");
+}
 function approve(request: Approval, signal: AbortSignal) {
-    if (request.method === "ark_pay" && request.payment.amount > available) {
-        const message = "Not enough simulated sats. No payment was sent.";
-        notice(message);
-        throw new ConnectError("INSUFFICIENT_BALANCE", message);
+    if (request.method === "ark_pay") {
+        const { payment, peer } = request;
+        const earlier = paid(peer, payment);
+        if (earlier && (earlier.address !== payment.address || earlier.amount !== payment.amount))
+            throw new Error("Another payment has this id");
+        if (earlier) return Promise.resolve(true);
+        const refused = saved.refused[nameOf(peer) + payment.id];
+        if (refused) throw new ConnectError(refused.code, refused.message);
+        if (payment.amount > available) {
+            const message = "Not enough simulated sats. No payment was sent.";
+            notice(message);
+            throw refuse(peer, payment, "INSUFFICIENT_BALANCE", message);
+        }
     }
     element("idle").hidden = true;
     element("approval").hidden = false;
@@ -123,6 +179,8 @@ function approve(request: Approval, signal: AbortSignal) {
             element("title").textContent = "Connect to " + grant.name + "?";
             fact("Access", grant.request_methods.join(", "));
             fact("Signing domain", wallet.prefix ?? "None");
+            if (request.prefixOwners.length)
+                fact("Also signed for", request.prefixOwners.join(", "));
             fact("Key", "Shared wallet key · apps can link this identity");
             fact("Network", grant.metadata.arkade.network + " · operator checked");
             fact(
@@ -135,6 +193,7 @@ function approve(request: Approval, signal: AbortSignal) {
         case "ark_pay":
             element("title").textContent = "Pay " + request.payment.amount + " simulated sats?";
             fact("Recipient", request.payment.address);
+            if (request.payment.label) fact("App label · unverified", request.payment.label);
             fact(
                 "Wallet calculation",
                 "0 fee · " + (available - request.payment.amount) + " sats left",
@@ -172,7 +231,11 @@ function approve(request: Approval, signal: AbortSignal) {
         }
         const cancel = () => settle(false);
         element("approve").onclick = () => settle(true);
-        element("reject").onclick = cancel;
+        element("reject").onclick = () => {
+            if (request.method === "ark_pay")
+                refuse(peer, request.payment, "USER_REJECTED", "Request declined");
+            cancel();
+        };
         signal.addEventListener("abort", cancel, { once: true });
     });
 }
@@ -193,12 +256,16 @@ const options: WalletOptions = {
     async balance() {
         return { available, settled: available, preconfirmed: 0, recoverable: 0, assets: [] };
     },
-    async pay({ amount, address }) {
-        if (amount > available) throw new Error("Insufficient demo balance");
+    async pay(payment, { peer }) {
+        const earlier = paid(peer, payment);
+        if (earlier) return earlier.receipt;
         const receipt = hex.encode(crypto.getRandomValues(new Uint8Array(32)));
-        available -= amount;
-        display();
-        recordPayment(amount, address, receipt);
+        const at = new Date().toLocaleTimeString();
+        const entry = { ...payment, peer: nameOf(peer), receipt, at };
+        saved.payments.push(entry);
+        save();
+        showPayment(entry);
+        notice("Payment recorded in this wallet.");
         return receipt;
     },
 };
@@ -210,14 +277,38 @@ async function start() {
         document.body.classList.add("solo");
         element("mode").textContent = "Local relay";
         element("switch").hidden = true;
+        if (saved.ended) return void ended(saved.ended);
         const { relays, name } = parsePairing(link);
         if (relays.length !== 1 || relays[0] !== relay)
             throw new Error("Only the local demo relay is allowed.");
-        const bus = await openBus(undefined, (online) => {
-            element("mode").textContent = online ? "Local relay" : "Relay offline · Retrying…";
+        saved.binding ??= await approvePairing(link, options);
+        save();
+        const bus = relayBus([relay], {
+            onState(online) {
+                element("mode").textContent = online ? "Local relay" : "Relay offline · Retrying…";
+            },
         });
         try {
-            const handle = await answerPairing(bus, generateSecretKey(), link, options);
+            const handle = await servePairing(
+                bus,
+                hex.decode(saved.service),
+                saved.binding,
+                options,
+                {
+                    announce: !saved.announced,
+                    isAnswered: (id) => id in saved.answered,
+                    onAnswer(id, expiresAtMs) {
+                        const { answered } = saved;
+                        for (const old in answered)
+                            if (answered[old] <= Date.now()) delete answered[old];
+                        answered[id] = expiresAtMs;
+                        save();
+                    },
+                    onLogout: () => ended(name + " ended the connection"),
+                },
+            );
+            saved.announced = true;
+            save();
             return { ...handle, name };
         } catch (error) {
             bus.close();
@@ -232,17 +323,14 @@ async function start() {
 try {
     const handle = await start();
     element("revoke").onclick = () => {
-        handle.revoke();
-        element("revoke").hidden = true;
-        element("heading").textContent = "Access revoked";
-        element("hint").textContent = "Reload to start a new demo wallet.";
-        notice("");
+        handle?.revoke();
+        ended("Access revoked");
     };
-    if ("name" in handle) granted(handle.name, true);
+    if (handle && "name" in handle) granted(handle.name, true);
 } catch (error) {
     element("heading").textContent = "Connection closed";
-    element("hint").textContent = document.body.classList.contains("solo")
-        ? "Choose Cancel pairing in Skyvault, then start a fresh connection."
+    element("hint").textContent = paired()
+        ? "Reload to try again, or choose Cancel pairing in Skyvault and start a fresh connection."
         : "Start a fresh connection from Skyvault.";
     notice(error instanceof Error ? error.message : "Pairing failed");
 }

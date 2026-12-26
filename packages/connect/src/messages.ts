@@ -3,6 +3,7 @@ import { numberToBytesLE } from "@noble/curves/utils.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { utf8ToBytes } from "@noble/hashes/utils.js";
 import { hex } from "@scure/base";
+import { checkPrefix, labelOf, record } from "./protocol.js";
 
 export interface Field {
     name: string;
@@ -19,43 +20,6 @@ export interface Field {
 export interface MessageParams {
     fields: Field[];
     label?: string;
-}
-
-const sighashDomains = ["TapSighash", "ArkadeTapSighash"].map((tag) =>
-    hex.encode(sha256(utf8ToBytes(tag))).repeat(2),
-);
-
-/** Pass the wallet's own domains and every other app's reservations for this signing key. */
-export function checkPrefix(prefix: string, reserved: readonly string[] = []): void {
-    if (typeof prefix !== "string" || !/^[ -~]{4,64}$/.test(prefix)) {
-        throw new Error("Expected a 4–64 byte printable ASCII prefix");
-    }
-    const bytes = hex.encode(utf8ToBytes(prefix));
-    if (
-        sighashDomains.some((tag) => tag.startsWith(bytes)) ||
-        reserved.some((other) => prefix.startsWith(other) || other.startsWith(prefix))
-    )
-        throw new Error("Reserved signing prefix");
-}
-
-function record(input: unknown, allowed: string[]): Record<string, unknown> {
-    if (
-        !input ||
-        typeof input !== "object" ||
-        Object.getPrototypeOf(input) !== Object.prototype ||
-        Object.keys(input).some((key) => !allowed.includes(key))
-    ) {
-        throw new Error("Unexpected message properties");
-    }
-    return input as Record<string, unknown>;
-}
-
-function labelOf(value: unknown): { label?: string } {
-    if (value === undefined) return {};
-    if (typeof value !== "string" || !/^[ -~]{1,120}$/.test(value)) {
-        throw new Error("Invalid message label");
-    }
-    return { label: value };
 }
 
 function displayOf(value: unknown, type: Field["type"], size: number): Field["display"] {

@@ -11,6 +11,8 @@ import {
     checkPayment,
     checkBalance,
     ConnectError,
+    ended,
+    endOf,
     record,
     checkOrigin,
 } from "./protocol.js";
@@ -22,8 +24,10 @@ export async function call(
     method: string,
     params: unknown = {},
     grantId?: string,
+    waitUntil?: number,
 ) {
-    const reply = await transport.request({ method, params, ...(grantId ? { grantId } : {}) });
+    const request = { method, params, ...(grantId ? { grantId } : {}) };
+    const reply = await transport.request(request, waitUntil);
     requireThat(reply.result_type === method, "Unexpected response");
     if (reply.error) throw new ConnectError(reply.error.code, reply.error.message);
     return record(reply.result);
@@ -33,16 +37,28 @@ export async function call(
 export function client(transport: Transport, params: ConnectParams, info: Info) {
     const { arkade } = info;
     function checkAccess(method: string) {
-        if (
-            !info.methods.includes(method) ||
-            (params.expires_at !== undefined && params.expires_at <= Date.now() / 1000)
-        ) {
-            throw new ConnectError("RESTRICTED", "Missing or expired grant");
-        }
+        if (endOf(params) <= Date.now()) throw ended();
+        if (!info.methods.includes(method))
+            throw new ConnectError("RESTRICTED", "Method not granted");
     }
     return {
         info: structuredClone(info),
+        /** Ends local communication only. The grant stays valid, see `logout`. */
         close: () => transport.close(),
+        /** Ends the grant in the wallet, then closes. If the wallet does not answer, this rejects and
+         * stays open for another try. A wallet that is closed for the next five minutes never learns
+         * of it, so tell the user to end the connection there too. Do not let the user wait for it.
+         * In a frame the wallet alone ends the grant. */
+        async logout() {
+            try {
+                checkAccess("logout");
+                await call(transport, "logout");
+            } catch (error) {
+                const over = error instanceof ConnectError && error.code === "UNAUTHORIZED";
+                if (!over) throw error;
+            }
+            transport.close();
+        },
         async balance() {
             checkAccess("get_balance");
             const result = await call(transport, "get_balance", {}, arkade.grantId);
@@ -53,10 +69,21 @@ export function client(transport: Transport, params: ConnectParams, info: Info) 
             );
             return balance;
         },
-        async pay(payment: Payment) {
+        /** Store the payment before this call. Only a transaction id or an error that `isSettled`
+         * accepts is final, and on the first call for an id also `UNAUTHORIZED` and `RESTRICTED`.
+         * After any other error, also a timeout, the wallet may have paid or may still pay: call
+         * again with the same payment on the same connection, and it answers with the same
+         * transaction. Once the connection has ended, only the user can tell. Ask them to check
+         * the wallet. */
+        async pay({ id, address, amount, label }: Payment) {
+            const body = { id, recipients: [{ address, amount }], label };
+            try {
+                checkPayment(body, arkade);
+            } catch (error) {
+                // Final, because the wallet cannot have taken it on an earlier call either.
+                throw new ConnectError("PAYMENT_FAILED", (error as Error).message);
+            }
             checkAccess("ark_pay");
-            const body = { recipients: [payment] };
-            checkPayment(body, arkade);
             const { txid } = await call(transport, "ark_pay", body, arkade.grantId);
             requireThat(
                 typeof txid === "string" && /^[0-9a-f]{64}$/.test(txid),

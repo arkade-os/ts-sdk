@@ -1,9 +1,13 @@
+import { hex } from "@scure/base";
 import { type ConnectParams, parseConnect, point } from "./protocol.js";
 
 export interface Pairing extends ConnectParams {
+    /** The key of the app for this connection only, so it identifies the connection. */
     pubkey: string;
     state: string;
     relays: string[];
+    /** The page to open after the pairing. A claim of the app: show its host first. */
+    returnTo?: string;
 }
 
 const webScheme = "web+arkade:";
@@ -40,7 +44,7 @@ function endpoint(value: string, scheme: "http" | "ws"): URL {
     return new URL(value);
 }
 
-function validate({ pubkey, state, relays, ...params }: Pairing): Pairing {
+function validate({ pubkey, state, relays, returnTo, ...params }: Pairing): Pairing {
     point(pubkey);
     if (typeof state !== "string" || !/^(?:[0-9a-f]{2}){16,64}$/.test(state)) {
         throw new Error("Invalid pairing state");
@@ -54,15 +58,22 @@ function validate({ pubkey, state, relays, ...params }: Pairing): Pairing {
         return url.href;
     });
     if (new Set(urls).size !== relays.length) throw new Error("Duplicate relay");
-    return { pubkey, state, relays, ...parseConnect(params) };
+    if (returnTo !== undefined) returnTo = endpoint(returnTo, "http").href;
+    const grant = parseConnect(params);
+    if (!grant.metadata.arkade.nonce) throw new Error("Expected a nonce");
+    return { pubkey, state, relays: urls, returnTo, ...grant };
 }
 
-/** Build the public URI with a fresh app communication pubkey and random state. */
+/** Build the link with a fresh app communication pubkey and random state. It holds no secret key,
+ * but anyone who reads it can answer as a wallet. */
 export function pairingLink(pairing: Pairing, wallet?: string): string {
-    const { pubkey, state, relays, name, request_methods, expires_at, metadata } =
-        validate(pairing);
+    const { arkade } = pairing.metadata;
+    const nonce = arkade.nonce ?? hex.encode(crypto.getRandomValues(new Uint8Array(16)));
+    const { pubkey, state, relays, returnTo, name, request_methods, expires_at, metadata } =
+        validate({ ...pairing, metadata: { arkade: { ...arkade, nonce } } });
     const query = new URLSearchParams({ state, name, request_methods: request_methods.join(" ") });
     for (const relay of relays) query.append("relay", relay);
+    if (returnTo !== undefined) query.set("return_to", returnTo);
     if (expires_at !== undefined) query.set("expires_at", String(expires_at));
     query.set("metadata", JSON.stringify(metadata));
     const params = query.toString().replaceAll("+", "%20");
@@ -71,26 +82,33 @@ export function pairingLink(pairing: Pairing, wallet?: string): string {
     return link;
 }
 
-const parameters = new Set(["state", "relay", "name", "request_methods", "expires_at", "metadata"]);
+const single = ["state", "name", "request_methods", "expires_at", "metadata", "return_to"];
 
-/** Reject unimplemented NWC-08 options, in particular limits a wallet cannot enforce. */
+/** Refuses an expired link and the NWC-08 spending limits, which a wallet must enforce. Ignores
+ * other options that it does not know, and a `return_to` that is not a web page. */
 export function parsePairing(link: string): Pairing {
     checkUri(link);
     const match = /^arkade\+walletauth(?:\+[a-z0-9]+)?:\/\/([0-9a-f]{64})\?([^#?]+)$/.exec(link);
     if (!match) throw new Error("Invalid pairing link");
     decodeURIComponent(match[2]); // URLSearchParams silently replaces invalid UTF-8.
     const query = new URLSearchParams(match[2]);
-    for (const key of new Set(query.keys())) {
-        if (!parameters.has(key) || (key !== "relay" && query.getAll(key).length !== 1)) {
-            throw new Error("Unsupported or duplicate pairing parameter");
-        }
-    }
+    if (query.has("max_amount") || query.has("renewal_period"))
+        throw new Error("Spending limits are unsupported");
+    if (single.some((key) => query.getAll(key).length > 1))
+        throw new Error("Duplicate pairing parameter");
     const expiry = query.get("expires_at");
     if (expiry !== null && !/^[1-9]\d{0,15}$/.test(expiry)) throw new Error("Invalid expiry");
+    let returnTo: string | undefined;
+    try {
+        returnTo = endpoint(query.get("return_to") ?? "", "http").href;
+    } catch {
+        // Not worth a refusal: the pairing works without it.
+    }
     return validate({
         pubkey: match[1],
         state: query.get("state") ?? "",
         relays: query.getAll("relay"),
+        returnTo,
         name: query.get("name") ?? "",
         request_methods: query.get("request_methods")?.split(" ") ?? [],
         ...(expiry === null ? {} : { expires_at: Number(expiry) }),
@@ -124,15 +142,19 @@ export function webLink(link: string): string {
     return webScheme + encodeURIComponent(checked(link));
 }
 
+/** The template ends in `?uri=%s`, or in `#%s` to keep the link away from the wallet's server. */
 export function walletLink(link: string, template: string): string {
     const url = endpoint(template, "http");
-    if (url.search !== "?uri=%s" || template.indexOf("%s") !== template.length - 2) {
-        throw new Error("Expected a wallet handler ending in ?uri=%s");
+    if (
+        (url.search !== "?uri=%s" && url.hash !== "#%s") ||
+        template.indexOf("%s") !== template.length - 2
+    ) {
+        throw new Error("Expected a wallet handler ending in ?uri=%s or #%s");
     }
     return template.replace("%s", encodeURIComponent(webLink(link)));
 }
 
-/** Pass the value returned by searchParams.get("uri"), already decoded once by the browser. */
+/** Pass a value decoded once: `searchParams.get("uri")`, or `decodeURIComponent` of the fragment. */
 export function unwrapWebLink(link: string): string {
     if (!link.startsWith(webScheme) || link.length > 3 * maxLink + webScheme.length) {
         throw new Error("Invalid web handler link");

@@ -1,7 +1,6 @@
 import { ArkAddress, asset, networks, type NetworkName } from "@arkade-os/sdk";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { hex } from "@scure/base";
-import { checkPrefix } from "./messages.js";
 
 export interface Request {
     method: string;
@@ -13,11 +12,19 @@ export interface Response {
     result?: unknown;
     error?: { code: string; message: string; reasons?: string[] } | null;
 }
-export type Handler = (request: Request, expiresAtMs?: number) => Promise<Response>;
+export type Handler = (request: Request, expiresAtMs: number) => Promise<Response>;
 export interface Transport {
-    request: Handler;
+    /** Behind a relay the app can wait longer than `deadline`. */
+    request(request: Request, waitUntil?: number): Promise<Response>;
     close(): void;
 }
+
+/** A strfry relay keeps an ephemeral event for this time. */
+export const MAX_REQUEST_MS = 300_000;
+
+/** One minute, or five if the user has to answer, for example to unlock the wallet and find a card. */
+export const deadline = (method: string) =>
+    Date.now() + (["get_info", "get_balance", "logout"].includes(method) ? 60_000 : MAX_REQUEST_MS);
 
 export interface Metadata {
     network: string;
@@ -25,11 +32,16 @@ export interface Metadata {
     prefix?: string;
     url?: string;
     keyMode?: "wallet" | "app" | "any";
+    /** Relay only: 16 random bytes in lowercase hex, which `pairingLink` adds. */
+    nonce?: string;
 }
 export interface ConnectParams {
+    /** 1 to 80 printable ASCII characters. */
     name: string;
+    /** Always with `get_info`. The wallet grants all of them or none. */
     request_methods: string[];
     metadata: { arkade: Metadata };
+    /** Unix time in seconds. */
     expires_at?: number;
 }
 export interface Info {
@@ -59,8 +71,21 @@ export interface Balance {
     assets: { assetId: string; amount: string }[];
 }
 export interface Payment {
+    /** Chosen by the app: 16 random bytes in lowercase hex. The same id is always the same payment,
+     * but only on one connection. After a new pairing the wallet would pay for it again. */
+    id: string;
     address: string;
     amount: number;
+    /** What the payment is for, in the app's words. Printable ASCII, at most 120 characters. */
+    label?: string;
+}
+/** Nothing left the wallet, and nothing will for this id. An older request with the same id can still
+ * arrive, for example from another relay. So store the refusal before you answer, also one that
+ * `approve` gives, and repeat it to this peer as long as the connection lives. */
+export interface NotSent {
+    sent: false;
+    code: "USER_REJECTED" | "INSUFFICIENT_BALANCE" | "PAYMENT_FAILED";
+    message: string;
 }
 
 export class ConnectError extends Error {
@@ -72,6 +97,20 @@ export class ConnectError extends Error {
         this.name = "ConnectError";
     }
 }
+
+/** True for an error that ends a payment: nothing was sent, and nothing will be for its id. */
+export const isSettled = (error: unknown) =>
+    error instanceof ConnectError &&
+    ["USER_REJECTED", "INSUFFICIENT_BALANCE", "PAYMENT_FAILED"].includes(error.code);
+
+export const refusal = (method: string, code: string, message: string): Response => ({
+    result_type: method,
+    result: null,
+    error: { code, message, ...(code === "UNEXPLAINED" ? { reasons: [message] } : {}) },
+});
+
+export const ended = () => new ConnectError("UNAUTHORIZED", "Connection ended");
+export const endOf = (grant: ConnectParams) => (grant.expires_at ?? Infinity) * 1000;
 
 export function requireThat(condition: unknown, message: string): asserts condition {
     if (!condition) throw new ConnectError("UNEXPLAINED", message);
@@ -86,6 +125,12 @@ export function record(value: unknown, allowed?: string[]): Record<string, unkno
         "Unexpected parameters",
     );
     return value as Record<string, unknown>;
+}
+
+export function labelOf(value: unknown): { label?: string } {
+    if (value === undefined) return {};
+    requireThat(typeof value === "string" && /^[ -~]{1,120}$/.test(value), "Invalid label");
+    return { label: value };
 }
 
 export function checkOrigin(value: string): void {
@@ -106,16 +151,36 @@ export function point(value: unknown): asserts value is string {
     secp256k1.Point.fromHex("02" + value);
 }
 
+// Texts that a wallet key signs elsewhere start with these: Nostr events and delegations, the
+// SDK's swap secrets, LNURL sessions and exchange logins. No name can start like a Taproot sighash,
+// whose tag hash begins with a byte outside of ASCII.
+const reservedNames = [
+    "[0,",
+    "Arkade-",
+    "nostr:delegation:",
+    "lnurl-session:",
+    "By_signing_this_message",
+];
+
+/** An app with one of the names can reproduce the signed bytes of an app with the other. */
+export const overlaps = (a: string, b: string) => a.startsWith(b) || b.startsWith(a);
+
+export function checkPrefix(prefix: unknown): asserts prefix is string {
+    requireThat(
+        typeof prefix === "string" && /^[ -~]{4,64}$/.test(prefix),
+        "Expected a signing name of 4–64 printable ASCII characters",
+    );
+    requireThat(
+        !reservedNames.some((name) => overlaps(name, prefix)),
+        "This signing name is reserved",
+    );
+}
+
+/** Drops fields that it does not know, so that a later app can add a hint. */
 export function parseConnect(value: unknown): ConnectParams {
-    const {
-        name,
-        request_methods: methods,
-        metadata,
-        expires_at,
-    } = record(value, ["name", "request_methods", "metadata", "expires_at"]);
-    const { network, operatorPubkey, prefix, keyMode, url } = record(
-        record(metadata, ["arkade"]).arkade,
-        ["network", "operatorPubkey", "prefix", "keyMode", "url"],
+    const { name, request_methods: methods, metadata, expires_at } = record(value);
+    const { network, operatorPubkey, prefix, keyMode, url, nonce } = record(
+        record(metadata).arkade,
     );
     requireThat(
         typeof name === "string" && /^[ -~]{1,80}$/.test(name) && name.trim(),
@@ -139,10 +204,7 @@ export function parseConnect(value: unknown): ConnectParams {
         keyMode === undefined || keyMode === "wallet" || keyMode === "app" || keyMode === "any",
         "Invalid key mode",
     );
-    if (prefix !== undefined || methods.includes("ark_sign_message")) {
-        requireThat(typeof prefix === "string", "Expected a signing prefix");
-        checkPrefix(prefix);
-    }
+    if (prefix !== undefined || methods.includes("ark_sign_message")) checkPrefix(prefix);
     if (url !== undefined) {
         requireThat(typeof url === "string", "Expected an origin");
         checkOrigin(url);
@@ -155,7 +217,17 @@ export function parseConnect(value: unknown): ConnectParams {
                 expires_at <= 253402300799),
         "Invalid or expired connection",
     );
-    return structuredClone(value) as ConnectParams;
+    requireThat(
+        nonce === undefined || (typeof nonce === "string" && /^[0-9a-f]{32}$/.test(nonce)),
+        "Invalid nonce",
+    );
+    const arkade = { network, operatorPubkey, prefix, keyMode, url, nonce };
+    return {
+        name,
+        request_methods: methods.slice(),
+        metadata: { arkade },
+        expires_at,
+    } as ConnectParams;
 }
 
 export function programOf(address: unknown, meta: Metadata): string {
@@ -182,6 +254,8 @@ export function checkInfo(result: unknown, params: ConnectParams): Info {
     const expected = params.metadata.arkade;
     const { network, alias, methods, arkade } = record(result);
     const info = record(arkade);
+    // A wallet grants `logout` without a request.
+    const granted = Array.isArray(methods) ? methods.filter((method) => method !== "logout") : [];
     requireThat(
         network === expected.network &&
             info.network === network &&
@@ -189,11 +263,10 @@ export function checkInfo(result: unknown, params: ConnectParams): Info {
             info.prefix === expected.prefix &&
             info.keyMode === "wallet" &&
             typeof alias === "string" &&
-            Array.isArray(methods) &&
-            methods.length === params.request_methods.length &&
-            params.request_methods.every((m) => methods.includes(m)) &&
+            granted.length === params.request_methods.length &&
+            params.request_methods.every((m) => granted.includes(m)) &&
             Array.isArray(info.capabilities) &&
-            (!methods.includes("ark_sign_tx") ||
+            (!granted.includes("ark_sign_tx") ||
                 info.capabilities.includes("contract_return_v1")) &&
             info.capabilities.every((c) => typeof c === "string"),
         "Wallet grant differs from request",
@@ -207,7 +280,8 @@ export function checkInfo(result: unknown, params: ConnectParams): Info {
 }
 
 export function checkPayment(value: unknown, meta: Metadata): Payment {
-    const { recipients } = record(value, ["recipients"]);
+    const { id, recipients, label } = record(value, ["id", "recipients", "label"]);
+    requireThat(typeof id === "string" && /^[0-9a-f]{32}$/.test(id), "Expected a payment id");
     requireThat(Array.isArray(recipients) && recipients.length === 1, "Expected one recipient");
     const { amount, address } = record(recipients[0], ["amount", "address"]);
     requireThat(
@@ -219,7 +293,7 @@ export function checkPayment(value: unknown, meta: Metadata): Payment {
         "Invalid payment",
     );
     programOf(address, meta);
-    return { amount, address };
+    return { id, address, amount, ...labelOf(label) };
 }
 
 export function checkBalance(value: unknown): Balance {

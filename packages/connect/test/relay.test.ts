@@ -2,11 +2,11 @@ import { v2 as nip44 } from "nostr-tools/nip44";
 import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from "nostr-tools/pure";
 import { afterEach, expect, test, vi } from "vitest";
 import type { Handler } from "../src/protocol.js";
-import { type EventBus, relayTransport, serveRelay } from "../src/relay.js";
+import { type EventBus, type RelayHooks, relayTransport, serveRelay } from "../src/relay.js";
 
 const request = { method: "get_info", params: {} };
 
-function setup(handler?: Handler) {
+function setup(handler?: Handler, hooks?: RelayHooks) {
     const app = generateSecretKey();
     const wallet = generateSecretKey();
     const listeners = new Set<(event: Event) => void>();
@@ -30,6 +30,7 @@ function setup(handler?: Handler) {
                 calls.push(params);
                 return { result_type: method, result: params, error: null };
             }),
+        hooks,
     );
     const client = relayTransport(bus, app, getPublicKey(wallet));
     function deliver(event: Event) {
@@ -40,19 +41,22 @@ function setup(handler?: Handler) {
 
 afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
 });
 
 test("reassembles encrypted UTF-8 parts in either direction and replies to part zero once", async () => {
     const { client, sent, deliver, calls, app, wallet, close } = setup();
     const start = JSON.stringify({ ...request, params: { label: "!" } }).indexOf("!");
-    const params = { label: "x".repeat(60_000 - start) + "\uFEFF" + "🙂".repeat(15_001) };
+    const params = { label: "x".repeat(40_000 - start) + "\uFEFF" + "🙂".repeat(10_001) };
     const result = client.request({ ...request, params });
     await vi.waitFor(() => expect(sent).toHaveLength(3));
     const key = nip44.utils.getConversationKey(app, getPublicKey(wallet));
     for (const [i, event] of sent.entries()) {
         expect(event.tags).toContainEqual(["chunk", String(i), "3"]);
         expect(event.tags).toContainEqual(["encryption", "nip44_v2"]);
-        expect(Buffer.byteLength(nip44.decrypt(event.content, key))).toBeLessThanOrEqual(60_000);
+        expect(Buffer.byteLength(nip44.decrypt(event.content, key))).toBeLessThanOrEqual(40_000);
+        // The default event limit of strfry.
+        expect(JSON.stringify(event).length).toBeLessThanOrEqual(65_536);
     }
     for (const index of [1, 2, 2, 0, 1, 2, 0]) deliver(sent[index]);
     expect(calls).toEqual([params]);
@@ -68,6 +72,100 @@ test("reassembles encrypted UTF-8 parts in either direction and replies to part 
     });
     client.close();
     close();
+});
+
+test("accepts parts of up to 60,000 bytes", () => {
+    const { client, app, wallet, calls, deliver, close } = setup();
+    const peer = getPublicKey(wallet);
+    const key = nip44.utils.getConversationKey(app, peer);
+    for (const size of [60_001, 60_000]) {
+        const event = {
+            kind: 23194,
+            created_at: Math.floor(Date.now() / 1000),
+            tags: [
+                ["p", peer],
+                ["encryption", "nip44_v2"],
+            ],
+            content: nip44.encrypt(JSON.stringify(request).padEnd(size), key),
+        };
+        deliver(finalizeEvent(event, app));
+        expect(calls).toHaveLength(size > 60_000 ? 0 : 1);
+    }
+    client.close();
+    close();
+});
+
+test.each([
+    ["get_balance", 60],
+    ["ark_pay", 300],
+])("waits for %s for %i seconds, but a relay can deliver it for 300", async (method, seconds) => {
+    vi.useFakeTimers({ now: 1_800_000_000_000 });
+    const handle = vi.fn<Handler>(async () => ({ result_type: method, result: {} }));
+    const { client, sent, deliver, close } = setup(handle);
+    const now = Date.now();
+    const result = client.request({ method, params: {} });
+    const timeout = expect(result).rejects.toMatchObject({ name: "TimeoutError" });
+    expect(sent[0].tags).toContainEqual(["expiration", String(now / 1000 + 300)]);
+    deliver(sent[0]);
+    expect(handle).toHaveBeenCalledExactlyOnceWith(expect.anything(), now + seconds * 1000);
+    await vi.advanceTimersByTimeAsync(seconds * 1000 - 1);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await timeout;
+    client.close();
+    close();
+});
+
+test("accepts a request from a clock that is up to two minutes ahead", async () => {
+    vi.useFakeTimers({ now: 1_800_000_000_000 });
+    const handle = vi.fn<Handler>(async () => ({ result_type: "ark_pay", result: {} }));
+    const onDrop = vi.fn();
+    const { client, sent, deliver, close } = setup(handle, { onDrop });
+    const closed = expect(client.request({ method: "ark_pay", params: {} })).rejects.toThrow();
+    const now = Date.now();
+    vi.setSystemTime(now - 121_000);
+    deliver(sent[0]);
+    expect(handle).not.toHaveBeenCalled();
+    expect(onDrop).toHaveBeenCalledExactlyOnceWith("clock");
+    vi.setSystemTime(now - 120_000);
+    deliver(sent[0]);
+    expect(handle).toHaveBeenCalledExactlyOnceWith(expect.anything(), now + 180_000);
+    client.close();
+    close();
+    await closed;
+});
+
+test("reports a request that came too late, but not one that a relay repeats", async () => {
+    vi.useFakeTimers({ now: 1_800_000_000_000 });
+    const onDrop = vi.fn();
+    const { client, sent, deliver, calls, close } = setup(undefined, { onDrop });
+    const pending = Promise.allSettled([client.request(request), client.request(request)]);
+    deliver(sent[0]);
+    expect(calls).toHaveLength(1);
+    vi.setSystemTime(Date.now() + 300_000);
+    for (const event of [sent[0], sent[1], sent[1]]) deliver(event);
+    expect(onDrop).toHaveBeenCalledExactlyOnceWith("expired");
+    expect(calls).toHaveLength(1);
+    client.close();
+    close();
+    await pending;
+});
+
+test("keeps the deadline of a request that comes in parts", async () => {
+    vi.useFakeTimers({ now: 1_800_000_000_000 });
+    const handle = vi.fn<Handler>(async () => ({ result_type: "ark_sign_tx", result: {} }));
+    const { client, sent, deliver, close } = setup(handle);
+    const params = { tx: "x".repeat(60_000) };
+    const pending = client.request({ method: "ark_sign_tx", params });
+    const closed = expect(pending).rejects.toThrow("closed");
+    await vi.advanceTimersByTimeAsync(0);
+    deliver(sent[0]);
+    await vi.advanceTimersByTimeAsync(150_000);
+    deliver(sent[1]);
+    expect(handle).toHaveBeenCalledExactlyOnceWith(expect.anything(), Date.now() + 150_000);
+    client.close();
+    close();
+    await closed;
 });
 
 test("ignores an invalid signature, duplicate recipients, expired requests and other peers", async () => {
@@ -132,7 +230,7 @@ test("drops partial messages, limits size and cleans up pending requests on clos
         name: "TimeoutError",
         message: "Wallet request timed out",
     });
-    await vi.advanceTimersByTimeAsync(120_000);
+    await vi.advanceTimersByTimeAsync(300_000);
     await timeout;
     expect(vi.getTimerCount()).toBe(0);
     deliver(sent[1]);
@@ -162,6 +260,52 @@ test("keeps internal handler errors in the wallet and surfaces relay failures wi
     const publish = vi.spyOn(bus, "publish").mockRejectedValue(new Error("Relay offline"));
     await expect(client.request(request)).rejects.toThrow("Relay offline");
     expect(publish).toHaveBeenCalledTimes(1);
+    client.close();
+    close();
+});
+
+test("sends an answer again until a relay takes it or the request ends", async () => {
+    vi.useFakeTimers({ now: 1_800_000_000_000 });
+    const handle = vi.fn<Handler>(async () => ({ result_type: "ark_pay", result: {} }));
+    const hooks = { onAnswer: vi.fn(), onDrop: vi.fn() };
+    const { client, sent, deliver, close, bus } = setup(handle, hooks);
+    const payment = { method: "ark_pay", params: {} };
+    const paid = client.request(payment);
+    const offline = vi.spyOn(bus, "publish").mockRejectedValue(new Error("Relay offline"));
+    deliver(sent[0]);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(hooks.onAnswer).not.toHaveBeenCalled();
+    offline.mockRestore();
+    await vi.advanceTimersByTimeAsync(5_000);
+    // A strfry relay would refuse a reply that was signed a minute ago.
+    expect(sent[1].created_at).toBeGreaterThan(sent[0].created_at + 85);
+    expect(hooks.onAnswer).toHaveBeenCalledExactlyOnceWith(sent[0].id, 1_800_000_300_000);
+    deliver(sent[1]);
+    await expect(paid).resolves.toMatchObject({ result: {} });
+
+    const lost = expect(client.request(payment)).rejects.toMatchObject({ name: "TimeoutError" });
+    vi.spyOn(bus, "publish").mockRejectedValue(new Error("Relay offline"));
+    deliver(sent[2]);
+    await vi.advanceTimersByTimeAsync(305_000);
+    await lost;
+    expect(hooks.onDrop).toHaveBeenCalledExactlyOnceWith("relay");
+    expect(hooks.onAnswer).toHaveBeenCalledOnce();
+    expect(handle).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+    client.close();
+    close();
+});
+
+test("answers with an error if the result is too large for a relay", async () => {
+    const { client, sent, deliver, close } = setup(async ({ method }) => ({
+        result_type: method,
+        result: { value: "x".repeat(960_000) },
+    }));
+    const result = client.request(request);
+    deliver(sent[0]);
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    deliver(sent[1]);
+    await expect(result).resolves.toMatchObject({ error: { code: "INTERNAL" } });
     client.close();
     close();
 });

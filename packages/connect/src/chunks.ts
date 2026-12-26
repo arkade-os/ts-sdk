@@ -1,7 +1,9 @@
 import type { Event } from "nostr-tools/pure";
 
+// NIP-44 pads a larger part past 65,536 characters, the default event limit of strfry.
+const PART_BYTES = 40_000;
 // Keep each NIP-44 plaintext within the original two-byte length format.
-const PART_BYTES = 60_000;
+const MAX_PART_BYTES = 60_000;
 const MAX_PARTS = 16;
 const encoder = new TextEncoder();
 
@@ -43,7 +45,7 @@ export class Inbox {
 
     add(event: Event, text: string, expires: number) {
         const now = Date.now();
-        if (expires <= now || encoder.encode(text).length > PART_BYTES) return;
+        if (expires <= now || encoder.encode(text).length > MAX_PART_BYTES) return;
         const chunk = tag(event, "chunk", 3);
         const id = tag(event, "c")?.[1];
         if (!chunk && id == null) return { text, first: event.id, expires };
@@ -73,13 +75,7 @@ export class Inbox {
         let group = this.groups.get(key);
         if (!group) {
             if (this.groups.size >= 8) return;
-            const end = Math.min(expires, now + 120_000);
-            group = {
-                parts: new Map(),
-                count,
-                expires: end,
-                timer: expireAt(end),
-            };
+            group = { parts: new Map(), count, expires, timer: expireAt(expires) };
             this.groups.set(key, group);
         }
         if (count !== group.count || group.parts.has(index)) return;
