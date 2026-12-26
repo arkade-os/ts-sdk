@@ -360,6 +360,11 @@ export class ExpoWallet
         return this.wallet.getBoardingUtxos();
     }
 
+    /** @internal See {@link Wallet.getSelectableBoardingUtxos}. */
+    getSelectableBoardingUtxos(): Promise<ExtendedCoin[]> {
+        return this.wallet.getSelectableBoardingUtxos();
+    }
+
     getTransactionHistory(): Promise<ArkTransaction[]> {
         return this.wallet.getTransactionHistory();
     }
@@ -438,6 +443,11 @@ export class ExpoWallet
 
     sendOnchain(params: SendOnchainParams): Promise<string> {
         return this.wallet.sendOnchain(params);
+    }
+
+    /** @internal */
+    canSendOnchain(params: SendOnchainParams): Promise<boolean> {
+        return this.wallet.canSendOnchain(params);
     }
 
     get assetManager(): IAssetManager {

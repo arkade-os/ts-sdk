@@ -1,0 +1,45 @@
+pragma arkade ^0.2.0;
+
+library OCR2 {
+  // Chainlink OCR2 median plugin, f=3. Pin the digest and signer addresses from one ConfigSet.
+  function verifyMedian4(bytes32 configDigest, bytes roster, bytes contextTail, bytes report,
+                         bytes votes, int timestamp, int price) {
+    require(size(roster) % 20 == 0 && size(roster) >= 200 && size(roster) <= 520, "OCR2 roster");
+    require(size(contextTail) == 64 && size(votes) == 516, "OCR2 proof");
+    require(bytes2uint(substr(contextTail, 0, 27)) == 0, "OCR2 epoch");
+    // abi.encode(uint32 timestamp, bytes32 observers, int192[] observations, int192 fee)
+    require(timestamp > 0 && timestamp <= 4294967295 && word(report, 0) == timestamp, "OCR2 time");
+    require(word(report, 64) == 128, "OCR2 observations offset");
+    let count = word(report, 128);
+    require(count >= 4 && count <= 11 && count * 20 <= size(roster) && size(report) == 160 + count * 32, "OCR2 count");
+    require(price > 0 && price < 3138550867693340381917894711603833208051177722232017256448, "OCR2 price");
+    let middle = count / 2;
+    require(word(report, 160 + middle * 32) == price, "OCR2 median");
+
+    let message = digest(digest(report, 4) + configDigest + contextTail, 4);
+    let a = verifyVote(message, roster, votes, 0);
+    let b = verifyVote(message, roster, votes, 129);
+    let c = verifyVote(message, roster, votes, 258);
+    let d = verifyVote(message, roster, votes, 387);
+    require(a != b && a != c && a != d && b != c && b != d && c != d, "OCR2 duplicate signer");
+  }
+
+  private function word(bytes report, int offset) int {
+    return bytes2uint(reverseBytes(substr(report, offset, 32)));
+  }
+
+  private function verifyVote(bytes message, bytes roster, bytes votes, int offset) bytes {
+    let index = bytes2uint(substr(votes, offset, 1));
+    require((index + 1) * 20 <= size(roster), "OCR2 signer index");
+    let key = substr(votes, offset + 1, 64);
+    let signer = substr(digest(key, 4), 12, 20);
+    require(signer == substr(roster, index * 20, 20), "OCR2 signer");
+    // Validate the full point before compressing it. Only the parity of Y survives compression.
+    ECPoint point = { x: word(key, 0), y: word(key, 32) };
+    require(ecMul(point, 1, 0) == point && (point.x != 0 || point.y != 0), "OCR2 point");
+    let compressed = int2bytes(2 + point.y % 2, 1) + substr(key, 0, 32);
+    let sig = signature(substr(votes, offset + 65, 64));
+    require(checkSigFromStack(sig, 0x10 + compressed, message), "OCR2 signature");
+    return signer;
+  }
+}

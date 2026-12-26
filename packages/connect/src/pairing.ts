@@ -73,7 +73,11 @@ async function publishInfo(bus: EventBus, event: Event, expiresAt?: number) {
 }
 
 /** Wallet side. Use a fresh service key per pairing, since info events are replaceable by author.
- * The wallet serves requests only after the relay accepts the announcement. */
+ * After approval, the wallet waits up to 55 seconds or until grant expiry, whichever comes first,
+ * for the relay to accept its announcement. It holds the first `get_info` until then. A timeout
+ * revokes the grant, closes the subscription and releases the held request. A late acknowledgement
+ * cannot reactivate it. The bus must set its own network timeout because the SDK cannot cancel
+ * an outstanding publish. */
 export async function answerPairing(
     bus: EventBus,
     secret: Uint8Array,

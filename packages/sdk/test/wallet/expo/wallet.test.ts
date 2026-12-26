@@ -49,6 +49,7 @@ const createWalletStub = () => ({
     getBalance: vi.fn().mockResolvedValue({ offchain: 1, onchain: 2 }),
     getVtxos: vi.fn().mockResolvedValue([{ txid: "v1" }]),
     getBoardingUtxos: vi.fn().mockResolvedValue([{ txid: "u1" }]),
+    getSelectableBoardingUtxos: vi.fn().mockResolvedValue([{ txid: "u2" }]),
     getTransactionHistory: vi.fn().mockResolvedValue([{ txid: "h1" }]),
     getContractManager: vi.fn().mockResolvedValue({ id: "manager" }),
     getProviderConnectionState: vi
@@ -130,6 +131,22 @@ describe("ExpoWallet", () => {
 
         await wallet.dispose();
         expect(walletStub.dispose).toHaveBeenCalledTimes(1);
+    });
+
+    it("setup hands birthday to Wallet.create", async () => {
+        walletCreateMock.mockResolvedValue(createWalletStub());
+        const { ExpoWallet } = await loadExpoWallet();
+        const birthday = new Date(1797843601000);
+
+        const wallet = await ExpoWallet.setup({
+            identity: {} as any,
+            storage: {} as any,
+            birthday,
+            background: { taskQueue: new QueueWithConfig() as any },
+        } as any);
+
+        expect(walletCreateMock.mock.calls[0][0].birthday).toBe(birthday);
+        await wallet.dispose();
     });
 
     it("foreground polling runs tasks, acknowledges results, and reseeds", async () => {
@@ -215,6 +232,7 @@ describe("ExpoWallet", () => {
         });
         await expect(wallet.getVtxos()).resolves.toEqual([{ txid: "v1" }]);
         await expect(wallet.getBoardingUtxos()).resolves.toEqual([{ txid: "u1" }]);
+        await expect(wallet.getSelectableBoardingUtxos()).resolves.toEqual([{ txid: "u2" }]);
         await expect(wallet.getTransactionHistory()).resolves.toEqual([{ txid: "h1" }]);
         await expect(wallet.getContractManager()).resolves.toEqual({
             id: "manager",

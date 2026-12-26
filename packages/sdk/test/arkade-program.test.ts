@@ -52,6 +52,11 @@ describe("Native scalar validation", () => {
         }
     });
 
+    it("rejects an empty signature as a constructor value", () => {
+        const def = { name: "sig", type: "signature" } as const;
+        expect(() => validateParamValue(def, new Uint8Array(0))).toThrow(/64-byte/);
+    });
+
     it("allows arbitrary byte lengths for bytes", () => {
         for (const length of [0, 20, 32, 64, 65]) {
             expect(() =>

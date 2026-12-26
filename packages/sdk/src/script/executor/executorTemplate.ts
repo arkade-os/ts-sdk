@@ -5,6 +5,8 @@ import { type CompilerArtifact, programFromArtifact } from "../../arkade/artifac
 import { ArkadeProgramScript, type Program } from "../../arkade/program";
 import unifiedHtlc from "../contracts/unified-htlc.json";
 import boardDocument from "./board.json";
+import collabExitDocument from "./collab_exit.json";
+import delegatedCollabExit from "./delegated_collab_exit.json";
 import delegatedBoarding from "./delegated_boarding.json";
 import delegatedVtxo from "./delegated_vtxo.json";
 import emulatorBoardDocument from "./emulator/board.json";
@@ -59,12 +61,14 @@ const EMULATOR_TEMPLATES: Record<ExecutorDefault, object> = {
 
 /** The artifacts the bundled templates reference, by the id the service computes for them. */
 const EXECUTOR_ARTIFACTS: Record<string, CompilerArtifact> = {
-    "5b5dbca392888e75dd9de2b026afc0eaaac4af5bbc1c7261b700626f2a828f1a": delegatedVtxo,
-    "05625281cbcda523124a69245c7b484be207b8fb889c0d5ceda6eac007f15261": delegatedBoarding,
+    "99c6dcb6cf489d19d220eeb5c45237ac17d955c2f6c686f2f3d309cabeffce95": delegatedVtxo,
+    "3dd58f7fe029c502d792ee0676af2641821e29e387e3e46838bd0fbe02c71d9d": delegatedBoarding,
     faa3249b8a28e999963994e4020e832285351eb7ce3b4821bcb3b4498f5b8ef3: emulatorDelegatedVtxo,
     e3c0fa053fbb529a252a1025e3453a41f01949f4e49d50de7dfe5d3510470ed3: emulatorDelegatedBoarding,
     f132858ec8e3307b3eee8adef29a18ad32f38aac24df32012187bc1308685762:
         unifiedHtlc as CompilerArtifact,
+    "9e1bb105692f6c8e531d3689bfdc0f4dfa42e961a98a8da934c43f2b1957631d":
+        delegatedCollabExit as CompilerArtifact,
 };
 
 /** The raw artifact behind {@link DELEGATED_BOARDING_PROGRAM}, including its `codeHash`. */
@@ -79,8 +83,8 @@ export const DELEGATED_BOARDING_PROGRAM: Program = programFromArtifact(delegated
 
 /** The ids the service computes for the bundled documents; they change with the bundle. */
 export const DEFAULT_TEMPLATE_IDS: Readonly<Record<ExecutorDefault, string>> = {
-    renewal: "5751418553ab6f12f3996981da51436148c81a366f3b2e94deac7d66f51ce4e2",
-    boarding: "60b756080319b9abc2bb45f1644e3e88ac5be33f0179cc3c39fd6207f62e2b61",
+    renewal: "c5ddd38b46ed6291f7936a75bb8e228dfaceda4e0929d4af3d71b8bf9470ac6d",
+    boarding: "da76a9155c5e29919b83d099062d176bf416e3c2449148ca8b13c09268f30fe2",
 };
 
 const EMULATOR_TEMPLATE_IDS: Readonly<Record<ExecutorDefault, string>> = {
@@ -102,6 +106,49 @@ export const UNIFIED_CLAIM_TEMPLATE_ID =
  * {@link UNIFIED_CLAIM_TEMPLATE_ID}. */
 export const UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID =
     "d968cfdd04fd19572669ba502e4b597953cbcbb5c0790cf1077a32fc13708101";
+
+/** The id of `collab_exit.json`, registered at startup like {@link UNIFIED_CLAIM_TEMPLATE_ID}. */
+export const COLLAB_EXIT_TEMPLATE_ID =
+    "1f3e30eab4c51ebe51ec8c2160b0fca03db35a596b7488f751e3d4f07ef13522";
+
+export function segwitProgram(
+    script: Uint8Array,
+): { version: number; program: Uint8Array } | undefined {
+    const [op, length] = script;
+    const version = op === 0 ? 0 : op >= 0x51 && op <= 0x60 ? op - 0x50 : undefined;
+    if (version === undefined || length < 2 || length > 40 || script.length !== length + 2) {
+        return undefined;
+    }
+    return { version, program: script.subarray(2) };
+}
+
+/** The contract and variables of `collab_exit.json` paying `destination`, a segwit script. */
+export function collabExitContract(
+    keys: ExecutorContractKeys,
+    owner: Uint8Array,
+    destination: Uint8Array,
+    params: Pick<DelegationParams, "exitDelay" | "maxFee">,
+): { script: ArkadeProgramScript; variables: Record<string, string> } {
+    if (keys.emulatorPubkey !== undefined) {
+        throw new Error("collab exit has no template for a standalone emulator");
+    }
+    if (owner.length !== 33) throw new Error("owner must be a compressed public key");
+    const segwit = segwitProgram(destination);
+    if (!segwit) throw new Error("collab exit pays a segwit output only");
+    const variables: Record<string, Value> = {
+        owner,
+        exit_delay: params.exitDelay,
+        dest_version: segwit.version,
+        dest_program: segwit.program,
+        dest_script: destination,
+        max_fee: params.maxFee,
+    };
+    const doc = collabExitDocument as Template;
+    return {
+        script: instantiate(doc, doc.inputs[0].contract, variables, keys),
+        variables: encodeVariables(variables),
+    };
+}
 
 export function defaultTemplateId(
     kind: ExecutorDefault,

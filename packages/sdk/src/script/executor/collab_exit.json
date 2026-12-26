@@ -1,0 +1,40 @@
+{
+    "format": "template/v1",
+    "type": "proof",
+    "variables": {
+        "owner": "pubkey",
+        "exit_delay": "int",
+        "dest_version": "int",
+        "dest_program": "bytes",
+        "dest_script": "bytes",
+        "max_fee": "int"
+    },
+    "inputs": [
+        {
+            "name": "funds",
+            "contract": {
+                "definition": {
+                    "artifact": "9e1bb105692f6c8e531d3689bfdc0f4dfa42e961a98a8da934c43f2b1957631d"
+                },
+                "arguments": {
+                    "owner": "<owner>",
+                    "exitDelay": "<exit_delay>",
+                    "destination.version": "<dest_version>",
+                    "destination.program": "<dest_program>",
+                    "maxFee": "<max_fee>"
+                }
+            },
+            "spend": { "function": "collabExit", "leaf": "collabExit" }
+        }
+    ],
+    "outputs": [
+        {
+            "name": "payout",
+            "type": "onchain",
+            "value": { "from": "funds" },
+            "locking": "<dest_script>"
+        }
+    ],
+    "fees": { "from": "funds", "max": "<max_fee>" },
+    "delegation": { "schedule": { "funds": { "immediate": true } } }
+}

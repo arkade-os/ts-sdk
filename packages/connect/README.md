@@ -75,7 +75,7 @@ Keep communication secrets protected. The demo uses tab-scoped session storage t
 
 Use [hostEmbedded](src/client.ts) or [answerPairing](src/pairing.ts) with the same [WalletOptions](src/wallet.ts). [wallet.ts](demo/wallet.ts) shows approval, decline and revocation. A wallet must supply its own signer, review UI, payout address and optional operations.
 
-After approval, `answerPairing` waits up to 55 seconds for the relay to accept the wallet announcement. The grant can expire sooner. If the relay forwards the announcement before acknowledging it, the wallet holds the first `get_info` until acceptance. A timeout revokes the local grant and closes the wallet subscription. A late acknowledgement cannot reactivate it. The adapter still owns its network request and should set its own timeout. The [demo adapter](demo/bus.ts) allows five seconds.
+See [answerPairing](src/pairing.ts) for the announcement deadline, timeout cleanup and adapter requirements. The [demo adapter](demo/bus.ts) allows five seconds.
 
 * Handle one peer per host. Scope by exact frame origin or authenticated relay pubkey. Treat app labels, icons, field meanings and relay URLs as claims. Show the selected wallet key mode, requested methods, prefix, network, operator and expiration. Wallet mode shares a key across apps. The optional key-mode preference grants no key isolation.
 * Use a stable, wallet-owned payout destination. Revoke on signer, operator, destination or frame changes. Connect exposes one payout program and one x-only signing key. An address prefix alone cannot distinguish the test networks.
