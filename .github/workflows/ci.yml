@@ -62,6 +62,9 @@ jobs:
       - name: Smoke-test dist
         run: pnpm -r smoke:dist
 
+      - name: Exercise Connect across browser origins
+        run: pnpm -C packages/connect run test:demo
+
       - name: Verify publish shape
         run: pnpm -r exec npm pack --dry-run --ignore-scripts
 

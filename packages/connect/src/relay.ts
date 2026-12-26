@@ -1,0 +1,220 @@
+import { hex } from "@scure/base";
+import type { Filter } from "nostr-tools/filter";
+import { v2 as nip44 } from "nostr-tools/nip44";
+import { finalizeEvent, getPublicKey, verifyEvent, type Event } from "nostr-tools/pure";
+import { Inbox, split, tag } from "./chunks.js";
+import {
+    isRequest,
+    isResponse,
+    type Handler,
+    type Request,
+    type Response,
+    type Transport,
+} from "./protocol.js";
+
+/** Transport adapter. Install the subscription before publishing on the same connection. */
+export interface EventBus {
+    publish(event: Event): Promise<void>;
+    subscribe(filter: Filter, receive: (event: Event) => void): () => void;
+}
+
+export async function releaseSubscription(unsubscribe?: () => void) {
+    try {
+        await unsubscribe?.();
+    } catch {
+        // A disconnected bus must not prevent local settlement or replace the original error.
+    }
+}
+
+const REQUEST = 23194;
+const RESPONSE = 23195;
+const TIMEOUT = 60;
+
+function channel(
+    bus: EventBus,
+    secret: Uint8Array,
+    peer: string,
+    kind: number,
+    receive: (body: unknown, id: string, expires: number) => void,
+) {
+    const self = getPublicKey(secret);
+    const key = nip44.utils.getConversationKey(secret, peer);
+    const inbox = new Inbox();
+    const seen = new Map<string, number>();
+    let closed = false;
+
+    function read(event: Event) {
+        const { pubkey, kind: type, created_at, tags, content, id, sig } = event;
+        const now = Date.now();
+        if (
+            closed ||
+            type !== kind ||
+            pubkey !== peer ||
+            seen.has(id) ||
+            typeof sig !== "string" ||
+            sig.length !== 128 ||
+            !Number.isSafeInteger(created_at) ||
+            created_at * 1000 > now + 30_000 ||
+            typeof content !== "string" ||
+            content.length > 88_000 ||
+            !Array.isArray(tags) ||
+            tags.length > 16 ||
+            tags.some(
+                (t) =>
+                    !Array.isArray(t) ||
+                    t.length > 8 ||
+                    t.some((s) => typeof s !== "string" || s.length > 256),
+            ) ||
+            tag(event, "p")?.[1] !== self
+        )
+            return;
+        const encryption = tag(event, "encryption")?.[1];
+        if ((kind === REQUEST || encryption != null) && encryption !== "nip44_v2") return;
+        const reply = tag(event, "e")?.[1];
+        if (kind === RESPONSE ? !reply || !/^[0-9a-f]{64}$/.test(reply) : reply != null) return;
+        const expiration = tag(event, "expiration")?.[1];
+        if (expiration != null && !/^\d{1,12}$/.test(expiration)) return;
+        const expires = Math.min(created_at + 120, Number(expiration ?? Infinity)) * 1000;
+        if (!Number.isSafeInteger(expires) || expires <= now) return;
+
+        // A bus may deliver a mutated object with nostr-tools' verification cache attached.
+        if (!verifyEvent({ pubkey, kind, created_at, tags, content, id, sig })) return;
+        for (const [hash, end] of seen) if (end <= now) seen.delete(hash);
+        if (seen.size >= 2048) return;
+        seen.set(id, expires);
+        const message = inbox.add(event, nip44.decrypt(content, key), expires);
+        if (!message) return;
+        receive(JSON.parse(message.text), reply ?? message.first, message.expires);
+    }
+
+    const unsubscribe = bus.subscribe({ kinds: [kind], authors: [peer], "#p": [self] }, (event) => {
+        try {
+            read(event);
+        } catch {
+            // Untrusted relay traffic must not break subscriptions.
+        }
+    });
+
+    return {
+        encode(body: Request | Response, reply?: string) {
+            if (closed) throw new Error("Relay closed");
+            const parts = split(body);
+            const created_at = Math.floor(Date.now() / 1000);
+            const common = [
+                ["p", peer],
+                ["encryption", "nip44_v2"],
+            ];
+            if (reply) common.push(["e", reply]);
+            else common.push(["expiration", String(created_at + TIMEOUT)]);
+            if (parts.length > 1) {
+                const id = crypto.getRandomValues(new Uint8Array(16));
+                common.push(["c", hex.encode(id)]);
+            }
+            return parts.map((text, i) => {
+                const tags = common.slice();
+                if (parts.length > 1) tags.push(["chunk", String(i), String(parts.length)]);
+                return finalizeEvent(
+                    {
+                        kind: reply ? RESPONSE : REQUEST,
+                        created_at,
+                        tags,
+                        content: nip44.encrypt(text, key),
+                    },
+                    secret,
+                );
+            });
+        },
+        async send(events: Event[]) {
+            for (const event of events) {
+                if (closed) throw new Error("Relay closed");
+                await bus.publish(event);
+            }
+        },
+        close() {
+            if (closed) return;
+            closed = true;
+            inbox.clear();
+            seen.clear();
+            key.fill(0);
+            void releaseSubscription(unsubscribe);
+        },
+    };
+}
+
+type Pending = {
+    method: string;
+    resolve: (response: Response) => void;
+    reject: (error: unknown) => void;
+    timer: ReturnType<typeof setTimeout>;
+};
+
+/** Use a dedicated Nostr communication secret. A timeout leaves the outcome unknown. */
+export function relayTransport(bus: EventBus, secret: Uint8Array, wallet: string): Transport {
+    const pending = new Map<string, Pending>();
+    function fail(id: string, reason: unknown) {
+        const item = pending.get(id);
+        if (!item) return;
+        clearTimeout(item.timer);
+        pending.delete(id);
+        item.reject(reason);
+    }
+
+    const socket = channel(bus, secret, wallet, RESPONSE, (body, id) => {
+        const item = pending.get(id);
+        if (!item || !isResponse(body, item.method)) return;
+        clearTimeout(item.timer);
+        pending.delete(id);
+        item.resolve(body);
+    });
+
+    return {
+        async request(request) {
+            if (!isRequest(request)) throw new TypeError("Invalid request");
+            if (pending.size >= 32) throw new Error("Too many pending requests");
+            const events = socket.encode(request);
+            const id = events[0].id;
+            return new Promise<Response>((resolve, reject) => {
+                const timer = setTimeout(
+                    () => fail(id, new DOMException("Wallet request timed out", "TimeoutError")),
+                    TIMEOUT * 1000,
+                );
+                pending.set(id, { method: request.method, resolve, reject, timer });
+                socket.send(events).catch((error) => fail(id, error));
+            });
+        },
+        close() {
+            for (const id of pending.keys()) fail(id, new Error("Relay closed"));
+            socket.close();
+        },
+    };
+}
+
+/** Serve one approved peer. Replay protection lasts for this subscription only. */
+export function serveRelay(
+    bus: EventBus,
+    secret: Uint8Array,
+    app: string,
+    handle: Handler,
+): () => void {
+    async function respond(request: Request, id: string, expires: number) {
+        let response: Response;
+        try {
+            response = await handle(request, expires);
+        } catch {
+            response = {
+                result_type: request.method,
+                result: null,
+                error: { code: "INTERNAL", message: "Wallet request failed" },
+            };
+        }
+        await socket.send(socket.encode(response, id));
+    }
+
+    const socket = channel(bus, secret, app, REQUEST, (body, id, expires) => {
+        if (!isRequest(body)) return;
+        respond(body, id, expires).catch(() => {
+            // There is no safe automatic retry after dispatch to a wallet.
+        });
+    });
+    return socket.close;
+}

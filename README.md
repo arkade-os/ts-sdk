@@ -7,6 +7,7 @@ TypeScript packages for the Arkade Bitcoin wallet ecosystem: onchain and offchai
 | Package | Description |
 |---------|-------------|
 | [`@arkade-os/sdk`](packages/sdk/) | Bitcoin wallet SDK with Taproot and Arkade support |
+| [`@arkade-os/connect`](packages/connect/) | Experimental wallet connection protocol and local two-origin demo |
 | [`@arkade-os/swap`](packages/swap/) | Client-side Arkade Intents asset swaps: state a route, get an outcome — pay, receive, exchange |
 | [`@arkade-os/solver-discovery`](packages/solver-discovery/) | Solver-card discovery from registries, pinned cards, and Nostr |
 | [`@arkade-os/vm`](packages/vm/) | The Arkade script VM compiled to WebAssembly |

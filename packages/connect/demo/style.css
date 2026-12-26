@@ -1,0 +1,399 @@
+:root {
+    font:
+        16px / 1.45 "Segoe UI",
+        system-ui,
+        sans-serif;
+    color: #24234c;
+    background: #e6e9fa;
+}
+* {
+    box-sizing: border-box;
+}
+body,
+h1,
+h2,
+p,
+dl,
+dd {
+    margin: 0;
+}
+[hidden],
+.solo iframe {
+    display: none !important;
+}
+main {
+    max-width: 1060px;
+    margin: auto;
+    padding: 3vh 24px;
+}
+header,
+.row,
+.pair {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+header strong {
+    font:
+        bold 22px "Trebuchet MS",
+        system-ui;
+    letter-spacing: -0.7px;
+}
+header span {
+    font-size: 14px;
+}
+.brand {
+    margin-bottom: 20px;
+    flex-wrap: wrap;
+}
+.brand strong:before {
+    content: "";
+    display: inline-block;
+    width: 16px;
+    height: 16px;
+    margin-right: 10px;
+    border: 4px solid #5951c7;
+    border-radius: 40% 40% 40% 0;
+    transform: rotate(-45deg);
+    vertical-align: -4px;
+}
+.stage {
+    display: grid;
+    grid-template-columns: 1.04fr 1fr;
+    box-shadow: 0 12px 64px #3127601a;
+    border-radius: 26px;
+    overflow: hidden;
+    background: white;
+}
+.stage > * {
+    min-width: 0;
+}
+iframe {
+    border: 0;
+    width: 100%;
+    height: 100%;
+    min-height: min(810px, 87vh);
+    background: #302b72;
+}
+.paper {
+    padding: clamp(20px, 3vw, 40px);
+    max-height: 87vh;
+    overflow: auto;
+}
+.paper h1 {
+    margin: 32px 0 0;
+    font-size: clamp(35px, 4vw, 48px);
+}
+h1,
+h2 {
+    font:
+        800 clamp(25px, 5vw, 33px) / 1.15 "Trebuchet MS",
+        system-ui;
+    letter-spacing: -1px;
+}
+h2 {
+    font-size: 25px;
+    overflow-wrap: anywhere;
+}
+p {
+    margin: 8px 0 16px;
+    color: #564f73;
+}
+hr {
+    border: 0;
+    border-bottom: 1px dashed #c1c6de;
+    margin: 26px 0;
+}
+a,
+summary {
+    color: #4239ab;
+    font-weight: 600;
+    cursor: pointer;
+}
+a:hover,
+summary:hover {
+    text-decoration: underline;
+}
+button,
+.primary,
+.secondary {
+    display: block;
+    width: 100%;
+    border: 0;
+    border-radius: 13px;
+    text-decoration: none;
+    text-align: center;
+    padding: 13px 15px;
+    margin-top: 12px;
+    background: #5147cb;
+    color: white;
+    cursor: pointer;
+    line-height: 1.35;
+    font-family: inherit;
+    font-weight: 700;
+    font-size: 16px;
+    transition:
+        transform 0.15s,
+        filter 0.15s;
+}
+button:hover,
+.primary:hover,
+.secondary:hover {
+    transform: translateY(-2px);
+    filter: brightness(1.09);
+    text-decoration: none;
+}
+button:active {
+    transform: translateY(1px);
+}
+button:disabled {
+    opacity: 0.68;
+    cursor: progress;
+    transform: none;
+}
+:focus-visible {
+    outline: 3px solid #20b6a6;
+    outline-offset: 3px;
+}
+.secondary {
+    background: #edecff;
+    color: #37338e;
+}
+.subtle {
+    color: inherit;
+    background: transparent;
+    padding: 4px;
+    width: auto;
+    margin: 12px auto;
+}
+#refresh {
+    margin: 0;
+}
+#payments {
+    margin: 22px 0;
+}
+#payments h2,
+#check-payment h2 {
+    font-size: 20px;
+    letter-spacing: -0.5px;
+}
+#payments p,
+#check-payment p {
+    font-size: 15px;
+    margin-bottom: 10px;
+}
+#receipts details {
+    background: #e7f8f2;
+    padding: 12px 15px;
+    margin-top: 6px;
+    border-radius: 12px;
+}
+#receipts summary {
+    color: #155945;
+}
+#receipts dl {
+    border-top: 1px dashed #92bcaf;
+    margin-top: 10px;
+}
+#receipts dd {
+    font-family: Consolas, monospace;
+}
+#approval {
+    scroll-margin-block: 16px;
+}
+#signing-note,
+.payout-difference {
+    background: #fff5d9;
+    color: #674510;
+}
+#signing-note {
+    font-size: 15px;
+    padding: 10px 14px;
+    border-radius: 10px;
+}
+#facts dt {
+    overflow-wrap: anywhere;
+}
+#facts dd {
+    white-space: pre-wrap;
+}
+.payout-match {
+    background: #e7f8f2;
+    color: #155945;
+}
+.payout-match,
+.payout-difference {
+    display: block;
+    width: fit-content;
+    padding: 4px 8px;
+    border-radius: 6px;
+    margin-top: 6px;
+}
+#signing-details {
+    margin-top: 16px;
+    font-size: 14px;
+}
+#signing-details[open] summary {
+    margin-bottom: 12px;
+}
+#check-payment {
+    border-left: 3px solid #ffcf66;
+    margin: 18px 0;
+    padding-left: 14px;
+}
+#check-payment h2 {
+    color: #ffdf97;
+}
+dl {
+    font-size: 14px;
+}
+dt {
+    color: #645881;
+    margin-top: 10px;
+}
+dd {
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+code,
+pre {
+    display: block;
+    font:
+        14px / 1.5 Consolas,
+        monospace;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    background: #efeffb;
+    color: #24234c;
+    padding: 12px;
+    border-radius: 8px;
+    margin: 12px 0;
+    max-height: 350px;
+    overflow: auto;
+}
+#notice {
+    font-weight: 600;
+    font-size: 15px;
+    margin: 14px 0;
+}
+footer {
+    margin-top: 32px;
+}
+.solo .stage {
+    display: block;
+    max-width: 490px;
+    margin: auto;
+}
+.solo .paper {
+    max-height: none;
+}
+.app {
+    color: white;
+    background: #302b72;
+    min-height: 100vh;
+}
+.app main {
+    padding: 0;
+    max-width: 590px;
+    background: #302b72;
+}
+.app main > header {
+    padding: 20px 6%;
+    background: #615ac2;
+}
+.app header strong:before {
+    content: "◆";
+    color: #6af6cc;
+    margin-right: 8px;
+}
+.sky {
+    background: linear-gradient(#615ac2, #cf94dd 65%);
+    line-height: 0;
+}
+.sky svg {
+    width: 100%;
+    height: clamp(165px, 37vw, 235px);
+}
+.gem {
+    transform-origin: center;
+    animation: float 3s ease-in-out infinite alternate;
+}
+@keyframes float {
+    to {
+        transform: translateY(10px);
+    }
+}
+.deck {
+    padding: 12px 7% 26px;
+}
+.app p,
+.app summary {
+    color: #dedfff;
+}
+.app #notice {
+    color: #9ff4db;
+}
+.app button:not(.subtle, .secondary),
+.app .primary {
+    background: #ffcf66;
+    color: #2d2557;
+    box-shadow: 0 4px #d4944b;
+}
+.app .secondary {
+    color: white;
+    background: #504998;
+}
+.pair > div {
+    flex: 1;
+}
+.pair img {
+    width: min(38vw, 180px);
+    height: auto;
+}
+@media (max-width: 740px) {
+    .stage {
+        display: block;
+        border-radius: 15px;
+    }
+    .paper {
+        max-height: none;
+    }
+    main {
+        padding: 12px;
+    }
+    iframe {
+        display: block;
+        min-height: 550px;
+        height: 72svh;
+    }
+    .brand {
+        margin: 4px 0 12px;
+    }
+    .brand strong {
+        font-size: 17px;
+    }
+    .brand span {
+        font-size: 12px;
+    }
+}
+footer details {
+    margin-top: 12px;
+}
+footer label {
+    display: block;
+    margin: 12px 0 6px;
+}
+textarea {
+    width: 100%;
+    resize: vertical;
+    font: inherit;
+    border: 1px solid #8277b4;
+    border-radius: 8px;
+}
+@media (prefers-reduced-motion: reduce) {
+    * {
+        transition: none !important;
+        animation: none !important;
+    }
+}
