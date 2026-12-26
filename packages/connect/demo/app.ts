@@ -55,7 +55,6 @@ function page(id: string) {
         element(name).hidden = name !== id;
 }
 let connection: Connection | undefined;
-/** Names the connection behind a relay. */
 let appKey: string | undefined;
 let bus: ReturnType<typeof relayBus> | undefined;
 const storage = "skyvault.connection";

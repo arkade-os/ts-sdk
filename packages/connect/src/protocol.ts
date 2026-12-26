@@ -36,9 +36,12 @@ export interface Metadata {
     nonce?: string;
 }
 export interface ConnectParams {
+    /** 1 to 80 printable ASCII characters. */
     name: string;
+    /** Always with `get_info`. The wallet grants all of them or none. */
     request_methods: string[];
     metadata: { arkade: Metadata };
+    /** Unix time in seconds. */
     expires_at?: number;
 }
 export interface Info {

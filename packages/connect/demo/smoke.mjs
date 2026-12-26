@@ -210,7 +210,6 @@ try {
     await app.getByText("12,250 sats", { exact: true }).waitFor();
     assert.equal(await lost.locator("#receipts details").count(), 1);
     assert.equal(await lost.locator("#approval").isVisible(), false);
-    // It repeats a refusal in the same way.
     await loseReply("12,250 sats", "#reject");
     await reloadWallet(lost);
     await again.click();

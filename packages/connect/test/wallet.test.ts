@@ -445,6 +445,20 @@ it.each(["EXPIRED", "UNAUTHORIZED"])(
     },
 );
 
+it.each([
+    [new ConnectError("USER_REJECTED", "Cancelled on the card"), "Cancelled on the card"],
+    [new Error("private device details"), "Wallet request failed"],
+])("tells the app if the user cancelled on the signer (%s)", async (failure, message) => {
+    const signMessage = () => Promise.reject(failure);
+    const app = await wallet({
+        signer: { xOnlyPublicKey: async () => pubKey, signMessage },
+    }).connect();
+    await expect(app.signMessage({ fields: [move] })).rejects.toMatchObject({
+        code: failure instanceof ConnectError ? failure.code : "INTERNAL",
+        message,
+    });
+});
+
 it("returns a finished signature even if it is late", async () => {
     vi.useFakeTimers();
     const app = await wallet({

@@ -2,6 +2,7 @@ import { hex } from "@scure/base";
 import { type ConnectParams, parseConnect, point } from "./protocol.js";
 
 export interface Pairing extends ConnectParams {
+    /** The key of the app for this connection only, so it identifies the connection. */
     pubkey: string;
     state: string;
     relays: string[];

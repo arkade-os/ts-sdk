@@ -62,7 +62,9 @@ export interface WalletOptions {
     signer: {
         xOnlyPublicKey(): Promise<Uint8Array>;
         /** MUST use fresh BIP340 auxiliary randomness. Leave it out if the signer cannot sign a
-         * raw digest. The signal ends with the request, the grant or a revoke. */
+         * raw digest. The signal ends with the request, the grant or a revoke. If the user cancels
+         * on the device, throw a `ConnectError` with `USER_REJECTED`. The app gets an error of any
+         * other class as `INTERNAL`. */
         signMessage?(
             digest: Uint8Array,
             type: "schnorr",

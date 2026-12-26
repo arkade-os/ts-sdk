@@ -67,8 +67,7 @@ export interface ServedPairing {
 }
 
 /** The `proof` tag of an announcement: HMAC-SHA256(nonce, "arkade-connect/pair" ‖ service key ‖ app
- * key) in lowercase hex. The nonce and both x-only keys go in as bytes. Anyone who reads from the
- * relay sees the announcement, but never the link, so nobody can make a proof for another key. */
+ * key) in lowercase hex. The nonce, which no relay sees, and both x-only keys go in as bytes. */
 function proofOf({ pubkey, metadata }: Pairing, service: string) {
     const text = concatBytes(utf8ToBytes("arkade-connect/pair"), hex.decode(service + pubkey));
     return hex.encode(hmac(sha256, hex.decode(metadata.arkade.nonce!), text));
@@ -93,7 +92,9 @@ async function start<T>(signal: AbortSignal | undefined, stop: () => void, run: 
     }
 }
 
-/** Re-open a confirmed session without discovery. The signal only cancels the handshake. */
+/** Re-open a confirmed session without discovery. The signal only cancels the handshake. While the
+ * wallet is closed there is nothing to call `logout` on, so a user who wants to leave has to end the
+ * connection in the wallet. */
 export async function resumeRelay(
     bus: EventBus,
     secret: Uint8Array,
@@ -115,7 +116,8 @@ export async function resumeRelay(
 }
 
 /** Asks the user to connect the app, and sends nothing. The prompt ends with the signal or the
- * grant. Store the result with a fresh service key and the signing names, then call
+ * grant. Refuse a link whose `pubkey` you have stored before: a second answer stops the pairing, or
+ * the app ignores it. Store the result with a fresh service key and the signing names, then call
  * `servePairing`. */
 export async function approvePairing(
     link: string,
