@@ -31,7 +31,7 @@
         "nostr-tools": "2.24.1"
     },
     "peerDependencies": {
-        "@arkade-os/sdk": "workspace:^"
+        "@arkade-os/sdk": "^0.5.24"
     },
     "devDependencies": {
         "@arkade-os/sdk": "workspace:*",

@@ -44,10 +44,10 @@ export interface WalletBinding {
 }
 
 export interface ServeOptions extends RelayHooks {
-    /** Announce the wallet to the app. Needed until a relay has accepted it once. `relayBus` gives
-     * up after five seconds (`NetworkError`), any other bus has 55 (then `EXPIRED`). Meanwhile each
-     * `get_info` is held, because a relay can forward the announcement before it confirms it, and
-     * any other request gets `RATE_LIMITED`. */
+    /** Announce the wallet until a relay accepts it once. The deadline is 55 seconds (`EXPIRED`)
+     * or grant expiry, whichever comes first. The bus must time out its own network operations
+     * because the SDK cannot cancel a publish. `relayBus` allows five seconds. Until acceptance,
+     * `get_info` waits, `logout` still works and other requests get `RATE_LIMITED`. */
     announce?: boolean;
     /** Cancels the start only. */
     signal?: AbortSignal;
@@ -135,9 +135,10 @@ export async function approvePairing(
 /** Serves an approved pairing, also after a restart, and never asks for the grant again. Rejects
  * with `UNEXPLAINED` if the signing key, the network, the operator key or the expiry no longer fits,
  * and with `UNAUTHORIZED` if the grant ends meanwhile. After any other failure nothing is served, but
- * the binding is good for another try with the same service key. If you give up, take the app out of
- * `prefixes`. Use one service key per pairing, because a later announcement replaces an earlier one
- * of its key. */
+ * the binding is good for another try with the same service key. An announcement timeout closes
+ * the subscription, revokes this session and releases waiting requests. A late acknowledgement
+ * cannot reactivate it. See `ServeOptions.announce` for deadlines. Use one service key per
+ * pairing, because a later announcement replaces an earlier one from the same key. */
 export async function servePairing(
     bus: EventBus,
     secret: Uint8Array,
