@@ -6,13 +6,34 @@ import {
     InMemoryWalletRepository,
     MnemonicIdentity,
     RestArkProvider,
+    VtxoReservedError,
     Wallet,
+    SettlementEventType,
+    InMemoryBatchRegistrationRepository,
+    type BatchRegistration,
     type Contract,
+    type ExtendedVirtualCoin,
+    type SendParams,
+    ESPLORA_URL,
+    EsploraProvider,
+    type SettlementConfig,
 } from "../src";
+import { serializeArkadeContractParams } from "../src/arkade/program";
 import { RETIRED_EMULATOR_PUBKEYS } from "../src/networks";
-import { DEFAULT_TEMPLATE_IDS } from "../src/script/executor/executorTemplate";
+import { collabExitContract, DEFAULT_TEMPLATE_IDS } from "../src/script/executor/executorTemplate";
+import {
+    COLLAB_EXIT_DESTINATION_KEY,
+    collabExitMark,
+    collabExitOutcome,
+    ExecutorManagerImpl,
+    type CollabExitMarkEdit,
+} from "../src/wallet/executor";
+import { collabExitRail } from "../src/payment/rails/collabExit";
+import { ArkError } from "../src/providers/errors";
+import { Batch } from "../src/wallet/batch";
 import { saveVtxosForContract } from "../src/contracts/vtxoOwnership";
 import { collectContracts } from "../src/repositories/contractRepository";
+import { collectBatchRegistrations } from "../src/repositories/intentRepository";
 import { HDDescriptorProvider } from "../src/wallet/hdDescriptorProvider";
 import vectors from "./fixtures/executor/vectors.json";
 import { createMockExtendedVtxo } from "./contracts/helpers";
@@ -31,6 +52,10 @@ vi.mock("../src/utils/fetch", async (importActual) => ({
 const MNEMONIC =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The operator's answer to a delete of an intent it does not hold. */
+const noMatchingIntents = () =>
+    new ArkError(1, "no matching intents found for intent proof", "INVALID_INTENT_PROOF");
 
 /** The identity's boarding watch, which `rotateBoarding` copies onto a key it rotates to. */
 async function boardingRow(owner: Uint8Array) {
@@ -61,7 +86,13 @@ async function boardingRow(owner: Uint8Array) {
  * An HD wallet at its identity key with the Executor's help. `opted` stores live renewal and
  * boarding watches there, as an app that called `registerRenewal` has.
  */
-async function hdWallet({ opted = true }: { opted?: boolean } = {}) {
+async function hdWallet({
+    opted = true,
+    settlementConfig = false,
+}: {
+    opted?: boolean;
+    settlementConfig?: false | SettlementConfig;
+} = {}) {
     vi.stubGlobal(
         "EventSource",
         vi.fn().mockImplementation((url: string) => ({ url, close: vi.fn() })),
@@ -84,8 +115,9 @@ async function hdWallet({ opted = true }: { opted?: boolean } = {}) {
         identity: hd,
         walletMode: "hd",
         arkProvider: new RestArkProvider("http://localhost:7070"),
+        onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         storage: { walletRepository: new InMemoryWalletRepository(), contractRepository },
-        settlementConfig: false,
+        settlementConfig,
         executorProvider: executor.provider,
     });
     await idle(wallet);
@@ -433,6 +465,467 @@ describe("an HD wallet's receive address under an Executor", () => {
 
             expect(registeredOwners(executor)).not.toContain(oldest.params.owner);
             expect(await statusOf(wallet, oldest)).toBe("expired");
+            await wallet.dispose();
+        });
+    });
+});
+
+describe("a collab exit the Executor does not process", () => {
+    const HOUR_MS = 60 * 60 * 1000;
+
+    /** A collab-exit contract paying `program` (a 20-byte hex key hash), watched by `wallet`. */
+    async function addExit(wallet: Wallet, program = "751e76e8199196d454941c45d1b3a323f1433bd6") {
+        const { script } = collabExitContract(
+            {
+                batchCosignerPubkey: vectors.batchCosignerPubkey,
+                operatorPubkey: vectors.operatorPubkey,
+            },
+            await wallet.identity.compressedPublicKey(),
+            hex.decode(`0014${program}`),
+            { exitDelay: 144, maxFee: 1000 },
+        );
+        return (await wallet.getContractManager()).createContract({
+            type: "arkade",
+            params: serializeArkadeContractParams({
+                program: script.program,
+                args: script.args,
+                operatorKey: script.keys.operatorKey,
+            }),
+            script: hex.encode(script.pkScript),
+            address: script.address(wallet.network.hrp, wallet.operatorPubkey).encode(),
+            metadata: {
+                [COLLAB_EXIT_DESTINATION_KEY]: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx",
+            },
+        });
+    }
+
+    /** A wallet holding a collab-exit contract, and a way to give it coins. */
+    async function withExitContract(options?: Parameters<typeof hdWallet>[0]) {
+        const { wallet } = await hdWallet({ opted: false, ...options });
+        const contract = await addExit(wallet);
+        const coin = (fill: string, age: number, overrides: Partial<ExtendedVirtualCoin> = {}) =>
+            createMockExtendedVtxo({
+                txid: fill.repeat(32),
+                value: 10_304,
+                script: contract.script,
+                createdAt: new Date(Date.now() - age),
+                ...overrides,
+            });
+        const give = (...coins: ExtendedVirtualCoin[]) =>
+            saveVtxosForContract(wallet.walletRepository, contract, coins);
+        return { wallet, contract, coin, give };
+    }
+
+    it("is sent back to the wallet's address after an hour", async () => {
+        const { wallet, coin, give } = await withExitContract();
+        await give(coin("aa", 61 * 60 * 1000), coin("bb", 59 * 60 * 1000));
+        const send = vi.spyOn(wallet, "send").mockResolvedValue("txBACK");
+
+        await wallet.refreshExecutorWatches();
+
+        expect(send).toHaveBeenCalledOnce();
+        const [{ recipients, selectedVtxos }] = send.mock.calls[0] as [SendParams];
+        expect(recipients).toEqual([{ address: await wallet.getAddress(), amount: 10_304 }]);
+        expect(selectedVtxos!.map((v) => v.txid)).toEqual(["aa".repeat(32)]);
+        await wallet.dispose();
+    });
+
+    /**
+     * A quoted payment through the rail that `send` funds into an exit contract, reading its exit
+     * from the wallet for real. The contract already holds the coin of txid `funding`.
+     */
+    async function quotedExit() {
+        const { wallet, contract, coin, give } = await withExitContract();
+        const funding = coin("aa", 0);
+        await give(funding);
+        const send = vi.spyOn(wallet, "send").mockResolvedValue(funding.txid);
+        const status = new ExecutorManagerImpl({} as never, wallet);
+        const executor = {
+            supportsCollabExit: async () => true,
+            registerCollabExit: async () => ({ address: contract.address }),
+            collabExitStatus: vi.fn(status.collabExitStatus.bind(status)),
+        };
+        const quote = await collabExitRail({ executor: async () => executor as never }).quote(
+            { raw: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", amount: 10_000 },
+            { wallet, prefs: {} } as never,
+        );
+        return { wallet, executor, quote, send, funding };
+    }
+    const restarts = (wallet: Wallet) => vi.spyOn(wallet as any, "initializeContractManager");
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    it("does not start the contract manager again for a payment pending at dispose", async () => {
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        const { wallet, executor, quote } = await quotedExit();
+        const handle = await quote.send();
+        await vi.waitFor(() => expect(executor.collabExitStatus).toHaveBeenCalled());
+
+        await wallet.dispose();
+        const restarted = restarts(wallet);
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+
+        expect(restarted).not.toHaveBeenCalled();
+        expect(handle.status).toBe("sent");
+    });
+
+    it("does not start the contract manager again for a read queued before dispose", async () => {
+        const { wallet, executor, quote } = await quotedExit();
+        let answer!: (status: { status: "pending" }) => void;
+        executor.collabExitStatus.mockReturnValueOnce(new Promise((r) => (answer = r)));
+        const subscribe = vi.spyOn(await wallet.getContractManager(), "onContractEvent");
+        const handle = await quote.send();
+        await vi.waitFor(() => expect(executor.collabExitStatus).toHaveBeenCalled());
+        // an event during the first read queues a second behind it
+        subscribe.mock.calls.at(-1)![0]({ type: "connection_reset", timestamp: 1 });
+
+        await wallet.dispose();
+        const restarted = restarts(wallet);
+        answer({ status: "pending" });
+        await flush();
+
+        expect(restarted).not.toHaveBeenCalled();
+        expect(executor.collabExitStatus).toHaveBeenCalledTimes(1);
+        expect(handle.status).toBe("sent");
+    });
+
+    it("does not watch a payment disposed while funding", async () => {
+        // the rail alone: the real `send`, mocked here, starts a new manager to record its spend
+        const { wallet, executor, quote, send, funding } = await quotedExit();
+        let restarted: ReturnType<typeof restarts> | undefined;
+        send.mockImplementation(async () => {
+            await wallet.dispose();
+            restarted = restarts(wallet);
+            return funding.txid;
+        });
+
+        const handle = await quote.send();
+        await vi.waitFor(() => expect(handle.status).toBe("sent"));
+        await flush();
+
+        expect(restarted).not.toHaveBeenCalled();
+        expect(executor.collabExitStatus).not.toHaveBeenCalled();
+    });
+
+    describe("the record of a wallet spend of a collab-exit coin", () => {
+        // `Wallet.settle` writes it for every input, whoever called: the reclaim pass, a manual
+        // `settle({ inputs })` or anything else.
+        const rowOf = async (wallet: any, script: string) =>
+            (await (await wallet.getContractManager()).getContracts({ script }))[0];
+        const edit = async (wallet: any, coins: unknown[], change: CollabExitMarkEdit) =>
+            wallet.editCollabExitRecovery(await wallet.getContractManager(), coins, change);
+
+        const recordOf = async (wallet: any, script: string) =>
+            (await rowOf(wallet, script)).metadata?.collabExitRecovery;
+
+        /** `wallet.settle` on `coins`, real up to the operator; `join`, if given, is the batch. */
+        async function settling(wallet: Wallet, coins: unknown[], join?: () => Promise<string>) {
+            const w = wallet as any;
+            vi.spyOn(w, "makeRegisterIntentSignature").mockResolvedValue({
+                proof: "",
+                message: {},
+            });
+            vi.spyOn(w, "makeDeleteIntentSignature").mockResolvedValue({ proof: "", message: {} });
+            vi.spyOn(w, "createBatchHandler").mockReturnValue({});
+            vi.spyOn(w, "updateDbAfterSettle").mockResolvedValue(undefined);
+            vi.spyOn(w.arkProvider, "getEventStream").mockImplementation(async function* () {});
+            const register = vi.spyOn(w.arkProvider, "registerIntent").mockResolvedValue("intent");
+            const release = vi.spyOn(w.arkProvider, "deleteIntent").mockResolvedValue(undefined);
+            if (join) vi.spyOn(Batch, "join").mockImplementation(join);
+            const address = await wallet.getAddress();
+            const settle = () =>
+                wallet.settle({ inputs: coins as never, outputs: [{ address, amount: 10_000n }] });
+            return { settle, register, release };
+        }
+
+        async function sweptExit() {
+            const exit = await withExitContract();
+            const swept = exit.coin("bb", 2 * HOUR_MS, { isSwept: true });
+            await exit.give(swept);
+            return { ...exit, swept, outpoint: `${swept.txid}:0` };
+        }
+
+        it("lists the outpoint before the batch of a manual settle, and the commitment after it", async () => {
+            const { wallet, contract, swept, outpoint } = await sweptExit();
+            let during: any;
+            const { settle } = await settling(wallet, [swept], async () => {
+                during = await recordOf(wallet, contract.script);
+                return "txCOMMIT";
+            });
+
+            await settle();
+
+            // one entry, under the attempt's id; the unreadable stub proof falls back to the outpoint
+            expect(Object.values(during[outpoint])).toEqual([outpoint]);
+            const { metadata } = await rowOf(wallet, contract.script);
+            expect(metadata?.collabExitRecovery).toEqual({ [outpoint]: "txCOMMIT" });
+            // the destination that marks the row is kept
+            expect(metadata?.[COLLAB_EXIT_DESTINATION_KEY]).toBeDefined();
+            await wallet.dispose();
+        });
+
+        it("refuses a hold placed while the record is written", async () => {
+            const { wallet, swept } = await sweptExit();
+            const { settle } = await settling(wallet, [swept], async () => "txCOMMIT");
+            const real = (wallet as any).editCollabExitRecovery.bind(wallet);
+            let hold: unknown;
+            vi.spyOn(wallet as any, "editCollabExitRecovery").mockImplementationOnce(
+                async (...args: unknown[]) => {
+                    try {
+                        hold = wallet.reserveVtxos([{ txid: swept.txid, vout: 0 }]);
+                    } catch (e) {
+                        hold = e;
+                    }
+                    return real(...args);
+                },
+            );
+
+            await settle();
+
+            expect(hold).toBeInstanceOf(VtxoReservedError);
+            await wallet.dispose();
+        });
+
+        it("takes the outpoint off again when the operator refuses the settle", async () => {
+            const { wallet, contract, swept } = await sweptExit();
+            const { settle, register } = await settling(wallet, [swept], async () => "unused");
+            register.mockRejectedValue(new Error("refused"));
+
+            await expect(settle()).rejects.toThrow("refused");
+
+            // an exit that follows reads as one, not as `pending`
+            expect(await recordOf(wallet, contract.script)).toEqual({});
+            await wallet.dispose();
+        });
+
+        it("takes the outpoint off when the settle fails before joining and the intent cannot be deleted", async () => {
+            const { wallet, contract, swept } = await sweptExit();
+            const { settle, register, release } = await settling(
+                wallet,
+                [swept],
+                async () => "unused",
+            );
+            register.mockRejectedValue(new Error("refused"));
+            release.mockRejectedValue(new Error("network down"));
+            vi.spyOn(console, "warn").mockImplementation(() => {});
+
+            await expect(settle()).rejects.toThrow("refused");
+
+            // no batch can spend the coin without a join, so a later exit must not read as pending
+            expect(await recordOf(wallet, contract.script)).toEqual({});
+            await wallet.dispose();
+        });
+
+        it("keeps it when a joined batch fails and its intent is gone: the batch may have committed", async () => {
+            const { wallet, contract, swept, outpoint } = await sweptExit();
+            const { settle, release } = await settling(wallet, [swept], async () => {
+                throw new Error("event stream closed");
+            });
+            release.mockRejectedValue(noMatchingIntents());
+
+            await expect(settle()).rejects.toThrow("event stream closed");
+
+            const record = await recordOf(wallet, contract.script);
+            expect(Object.values(record[outpoint])).toEqual([outpoint]);
+            await wallet.dispose();
+        });
+
+        const batch = (type: SettlementEventType, id: string) => ({
+            type,
+            id,
+            intentIdHashes: [],
+            batchExpiry: 0n,
+            commitmentTx: "",
+            reason: "batch failed",
+        });
+        const started = (id: string) => batch(SettlementEventType.BatchStarted, id);
+        const failed = (id: string) => batch(SettlementEventType.BatchFailed, id);
+        // arkd's last step before it broadcasts
+        const signaturesAsked = batch(SettlementEventType.BatchFinalization, "ours");
+
+        it.each([
+            ["takes the intent and fails", [started("ours"), failed("ours")], "exited"],
+            [
+                "fails after asking for signatures",
+                [started("ours"), signaturesAsked, failed("ours")],
+                "exited",
+            ],
+            ["left the intent out and fails", [started("other"), failed("other")], "pending"],
+        ])("reads a later exit after a batch that %s", async (_, events, status) => {
+            const { wallet, contract, swept } = await sweptExit();
+            const { settle, release } = await settling(wallet, [swept]);
+            release.mockRejectedValue(noMatchingIntents());
+            const w = wallet as any;
+            w.createBatchHandler.mockReturnValue({
+                onBatchStarted: async ({ id }: { id: string }) => ({ skip: id !== "ours" }),
+            });
+            w.arkProvider.getEventStream.mockImplementation(async function* () {
+                yield* events;
+            });
+
+            await expect(settle()).rejects.toThrow("batch failed");
+
+            const row = await rowOf(wallet, contract.script);
+            expect(collabExitOutcome({ ...swept, settledBy: "txEXIT" }, row).status).toBe(status);
+            await wallet.dispose();
+        });
+
+        it("keeps the records of earlier settles when one fails", async () => {
+            const { wallet, contract, coin, give, swept, outpoint } = await sweptExit();
+            const other = coin("cc", 2 * HOUR_MS, { isSwept: true });
+            await give(other);
+            // an earlier settle that ended before its txid was stored, and one that stored it
+            await edit(wallet, [swept], collabExitMark.begin("earlier", "proof"));
+            await edit(wallet, [other], collabExitMark.commit("txONE"));
+            const { settle, register } = await settling(wallet, [swept, other], async () => "");
+            register.mockRejectedValue(new Error("refused"));
+
+            await expect(settle()).rejects.toThrow("refused");
+
+            expect(await recordOf(wallet, contract.script)).toEqual({
+                [outpoint]: { earlier: "proof" },
+                [`${other.txid}:0`]: "txONE",
+            });
+            await wallet.dispose();
+        });
+
+        it("keeps one attempt's entry when another on the same coin is abandoned", async () => {
+            const { wallet, contract, swept } = await sweptExit();
+            // what a batch spend of the coin reads as, given the record as it stands
+            const outcome = async () =>
+                collabExitOutcome(
+                    { ...swept, settledBy: "txCOMMIT" },
+                    await rowOf(wallet, contract.script),
+                );
+            await edit(wallet, [swept], collabExitMark.begin("first", "proof"));
+            let during: unknown;
+            const { settle } = await settling(wallet, [swept], async () => {
+                await edit(wallet, [swept], collabExitMark.abandon("first"));
+                during = await outcome();
+                return "txCOMMIT";
+            });
+
+            await settle();
+
+            expect(during).toEqual({ status: "pending" });
+            expect(await outcome()).toEqual({ status: "returned", txid: "txCOMMIT" });
+            await wallet.dispose();
+        });
+
+        /** {@link sweptExit} and a second exit contract holding a swept coin of its own. */
+        async function twoSweptExits() {
+            const exit = await sweptExit();
+            const second = await addExit(exit.wallet, "11".repeat(20));
+            const other = exit.coin("cc", 2 * HOUR_MS, { isSwept: true, script: second.script });
+            await saveVtxosForContract(exit.wallet.walletRepository, second, [other]);
+            return { ...exit, second, other };
+        }
+
+        /** Fails the first write of a row's record that `when` picks. */
+        async function failOneWrite(
+            wallet: Wallet,
+            when: (script: string, record: object) => boolean,
+        ) {
+            const manager = await wallet.getContractManager();
+            const update = manager.updateContract.bind(manager);
+            let failed = false;
+            vi.spyOn(manager, "updateContract").mockImplementation(async (script, updates) => {
+                const record = updates.metadata?.collabExitRecovery as object;
+                if (!failed && when(script, record)) {
+                    failed = true;
+                    throw new Error("repository down");
+                }
+                return update(script, updates);
+            });
+        }
+
+        it("registers nothing and leaves no mark when one of two rows cannot be written", async () => {
+            const { wallet, contract, second, swept, other } = await twoSweptExits();
+            const { settle, register } = await settling(wallet, [swept, other], async () => "");
+            await failOneWrite(wallet, (script) => script === second.script);
+
+            await expect(settle()).rejects.toThrow("repository down");
+
+            expect(register).not.toHaveBeenCalled();
+            expect(await recordOf(wallet, contract.script)).toEqual({});
+            expect(await recordOf(wallet, second.script)).toBeUndefined();
+            // so an exit of either coin that follows reads as one
+            const exit = { ...swept, settledBy: "txEXIT" };
+            expect(collabExitOutcome(exit, await rowOf(wallet, contract.script))).toEqual({
+                status: "exited",
+                txid: "txEXIT",
+            });
+            await wallet.dispose();
+        });
+
+        it("clears the other rows when one cannot be cleared", async () => {
+            const { wallet, contract, second, swept, other } = await twoSweptExits();
+            const { settle, register } = await settling(wallet, [swept, other], async () => "");
+            register.mockRejectedValue(new Error("refused"));
+            const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+            // the first row's record emptied, which only taking the mark off does
+            await failOneWrite(
+                wallet,
+                (script, record) => script === contract.script && !Object.keys(record).length,
+            );
+
+            await expect(settle()).rejects.toThrow("refused");
+
+            expect(await recordOf(wallet, second.script)).toEqual({});
+            expect(warn).toHaveBeenCalledWith(
+                "Failed to clear the record of a failed collab exit recovery",
+                expect.any(Error),
+            );
+            await wallet.dispose();
+        });
+
+        it("takes the mark off a disposed wallet without starting a new contract manager", async () => {
+            const { wallet, contract, swept } = await sweptExit();
+            const { settle, register } = await settling(wallet, [swept], async () => "unused");
+            const manager = await wallet.getContractManager();
+            let restarted: ReturnType<typeof restarts> | undefined;
+            register.mockImplementation(async () => {
+                await wallet.dispose();
+                restarted = restarts(wallet);
+                throw new Error("refused");
+            });
+
+            await expect(settle()).rejects.toThrow("refused");
+
+            expect(restarted).not.toHaveBeenCalled();
+            const [row] = await manager.getContracts({ script: contract.script });
+            expect(row.metadata?.collabExitRecovery).toEqual({});
+        });
+
+        it("stores the intent before it marks the coin", async () => {
+            const { wallet, swept, outpoint } = await sweptExit();
+            const intents = new InMemoryBatchRegistrationRepository();
+            wallet.intentRepository = intents;
+            const { settle } = await settling(wallet, [swept], async () => "txCOMMIT");
+            const manager = await wallet.getContractManager();
+            const update = manager.updateContract.bind(manager);
+            let stored: BatchRegistration[] = [];
+            vi.spyOn(manager, "updateContract").mockImplementationOnce(async (script, updates) => {
+                stored = await collectBatchRegistrations(intents, {});
+                return update(script, updates);
+            });
+
+            await settle();
+
+            expect(stored.map((i) => [i.proofTxId, i.state])).toEqual([
+                [outpoint, "waiting_to_submit"],
+            ]);
+            await wallet.dispose();
+        });
+
+        it("leaves a coin of an ordinary contract alone", async () => {
+            const { wallet, contract, coin } = await withExitContract({ settlementConfig: {} });
+            const stranger = { ...coin("dd", 2 * HOUR_MS), script: "ee".repeat(34) };
+
+            await edit(wallet, [stranger], collabExitMark.commit("txONE"));
+
+            expect((await rowOf(wallet, contract.script)).metadata?.collabExitRecovery).toBe(
+                undefined,
+            );
             await wallet.dispose();
         });
     });

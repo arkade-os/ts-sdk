@@ -264,6 +264,7 @@ import {
     ELECTRUM_WS_URL,
     ElectrumOnchainProvider,
     WsElectrumChainSource,
+    defaultOnchainProvider,
 } from "./providers/electrum";
 import type {
     ElectrumSocket,
@@ -398,9 +399,11 @@ import {
     networks,
     Network,
     NetworkName,
+    OperatorNetworkName,
     defaultEmulatorPubkey,
     resolveEmulatorPubkey,
     DEFAULT_ARKADE_EMULATOR_URL,
+    OPERATOR_URL,
     BITCOIN_EMULATOR_PUBKEY,
     MUTINYNET_EMULATOR_PUBKEY,
     REGTEST_EMULATOR_PUBKEY,
@@ -553,6 +556,7 @@ import type {
 import { ChainedTxType } from "./repositories/virtualTxRepository";
 import type {
     WalletRepository,
+    WalletState,
     AtomicWalletState,
     TransactionHistoryPageFilter,
     TransactionHistoryPageCursor,
@@ -568,6 +572,9 @@ import {
     DELEGATION_REGISTERED_KEY,
     DELEGATION_STATUS_KEY,
     DelegatedWallet,
+    CollabExitRegistration,
+    CollabExitOutcome,
+    CollabExitStatus,
     DelegationOptions,
     ExecutorManagerImpl,
     ExecutorWatchMetadata,
@@ -591,8 +598,21 @@ export {
     collectUtxos,
     collectScriptVtxos,
     collectTransactionHistory,
+    compareOutpoints,
+    compareHistoryCursors,
+    assertHistoryPageFilter,
+    utxoEntries,
+    applyWalletStateUpdate,
+    pageOutpoints,
+    pageTransactionHistory,
 } from "./repositories/walletRepository";
-export { collectContracts } from "./repositories/contractRepository";
+export {
+    collectContracts,
+    contractFilterMatchesNothing,
+    pageContracts,
+} from "./repositories/contractRepository";
+export { watchStateOf } from "./contracts/types";
+export { scopeOf } from "./contracts/scope";
 export { collectBatchRegistrations, collectIntents } from "./repositories/intentRepository";
 export {
     classifyBoardingExpiry,
@@ -670,6 +690,7 @@ import type {
     Contract,
     ContractVtxo,
     ContractState,
+    ContractWatchState,
     ContractScope,
     ContractEvent,
     ContractEventCallback,
@@ -796,6 +817,7 @@ export {
     ELECTRUM_TCP_HOST,
     ElectrumOnchainProvider,
     WsElectrumChainSource,
+    defaultOnchainProvider,
     RestOperatorProvider,
     RestArkProvider,
     CachingOperatorProvider,
@@ -910,6 +932,7 @@ export {
     defaultEmulatorPubkey,
     resolveEmulatorPubkey,
     DEFAULT_ARKADE_EMULATOR_URL,
+    OPERATOR_URL,
     BITCOIN_EMULATOR_PUBKEY,
     MUTINYNET_EMULATOR_PUBKEY,
     REGTEST_EMULATOR_PUBKEY,
@@ -1159,6 +1182,7 @@ export type {
     // Network types
     Network,
     NetworkName,
+    OperatorNetworkName,
     // Script types
     ArkTapscript,
     RelativeTimelock,
@@ -1244,6 +1268,7 @@ export type {
     Contract,
     ContractVtxo,
     ContractState,
+    ContractWatchState,
     ContractScope,
     ContractEvent,
     ContractEventCallback,
@@ -1305,10 +1330,14 @@ export type {
     DelegationOptions,
     ExecutorWatchMetadata,
     ExecutorWatchRegistration,
+    CollabExitRegistration,
+    CollabExitOutcome,
+    CollabExitStatus,
     RegistrationOptions,
     // Repositories
     ManagedConnection,
     WalletRepository,
+    WalletState,
     AtomicWalletState,
     TransactionHistoryPageFilter,
     TransactionHistoryPageCursor,
@@ -1338,6 +1367,7 @@ export type {
     ExecutorDefault,
 } from "./script/executor/executorTemplate";
 export {
+    COLLAB_EXIT_TEMPLATE_ID,
     DELEGATED_BOARDING_ARTIFACT,
     DELEGATED_BOARDING_PROGRAM,
     UNIFIED_CLAIM_TEMPLATE_ID,

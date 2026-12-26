@@ -16,8 +16,8 @@
     "scripts": {
         "build": "tsc -p tsconfig.json",
         "typecheck": "tsc -p tsconfig.test.json",
-        "lint": "biome format src test demo package.json tsconfig*.json",
-        "format": "biome format --write src test demo package.json tsconfig*.json",
+        "lint": "biome format src test demo package.json tsconfig.json tsconfig.test.json",
+        "format": "biome format --write src test demo package.json tsconfig.json tsconfig.test.json",
         "test:unit": "vitest run test",
         "demo": "node demo/server.mjs",
         "test:demo": "node demo/smoke.mjs",

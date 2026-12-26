@@ -27,6 +27,7 @@ import {
 import type { VtxoReservation } from "../wallet";
 import { vtxoReservationScope } from "../vtxoReservationScope";
 import { requiresWalletScope, walletOperation, type WalletRequestBinding } from "./wallet-request";
+import { birthdaySeconds } from "../signerRotation";
 import { getNetwork, type NetworkName } from "../../networks";
 import {
     OperatorInfo,
@@ -159,6 +160,8 @@ import {
     ResponseCosignOnchainTx,
     RequestSendOnchain,
     ResponseSendOnchain,
+    RequestCanSendOnchain,
+    ResponseCanSendOnchain,
     RequestMigrateDeprecatedSignerVtxos,
     ResponseMigrateDeprecatedSignerVtxos,
     ResponseMigrateDeprecatedSignerVtxosEvent,
@@ -346,6 +349,8 @@ export const DEFAULT_MESSAGE_TIMEOUTS: Readonly<Record<RequestType, number>> = {
     COSIGN_ONCHAIN_TX: 50_000,
     COSIGN_ONCHAIN_TX_WITH_DEADLINE: 50_000,
     SEND_ONCHAIN: 50_000,
+    // A preflight: one onchain sync, the chain tip and the fee rate.
+    CAN_SEND_ONCHAIN: 30_000,
     // Streaming/long-running like RENEW_VTXOS (rotation + settle); the value is
     // kept for type completeness and is never enforced as an inactivity deadline.
     MIGRATE_DEPRECATED_SIGNER_VTXOS: 50_000,
@@ -473,6 +478,9 @@ class ServiceWorkerAssetManager extends ServiceWorkerReadonlyAssetManager implem
     }
 }
 
+const toBirthdaySeconds = (birthday?: Date) =>
+    birthday === undefined ? undefined : birthdaySeconds(birthday);
+
 /**
  * Service Worker-based wallet implementation for browser environments.
  *
@@ -506,6 +514,8 @@ class ServiceWorkerAssetManager extends ServiceWorkerReadonlyAssetManager implem
 interface ServiceWorkerWalletOptions {
     /** Start contract synchronization in the background; inspect provider connection state. */
     lazyInitialization?: boolean;
+    /** @see ReadonlyWalletConfig.birthday */
+    birthday?: Date;
     /** Defer boarding and history loading; render boarding.loaded=false as unknown. */
     lazyBoarding?: boolean;
     /** The operator's URL. */
@@ -608,6 +618,8 @@ export type ServiceWorkerWalletSetupOptions = ServiceWorkerWalletOptions & {
 
 type MessageBusInitConfig = {
     lazyInitialization?: boolean;
+    /** Unix seconds: structured-clones cleanly, unlike a Date through every transport. */
+    birthday?: number;
     wallet: SerializedIdentity;
     operatorUrl: string;
     delegateUrl?: string;
@@ -775,6 +787,7 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
             delegateUrl: options.delegateUrl,
             executorUrl: options.executorUrl,
             lazyInitialization: options.lazyInitialization,
+            birthday: toBirthdaySeconds(options.birthday),
             watcherConfig: options.watcherConfig,
         });
     }
@@ -1407,11 +1420,25 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
         }
     }
 
-    async getBoardingUtxos(): Promise<ExtendedCoin[]> {
+    getBoardingUtxos(): Promise<ExtendedCoin[]> {
+        return this.requestBoardingUtxos();
+    }
+
+    /**
+     * @internal See {@link Wallet.getSelectableBoardingUtxos}.
+     */
+    getSelectableBoardingUtxos(): Promise<ExtendedCoin[]> {
+        return this.requestBoardingUtxos({ selectable: true });
+    }
+
+    private async requestBoardingUtxos(
+        payload?: RequestGetBoardingUtxos["payload"],
+    ): Promise<ExtendedCoin[]> {
         const message: RequestGetBoardingUtxos = {
             id: getRandomId(),
             tag: this.messageTag,
             type: "GET_BOARDING_UTXOS",
+            payload,
         };
 
         try {
@@ -2019,6 +2046,11 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
                 }
             },
 
+            // The page has no manager of its own to dispose: the wallet's disposal ends this one.
+            get isDisposed(): boolean {
+                return wallet.disposed;
+            },
+
             async dispose(): Promise<void> {
                 // The worker owns this manager's lifecycle.
             },
@@ -2044,6 +2076,7 @@ export class ServiceWorkerWallet
     private readonly hasDelegate: boolean;
     private readonly _restores = new RestoreQueue();
     private readonly executorServiceUrl?: string;
+    private _executorManager?: ExecutorManagerImpl;
     private _concurrentSpending = false;
 
     /** @see WalletConfig.concurrentSpending */
@@ -2125,6 +2158,7 @@ export class ServiceWorkerWallet
             concurrentSpending: options.concurrentSpending,
             walletMode: options.walletMode,
             lazyInitialization: options.lazyInitialization,
+            birthday: toBirthdaySeconds(options.birthday),
             watcherConfig: options.watcherConfig,
             lookAheadWindow: options.lookAheadWindow,
             oneShotSubmit: options.oneShotSubmit,
@@ -2541,6 +2575,18 @@ export class ServiceWorkerWallet
         }
     }
 
+    /** @internal A dry run of `sendOnchain`: its own message, so the worker never mistakes it for a send. */
+    async canSendOnchain(params: SendOnchainParams): Promise<boolean> {
+        const message: RequestCanSendOnchain = {
+            tag: this.messageTag,
+            type: "CAN_SEND_ONCHAIN",
+            id: getRandomId(),
+            payload: params,
+        };
+        const response = await this.sendMessage(message);
+        return (response as ResponseCanSendOnchain).payload.can;
+    }
+
     async getDelegateManager(): Promise<IDelegateManager | undefined> {
         if (!this.hasDelegate) {
             return undefined;
@@ -2601,7 +2647,12 @@ export class ServiceWorkerWallet
     /** Runs on the page: it talks to the service over REST and records watches through this wallet. */
     async getExecutorManager(): Promise<IExecutorManager | undefined> {
         if (!this.executorServiceUrl) return undefined;
-        return new ExecutorManagerImpl(new RestExecutorProvider(this.executorServiceUrl), this);
+        // One per wallet: the manager caches whether the Executor takes a collab exit.
+        this._executorManager ??= new ExecutorManagerImpl(
+            new RestExecutorProvider(this.executorServiceUrl),
+            this,
+        );
+        return this._executorManager;
     }
 
     async getVtxoManager(): Promise<IVtxoManager> {

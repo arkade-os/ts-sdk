@@ -306,6 +306,40 @@ describe("ServiceWorkerReadonlyWallet", () => {
         await expect(wallet.getBoardingUtxos()).resolves.toEqual(utxos);
     });
 
+    it("asks for selectable boarding UTXOs without sharing the plain read", async () => {
+        const all = [{ txid: "all" }];
+        const pick = [{ txid: "pick" }];
+        const { navigatorServiceWorker, serviceWorker } = createServiceWorkerHarness((message) => {
+            if (message.type !== "GET_BOARDING_UTXOS") return null;
+            return {
+                id: message.id,
+                tag: messageTag,
+                type: "BOARDING_UTXOS",
+                payload: { utxos: message.payload?.selectable ? pick : all },
+            };
+        });
+        vi.stubGlobal("navigator", { serviceWorker: navigatorServiceWorker } as any);
+
+        const wallet = createWallet(serviceWorker as any, messageTag);
+        await expect(
+            Promise.all([wallet.getBoardingUtxos(), wallet.getSelectableBoardingUtxos()]),
+        ).resolves.toEqual([all, pick]);
+    });
+
+    it("takes the full boarding list from a worker that ignores the selectable flag", async () => {
+        const utxos = [{ txid: "all" }];
+        const { navigatorServiceWorker, serviceWorker } = createServiceWorkerHarness((message) => ({
+            id: message.id,
+            tag: messageTag,
+            type: "BOARDING_UTXOS",
+            payload: { utxos },
+        }));
+        vi.stubGlobal("navigator", { serviceWorker: navigatorServiceWorker } as any);
+
+        const wallet = createWallet(serviceWorker as any, messageTag);
+        await expect(wallet.getSelectableBoardingUtxos()).resolves.toEqual(utxos);
+    });
+
     it("asks the worker for the gated set over its own message", async () => {
         // The gate reads contract-row metadata, which exists only inside the
         // worker — so this cannot be a main-thread filter over GET_VTXOS.
@@ -1065,6 +1099,23 @@ describe("ServiceWorkerWallet", () => {
         });
     });
 
+    it("reports its contract manager disposed once the wallet is", async () => {
+        const { navigatorServiceWorker, serviceWorker } = createServiceWorkerHarness((message) => ({
+            id: message.id,
+            tag: messageTag,
+            type: `${message.type}_SUCCESS`,
+            payload: {},
+        }));
+        vi.stubGlobal("navigator", { serviceWorker: navigatorServiceWorker } as any);
+        const wallet = createSWWallet(serviceWorker as any, messageTag);
+        const manager = await wallet.getContractManager();
+        expect(manager.isDisposed).toBe(false);
+
+        await wallet.dispose();
+
+        expect(manager.isDisposed).toBe(true);
+    });
+
     it("cosignOnchainTx sends a Transaction as base64 PSBT and sendOnchain forwards params", async () => {
         const { navigatorServiceWorker, serviceWorker } = createServiceWorkerHarness((message) => {
             if (message.type === "COSIGN_ONCHAIN_TX" || message.type === "SEND_ONCHAIN") {
@@ -1097,6 +1148,29 @@ describe("ServiceWorkerWallet", () => {
         const cosign = sent.find((m: any) => m.type === "COSIGN_ONCHAIN_TX");
         expect(cosign.payload.psbt).toBe(base64.encode(tx.toPSBT()));
         expect(sent.find((m: any) => m.type === "SEND_ONCHAIN").payload).toEqual(params);
+    });
+
+    it("canSendOnchain asks with a message of its own and never sends", async () => {
+        const { navigatorServiceWorker, serviceWorker } = createServiceWorkerHarness((message) =>
+            message.type === "CAN_SEND_ONCHAIN"
+                ? {
+                      id: message.id,
+                      tag: messageTag,
+                      type: "CAN_SEND_ONCHAIN_SUCCESS",
+                      payload: { can: true },
+                  }
+                : null,
+        );
+        vi.stubGlobal("navigator", { serviceWorker: navigatorServiceWorker } as any);
+        const wallet = createSWWallet(serviceWorker as any, messageTag);
+        const params = { outputs: [{ address: "bc1-dest", amount: 1_000 }] };
+
+        await expect(wallet.canSendOnchain(params)).resolves.toBe(true);
+
+        const sent = serviceWorker.postMessage.mock.calls.map((c: any[]) => walletRequestOf(c[0]));
+        expect(sent.map((m: any) => m.type)).toContain("CAN_SEND_ONCHAIN");
+        expect(sent.map((m: any) => m.type)).not.toContain("SEND_ONCHAIN");
+        expect(sent.find((m: any) => m.type === "CAN_SEND_ONCHAIN").payload).toEqual(params);
     });
 
     it.each([
@@ -2221,6 +2295,58 @@ describe("INITIALIZE_MESSAGE_BUS wire shape emitted by create()", () => {
         await (wallet as any).reinitialize();
         expect(getInitializeMessage(serviceWorker).config.lazyInitialization).toBe(true);
         expect(getInitWalletMessage(serviceWorker).payload.lazyBoarding).toBe(true);
+    });
+
+    it.each([false, true])(
+        "forwards the birthday in Unix seconds and replays it, for readonly=%s",
+        async (readonly) => {
+            const identity = SingleKey.fromHex(TEST_PRIVATE_KEY_HEX);
+            const { serviceWorker } = await setup(identity);
+            const factory = readonly ? ServiceWorkerReadonlyWallet : ServiceWorkerWallet;
+            const wallet = await factory.create({
+                serviceWorker: serviceWorker as any,
+                operatorUrl: "https://ark.test",
+                identity,
+                storage: storage(),
+                birthday: new Date(1797843601500),
+            });
+            expect(getInitializeMessage(serviceWorker).config.birthday).toBe(1797843601);
+
+            serviceWorker.postMessage.mockClear();
+            await (wallet as any).reinitialize();
+            expect(getInitializeMessage(serviceWorker).config.birthday).toBe(1797843601);
+        },
+    );
+
+    it.each([false, true])(
+        "rejects an invalid birthday on the page, for readonly=%s",
+        async (readonly) => {
+            const identity = SingleKey.fromHex(TEST_PRIVATE_KEY_HEX);
+            const { serviceWorker } = await setup(identity);
+            const factory = readonly ? ServiceWorkerReadonlyWallet : ServiceWorkerWallet;
+            await expect(
+                factory.create({
+                    serviceWorker: serviceWorker as any,
+                    operatorUrl: "https://ark.test",
+                    identity,
+                    storage: storage(),
+                    birthday: new Date(Number.NaN),
+                }),
+            ).rejects.toThrow(/birthday/);
+            expect(serviceWorker.postMessage).not.toHaveBeenCalled();
+        },
+    );
+
+    it("omits the birthday when unset", async () => {
+        const identity = SingleKey.fromHex(TEST_PRIVATE_KEY_HEX);
+        const { serviceWorker } = await setup(identity);
+        await ServiceWorkerWallet.create({
+            serviceWorker: serviceWorker as any,
+            operatorUrl: "https://ark.test",
+            identity,
+            storage: storage(),
+        });
+        expect(getInitializeMessage(serviceWorker).config.birthday).toBeUndefined();
     });
 
     it("ServiceWorkerWallet.create uses the default operator URL when omitted", async () => {
