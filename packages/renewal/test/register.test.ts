@@ -287,6 +287,51 @@ describe("registerExecutorRenewals", () => {
         expect(config.executor.registerDelegation).toHaveBeenCalledOnce();
     });
 
+    it("keeps a dated watch and the cause when a later request fails", async () => {
+        const config = fakeExecutor();
+        const cause = new Error("Executor offline");
+        const expiresAt = 1_800_000_000;
+        const dated = { ...activeDelegation, expiresAt };
+        config.executor.registerDelegation
+            .mockResolvedValueOnce({ ...activeDelegation, id: 101, templateId: dormantTemplate })
+            .mockResolvedValueOnce(dated)
+            .mockRejectedValueOnce(cause);
+        const result = await registerExecutorRenewals(config, {
+            ...watches,
+            next: watch,
+            later: watch,
+        }).catch((error: unknown) => error);
+
+        assert.instanceOf(result, ExecutorRenewalConflict);
+        expect(result.cause).toBe(cause);
+        expect([...result.registered.keys()]).toEqual(["dormant"]);
+        expect([...result.expiring]).toEqual([
+            ["active", { id: 102, templateId: activeTemplate, address: input.address, expiresAt }],
+        ]);
+        expect(config.executor.registerDelegation).toHaveBeenCalledTimes(3);
+    });
+
+    it("preserves the original error when no watch had an end date", async () => {
+        const config = fakeExecutor();
+        const cause = new Error("registration stopped");
+        config.executor.registerDelegation.mockRejectedValueOnce(cause);
+        await expect(registerExecutorRenewals(config, watches)).rejects.toBe(cause);
+        expect(config.executor.registerDelegation).toHaveBeenCalledOnce();
+    });
+
+    it("fails closed on a missing input in a one-element response", async () => {
+        const config = fakeExecutor();
+        config.executor.registerDelegation.mockResolvedValueOnce({
+            ...activeDelegation,
+            templateId: dormantTemplate,
+            inputs: new Array<typeof input>(1),
+        });
+        await expect(registerExecutorRenewals(config, watches)).rejects.toThrow(
+            "Executor returned a different renewal contract",
+        );
+        expect(config.executor.registerDelegation).toHaveBeenCalledOnce();
+    });
+
     it("stops at a dated response for a different contract", async () => {
         const config = fakeExecutor();
         const wrong = {

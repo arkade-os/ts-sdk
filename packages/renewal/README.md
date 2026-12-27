@@ -37,7 +37,7 @@ The artifact needs a `renew` function with a `renew` leaf that keeps the coin's 
 
 An Executor leaves an existing watch's end date in place. The helper finishes the other entries, then throws `ExecutorRenewalConflict`. Its `registered` map holds the permanent watches by name. Its `expiring` map holds the other watches with their IDs and end dates. Monitor those coins and renew them yourself until you have permanent coverage. Retrying the same request cannot extend an existing watch.
 
-Other errors stop registration immediately. Earlier writes may already have succeeded. After a transient failure you can retry the whole set because the Executor registers each watch idempotently. Uploads usually need the Executor's admin port, so run this on your server.
+Other errors stop registration immediately. If the Executor already returned a dated watch, the helper throws `ExecutorRenewalConflict` with that error in `cause`. The two maps contain only confirmed registrations. Treat any missing entries as unconfirmed. Without a dated watch the original error passes through. After a transient failure you can retry the whole set because the Executor registers each watch idempotently. Uploads usually need the Executor's admin port, so run this on your server.
 
 ## Keep the contract's state
 

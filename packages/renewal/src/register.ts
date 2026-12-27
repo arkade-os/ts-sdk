@@ -65,12 +65,14 @@ export class ExecutorRenewalConflict extends Error {
     constructor(
         readonly registered: ReadonlyMap<string, ExecutorRenewalRegistration>,
         readonly expiring: ReadonlyMap<string, ExecutorRenewalRegistration & { expiresAt: number }>,
+        options?: ErrorOptions,
     ) {
         super(
             Array.from(
                 expiring.values(),
                 ({ id, expiresAt }) => `Executor's existing renewal ${id} ends at ${expiresAt}`,
-            ).join(". "),
+            ).join(". ") + (options ? ". Registration stopped early" : ""),
+            options,
         );
         this.name = "ExecutorRenewalConflict";
     }
@@ -94,7 +96,8 @@ async function registrationStep<T>(
  * Register permanent renewals with an Executor. Both endpoints must report the expected network and
  * operator before anything is uploaded. Each delegation must watch the contract you passed and have
  * no end date. Existing end dates raise `ExecutorRenewalConflict` after the other watches have been
- * attempted. Other errors stop the batch immediately. A transient failure permits an idempotent retry.
+ * attempted. Other errors stop the batch immediately. If any dated watches preceded that error,
+ * the conflict retains it as its cause. A transient failure permits an idempotent retry.
  */
 export async function registerExecutorRenewals<K extends string>(
     { network, operatorKey, registry, executor, signal }: ExecutorRenewalConfig,
@@ -119,8 +122,7 @@ export async function registerExecutorRenewals<K extends string>(
     const artifacts = new Map<RenewalArtifact, string>();
     const registered = new Map<K, ExecutorRenewalRegistration>();
     const expiring = new Map<K, ExecutorRenewalRegistration & { expiresAt: number }>();
-    // Validate each response before starting the next idempotent write.
-    for (const name of Object.keys(watches) as K[]) {
+    const register = async (name: K) => {
         const watch = watches[name];
         const { artifact, contract } = watch;
         let id = artifacts.get(artifact);
@@ -149,6 +151,7 @@ export async function registerExecutorRenewals<K extends string>(
             delegation.templateId !== template.id ||
             delegation.status !== "active" ||
             delegation.inputs.length !== 1 ||
+            !input ||
             input.address.toLowerCase() !== contract.address.toLowerCase() ||
             input.script.toLowerCase() !== bytesToHex(contract.pkScript)
         ) {
@@ -166,6 +169,12 @@ export async function registerExecutorRenewals<K extends string>(
         // Retrying cannot extend an existing watch, but its end date affects only this contract.
         if (expiresAt > 0) expiring.set(name, { ...registration, expiresAt });
         else registered.set(name, registration);
+    };
+    try {
+        for (const name of Object.keys(watches) as K[]) await register(name);
+    } catch (cause) {
+        if (expiring.size) throw new ExecutorRenewalConflict(registered, expiring, { cause });
+        throw cause;
     }
     if (expiring.size) throw new ExecutorRenewalConflict(registered, expiring);
     return Object.fromEntries(registered) as Record<K, ExecutorRenewalRegistration>;
