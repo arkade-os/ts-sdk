@@ -35,7 +35,9 @@ Take the network and the operator key from the connection you already trust, not
 
 The artifact needs a `renew` function with a `renew` leaf that keeps the coin's script, value and assets. `beforeExpirySeconds` must not be longer than the window in which that function allows a renewal. The Executor watches the contract's one address, so the same contract with other arguments is another entry in the set.
 
-Registration is idempotent but not atomic: when it throws, some entries may already be registered, so call it again with the whole set. It also throws if the same renewal is already registered with an end date, since an Executor does not extend that one. Uploads usually need the Executor's admin port, so run this on your server.
+An Executor leaves an existing watch's end date in place. The helper finishes the other entries, then throws `ExecutorRenewalConflict`. Its `registered` map holds the permanent watches by name. Its `expiring` map holds the other watches with their IDs and end dates. Monitor those coins and renew them yourself until you have permanent coverage. Retrying the same request cannot extend an existing watch.
+
+Other errors stop registration immediately. Earlier writes may already have succeeded. After a transient failure you can retry the whole set because the Executor registers each watch idempotently. Uploads usually need the Executor's admin port, so run this on your server.
 
 ## Keep the contract's state
 

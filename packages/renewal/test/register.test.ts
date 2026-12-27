@@ -1,9 +1,10 @@
 import { RestExecutorProvider } from "@arkade-os/sdk";
 import { hexToBytes } from "@noble/hashes/utils.js";
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import {
     type buildExecutorRenewalTemplate,
     type ExecutorRenewalConfig,
+    ExecutorRenewalConflict,
     registerExecutorRenewals,
 } from "../src";
 
@@ -246,6 +247,59 @@ describe("registerExecutorRenewals", () => {
         await expect(registerExecutorRenewals(config, { active: watches.active })).rejects.toThrow(
             "Executor's existing renewal 102 ends at 1800000000",
         );
+    });
+
+    it("reports dated watches separately and keeps permanent IDs on either side", async () => {
+        const config = fakeExecutor();
+        const third = "ab".repeat(32);
+        const expiresAt = 1_800_000_000;
+        const existing = { ...activeDelegation, expiresAt };
+        config.registry.registerTemplate
+            .mockResolvedValueOnce({ id: dormantTemplate, status: "active" })
+            .mockResolvedValueOnce({ id: activeTemplate, status: "active" })
+            .mockResolvedValueOnce({ id: third, status: "active" });
+        config.executor.registerDelegation
+            .mockResolvedValueOnce({ ...activeDelegation, id: 101, templateId: dormantTemplate })
+            .mockResolvedValueOnce(existing)
+            .mockResolvedValueOnce({ ...activeDelegation, id: 103, templateId: third });
+        const conflict = await registerExecutorRenewals(config, {
+            ...watches,
+            next: { ...watch, beforeExpirySeconds: 3600 },
+        }).catch((error: unknown) => error);
+        assert.instanceOf(conflict, ExecutorRenewalConflict);
+        expect([...conflict.registered]).toEqual([
+            ["dormant", { id: 101, templateId: dormantTemplate, address: input.address }],
+            ["next", { id: 103, templateId: third, address: input.address }],
+        ]);
+        expect([...conflict.expiring]).toEqual([
+            ["active", { id: 102, templateId: activeTemplate, address: input.address, expiresAt }],
+        ]);
+        expect(config.registry.registerArtifact).toHaveBeenCalledOnce();
+    });
+
+    it.each([-1, NaN, 0.5])("stops at an invalid end date %s", async (expiresAt) => {
+        const config = fakeExecutor();
+        const invalid = { ...activeDelegation, templateId: dormantTemplate, expiresAt };
+        config.executor.registerDelegation.mockResolvedValueOnce(invalid);
+        await expect(registerExecutorRenewals(config, watches)).rejects.toThrow(
+            "Executor returned an invalid renewal end date",
+        );
+        expect(config.executor.registerDelegation).toHaveBeenCalledOnce();
+    });
+
+    it("stops at a dated response for a different contract", async () => {
+        const config = fakeExecutor();
+        const wrong = {
+            ...activeDelegation,
+            templateId: dormantTemplate,
+            expiresAt: 1_800_000_000,
+            inputs: [],
+        };
+        config.executor.registerDelegation.mockResolvedValueOnce(wrong);
+        await expect(registerExecutorRenewals(config, watches)).rejects.toThrow(
+            "Executor returned a different renewal contract",
+        );
+        expect(config.executor.registerDelegation).toHaveBeenCalledOnce();
     });
 
     it.each([

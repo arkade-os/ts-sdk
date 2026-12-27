@@ -1,5 +1,6 @@
 export { traceRenewalChain, traceRenewalOrigin, type RenewalCoin } from "./history";
 export {
+    ExecutorRenewalConflict,
     registerExecutorRenewals,
     type ExecutorRenewalConfig,
     type ExecutorRenewalRegistration,
