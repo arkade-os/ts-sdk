@@ -40,9 +40,9 @@ Another compiler version can produce another script, and with it another address
 | 35 | 1 with a funded batch, otherwise 0 |
 | 36, 37 | The batch's tickets, and its drand round |
 | 42, 43 | A member's key, and their payout address |
-| 44 | A wager's ticket, see `encodeBeaconTicket` |
+| 44 | A 58-byte wager ticket. `encodeBeaconTicket` writes the expiry as four little-endian bytes at offsets 37–40 and leaves byte 41 zero so the contract reads a positive five-byte integer. |
 | 46 | A deposit or withdrawal, see `encodeLiquidityOrder` |
-| 47 | For each slot, the ticket and round of its open game, or zeros |
+| 47 | The game builds four 62-byte records in slot order. Each holds a 58-byte ticket followed by a four-byte little-endian round. A slot without an open game gets 62 zero bytes. |
 
 A renewal has to carry over the packets of its coin. [`@arkade-os/renewal`](https://github.com/arkade-os/ts-sdk/tree/master/packages/renewal) registers such renewals with an Executor.
 
@@ -89,6 +89,8 @@ const outputs = planBeaconSettlement({ script: vaultScript, amount: vaultSats },
 
 The first output continues the vault. Each winner gets an output of their own, in the order of the tickets. `assertBeaconSettlement` compares the outputs of an indexed transaction with that plan.
 
+`planBeaconSettlement` subtracts payouts from the funded amount, so an exact payout leaves zero. Protect the control asset's 330 sats when admitting wagers. Limit total exposure to the NAV before stakes arrive. Then even if every ticket wins, the payouts fit within the stakes plus NAV and leave at least 330 sats in the first output.
+
 Two tickets can be identical, so `identifyBeaconAdmission` finds a wager's place in its batch by the coin it spent. `orderTiming` tells how long each step of a wager took.
 
 ## Run the elastic treasury
@@ -122,7 +124,11 @@ Set `partialFill: 1` in the fee policy of the partial pair, so that orders its c
 
 Full value means book value. A published drand round can already show a win or a loss that is not settled yet, and the holders who stay carry that difference.
 
+With equity in any slot, `quoteElasticPartialFill` keeps the gross payout strictly below treasury cash. Burning every share would pay the entire NAV, which exceeds cash, so even a request for the full supply leaves shares outstanding. Merge the remaining slots before the final burn.
+
 The last withdrawal burns the control assets of the treasury and of all slots, so no new head appears. Check that transaction itself before you record the pool as closed.
+
+[BankrollRefills](../../spec/tla/BankrollRefills.tla) checks one order that needs two merges. Two keepers can read the same treasury before either spends it. A restart can clear their plans, and any subset of the four slots can stay locked. The model assumes a fixed NAV, enough time to submit the merges and eventual expiry if no fill is possible. It checks that locked games survive, the payout meets the signed minimum and the order either fills when two slots are available or expires with all shares intact.
 
 ## Read the history
 
