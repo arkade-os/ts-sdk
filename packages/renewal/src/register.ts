@@ -60,20 +60,19 @@ export interface ExecutorRenewalRegistration {
     address: string;
 }
 
-/** The Executor kept existing end dates. Only the watches in `registered` are permanent. */
+/** Incomplete permanent coverage. Only the watches in `registered` are permanent. */
 export class ExecutorRenewalConflict extends Error {
     constructor(
         readonly registered: ReadonlyMap<string, ExecutorRenewalRegistration>,
         readonly expiring: ReadonlyMap<string, ExecutorRenewalRegistration & { expiresAt: number }>,
         options?: ErrorOptions,
     ) {
-        super(
-            Array.from(
-                expiring.values(),
-                ({ id, expiresAt }) => `Executor's existing renewal ${id} ends at ${expiresAt}`,
-            ).join(". ") + (options ? ". Registration stopped early" : ""),
-            options,
+        const messages = Array.from(
+            expiring.values(),
+            ({ id, expiresAt }) => `Executor's existing renewal ${id} ends at ${expiresAt}`,
         );
+        if (options) messages.push("Executor renewal registration stopped early");
+        super(messages.join(". "), options);
         this.name = "ExecutorRenewalConflict";
     }
 }
@@ -96,8 +95,8 @@ async function registrationStep<T>(
  * Register permanent renewals with an Executor. Both endpoints must report the expected network and
  * operator before anything is uploaded. Each delegation must watch the contract you passed and have
  * no end date. Existing end dates raise `ExecutorRenewalConflict` after the other watches have been
- * attempted. Other errors stop the batch immediately. If any dated watches preceded that error,
- * the conflict retains it as its cause. A transient failure permits an idempotent retry.
+ * attempted. Other errors stop the batch immediately. Once any watch has been confirmed, the
+ * conflict retains the confirmed registrations and the error that stopped the batch as its cause.
  */
 export async function registerExecutorRenewals<K extends string>(
     { network, operatorKey, registry, executor, signal }: ExecutorRenewalConfig,
@@ -173,8 +172,8 @@ export async function registerExecutorRenewals<K extends string>(
     try {
         for (const name of Object.keys(watches) as K[]) await register(name);
     } catch (cause) {
-        if (expiring.size) throw new ExecutorRenewalConflict(registered, expiring, { cause });
-        throw cause;
+        if (!registered.size && !expiring.size) throw cause;
+        throw new ExecutorRenewalConflict(registered, expiring, { cause });
     }
     if (expiring.size) throw new ExecutorRenewalConflict(registered, expiring);
     return Object.fromEntries(registered) as Record<K, ExecutorRenewalRegistration>;

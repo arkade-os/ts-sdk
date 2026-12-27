@@ -311,7 +311,28 @@ describe("registerExecutorRenewals", () => {
         expect(config.executor.registerDelegation).toHaveBeenCalledTimes(3);
     });
 
-    it("preserves the original error when no watch had an end date", async () => {
+    it("keeps a permanent ID when the next delegation fails without a dated watch", async () => {
+        const config = fakeExecutor();
+        const cause = new Error("Executor offline");
+        config.executor.registerDelegation
+            .mockResolvedValueOnce({ ...activeDelegation, id: 101, templateId: dormantTemplate })
+            .mockRejectedValueOnce(cause);
+        const result = await registerExecutorRenewals(config, {
+            ...watches,
+            later: watch,
+        }).catch((error: unknown) => error);
+
+        assert.instanceOf(result, ExecutorRenewalConflict);
+        expect(result.message).toBe("Executor renewal registration stopped early");
+        expect(result.cause).toBe(cause);
+        expect([...result.registered]).toEqual([
+            ["dormant", { id: 101, templateId: dormantTemplate, address: input.address }],
+        ]);
+        expect(result.expiring.size).toBe(0);
+        expect(config.executor.registerDelegation).toHaveBeenCalledTimes(2);
+    });
+
+    it("preserves the original error before any watch is confirmed", async () => {
         const config = fakeExecutor();
         const cause = new Error("registration stopped");
         config.executor.registerDelegation.mockRejectedValueOnce(cause);
