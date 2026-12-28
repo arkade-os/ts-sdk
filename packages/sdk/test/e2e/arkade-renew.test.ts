@@ -35,7 +35,7 @@ describe("renewProgramContractOutputs", () => {
                 ),
             ),
         );
-    const renewable = fixture("renewable");
+    const renewable = fixture("anyone_renews");
 
     beforeEach(beforeEachFaucet, 60000);
 

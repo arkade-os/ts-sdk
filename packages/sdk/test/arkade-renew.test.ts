@@ -30,7 +30,7 @@ const fixture = (name: string) =>
             ),
         ),
     );
-const renewable = fixture("renewable");
+const renewable = fixture("anyone_renews");
 /** Its covenant is `requireRenewal`, which refuses every proof but a `register` one. */
 const registerOnly = fixture("register_only");
 
