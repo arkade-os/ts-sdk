@@ -22,6 +22,7 @@ const DESTINATION = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
 const DESTINATION_SCRIPT = hex.decode("0014751e76e8199196d454941c45d1b3a323f1433bd6");
 const FRIEND_SCRIPT = `5120${vectors.operatorPubkey.slice(2)}`;
 const EXIT_SATS = 20_000;
+const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000;
 
 beforeEach(() => installRestoreHarness());
 afterEach(() => {
@@ -39,12 +40,17 @@ async function restoredWallet({
     exitSpent = false,
     friends = 1,
     templateStatus = "active",
+    exitAgeMs = 2 * 60 * 60 * 1000,
+    olderExit = false,
 }: {
     owner?: string;
     exitSpent?: boolean;
     friends?: number;
     /** Null when the Executor does not list the collab-exit template. */
     templateStatus?: string | null;
+    exitAgeMs?: number;
+    /** A second coin at the exit's contract, which a batch spent before the restore. */
+    olderExit?: boolean;
 } = {}) {
     const getDelegation = vi.fn<ExecutorProvider["getDelegation"]>();
     const { wallet, indexer, contractRepository } = await makeStaticWalletForTest(
@@ -122,16 +128,44 @@ async function restoredWallet({
         })),
         {
             ...coin({ txid: send.id, vout: 0 }, exitScript, EXIT_SATS),
+            createdAt: new Date(Date.now() - exitAgeMs),
             ...(exitSpent ? { isSpent: true, settledBy: "cc".repeat(32) } : {}),
         },
+        ...(olderExit
+            ? [
+                  {
+                      ...coin({ txid: "ee".repeat(32), vout: 0 }, exitScript, 7_000),
+                      isSpent: true,
+                      settledBy: "ff".repeat(32),
+                  },
+              ]
+            : []),
     ];
-    indexer.getVtxos = async (opts) => ({
+    const getVtxos = vi.fn<typeof indexer.getVtxos>(async (opts) => ({
         vtxos: coins.filter(
             (c) =>
-                opts?.scripts?.includes(c.script) ||
-                opts?.outpoints?.some((o) => o.txid === c.txid && o.vout === c.vout),
+                (opts?.scripts?.includes(c.script) ||
+                    opts?.outpoints?.some((o) => o.txid === c.txid && o.vout === c.vout)) &&
+                (!opts?.after || c.createdAt.getTime() > opts.after),
         ),
-    });
+    }));
+    indexer.getVtxos = getVtxos;
+    const readCoins = getVtxos.getMockImplementation()!;
+    /** `times` reads of the exit contract's coins fail, after the first `from` have answered. */
+    const failExitReads = (from: number, times = Infinity) =>
+        getVtxos.mockImplementation(async (opts) => {
+            if (opts?.scripts?.includes(exitScript) && from-- <= 0 && times-- > 0) {
+                throw new FetchError("unreachable", {});
+            }
+            return readCoins(opts);
+        });
+    /** A batch spends the exit's coin, as the Executor's exit does. */
+    const settleExit = async () => {
+        const exit = coins.find((c) => c.txid === send.id && c.script === exitScript)!;
+        Object.assign(exit, { isSpent: true, settledBy: "cc".repeat(32) });
+        const manager = await wallet.getContractManager();
+        await manager.refreshVtxos({ scripts: [exitScript], after: 0 });
+    };
     indexer.getVirtualTxs = async (txids) => ({
         txs: txids.includes(send.id) ? [base64.encode(send.toPSBT())] : [],
     });
@@ -158,6 +192,8 @@ async function restoredWallet({
         friendAddress,
         failFriend,
         answer,
+        failExitReads,
+        settleExit,
     };
 }
 
@@ -290,6 +326,55 @@ describe("restore() and a collab exit still pending", () => {
         await wallet.restore();
 
         expect(getDelegation).not.toHaveBeenCalled();
+        await wallet.dispose();
+    });
+
+    it("loads an old coin though the indexer fails once as its contract is stored", async () => {
+        const { wallet, failExitReads } = await restoredWallet({ exitAgeMs: THREE_DAYS_MS });
+        const before = (await wallet.getBalance()).total;
+        failExitReads(1, 1);
+
+        await wallet.restore();
+
+        expect((await wallet.getBalance()).total - before).toBe(EXIT_SATS);
+        await wallet.dispose();
+    });
+
+    it("warns when the coin cannot be loaded, and finds it at the next restore", async () => {
+        const { wallet, failExitReads } = await restoredWallet({ exitAgeMs: THREE_DAYS_MS });
+        const before = (await wallet.getBalance()).total;
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        failExitReads(1);
+
+        await expect(wallet.restore()).resolves.toBeUndefined();
+        expect(warn).toHaveBeenCalledWith(
+            "Failed to look for collab exits to restore",
+            expect.any(FetchError),
+        );
+        expect((await wallet.getBalance()).total).toBe(before);
+
+        failExitReads(0, 0);
+        await wallet.restore();
+        expect((await wallet.getBalance()).total - before).toBe(EXIT_SATS);
+        await wallet.dispose();
+    });
+
+    it("reads an older batch-spent coin pending, not exited", async () => {
+        const { wallet, exitAddress, exitTxid, settleExit } = await restoredWallet({
+            olderExit: true,
+        });
+
+        await wallet.restore();
+
+        const executor = (await wallet.getExecutorManager())!;
+        expect(await executor.collabExitStatus(exitAddress, "ee".repeat(32))).toEqual({
+            status: "pending",
+        });
+        await settleExit();
+        expect(await executor.collabExitStatus(exitAddress, exitTxid)).toEqual({
+            status: "exited",
+            txid: "cc".repeat(32),
+        });
         await wallet.dispose();
     });
 

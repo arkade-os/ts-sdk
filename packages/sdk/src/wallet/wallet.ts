@@ -3039,6 +3039,23 @@ export class ReadonlyWallet implements IReadonlyWallet {
  * });
  * ```
  */
+/**
+ * `exit` with the coins a batch has already spent marked unresolved, so that `collabExitOutcome`
+ * reads them `pending`: whether the Executor exited one or the wallet took it back was recorded on
+ * the row the restore lost.
+ */
+function markBatchSpends(
+    exit: CreateContractParams,
+    coins: readonly NormalizedVirtualCoin[],
+): CreateContractParams {
+    const marks: Record<string, CollabExitRecoveryMark> = {};
+    for (const coin of coins) {
+        if (coin.script !== exit.script || !coin.settledBy) continue;
+        marks[`${coin.txid}:${coin.vout}`] = { restored: coin.settledBy };
+    }
+    return { ...exit, metadata: { ...exit.metadata, [COLLAB_EXIT_RECOVERY_KEY]: marks } };
+}
+
 export class Wallet
     extends ReadonlyWallet
     implements IWallet, HDWalletCapable, AddressAllocationCapable
@@ -4526,16 +4543,21 @@ export class Wallet
      * among the unspent outputs of the wallet's own sends. Best-effort: an executor that is down
      * must not fail the rest of the restore, and the next one looks again.
      */
-    private async restoreCollabExits(manager: IContractManager): Promise<void> {
+    private async restoreCollabExits(manager: ContractManager): Promise<void> {
         const executor = this._executorManager;
         if (!executor) return;
         try {
             // first: an executor that runs no collab exit is told no address
             if (!(await executor.listsCollabExit())) return;
             const addresses = await this.unknownSendAddresses(manager);
-            for (const row of await executor.findCollabExits(addresses)) {
-                await manager.createContract(row);
-            }
+            const exits = await executor.findCollabExits(addresses);
+            if (exits.length === 0) return;
+            const scripts = exits.map((exit) => exit.script);
+            // read first: if this fails nothing is stored, and the next restore looks again
+            const coins = await getAllNormalizedVtxos(this.indexerProvider, scripts);
+            await manager.createContracts(exits.map((exit) => markBatchSpends(exit, coins)));
+            // again: `createContracts` swallows a retryable failure, and later syncs look back 24 h
+            await manager.refreshVtxos({ scripts, after: 0 });
         } catch (e) {
             console.warn("Failed to look for collab exits to restore", e);
         }
