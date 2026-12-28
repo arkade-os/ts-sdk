@@ -1,6 +1,6 @@
 pragma arkade ^0.2.0;
 
-import { DIA } from "@arkade-os/spellbook/lib/dia.ark";
+import { DIA } from "@arkade-os/spellbook/lib/oracles/dia.ark";
 
 contract PriceFloor(pubkey owner, bytes signer, bytes symbol, int floor) {
   @allow(unsigned-spend-path, "a test fixture: anyone may spend once DIA prices symbol at or above floor")
