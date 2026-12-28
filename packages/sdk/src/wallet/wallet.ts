@@ -3009,6 +3009,23 @@ export class ReadonlyWallet implements IReadonlyWallet {
 }
 
 /**
+ * `exit` with the coins a batch has already spent marked unresolved, so that `collabExitOutcome`
+ * reads them `pending`: whether the Executor exited one or the wallet took it back was recorded on
+ * the row the restore lost.
+ */
+function markBatchSpends(
+    exit: CreateContractParams,
+    coins: readonly NormalizedVirtualCoin[],
+): CreateContractParams {
+    const marks: Record<string, CollabExitRecoveryMark> = {};
+    for (const coin of coins) {
+        if (coin.script !== exit.script || !coin.settledBy) continue;
+        marks[`${coin.txid}:${coin.vout}`] = { restored: coin.settledBy };
+    }
+    return { ...exit, metadata: { ...exit.metadata, [COLLAB_EXIT_RECOVERY_KEY]: marks } };
+}
+
+/**
  * Main wallet implementation for Bitcoin transactions with Arkade protocol support.
  *
  * @example
@@ -3039,23 +3056,6 @@ export class ReadonlyWallet implements IReadonlyWallet {
  * });
  * ```
  */
-/**
- * `exit` with the coins a batch has already spent marked unresolved, so that `collabExitOutcome`
- * reads them `pending`: whether the Executor exited one or the wallet took it back was recorded on
- * the row the restore lost.
- */
-function markBatchSpends(
-    exit: CreateContractParams,
-    coins: readonly NormalizedVirtualCoin[],
-): CreateContractParams {
-    const marks: Record<string, CollabExitRecoveryMark> = {};
-    for (const coin of coins) {
-        if (coin.script !== exit.script || !coin.settledBy) continue;
-        marks[`${coin.txid}:${coin.vout}`] = { restored: coin.settledBy };
-    }
-    return { ...exit, metadata: { ...exit.metadata, [COLLAB_EXIT_RECOVERY_KEY]: marks } };
-}
-
 export class Wallet
     extends ReadonlyWallet
     implements IWallet, HDWalletCapable, AddressAllocationCapable
