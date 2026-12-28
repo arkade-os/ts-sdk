@@ -181,6 +181,9 @@ const MAX_INDEXER_PAGES = 1000;
  * @param read - One request for the given `pageIndex`; anything that answers with a `page`.
  * @throws when the server keeps reporting further pages past the ceiling, rather than
  *   handing the caller a truncated read.
+ * @remarks
+ * No delay between pages is built in: `read` owns the pacing. `getAllNormalizedVtxos` waits
+ * 500 ms before every page after the first.
  * @example
  * ```ts
  * const vtxos: VirtualCoin[] = [];

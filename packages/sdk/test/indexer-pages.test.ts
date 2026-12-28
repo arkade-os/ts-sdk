@@ -27,6 +27,12 @@ describe("indexerPages, from the root", () => {
         expect(asked).toEqual([0, 2, 3]);
     });
 
+    it("stops after one read when the server reports a single page", async () => {
+        const { asked, read } = arkd(1);
+        expect(await rowsOf(indexerPages(read))).toEqual([1]);
+        expect(asked).toEqual([0]);
+    });
+
     it("stops after one read when the answer carries no page", async () => {
         const asked: number[] = [];
         const read = async (pageIndex: number): Promise<Read> => {
