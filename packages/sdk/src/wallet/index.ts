@@ -898,6 +898,7 @@ export {
     convertVtxo,
     getAllNormalizedVtxos,
     getNormalizedVtxos,
+    indexerPages,
     isVtxoSpent,
     isPastExpiry,
     isVirtualCoin,
