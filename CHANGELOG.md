@@ -70,7 +70,7 @@ style and have not been backfilled.
 
 ### Features
 
-- **`indexerPages` is exported: one paging loop for the indexer reads `getAllNormalizedVtxos` does not cover.** `getAllNormalizedVtxos` pages a read by scripts. A read by outpoints, of virtual txs or of a chain had no exported pager, so a caller either wrote its own loop over `page` or read one page and stopped. The loop the SDK already runs under its own reads is now on the root. It follows the page the server reports, ends on a cursor that does not move, and throws past 1000 pages instead of returning a truncated read.
+- **`indexerPages` is exported: one paging loop for the indexer reads `getAllNormalizedVtxos` does not cover.** `getAllNormalizedVtxos` pages a read by scripts. `getVtxos` pages itself when no page is named, but other reads, such as virtual txs and chains, answer one page at a time and had no exported pager, so a caller either wrote its own loop over `page` or read one page and stopped. The loop the SDK already runs under its own reads is now on the root. It follows the page the server reports, ends on a cursor that does not move, and throws past 1000 pages instead of returning a truncated read.
 
 - **`RouteQuote.minAmount`: the least the recipient can get.** The `collab-exit` rail sets it, since the Executor takes its actual fee out of the payout, up to a cap the rail computes. An app that warned about it had to copy that formula. The most a payout can fall short is `quote.amount - (quote.minAmount ?? quote.amount)`. The other rails leave it unset.
 

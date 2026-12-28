@@ -186,9 +186,9 @@ const MAX_INDEXER_PAGES = 1000;
  * 500 ms before every page after the first.
  * @example
  * ```ts
- * const vtxos: VirtualCoin[] = [];
- * for await (const res of indexerPages((pageIndex) => indexer.getVtxos({ outpoints, pageIndex }))) {
- *     vtxos.push(...res.vtxos);
+ * const txs: string[] = [];
+ * for await (const res of indexerPages((pageIndex) => indexer.getVirtualTxs(txids, { pageIndex }))) {
+ *     txs.push(...res.txs);
  * }
  * ```
  */
