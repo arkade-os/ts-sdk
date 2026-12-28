@@ -1,5 +1,5 @@
 import { hex } from "@scure/base";
-import { Address, OutScript } from "@scure/btc-signer";
+import { Address, OutScript, ScriptNum } from "@scure/btc-signer";
 import { equalBytes } from "@scure/btc-signer/utils.js";
 import type { IWallet, VirtualCoin } from ".";
 import {
@@ -8,7 +8,10 @@ import {
     type ExecutorDelegation,
     type ExecutorInfo,
     type ExecutorProvider,
+    type ExecutorTemplate,
 } from "../providers/executor";
+import { isRetryableProviderError } from "../providers/availability";
+import type { CreateContractParams } from "../contracts/contractManager";
 import type { Contract } from "../contracts/types";
 import type { ContractFilter } from "../repositories/contractRepository";
 import {
@@ -18,7 +21,7 @@ import {
     executorKeysOf,
 } from "../contracts/handlers/executor";
 import { ArkadeContractHandler } from "../contracts/handlers/arkade";
-import { serializeArkadeContractParams } from "../arkade/program";
+import { serializeArkadeContractParams, type ArkadeProgramScript } from "../arkade/program";
 import { deriveDescriptorLeafPubKey, identityDescriptor } from "../identity/descriptor";
 import {
     type Network,
@@ -51,6 +54,9 @@ export const EXECUTOR_REQUEST_TIMEOUT_MS = 30_000;
 
 /** `supportsCollabExit` runs on every onchain route: a dead executor must not hold it for long. */
 const COLLAB_EXIT_PROBE_TIMEOUT_MS = 5_000;
+
+/** How many addresses `findCollabExits` asks the executor about at a time. */
+const COLLAB_EXIT_LOOKUPS = 4;
 
 /** How long a yes from `supportsCollabExit` is believed before the executor is asked again. */
 export const COLLAB_EXIT_SUPPORT_TTL_MS = 5 * 60_000;
@@ -775,6 +781,26 @@ interface RegistrationContext {
     server: string;
 }
 
+/** The contract row of a collab exit paying `destination`. */
+function collabExitRow(
+    script: ArkadeProgramScript,
+    address: string,
+    destination: string,
+): CreateContractParams {
+    return {
+        type: ArkadeContractHandler.type,
+        params: serializeArkadeContractParams({
+            program: script.program,
+            args: script.args,
+            operatorKey: script.keys.operatorKey,
+        }),
+        script: hex.encode(script.pkScript),
+        address,
+        label: "Delegated collaborative exit",
+        metadata: { [COLLAB_EXIT_DESTINATION_KEY]: destination },
+    };
+}
+
 /** Client-side watch registration with an executor. */
 export class ExecutorManagerImpl implements IExecutorManager {
     constructor(
@@ -813,14 +839,24 @@ export class ExecutorManagerImpl implements IExecutorManager {
     async supportsCollabExit(): Promise<boolean> {
         const at = this.collabExitSupportedAt;
         if (at !== undefined && Date.now() - at < COLLAB_EXIT_SUPPORT_TTL_MS) return true;
+        const supported = (await this.collabExitTemplate())?.status === "active";
+        if (supported) this.collabExitSupportedAt = Date.now();
+        return supported;
+    }
+
+    /**
+     * @internal Whether the executor lists `collab_exit`, at any status: it disables a template
+     * after repeated failures, which is when exits are stuck, and keeps their delegations.
+     */
+    async listsCollabExit(): Promise<boolean> {
+        return (await this.collabExitTemplate()) !== undefined;
+    }
+
+    private async collabExitTemplate(): Promise<ExecutorTemplate | undefined> {
         const templates = await this.executorProvider.listTemplates({
             signal: timeoutSignal(COLLAB_EXIT_PROBE_TIMEOUT_MS),
         });
-        const supported = templates.some(
-            (t) => t.id === COLLAB_EXIT_TEMPLATE_ID && t.status === "active",
-        );
-        if (supported) this.collabExitSupportedAt = Date.now();
-        return supported;
+        return templates.find((t) => t.id === COLLAB_EXIT_TEMPLATE_ID);
     }
 
     async registerCollabExit(
@@ -879,19 +915,78 @@ export class ExecutorManagerImpl implements IExecutorManager {
             throw new Error(`executor collab exit ${address} is ${delegation.status}`);
         }
         const manager = await this.wallet.getContractManager();
-        await manager.createContract({
-            type: ArkadeContractHandler.type,
-            params: serializeArkadeContractParams({
-                program: script.program,
-                args: script.args,
-                operatorKey: script.keys.operatorKey,
-            }),
-            script: hex.encode(script.pkScript),
-            address,
-            label: "Delegated collaborative exit",
-            metadata: { [COLLAB_EXIT_DESTINATION_KEY]: destination },
-        });
+        await manager.createContract(collabExitRow(script, address, destination));
         return { address, templateId: COLLAB_EXIT_TEMPLATE_ID, variables, delegation };
+    }
+
+    /**
+     * @internal The collab-exit contracts at `addresses`, for a wallet restored from its seed: the
+     * destination and fee cap they derive from are held by the executor alone. Its answers are not
+     * trusted: a contract is returned only if this wallet's key derives its address. Stores nothing.
+     * An address the executor fails to answer for is skipped; once it cannot be reached, the rest
+     * are not asked. The lookups share one deadline, so the likeliest addresses go first.
+     */
+    async findCollabExits(addresses: string[]): Promise<CreateContractParams[]> {
+        const found: CreateContractParams[] = [];
+        if (addresses.length === 0) return found;
+        const context = await this.lazyReads().context();
+        const signal = timeoutSignal(EXECUTOR_REQUEST_TIMEOUT_MS);
+        let unreachable = false;
+        for (let i = 0; i < addresses.length && !unreachable; i += COLLAB_EXIT_LOOKUPS) {
+            await Promise.all(
+                addresses.slice(i, i + COLLAB_EXIT_LOOKUPS).map(async (address) => {
+                    try {
+                        const row = await this.findCollabExit(context, address, signal);
+                        if (row) found.push(row);
+                    } catch (e) {
+                        unreachable ||= isRetryableProviderError(e);
+                        console.warn(`Failed to look for a collab exit at ${address}`, e);
+                    }
+                }),
+            );
+        }
+        return found;
+    }
+
+    private async findCollabExit(
+        { info, network, hrp, serverPubKey }: RegistrationContext,
+        address: string,
+        signal: AbortSignal | undefined,
+    ): Promise<CreateContractParams | undefined> {
+        const variables = await this.collabExitVariables(address, signal);
+        if (!variables) return undefined;
+        const int = (name: string) => Number(ScriptNum().decode(hex.decode(variables[name])));
+        const payout = hex.decode(variables.dest_script);
+        const { script } = collabExitContract(
+            { batchCosignerPubkey: info.batchCosignerPubkey, operatorPubkey: info.operatorPubkey },
+            await this.wallet.identity.compressedPublicKey(),
+            payout,
+            { maxFee: int("max_fee"), exitDelay: int("exit_delay") },
+        );
+        if (script.address(hrp, serverPubKey).encode() !== address) return undefined;
+        const destination = Address(network).encode(OutScript.decode(payout));
+        return collabExitRow(script, address, destination);
+    }
+
+    /** The variables of the collab exit the executor holds at `address`, if it holds one. */
+    private async collabExitVariables(
+        address: string,
+        signal: AbortSignal | undefined,
+    ): Promise<Record<string, string> | undefined> {
+        const read = () => this.executorProvider.getDelegation(address, { signal });
+        try {
+            const { delegation } = await read().catch((e) => {
+                // once more: the rate gate holds the request until the cooldown is over
+                if (e instanceof ExecutorRequestError && e.status === 429) return read();
+                throw e;
+            });
+            return delegation.templateId === COLLAB_EXIT_TEMPLATE_ID
+                ? delegation.variables
+                : undefined;
+        } catch (e) {
+            if (e instanceof ExecutorRequestError && e.status === 404) return undefined;
+            throw e;
+        }
     }
 
     async registerRenewal(
