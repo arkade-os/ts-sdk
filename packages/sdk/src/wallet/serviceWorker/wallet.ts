@@ -27,6 +27,7 @@ import {
 import type { VtxoReservation } from "../wallet";
 import { vtxoReservationScope } from "../vtxoReservationScope";
 import { requiresWalletScope, walletOperation, type WalletRequestBinding } from "./wallet-request";
+import { birthdaySeconds } from "../signerRotation";
 import { getNetwork, type NetworkName } from "../../networks";
 import {
     OperatorInfo,
@@ -477,6 +478,9 @@ class ServiceWorkerAssetManager extends ServiceWorkerReadonlyAssetManager implem
     }
 }
 
+const toBirthdaySeconds = (birthday?: Date) =>
+    birthday === undefined ? undefined : birthdaySeconds(birthday);
+
 /**
  * Service Worker-based wallet implementation for browser environments.
  *
@@ -510,6 +514,8 @@ class ServiceWorkerAssetManager extends ServiceWorkerReadonlyAssetManager implem
 interface ServiceWorkerWalletOptions {
     /** Start contract synchronization in the background; inspect provider connection state. */
     lazyInitialization?: boolean;
+    /** @see ReadonlyWalletConfig.birthday */
+    birthday?: Date;
     /** Defer boarding and history loading; render boarding.loaded=false as unknown. */
     lazyBoarding?: boolean;
     /** The operator's URL. */
@@ -612,6 +618,8 @@ export type ServiceWorkerWalletSetupOptions = ServiceWorkerWalletOptions & {
 
 type MessageBusInitConfig = {
     lazyInitialization?: boolean;
+    /** Unix seconds: structured-clones cleanly, unlike a Date through every transport. */
+    birthday?: number;
     wallet: SerializedIdentity;
     operatorUrl: string;
     delegateUrl?: string;
@@ -779,6 +787,7 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
             delegateUrl: options.delegateUrl,
             executorUrl: options.executorUrl,
             lazyInitialization: options.lazyInitialization,
+            birthday: toBirthdaySeconds(options.birthday),
             watcherConfig: options.watcherConfig,
         });
     }
@@ -2149,6 +2158,7 @@ export class ServiceWorkerWallet
             concurrentSpending: options.concurrentSpending,
             walletMode: options.walletMode,
             lazyInitialization: options.lazyInitialization,
+            birthday: toBirthdaySeconds(options.birthday),
             watcherConfig: options.watcherConfig,
             lookAheadWindow: options.lookAheadWindow,
             oneShotSubmit: options.oneShotSubmit,
