@@ -181,8 +181,7 @@ import {
     pruneExitBranches,
 } from "./exit/capture";
 import { createExitChainResolver, ExitDataSource } from "./exit/resolver";
-import { IndexerExitDataSource } from "./exit/indexerSource";
-import { OUTPOINT_QUERY_CHUNK_SIZE } from "../contracts/constants";
+import { DEFAULT_PAGE_SIZE, OUTPOINT_QUERY_CHUNK_SIZE } from "../contracts/constants";
 import {
     ArkError,
     ProviderUnavailableError,
@@ -4531,44 +4530,64 @@ export class Wallet
         const executor = this._executorManager;
         if (!executor) return;
         try {
-            const rows = await manager.getStoredContractsWithVtxos();
-            const known = new Set(rows.map(({ contract }) => contract.script));
-            const sends = [
-                ...new Set(rows.flatMap(({ vtxos }) => vtxos.flatMap((v) => v.arkTxId || []))),
-            ];
-            const source = new IndexerExitDataSource(this.indexerProvider);
-            const outpoints: Outpoint[] = [];
-            for (let i = 0; i < sends.length; i += OUTPOINT_QUERY_CHUNK_SIZE) {
-                const txs = await source.getVirtualTxs(
-                    sends.slice(i, i + OUTPOINT_QUERY_CHUNK_SIZE),
-                );
-                for (const [txid, psbt] of txs) {
-                    const tx = Transaction.fromPSBT(base64.decode(psbt));
-                    for (let vout = 0; vout < tx.outputsLength; vout++) {
-                        const { script } = tx.getOutput(vout);
-                        // 32 bytes: the anchor output is a shorter segwit program
-                        if (!script || segwitProgram(script)?.program.length !== 32) continue;
-                        if (!known.has(hex.encode(script))) outpoints.push({ txid, vout });
-                    }
-                }
-            }
-            const unspent = new Set<string>();
-            for (let i = 0; i < outpoints.length; i += OUTPOINT_QUERY_CHUNK_SIZE) {
-                const { vtxos } = await getNormalizedVtxos(this.indexerProvider, {
-                    outpoints: outpoints.slice(i, i + OUTPOINT_QUERY_CHUNK_SIZE),
-                    pageSize: OUTPOINT_QUERY_CHUNK_SIZE,
-                });
-                for (const v of vtxos) if (!isVtxoSpent(v)) unspent.add(v.script);
-            }
-            for (const script of unspent) {
-                const key = hex.decode(script).subarray(2);
-                await executor.restoreCollabExit(
-                    new ArkAddress(this.operatorPubkey, key, this.network.hrp).encode(),
-                );
+            // first: an executor that runs no collab exit is told no address
+            if (!(await executor.listsCollabExit())) return;
+            const addresses = await this.unknownSendAddresses(manager);
+            for (const row of await executor.findCollabExits(addresses)) {
+                await manager.createContract(row);
             }
         } catch (e) {
             console.warn("Failed to look for collab exits to restore", e);
         }
+    }
+
+    /**
+     * The addresses of the unspent outputs of the wallet's own sends that it holds no contract for,
+     * newest first.
+     */
+    private async unknownSendAddresses(manager: IContractManager): Promise<string[]> {
+        const rows = await manager.getStoredContractsWithVtxos();
+        const known = new Set(rows.map(({ contract }) => contract.script));
+        const sends = [
+            ...new Set(rows.flatMap(({ vtxos }) => vtxos.flatMap((v) => v.arkTxId || []))),
+        ];
+        const outpoints: Outpoint[] = [];
+        for (let i = 0; i < sends.length; i += OUTPOINT_QUERY_CHUNK_SIZE) {
+            const txids = sends.slice(i, i + OUTPOINT_QUERY_CHUNK_SIZE);
+            for await (const { txs } of indexerPages((pageIndex) =>
+                this.indexerProvider.getVirtualTxs(txids, {
+                    pageIndex,
+                    pageSize: DEFAULT_PAGE_SIZE,
+                }),
+            )) {
+                for (const psbt of txs) {
+                    const tx = Transaction.fromPSBT(base64.decode(psbt));
+                    for (let vout = 0; vout < tx.outputsLength; vout++) {
+                        const { script } = tx.getOutput(vout);
+                        const segwit = script && segwitProgram(script);
+                        // Arkade addresses are P2TR alone; the anchor is a shorter v1 program
+                        if (segwit?.version !== 1 || segwit.program.length !== 32) continue;
+                        if (!known.has(hex.encode(script!))) outpoints.push({ txid: tx.id, vout });
+                    }
+                }
+            }
+        }
+        const unspent: NormalizedVirtualCoin[] = [];
+        for (let i = 0; i < outpoints.length; i += OUTPOINT_QUERY_CHUNK_SIZE) {
+            const { vtxos } = await getNormalizedVtxos(this.indexerProvider, {
+                outpoints: outpoints.slice(i, i + OUTPOINT_QUERY_CHUNK_SIZE),
+                pageSize: OUTPOINT_QUERY_CHUNK_SIZE,
+            });
+            unspent.push(...vtxos.filter((v) => !isVtxoSpent(v)));
+        }
+        unspent.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+        return [...new Set(unspent.map((v) => v.script))].map((script) =>
+            new ArkAddress(
+                this.operatorPubkey,
+                hex.decode(script).subarray(2),
+                this.network.hrp,
+            ).encode(),
+        );
     }
 
     public readonly settlementConfig: SettlementConfig | false;

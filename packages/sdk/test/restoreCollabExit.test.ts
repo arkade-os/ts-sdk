@@ -7,7 +7,9 @@ import {
 } from "../src/script/executor/executorTemplate";
 import { ExecutorRequestError, type ExecutorProvider } from "../src/providers/executor";
 import { collectContracts } from "../src/repositories/contractRepository";
+import { FetchError } from "../src/utils/fetch";
 import { Transaction } from "../src/utils/transaction";
+import { ArkAddress } from "../src/script/address";
 import type { Outpoint, VirtualCoin } from "../src";
 import vectors from "./fixtures/executor/vectors.json";
 import {
@@ -29,14 +31,20 @@ afterEach(() => {
 
 /**
  * A wallet back from its seed: the indexer holds the coin it spent, and the send that paid its exit
- * contract, a friend and its change. `owner` is the key the Executor's exit was registered for.
+ * contract, `friends` and its change. A friend's coin is newer than the exit's, so it is asked about
+ * first. `owner` is the key the Executor's exit was registered for.
  */
 async function restoredWallet({
     owner,
     exitSpent = false,
+    friends = 1,
+    templateStatus = "active",
 }: {
     owner?: string;
     exitSpent?: boolean;
+    friends?: number;
+    /** Null when the Executor does not list the collab-exit template. */
+    templateStatus?: string | null;
 } = {}) {
     const getDelegation = vi.fn<ExecutorProvider["getDelegation"]>();
     const { wallet, indexer, contractRepository } = await makeStaticWalletForTest(
@@ -45,7 +53,10 @@ async function restoredWallet({
         {
             executorProvider: {
                 getInfo: async () => ({ version: "test", network: "mutinynet", ...keys }),
-                listTemplates: async () => [],
+                listTemplates: async () =>
+                    templateStatus === null
+                        ? []
+                        : [{ id: COLLAB_EXIT_TEMPLATE_ID, status: templateStatus }],
                 registerDelegation: async () => {
                     throw new Error("a restore registers nothing");
                 },
@@ -76,12 +87,15 @@ async function restoredWallet({
     });
 
     const own = wallet.defaultContractScript;
+    const friendScripts = Array.from({ length: friends }, (_, i) =>
+        i === 0 ? FRIEND_SCRIPT : `5120${String(i).padStart(64, "0")}`,
+    );
     const send = new Transaction();
     send.addInput({ txid: "aa".repeat(32), index: 0 });
     for (const [pkScript, amount] of [
         [exitScript, EXIT_SATS],
-        [FRIEND_SCRIPT, 5_000],
         [own, 25_000],
+        ...friendScripts.map((script) => [script, 5_000] as const),
     ] as const) {
         send.addOutput({ script: hex.decode(pkScript), amount: BigInt(amount) });
     }
@@ -101,12 +115,15 @@ async function restoredWallet({
             spentBy: "bb".repeat(32),
             arkTxId: send.id,
         },
+        coin({ txid: send.id, vout: 1 }, own, 25_000),
+        ...friendScripts.map((script, i) => ({
+            ...coin({ txid: send.id, vout: 2 + i }, script, 5_000),
+            createdAt: new Date(Date.now() - 60 * 60 * 1000),
+        })),
         {
             ...coin({ txid: send.id, vout: 0 }, exitScript, EXIT_SATS),
             ...(exitSpent ? { isSpent: true, settledBy: "cc".repeat(32) } : {}),
         },
-        coin({ txid: send.id, vout: 1 }, FRIEND_SCRIPT, 5_000),
-        coin({ txid: send.id, vout: 2 }, own, 25_000),
     ];
     indexer.getVtxos = async (opts) => ({
         vtxos: coins.filter(
@@ -120,7 +137,28 @@ async function restoredWallet({
     });
     const exitRow = async () =>
         (await collectContracts(contractRepository, { script: exitScript })).at(0);
-    return { wallet, getDelegation, exitRow, exitAddress, exitTxid: send.id };
+    const answer = getDelegation.getMockImplementation()!;
+    const friendAddress = new ArkAddress(
+        wallet.operatorPubkey,
+        hex.decode(FRIEND_SCRIPT.slice(4)),
+        wallet.network.hrp,
+    ).encode();
+    /** The first `times` lookups of the friend's address fail with `error`. */
+    const failFriend = (error: Error, times = Infinity) =>
+        getDelegation.mockImplementation(async (address, options) => {
+            if (address === friendAddress && times-- > 0) throw error;
+            return answer(address, options);
+        });
+    return {
+        wallet,
+        getDelegation,
+        exitRow,
+        exitAddress,
+        exitTxid: send.id,
+        friendAddress,
+        failFriend,
+        answer,
+    };
 }
 
 const keys = {
@@ -179,19 +217,87 @@ describe("restore() and a collab exit still pending", () => {
         await wallet.dispose();
     });
 
-    it("does not fail when the Executor is down, and finds the coin at the next restore", async () => {
-        const { wallet, getDelegation, exitRow } = await restoredWallet();
-        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-        getDelegation.mockRejectedValueOnce(new ExecutorRequestError("unreachable"));
-
-        await expect(wallet.restore()).resolves.toBeUndefined();
-        expect(warn).toHaveBeenCalledWith(
-            "Failed to look for collab exits to restore",
-            expect.any(ExecutorRequestError),
-        );
-        expect(await exitRow()).toBeUndefined();
+    it.each([
+        ["a 500", new ExecutorRequestError("internal", 500)],
+        ["a malformed answer", new Error("Invalid executor delegation")],
+    ])("goes on past a lookup that fails with %s", async (_, error) => {
+        const { wallet, getDelegation, exitRow, friendAddress, failFriend } =
+            await restoredWallet();
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        failFriend(error);
 
         await wallet.restore();
+
+        expect(getDelegation.mock.calls[0][0]).toBe(friendAddress);
+        expect(await exitRow()).toBeDefined();
+        await wallet.dispose();
+    });
+
+    it("goes on past an answer that lacks a variable", async () => {
+        const { wallet, getDelegation, exitRow, friendAddress, exitAddress, answer } =
+            await restoredWallet();
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        getDelegation.mockImplementation(async (address, options) => {
+            // the friend's address answers with the exit's variables, one of them missing
+            const details = await answer(exitAddress, options);
+            if (address !== friendAddress) return answer(address, options);
+            const { max_fee: _, ...variables } = details.delegation.variables;
+            return { ...details, delegation: { ...details.delegation, variables } };
+        });
+
+        await wallet.restore();
+
+        expect(warn).toHaveBeenCalledWith(
+            `Failed to look for a collab exit at ${friendAddress}`,
+            expect.any(Error),
+        );
+        expect(await exitRow()).toBeDefined();
+        await wallet.dispose();
+    });
+
+    it("asks again about an address the Executor rate limits", async () => {
+        const { wallet, getDelegation, friendAddress, failFriend } = await restoredWallet();
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        failFriend(new ExecutorRequestError("too many requests", 429), 1);
+
+        await wallet.restore();
+
+        const asked = getDelegation.mock.calls.filter(([address]) => address === friendAddress);
+        expect(asked).toHaveLength(2);
+        expect(warn).not.toHaveBeenCalled();
+        await wallet.dispose();
+    });
+
+    it("stops at an unreachable Executor, and finds the coin at the next restore", async () => {
+        const { wallet, getDelegation, exitRow, answer } = await restoredWallet({ friends: 6 });
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        getDelegation.mockRejectedValue(new FetchError("unreachable", {}));
+
+        await expect(wallet.restore()).resolves.toBeUndefined();
+        expect(getDelegation).toHaveBeenCalledTimes(4);
+        expect(warn).toHaveBeenCalled();
+        expect(await exitRow()).toBeUndefined();
+
+        getDelegation.mockImplementation(answer);
+        await wallet.restore();
+        expect(await exitRow()).toBeDefined();
+        await wallet.dispose();
+    });
+
+    it("tells no address to an Executor that does not list the template", async () => {
+        const { wallet, getDelegation } = await restoredWallet({ templateStatus: null });
+
+        await wallet.restore();
+
+        expect(getDelegation).not.toHaveBeenCalled();
+        await wallet.dispose();
+    });
+
+    it("finds the exit when the Executor has disabled the template", async () => {
+        const { wallet, exitRow } = await restoredWallet({ templateStatus: "disabled" });
+
+        await wallet.restore();
+
         expect(await exitRow()).toBeDefined();
         await wallet.dispose();
     });
