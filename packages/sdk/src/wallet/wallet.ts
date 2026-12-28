@@ -4339,8 +4339,15 @@ export class Wallet
      * for HD wallets, the single default pubkey otherwise. Throws on operational failure (a
      * truncated restore is loud), never because of identity/mode. Idempotent.
      *
-     * Ordering: scan → advance the HD watermark → inline VTXO pull → only THEN surface handler
-     * errors, so safely-discovered funds are recovered even when one handler failed.
+     * Ordering: scan → advance the HD watermark → inline VTXO pull → pending collab exits → only
+     * THEN surface handler errors, so safely-discovered funds are recovered even when one handler
+     * failed.
+     *
+     * With an `executorProvider` that lists the collab-exit template, it also stores again the
+     * contracts of collab exits still pending, which do not derive from the seed. To find them it
+     * sends the Executor the addresses of the unspent outputs of the wallet's own sends that it
+     * holds no contract for, other recipients' included. This step is best-effort: a failure is
+     * logged and does not reject `restore()`.
      *
      * @param opts.gapLimit - Consecutive-unused-index window. Default 20. A non-positive /
      * non-integer value throws synchronously.
