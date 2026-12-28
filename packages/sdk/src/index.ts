@@ -167,6 +167,9 @@ export {
     // wallet can follow the doc without re-implementing the chunk/page loop.
     getAllNormalizedVtxos,
     getNormalizedVtxos,
+    // Exported for the reads that answer one page at a time, such as virtual txs
+    // and chains. `getVtxos` pages itself when no page is named.
+    indexerPages,
     toOffchainInputFeeParams,
     collabExitResolver,
     assetMintResolver,

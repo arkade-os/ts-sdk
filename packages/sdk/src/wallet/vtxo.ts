@@ -175,7 +175,23 @@ export async function getNormalizedVtxos(
 
 const MAX_INDEXER_PAGES = 1000;
 
-/** Pages an indexer read by the server's `page`: arkd caps the size and maps index 0 to page 1. */
+/**
+ * Pages an indexer read by the server's `page`: arkd caps the size and maps index 0 to page 1.
+ *
+ * @param read - One request for the given `pageIndex`; anything that answers with a `page`.
+ * @throws when the server keeps reporting further pages past the ceiling, rather than
+ *   handing the caller a truncated read.
+ * @remarks
+ * No delay between pages is built in: `read` owns the pacing. `getAllNormalizedVtxos` waits
+ * 500 ms before every page after the first.
+ * @example
+ * ```ts
+ * const txs: string[] = [];
+ * for await (const res of indexerPages((pageIndex) => indexer.getVirtualTxs(txids, { pageIndex }))) {
+ *     txs.push(...res.txs);
+ * }
+ * ```
+ */
 export async function* indexerPages<T extends { page?: PageResponse }>(
     read: (pageIndex: number) => Promise<T>,
 ): AsyncGenerator<T> {
