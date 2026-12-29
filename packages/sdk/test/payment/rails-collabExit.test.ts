@@ -1,8 +1,9 @@
 import { hex } from "@scure/base";
 import { describe, expect, it, vi } from "vitest";
-import { ArkAddress } from "../../src";
+import { ArkAddress, SendDeadlineExceededError, type SendParams } from "../../src";
 import { collabExitRail, CollabExitReturnedError } from "../../src/payment/rails/collabExit";
 import type { CollabExitStatus } from "../../src/wallet/executor";
+import { assertSendDeadline } from "../../src/wallet/sendDeadline";
 import type { RouterContext } from "../../src/payment/types";
 
 const segwit = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
@@ -64,7 +65,7 @@ const limits = (l: { utxoMin?: bigint; utxoMax?: bigint; vtxoMax?: bigint } = {}
 
 const ctx = (
     send = vi.fn(async () => "txFUND"),
-    coins: unknown[] = [{ value: 100_000 }],
+    coins: unknown[] = [lasting(100_000)],
     operator = limits(),
     manager: object = events().manager,
 ): RouterContext => ({
@@ -153,7 +154,7 @@ describe("collabExitRail", () => {
 
     it("needs coins that cover the fee on top of the amount", async () => {
         const req = { raw: segwit, amount: 10_000 };
-        const holding = (value: number) => ctx(undefined, [{ value }]);
+        const holding = (value: number) => ctx(undefined, [lasting(value)]);
         expect(await rail().available!(req, holding(10_303))).toBe(false);
         expect(await rail().available!(req, holding(10_304))).toBe(true);
     });
@@ -175,9 +176,109 @@ describe("collabExitRail", () => {
                 { raw: segwit, amount: 10_000, selectedVtxos: coins as never },
                 ctx(),
             );
-        expect(await named({ value: 20_000 })).toBe(true);
-        expect(await named({ value: 5_000 })).toBe(false);
-        expect(await named({ value: 20_000 }, { value: 20_000, isSwept: true })).toBe(false);
+        expect(await named(lasting(20_000))).toBe(true);
+        expect(await named(lasting(5_000))).toBe(false);
+        expect(await named(lasting(20_000), lasting(20_000, { isSwept: true }))).toBe(false);
+    });
+
+    describe("the funding coins' expiry", () => {
+        const req = { raw: segwit, amount: 10_000 };
+        const inMinutes = (minutes: number) => new Date(Date.now() + minutes * 60_000);
+        const expiring = (minutes: number, value = 100_000) => ({
+            value,
+            expiresAt: inMinutes(minutes),
+        });
+
+        it("leaves a coin that expires within 75 minutes out of the balance", async () => {
+            const r = rail();
+            expect(await r.available!(req, ctx(undefined, [expiring(70)]))).toBe(false);
+            expect(await r.available!(req, ctx(undefined, [expiring(80)]))).toBe(true);
+            // 5,000 + 100,000 would cover it; only the 5,000 that lasts counts
+            expect(
+                await r.available!(req, ctx(undefined, [expiring(70), expiring(80, 5_000)])),
+            ).toBe(false);
+        });
+
+        it("refuses a coin whose expiry is a height or unknown", async () => {
+            const r = rail();
+            expect(
+                await r.available!(
+                    req,
+                    ctx(undefined, [{ value: 100_000, expiresAtHeight: 9_999 }]),
+                ),
+            ).toBe(false);
+            expect(await r.available!(req, ctx(undefined, [{ value: 100_000 }]))).toBe(false);
+        });
+
+        it("drops itself for a named coin under the floor, whatever else is named", async () => {
+            const named = (...coins: unknown[]) =>
+                rail().available!({ ...req, selectedVtxos: coins as never }, ctx());
+            expect(await named(expiring(80), expiring(70))).toBe(false);
+            expect(await named(expiring(80))).toBe(true);
+        });
+
+        it("passes the floor and a deadline to send, for the named coins and the unselected alike", async () => {
+            const send = vi.fn(async () => "txFUND");
+            const quote = await rail().quote(req, ctx(send));
+            // A quote held past the margin: both count from the send, not the quote.
+            vi.useFakeTimers({ toFake: ["Date"] });
+            vi.setSystemTime(Date.now() + 30 * 60_000);
+            const now = Math.floor(Date.now() / 1000);
+            try {
+                await (await quote.send()).settled();
+            } finally {
+                vi.useRealTimers();
+            }
+            const [[params]] = send.mock.calls as unknown as [[SendParams]];
+            expect(params.inputExpiryFloor).toEqual({ kind: "time", value: BigInt(now + 75 * 60) });
+            // 70 minutes under the floor: the reclaim's hour and its loop
+            expect(params.validUntil).toBe(now + 5 * 60);
+
+            const coin = lasting(20_000);
+            const named = await rail().quote({ ...req, selectedVtxos: [coin] as never }, ctx(send));
+            await (await named.send()).settled();
+            expect(send).toHaveBeenLastCalledWith({
+                recipients: [{ address: contract, amount: 10_304 }],
+                selectedVtxos: [coin],
+                inputExpiryFloor: { kind: "time", value: expect.any(BigInt) },
+                validUntil: expect.any(Number),
+            });
+        });
+
+        it("fails with nothing sent when the send waits past its deadline", async () => {
+            // the wallet's own check, after its lock was held for six minutes
+            const send = vi.fn(async ({ validUntil }: SendParams) => {
+                vi.setSystemTime(Date.now() + 6 * 60_000);
+                assertSendDeadline(validUntil);
+                return "txFUND";
+            });
+            const quote = await rail().quote(req, ctx(send as never));
+            vi.useFakeTimers({ toFake: ["Date"] });
+            try {
+                const handle = await quote.send();
+                const seen: string[] = [];
+                handle.subscribe((u) => seen.push(u.status));
+                await expect(handle.settled()).rejects.toThrow(SendDeadlineExceededError);
+                expect(seen).toEqual(["pending", "failed"]);
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it("registers nothing when the coins fall under the floor between the quote and the send", async () => {
+            const ex = executor();
+            const send = vi.fn(async () => "txFUND");
+            const quote = await rail(ex).quote(req, ctx(send, [expiring(80)]));
+            vi.useFakeTimers({ toFake: ["Date"] });
+            vi.setSystemTime(Date.now() + 10 * 60_000);
+            try {
+                await expect((await quote.send()).settled()).rejects.toThrow("outlive the reclaim");
+            } finally {
+                vi.useRealTimers();
+            }
+            expect(ex.registerCollabExit).not.toHaveBeenCalled();
+            expect(send).not.toHaveBeenCalled();
+        });
     });
 
     it("quotes the executor's intent fee, then funds the contract with it after registering", async () => {
@@ -190,18 +291,22 @@ describe("collabExitRail", () => {
         expect(await handle.settled()).toEqual(funded);
         expect(handle.status).toBe("settled");
         expect(ex.registerCollabExit).toHaveBeenCalledWith(segwit, { maxFee: 804 });
-        expect(send).toHaveBeenCalledWith({ address: contract, amount: 10_304 });
+        expect(send).toHaveBeenCalledWith({
+            recipients: [{ address: contract, amount: 10_304 }],
+            inputExpiryFloor: { kind: "time", value: expect.any(BigInt) },
+            validUntil: expect.any(Number),
+        });
         expect(ex.registerCollabExit.mock.invocationCallOrder[0]).toBeLessThan(
             send.mock.invocationCallOrder[0],
         );
     });
 
     it("prices an expiry-based fee program on the funding's earliest input", async () => {
-        const soon = { expiresAt: new Date(Date.now() + 60_000) };
-        const late = { expiresAt: new Date(Date.now() + 86_400_000) };
+        const soon = { value: 100_000, expiresAt: new Date(Date.now() + 80 * 60_000) };
+        const late = { value: 100_000, expiresAt: new Date(Date.now() + 86_400_000) };
         const wallet = ctx(undefined, [late, soon], {
             ...limits(),
-            fees: { intentFee: { offchainInput: "expiry - now() < 3600.0 ? 50.0 : 10.0" } },
+            fees: { intentFee: { offchainInput: "expiry - now() < 7200.0 ? 50.0 : 10.0" } },
         });
         expect((await rail().quote({ raw: segwit, amount: 10_000 }, wallet)).fee).toBe(50);
         const named = { raw: segwit, amount: 10_000, selectedVtxos: [late] as never };
@@ -441,7 +546,7 @@ describe("collabExitRail", () => {
             expect(
                 await rail().available!(
                     { ...req, amount: 99_000 },
-                    ctx(undefined, [{ value: 1_000_000 }], limits({ utxoMax: -1n })),
+                    ctx(undefined, [lasting(1_000_000)], limits({ utxoMax: -1n })),
                 ),
             ).toBe(true);
         });

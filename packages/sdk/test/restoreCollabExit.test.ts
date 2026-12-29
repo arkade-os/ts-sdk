@@ -222,7 +222,7 @@ describe("restore() and a collab exit still pending", () => {
             status: "pending",
         });
         const sendBack = vi.spyOn(wallet, "send").mockResolvedValue("dd".repeat(32));
-        await wallet.refreshExecutorWatches();
+        await wallet.reclaimCollabExits();
         expect(sendBack).toHaveBeenCalledExactlyOnceWith({
             recipients: [{ address: await wallet.getAddress(), amount: EXIT_SATS }],
             selectedVtxos: [expect.objectContaining({ txid: exitTxid, vout: 0 })],

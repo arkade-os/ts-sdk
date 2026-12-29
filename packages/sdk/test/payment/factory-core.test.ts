@@ -16,7 +16,11 @@ const wallet = (
             getInfo: vi.fn().mockResolvedValue({ fees: { intentFee: {}, txFeeRate: "1" } }),
         },
         getExecutorManager: vi.fn().mockResolvedValue(executor),
-        getSpendableVtxos: vi.fn().mockResolvedValue([{ value: 100_000 }]),
+        getSpendableVtxos: vi
+            .fn()
+            .mockResolvedValue([
+                { value: 100_000, expiresAt: new Date(Date.now() + 2 * 3_600_000) },
+            ]),
         getOperatorInfo: async () => ({
             utxoMinAmount: 0n,
             utxoMaxAmount: -1n,
