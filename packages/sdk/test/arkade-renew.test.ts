@@ -21,14 +21,18 @@ vi.mock("../src/arkade/batch", async (importOriginal) => {
 
 const xOnly = () => schnorr.getPublicKey(schnorr.utils.randomSecretKey());
 const emulatorPubkey = "02" + hex.encode(xOnly());
-const renewable = arkade.programFromArtifact(
-    JSON.parse(
-        readFileSync(
-            new URL("./fixtures/arkadec/renewable.artifact.json", import.meta.url),
-            "utf8",
+const fixture = (name: string) =>
+    arkade.programFromArtifact(
+        JSON.parse(
+            readFileSync(
+                new URL(`./fixtures/arkadec/${name}.artifact.json`, import.meta.url),
+                "utf8",
+            ),
         ),
-    ),
-);
+    );
+const renewable = fixture("anyone_renews");
+/** Its covenant is `requireRenewal`, which refuses every proof but a `register` one. */
+const registerOnly = fixture("register_only");
 
 /** `renewable` whose `renew` leaf also requires `tapscript` (a condition, a timelock, ...). */
 function renewableWith(
@@ -620,6 +624,48 @@ describe("renewProgramContractOutputs", () => {
         );
         expect(warn).toHaveBeenCalledTimes(1);
         warn.mockRestore();
+    });
+
+    /** A `requireRenewal` coin, and an emulator that refuses to sign `refused` proofs. */
+    async function registerOnlyCoin(refused: "register" | "delete") {
+        const { ark, registerIntent, deleteIntent } = await keeper(() =>
+            (async function* () {
+                throw new Error("stream closed");
+            })(),
+        );
+        vi.mocked(ark.emulator!.submitIntent).mockImplementation(async ({ proof, message }) => {
+            if (message.type === refused) throw new Error(`refused the ${refused} proof`);
+            return proof;
+        });
+        const contract = ark.contract(registerOnly, { owner: xOnly() });
+        const coin = {
+            ...mintCoin(5000),
+            script: hex.encode(contract.pkScript),
+            status: { confirmed: true },
+        } as unknown as VirtualCoin;
+        return { ark, target: { contract, coin }, registerIntent, deleteIntent };
+    }
+
+    it("registers without a delete proof when the covenant refuses one, and warns on failure", async () => {
+        const { ark, target, registerIntent, deleteIntent } = await registerOnlyCoin("delete");
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+        await expect(arkade.renewProgramContractOutputs(ark, [target])).rejects.toThrow(
+            /stream closed/,
+        );
+        expect(registerIntent).toHaveBeenCalledTimes(1);
+        expect(deleteIntent).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledTimes(1);
+        warn.mockRestore();
+    });
+
+    it("registers nothing when the emulator refuses the register proof", async () => {
+        const { ark, target, registerIntent } = await registerOnlyCoin("register");
+
+        await expect(arkade.renewProgramContractOutputs(ark, [target])).rejects.toThrow(
+            /refused the register proof/,
+        );
+        expect(registerIntent).not.toHaveBeenCalled();
     });
 
     it("leaves no listener on the caller's signal", async () => {
