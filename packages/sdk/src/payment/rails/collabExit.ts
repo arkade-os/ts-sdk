@@ -14,8 +14,12 @@ import type { FeeInfo } from "../../providers/ark";
 import { offboardDestinationScript } from "../../wallet/ramps";
 import { DUST_AMOUNT } from "../../wallet/utils";
 import { canSpendOffchain, type NormalizedExtendedVirtualCoin } from "../../wallet/vtxo";
+import { meetsInputExpiryFloor } from "../../wallet/sendInputExpiry";
+import type { InputExpiryFloor } from "../../wallet";
 import { segwitProgram } from "../../script/executor/executorTemplate";
-import type { IExecutorManager } from "../../wallet/executor";
+import type { CollabExitStatus, IExecutorManager } from "../../wallet/executor";
+import { ArkAddress } from "../../script/address";
+import type { IContractManager } from "../../contracts/contractManager";
 
 export const COLLAB_EXIT_RAIL = "collab-exit";
 
@@ -25,7 +29,130 @@ const MAX_FEE_ROUNDS = 32;
 /** Sats the executor may charge over the quote at least: room for the operator to raise its fee. */
 const MIN_FEE_HEADROOM = 500;
 
-type CollabExitExecutor = Pick<IExecutorManager, "supportsCollabExit" | "registerCollabExit">;
+/** Minutes the funding send may take to reach the operator, a wait for the wallet included. */
+const FUNDING_WAIT_MINUTES = 5;
+
+/**
+ * Minutes a funding coin must outlive the send, so it can still be sent back offchain: the
+ * reclaim takes it after 60, its loop runs every 10, and the send's own wait is the margin.
+ */
+const FUNDING_EXPIRY_MARGIN_MINUTES = 60 + 10 + FUNDING_WAIT_MINUTES;
+
+const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+/** The floor from `now`: the reclaim's hour counts from the send, so `send` takes its own. */
+function fundingFloor(now = nowSeconds()): InputExpiryFloor {
+    return { kind: "time", value: BigInt(now + FUNDING_EXPIRY_MARGIN_MINUTES * 60) };
+}
+
+type CollabExitExecutor = Pick<
+    IExecutorManager,
+    "supportsCollabExit" | "registerCollabExit" | "collabExitStatus"
+>;
+
+/**
+ * The executor did not exit the coin and the wallet took it back: the recipient was not paid,
+ * unless a manual `settle` chose to pay them (see {@link CollabExitStatus}).
+ */
+export class CollabExitReturnedError extends Error {
+    constructor(
+        /** The transaction that took the coin back, when the wallet recorded it. */
+        readonly txid?: string,
+    ) {
+        super(
+            `${COLLAB_EXIT_RAIL}: the executor did not exit the coin; the wallet took it back` +
+                (txid ? ` in ${txid}` : ""),
+        );
+        this.name = "CollabExitReturnedError";
+    }
+}
+
+/**
+ * How often a waiting payment reads its exit again without an event: a wallet may have no event
+ * stream, and a batch spend's event can arrive before its txid is recorded.
+ */
+const EXIT_REREAD_INTERVAL_MS = 60 * 1000;
+
+/** Timed reads per payment: three hours. Counted, so a suspended app still has some left. */
+const EXIT_REREADS = 3 * 60;
+
+/**
+ * Resolves once the executor exits the coin `fundingTxid` paid to `address`, and rejects with
+ * {@link CollabExitReturnedError} once the wallet takes it back. Stays pending if the wallet is
+ * disposed first, or if the exit is still unknown when the three-hour read budget ends: the
+ * subscription ends with it, and only {@link IExecutorManager.collabExitStatus} follows it after.
+ */
+async function untilExitLands(
+    manager: IContractManager,
+    executor: CollabExitExecutor,
+    address: string,
+    fundingTxid: string,
+): Promise<CollabExitStatus> {
+    const script = hex.encode(ArkAddress.decode(address).pkScript);
+    // Nothing to watch: the payment stays pending, as its outcome is not known.
+    if (manager.isDisposed) return new Promise<never>(() => {});
+    return new Promise<CollabExitStatus>((resolve, reject) => {
+        let finished = false;
+        let reading = false;
+        let again = false;
+        let unsubscribe: (() => void) | undefined;
+        let timer: ReturnType<typeof setInterval> | undefined;
+        const stop = (): void => {
+            unsubscribe?.();
+            clearInterval(timer);
+        };
+        const finish = (settle: () => void): void => {
+            finished = true;
+            stop();
+            settle();
+        };
+        // One read at a time; an event during a read asks for one more after it.
+        const read = async (): Promise<void> => {
+            if (reading) {
+                again = true;
+                return;
+            }
+            reading = true;
+            try {
+                do {
+                    // A read asks the wallet for its contract manager, which would start it again.
+                    if (manager.isDisposed) return stop();
+                    again = false;
+                    try {
+                        const status = await executor.collabExitStatus(address, fundingTxid);
+                        if (finished) return;
+                        if (status.status === "exited") return finish(() => resolve(status));
+                        if (status.status === "returned") {
+                            return finish(() => reject(new CollabExitReturnedError(status.txid)));
+                        }
+                    } catch (e) {
+                        // The money is not known to be back: a failed read is not a failed payment.
+                        console.warn(
+                            `${COLLAB_EXIT_RAIL}: failed to read the exit of ${fundingTxid}`,
+                            e,
+                        );
+                    }
+                } while (again && !finished);
+            } finally {
+                reading = false;
+            }
+        };
+        unsubscribe = manager.onContractEvent((event) => {
+            if (event.type === "connection_reset" || event.contractScript === script) void read();
+        });
+        void read();
+        let left = EXIT_REREADS;
+        timer = setInterval(() => {
+            // The last tick drops the subscription too: past the budget only an app's own
+            // collabExitStatus can follow the payment, and an abandoned handle must not keep
+            // the wallet's listener alive for the life of the process.
+            if (--left === 0) stop();
+            void read();
+        }, EXIT_REREAD_INTERVAL_MS);
+        // A pending payment must not keep a process alive.
+        (timer as { unref?: () => void }).unref?.();
+    });
+}
 
 /** What the operator takes of the payout, as numbers; `-1` is no limit. */
 interface PayoutLimits {
@@ -88,16 +215,26 @@ function segwitScript(address: string): Uint8Array | undefined {
     }
 }
 
-/** The coins `send` can fund the contract with: the named ones, else those it would pick from. */
+/**
+ * The coins `send` can fund the contract with. All must outlive `floor`, since the contract's coin
+ * takes its earliest input's expiry: one named coin under it leaves none.
+ */
 async function fundingCoins(
     wallet: RouterContext["wallet"],
     selected: NormalizedExtendedVirtualCoin[] | undefined,
+    floor: InputExpiryFloor,
 ): Promise<NormalizedExtendedVirtualCoin[]> {
     if (selected) {
         const now = { timestamp: new Date() };
-        return selected.every((coin) => canSpendOffchain(coin, now)) ? selected : [];
+        return selected.every(
+            (coin) => canSpendOffchain(coin, now) && meetsInputExpiryFloor(coin, floor),
+        )
+            ? selected
+            : [];
     }
-    return wallet.getSpendableVtxos({ withRecoverable: false, genericallySpendableOnly: true });
+    return (
+        await wallet.getSpendableVtxos({ withRecoverable: false, genericallySpendableOnly: true })
+    ).filter((coin) => meetsInputExpiryFloor(coin, floor));
 }
 
 /**
@@ -141,13 +278,18 @@ function exitFee(fees: FeeInfo, amount: number, script: Uint8Array, expiry?: Dat
  * contract offchain and the executor exits it in its next batch, without the wallet online.
  *
  * The executor takes its fee from the funded total: up to twice the quote, or the quote plus 500
- * sats if that is more, and never below the operator's minimum payout. The recipient gets exactly `quote.amount`
- * only when it charges the quoted fee.
+ * sats if that is more, and never below the operator's minimum payout. The recipient gets exactly
+ * `quote.amount` only when it charges the quoted fee, and never less than `quote.minAmount`.
  *
  * Sends to one destination at one fee share a contract: the executor exits its coins one at a
  * time, so a second payment waits for the first one's batch.
  *
- * The handle ends at `sent` once the contract is funded.
+ * The handle reports `sent` once the contract is funded, `settled` once the recipient is paid, and
+ * `failed` with {@link CollabExitReturnedError} once the money came back. **`settled()` waits for
+ * the batch, or over an hour when the exit fails**; after three hours the handle stops watching, so
+ * a payment still in doubt stays pending and only {@link IExecutorManager.collabExitStatus} follows
+ * it: unblock a UI on `sent`, or pass `timeoutMs`. Store `contractAddress` and `txid` of the `sent`
+ * result to ask later, after a restart too.
  */
 export function collabExitRail(deps: {
     executor: () => Promise<CollabExitExecutor | undefined>;
@@ -168,7 +310,7 @@ export function collabExitRail(deps: {
             const executor = await deps.executor();
             if (!executor) return false;
             if (!(await executor.supportsCollabExit())) return false;
-            const coins = await fundingCoins(ctx.wallet, selectionOf(req));
+            const coins = await fundingCoins(ctx.wallet, selectionOf(req), fundingFloor());
             const balance = coins.reduce((sum, coin) => sum + coin.value, 0);
             if (balance < amount) return false;
             const { limits, fees } = await operatorTerms(ctx.wallet);
@@ -197,7 +339,9 @@ export function collabExitRail(deps: {
                 fees,
                 amount,
                 script,
-                fundingExpiry(selectedVtxos ?? (await fundingCoins(ctx.wallet, undefined))),
+                fundingExpiry(
+                    selectedVtxos ?? (await fundingCoins(ctx.wallet, undefined, fundingFloor())),
+                ),
             );
             const late = limitViolation(limits, amount, fee);
             if (late) throw new Error(`${COLLAB_EXIT_RAIL}: ${late}`);
@@ -212,19 +356,42 @@ export function collabExitRail(deps: {
                 amount,
                 fee,
                 total,
+                minAmount: total - maxFee,
                 send: async () =>
                     makeHandle(COLLAB_EXIT_RAIL, async (emit) => {
+                        const now = nowSeconds();
+                        const inputExpiryFloor = fundingFloor(now);
+                        // Before registering: a quote held a while can find its coins short of a
+                        // floor taken from now, and a contract must not be left unfunded.
+                        const coins = await fundingCoins(
+                            ctx.wallet,
+                            selectedVtxos,
+                            inputExpiryFloor,
+                        );
+                        if (coins.reduce((sum, coin) => sum + coin.value, 0) < total) {
+                            throw new Error(
+                                `${COLLAB_EXIT_RAIL}: too few coins outlive the reclaim to fund ${total} sats`,
+                            );
+                        }
                         const { address: contract } = await executor.registerCollabExit(address, {
                             maxFee,
                         });
-                        const txid = selectedVtxos
-                            ? await ctx.wallet.send({
-                                  recipients: [{ address: contract, amount: total }],
-                                  selectedVtxos,
-                              })
-                            : await ctx.wallet.send({ address: contract, amount: total });
-                        const result = { railId: COLLAB_EXIT_RAIL, txid };
+                        // Taken before funding: asked after a dispose, the wallet starts a new one.
+                        const manager = await ctx.wallet.getContractManager();
+                        const txid = await ctx.wallet.send({
+                            recipients: [{ address: contract, amount: total }],
+                            ...(selectedVtxos ? { selectedVtxos } : {}),
+                            inputExpiryFloor,
+                            validUntil: now + FUNDING_WAIT_MINUTES * 60,
+                        });
+                        const result = {
+                            railId: COLLAB_EXIT_RAIL,
+                            txid,
+                            contractAddress: contract,
+                        };
                         emit({ status: "sent", result });
+                        await untilExitLands(manager, executor, contract, txid);
+                        emit({ status: "settled", result });
                         return result;
                     }),
             };

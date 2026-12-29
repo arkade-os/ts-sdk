@@ -148,6 +148,28 @@ describe("signerRetiredBefore", () => {
 
     it("fails open for a birthday in the future, minted under a wrong clock", () => {
         expect(signerRetiredBefore(1n, new Date(Date.now() + 60_000))).toBe(false);
+        expect(signerRetiredBefore(0n, new Date(Date.now() + 60_000), 1)).toBe(false);
+    });
+
+    describe("with a pinned retirement date", () => {
+        it("retires a signer pinned before the birthday, whatever its cutoff", () => {
+            expect(signerRetiredBefore(0n, birthday, BORN - 1)).toBe(true);
+            expect(signerRetiredBefore(BigInt(BORN + DAY), birthday, BORN - 1)).toBe(true);
+        });
+
+        it("applies no margin to the pinned date, and keeps the signer at equality", () => {
+            expect(signerRetiredBefore(0n, birthday, BORN)).toBe(false);
+            expect(signerRetiredBefore(0n, birthday, BORN + 1)).toBe(false);
+        });
+
+        it("still applies the cutoff test when the pinned date does not retire it", () => {
+            expect(signerRetiredBefore(BigInt(BORN - 31 * DAY), birthday, BORN)).toBe(true);
+        });
+
+        it("fails open without a usable birthday", () => {
+            expect(signerRetiredBefore(0n, undefined, 1)).toBe(false);
+            expect(signerRetiredBefore(0n, new Date(Number.NaN), 1)).toBe(false);
+        });
     });
 });
 

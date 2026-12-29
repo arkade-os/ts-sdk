@@ -1,0 +1,24 @@
+pragma arkade ^0.3.0;
+
+// The delegated renewal path: from renewal_window seconds before its batch's expiry, and past it,
+// anyone may move the coin into the next batch, keeping its address, full value and assets.
+// - No party signs a renewal, so a dishonest operator (with the emulator, where the network has one)
+//   could move the coin anywhere through the renew leaf.
+// - Nothing else is kept: a contract with packet state must override checkRenewal(), or whoever
+//   renews can drop or rewrite that state.
+// When to extend Renewable, and when not to:
+// https://github.com/arkade-os/ts-sdk/blob/master/packages/spellbook/lib/lifecycle/README.md
+abstract contract Renewable(int renewal_window) {
+  // Not virtual: no extender can drop the covenant, or replace the leaf an executor renews through.
+  function renew() {
+    requireRenewal(renewal_window);
+    checkRenewal();
+  }
+
+  function renew(signature operatorSig) tapscript {
+    require(checkSig(operatorSig, tweak(operator, renew)));
+  }
+
+  // What the extending contract requires of a renewal on top of requireRenewal.
+  virtual private function checkRenewal() {}
+}

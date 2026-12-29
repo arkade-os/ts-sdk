@@ -167,6 +167,9 @@ export {
     // wallet can follow the doc without re-implementing the chunk/page loop.
     getAllNormalizedVtxos,
     getNormalizedVtxos,
+    // Exported for callers that want bounded pages of the other reads, such as
+    // virtual txs and chains. `getVtxos` pages itself when no page is named.
+    indexerPages,
     toOffchainInputFeeParams,
     collabExitResolver,
     assetMintResolver,
@@ -573,6 +576,8 @@ import {
     DELEGATION_STATUS_KEY,
     DelegatedWallet,
     CollabExitRegistration,
+    CollabExitOutcome,
+    CollabExitStatus,
     DelegationOptions,
     ExecutorManagerImpl,
     ExecutorWatchMetadata,
@@ -1329,6 +1334,8 @@ export type {
     ExecutorWatchMetadata,
     ExecutorWatchRegistration,
     CollabExitRegistration,
+    CollabExitOutcome,
+    CollabExitStatus,
     RegistrationOptions,
     // Repositories
     ManagedConnection,

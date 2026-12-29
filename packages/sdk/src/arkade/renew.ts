@@ -49,8 +49,11 @@ export interface ProgramContractRenewTarget {
  * while their owners are offline. Returns the commitment txid.
  *
  * A renewal that fails or is aborted after registering deletes its intent, freeing the coins for a
- * retry. `signal` is honoured until the batch's forfeits are being sent; from then on the renewal
- * waits for the batch to finalize or fail, since it may commit either way.
+ * retry. A covenant that accepts no `delete` proof, as one calling `requireRenewal` does not, still
+ * renews, but its intent cannot be withdrawn: retries fail until arkd drops it.
+ *
+ * `signal` is honoured until the batch's forfeits are being sent; from then on the renewal waits
+ * for the batch to finalize or fail, since it may commit either way.
  */
 export async function renewProgramContractOutputs(
     client: Arkade,
@@ -206,16 +209,20 @@ export async function renewProgramContractOutputs(
         Extension.create(packets).txOut(),
     ];
     const deleteMessage: Proof.DeleteMessage = { type: "delete", expire_at: 0 };
-    // The delete proof is signed up front, as Wallet.settle does, so a failure can always withdraw
-    // the intent. It carries the same outputs, so the emulator runs the covenant on it and signs.
-    const [signedProof, deleteProof] = await Promise.all(
-        [message, deleteMessage].map((m) => {
-            const proof = Proof.create(m, coins, outputs);
-            const psbt = base64.encode(proof.toPSBT());
-            // With no emulator the proof goes unsigned, and the operator signs it on receipt.
-            return emulator ? emulator.submitIntent({ proof: psbt, message: m }) : psbt;
-        }),
-    );
+    const sign = async (m: Proof.RegisterMessage | Proof.DeleteMessage) => {
+        const psbt = base64.encode(Proof.create(m, coins, outputs).toPSBT());
+        // With no emulator the proof goes unsigned, and the operator signs it on receipt.
+        return emulator ? emulator.submitIntent({ proof: psbt, message: m }) : psbt;
+    };
+    // The delete proof is signed up front, as Wallet.settle does, so a failure can withdraw the
+    // intent. Best-effort: it runs the covenant too, which may accept `register` proofs only.
+    const [signedProof, withdraw] = await Promise.all([
+        sign(message),
+        sign(deleteMessage).then(
+            (proof) => () => arkProvider.deleteIntent({ proof, message: deleteMessage }),
+            (refusal: unknown) => () => Promise.reject(refusal),
+        ),
+    ]);
     // Checked last thing before registering, which an abort would otherwise have to undo.
     if (opts.signal?.aborted) throw new Error(ABORTED);
     const abort = new AbortController();
@@ -276,15 +283,13 @@ export async function renewProgramContractOutputs(
         // A left intent holds the coins until arkd drops it, failing retries with "duplicated
         // input". Not once forfeiting: the batch may still commit them.
         if (registering && !forfeiting) {
-            await arkProvider
-                .deleteIntent({ proof: deleteProof, message: deleteMessage })
-                .catch((e) => {
-                    if (isNoMatchingIntentsError(e)) return;
-                    console.warn(
-                        `renewProgramContractOutputs: failed to delete the intent for [${outpoints.join(",")}]; retries fail until arkd drops it`,
-                        e,
-                    );
-                });
+            await withdraw().catch((e) => {
+                if (isNoMatchingIntentsError(e)) return;
+                console.warn(
+                    `renewProgramContractOutputs: failed to delete the intent for [${outpoints.join(",")}]; retries fail until arkd drops it`,
+                    e,
+                );
+            });
         }
         throw error;
     } finally {

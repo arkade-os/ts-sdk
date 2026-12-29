@@ -568,8 +568,18 @@ describe("discoverMarkets with a listed solver whose card did not arrive", () =>
 });
 
 describe("validatePlan", () => {
-    const plan = (give: "base" | "quote", giveAmount: bigint) =>
-        planOffer({ market: btcUsd, give, feedValue: 100000, giveAmount, safetyBps: 0 });
+    const plan = (
+        give: "base" | "quote",
+        giveAmount: bigint,
+        limits: Partial<DiscoveredMarket> = {},
+    ) =>
+        planOffer({
+            market: { ...btcUsd, ...limits },
+            give,
+            feedValue: 100000,
+            giveAmount,
+            safetyBps: 0,
+        });
 
     it("accepts a plan within balance and limits", () => {
         expect(
@@ -592,13 +602,22 @@ describe("validatePlan", () => {
         );
     });
 
-    it("enforces the card give-side floor the SDK limits omit", () => {
-        // 700 sats pays out ~$0.70 — above the converted receive minimum ($0.50),
-        // but below the card's 1,000-sat min_base_amount; the solver would reject
-        // this at fill, so the maker must flag it up front
-        expect(validatePlan(plan("base", BigInt(700)), BigInt(20_000), BigInt(330))).toBe(
-            "below-min",
-        );
+    it.each([
+        ["base", 700n, {}],
+        ["quote", 70_000n, { max_quote_amount: "63000" }],
+    ] as const)(
+        "accepts a %s deposit of %s that only its own limits exclude",
+        (give, amount, limits) => {
+            expect(validatePlan(plan(give, amount, limits), 100_000n, 330n)).toBeUndefined();
+        },
+    );
+
+    it.each([
+        ["base", "quote", { min_base_amount: "0", max_base_amount: "0" }],
+        ["quote", "base", { min_quote_amount: "0", max_quote_amount: "0" }],
+    ] as const)("serves a one-way row giving %s, not %s", (served, unserved, limits) => {
+        expect(validatePlan(plan(served, 10_000n, limits), 10_000n, 330n)).toBeUndefined();
+        expect(validatePlan(plan(unserved, 10_000n, limits), 10_000n, 330n)).toBe("side-disabled");
     });
 
     it("flags a btc side below dust", () => {

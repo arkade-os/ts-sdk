@@ -1,0 +1,96 @@
+{
+  "formatVersion": 1,
+  "contractName": "RegisterOnly",
+  "constructorInputs": [
+    {
+      "name": "owner",
+      "type": "pubkey"
+    }
+  ],
+  "functions": [
+    {
+      "name": "renew",
+      "arkade": {
+        "inputs": [],
+        "asm": [
+          "OP_PUSHEXPIRY",
+          "86400",
+          "OP_SUB",
+          "OP_CHECKTIME",
+          "OP_VERIFY",
+          "0x74797065",
+          "OP_INSPECTINTENTMESSAGE",
+          "OP_VERIFY",
+          "0x7265676973746572",
+          "OP_EQUALVERIFY",
+          "0x6f6e636861696e5f6f75747075745f696e6465786573",
+          "OP_INSPECTINTENTMESSAGE",
+          "OP_VERIFY",
+          "0x5b5d",
+          "OP_EQUALVERIFY",
+          "OP_PUSHCURRENTINPUTINDEX",
+          "1",
+          "OP_SUB",
+          "7",
+          "0",
+          "OP_TUNNEL"
+        ]
+      },
+      "leaves": [
+        {
+          "name": "renew",
+          "witness": [
+            {
+              "name": "operatorSig",
+              "type": "signature",
+              "encoding": "schnorr-64",
+              "injected": true
+            }
+          ],
+          "asm": [
+            "<OPERATOR_KEY:renew>",
+            "OP_CHECKSIG"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "unilateral",
+      "leaves": [
+        {
+          "name": "unilateral",
+          "witness": [
+            {
+              "name": "ownerSig",
+              "type": "signature",
+              "encoding": "schnorr-64"
+            }
+          ],
+          "asm": [
+            "<OPERATOR_EXIT_DELAY>",
+            "OP_CHECKSEQUENCEVERIFY",
+            "OP_DROP",
+            "<owner>",
+            "OP_CHECKSIG"
+          ]
+        }
+      ]
+    }
+  ],
+  "codeHash": "sha256:f488133b866456bf161663b64e0e9efad3ab96caba3c8735ee20d2101d152c1d",
+  "source": {
+    "entry": "register_only.ark",
+    "files": {
+      "register_only.ark": "pragma arkade ^0.2.0;\n\n// A coin anyone may renew near its expiry, its covenant accepting only a `register` intent proof.\ncontract RegisterOnly(pubkey owner) {\n  function renew() {\n    requireRenewal(86400);\n  }\n\n  function renew(signature operatorSig) tapscript {\n    require(checkSig(operatorSig, tweak(operator, renew)));\n  }\n\n  function unilateral(signature ownerSig) tapscript {\n    require(older(operatorExitDelay));\n    require(checkSig(ownerSig, owner));\n  }\n}\n"
+    }
+  },
+  "compiler": {
+    "name": "arkadec",
+    "version": "0.2.0",
+    "options": {
+      "optimize": true
+    }
+  },
+  "updatedAt": "2026-12-28T16:10:42.581+00:00",
+  "fingerprint": "sha256:4a10cad8a6b4493dc1cc69da69ad3bbb41ad29662ccdc74c434932ad32dc892a"
+}

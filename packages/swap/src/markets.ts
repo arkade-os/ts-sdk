@@ -13,7 +13,6 @@ import {
     marketLegKey,
     marketPairKey,
     registryIndexUrl,
-    sideLimits,
     stableStringify,
     type DiscoveredMarket,
     type LocalCardInput,
@@ -438,7 +437,9 @@ export type PlanError =
     | "above-max"
     | "below-dust";
 
-/** Validate a plan against the user's balance and the server dust limit.*/
+/** Validate a plan against the user's balance, the market's limits and the server dust limit.
+ * A market's limits bound only what the solver pays out, so the deposit side is not checked.
+ */
 export const validatePlan = (
     plan: OfferPlan,
     giveBalance: bigint,
@@ -448,12 +449,6 @@ export const validatePlan = (
     // null receive-side bounds mean the solver cannot pay it out
     const { min, max, withinLimits } = plan.limits;
     if (!min || !max) return "side-disabled";
-    // plan.limits covers only the receive side, but the card bounds BOTH; an unchecked
-    // give side is rejected at fill. A malformed bound reads as null, failing safe.
-    const giveLimits = sideLimits(plan.market, plan.give);
-    if (!giveLimits) return "side-disabled";
-    if (plan.deposit.atomic < giveLimits.min) return "below-min";
-    if (plan.deposit.atomic > giveLimits.max) return "above-max";
     if (!withinLimits) return plan.receive.atomic < min.atomic ? "below-min" : "above-max";
     // A BTC side must survive as a VTXO; picked by asset id since BTC may be base or
     // quote, and spelled `btc` or in CAIP-19. Asset↔asset plans ride the SDK's own carriers.
