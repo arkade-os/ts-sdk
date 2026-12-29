@@ -241,6 +241,8 @@ style and have not been backfilled.
 
 ### Internal
 
+- **New package `@arkade-os/template-engine`, not published yet.** The Executor's Go template engine (`pkg/template`) compiled to WebAssembly, so that JavaScript derives the same contracts and builds the same transactions as the Executor without a second implementation of the language. It exposes `compile`, `instantiate` and `build`, and its tests run the 81 vectors that ship in the pinned Go module. CI now builds with the Go version this package asks for, 1.27.5, which also builds `@arkade-os/vm`.
+
 - **Solver discovery moves into the SDK workspace.** Maintain and release `@arkade-os/solver-discovery` here alongside the SDK and Swap. The registry continues to validate and publish solver cards and network indexes. CI type-checks its tests and verifies its publish shape.
 
 - **Swap uses the published solver discovery client.** The exact `@arkade-os/solver-discovery@0.5.0` dependency replaces the temporary Nostr discovery tarball.

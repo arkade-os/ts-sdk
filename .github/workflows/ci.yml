@@ -30,8 +30,11 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v6
         with:
-          go-version-file: packages/vm/go/go.mod
-          cache-dependency-path: packages/vm/go/go.sum
+          # The newest of the Go modules' versions, which builds the others too.
+          go-version-file: packages/template-engine/go/go.mod
+          cache-dependency-path: |
+            packages/template-engine/go/go.sum
+            packages/vm/go/go.sum
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
