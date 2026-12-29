@@ -270,8 +270,9 @@ export interface WalletConfig extends ReadonlyWalletConfig {
     /**
      * Let spends run concurrently on disjoint VTXOs: the wallet lock covers only picking and
      * reserving inputs, amount-bearing `Ramps` exits spend only the VTXOs they need, and naming a
-     * VTXO another operation is spending throws `VtxoReservedError`. One `Wallet` instance is one
-     * reservation ledger; it does not coordinate across processes.
+     * VTXO another operation is spending throws `VtxoReservedError`, which `send` and
+     * `settle` do without this option too. One `Wallet` instance is one reservation ledger; it
+     * does not coordinate across processes.
      *
      * @defaultValue `false`
      */
@@ -898,6 +899,7 @@ export {
     convertVtxo,
     getAllNormalizedVtxos,
     getNormalizedVtxos,
+    indexerPages,
     isVtxoSpent,
     isPastExpiry,
     isVirtualCoin,

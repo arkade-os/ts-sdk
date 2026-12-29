@@ -7,7 +7,7 @@
  * import { compile } from "@arkade-os/sdk/compiler";
  * import { DIA } from "@arkade-os/spellbook";
  *
- * // Your source writes `import { DIA } from "@arkade-os/spellbook/lib/dia.ark";`
+ * // Your source writes `import { DIA } from "@arkade-os/spellbook/lib/oracles/dia.ark";`
  * await compile(
  *     { entry: "contracts/mine.ark", files: { "contracts/mine.ark": src, ...DIA.files } },
  *     { singleOperatorKey: true },
@@ -17,14 +17,16 @@
  * @module spellbook
  */
 
-import diaSource from "../lib/dia.ark";
-import ocr2Source from "../lib/ocr2.ark";
+import diaSource from "../lib/oracles/dia.ark";
+import ocr2Source from "../lib/oracles/ocr2.ark";
+import renewableSource from "../lib/lifecycle/renewable.ark";
 import vaultSource from "../lib/vaults/vault.ark";
 import vaultControlSource from "../lib/vaults/vault_control.ark";
 import { diaKeyring, median4Witness } from "./oracles";
 
-const DIA_PATH = "@arkade-os/spellbook/lib/dia.ark";
-const OCR2_PATH = "@arkade-os/spellbook/lib/ocr2.ark";
+const DIA_PATH = "@arkade-os/spellbook/lib/oracles/dia.ark";
+const OCR2_PATH = "@arkade-os/spellbook/lib/oracles/ocr2.ark";
+const RENEWABLE_PATH = "@arkade-os/spellbook/lib/lifecycle/renewable.ark";
 const VAULT_PATH = "@arkade-os/spellbook/lib/vaults/vault.ark";
 const VAULT_CONTROL_PATH = "@arkade-os/spellbook/lib/vaults/vault_control.ark";
 
@@ -33,19 +35,23 @@ const VAULT_CONTROL_PATH = "@arkade-os/spellbook/lib/vaults/vault_control.ark";
 const BOOK: Record<string, string> = {
     [DIA_PATH]: diaSource,
     [OCR2_PATH]: ocr2Source,
+    [RENEWABLE_PATH]: renewableSource,
     [VAULT_PATH]: vaultSource,
     [VAULT_CONTROL_PATH]: vaultControlSource,
 };
 
-/** Library verifying DIA's signed OracleUpdate intents: see `lib/dia.ark` and the README. */
+/** Library verifying DIA's signed OracleUpdate intents: see `lib/oracles/dia.ark` and the README. */
 export const DIA = {
     path: DIA_PATH,
     files: BOOK,
     keyring: diaKeyring,
 };
 
-/** Chainlink OCR2 median reports with four signatures. See `lib/ocr2.ark` and the README. */
+/** Chainlink OCR2 median reports with four signatures. See `lib/oracles/ocr2.ark` and the README. */
 export const OCR2 = { path: OCR2_PATH, files: BOOK, median4Witness };
+
+/** Abstract contract giving an extending contract the delegated `renew` path. See `lib/lifecycle/renewable.ark` and the README. */
+export const Renewable = { path: RENEWABLE_PATH, files: BOOK };
 
 /** Library keeping a vault's control and splitting its balance: see `lib/vaults/README.md`. */
 export const Vault = { path: VAULT_PATH, files: BOOK };

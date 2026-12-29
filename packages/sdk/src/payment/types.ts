@@ -35,7 +35,7 @@ export interface PaymentHandle {
  * it via `claimFeeDeductedFromPayout`. `collab-exit` is the exception: the executor takes its
  * actual fee out of the funded `total`, up to twice `fee` or `fee` + 500 sats, whichever is more
  * (never so much that the payout falls under the operator's minimum), so the recipient gets
- * `amount` only when the executor charges the quoted fee.
+ * `amount` only when the executor charges the quoted fee, and `minAmount` at worst.
  *
  * `fee` is an estimate where cost is fixed later: the collaborative exit omits per-input intent
  * fees unless {@link PaymentRequest.selectedVtxos} is named. A display/ranking figure, not a
@@ -45,6 +45,8 @@ export interface RouteQuote {
     railId: string;
     /** Sats delivered to the recipient. */
     amount: number;
+    /** The least the recipient can get, set by a rail whose payout can fall under {@link amount}. */
+    minAmount?: number;
     /** Sats charged on top of {@link amount}; an estimate where the cost is fixed later. */
     fee: number;
     /** `amount + fee` — what leaves the wallet. */

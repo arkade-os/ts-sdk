@@ -1,6 +1,6 @@
 {
   "formatVersion": 1,
-  "contractName": "Renewable",
+  "contractName": "AnyoneRenews",
   "constructorInputs": [
     {
       "name": "owner",
@@ -65,11 +65,11 @@
       ]
     }
   ],
-  "codeHash": "sha256:98cfcffa996202f9bd6b6aff2fdd5c8146c7c0e49f5d0a743032b1335c30ba89",
+  "codeHash": "sha256:9a9fab546612186889cebf7ec3711db93141b99eaf9acad26460ad4890e8c10a",
   "source": {
-    "entry": "renewable.ark",
+    "entry": "anyone_renews.ark",
     "files": {
-      "renewable.ark": "pragma arkade ^0.1.0;\n\n// A coin anyone may renew into a new batch without the owner's key.\ncontract Renewable(pubkey owner) {\n  function renew() {\n    require(tx.version == 2, \"intent only\");\n    require(this.tunnel(this.activeInputIndex - 1), \"tunnel\");\n  }\n\n  function unilateral(signature ownerSig) tapscript {\n    require(older(operatorExitDelay));\n    require(checkSig(ownerSig, owner));\n  }\n}\n"
+      "anyone_renews.ark": "pragma arkade ^0.1.0;\n\n// A coin anyone may renew into a new batch without the owner's key.\ncontract AnyoneRenews(pubkey owner) {\n  function renew() {\n    require(tx.version == 2, \"intent only\");\n    require(this.tunnel(this.activeInputIndex - 1), \"tunnel\");\n  }\n\n  function unilateral(signature ownerSig) tapscript {\n    require(older(operatorExitDelay));\n    require(checkSig(ownerSig, owner));\n  }\n}\n"
     }
   },
   "compiler": {
@@ -79,6 +79,6 @@
       "optimize": true
     }
   },
-  "updatedAt": "2026-11-25T15:08:20.021+00:00",
-  "fingerprint": "sha256:2c8753cd8f1b9c90a19d9fbf70bee149492a62540c0e071a19690ab09a5573ce"
+  "updatedAt": "2026-12-28T16:15:33.227+00:00",
+  "fingerprint": "sha256:7212e5aa3c6c1d9e10cdd028b0087feb0f18d3b65e0a23bba6c544c3cc612cc6"
 }
