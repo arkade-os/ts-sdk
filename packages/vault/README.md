@@ -2,7 +2,7 @@
 
 The accounting around a vault contract on Arkade: what a share is worth, which redemptions the vault can pay, which transactions may move its control asset, and which indexed outputs belong to it.
 
-The contract enforces its own rules, for example with the Spellbook's [`VaultControl` and `Vault`](https://github.com/arkade-os/ts-sdk/tree/master/packages/spellbook/lib/vaults). This package is for the application in front of it, which has to arrive at the same numbers.
+The contract enforces its own rules, for example with the [Spellbook](https://github.com/arkade-os/ts-sdk/tree/master/packages/spellbook)'s `VaultControl` and `Vault`. This package is for the application in front of it, which has to arrive at the same numbers.
 
 It has no wallet, price feed, storage or dependencies. The functions compute with what you pass in, so verify balances, supplies and outputs first. A quote never authorizes a spend.
 
@@ -47,10 +47,11 @@ A vault can hold less cash than its shares are worth, because the rest is lent o
 ```ts
 import { planVaultRedemptions } from "@arkade-os/vault";
 
+const now = Math.floor(Date.now() / 1000);
 const { decisions, next } = planVaultRedemptions(
     { navSats: 100_000n, cashSats: 6_000n, supply: 100_000n },
-    [{ id: "a", shares: 10_000n, minimumSats: 10_000n, partial: true, expiresAt }],
-    Math.floor(Date.now() / 1000),
+    [{ id: "a", shares: 10_000n, minimumSats: 10_000n, partial: true, expiresAt: now + 3600 }],
+    now,
 );
 // burns 6,000 shares for 6,000 sats and returns 4,000 shares to their owner
 ```
