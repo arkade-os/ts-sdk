@@ -60,7 +60,8 @@ const IN_RANGE_SATS = 20_000;
 const UNDER_FLOOR_SATS = 1_000;
 
 /** Somewhere for the exit to pay; the regtest node's own is not needed. */
-const BCRT1 = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
+// P2TR: the swap rail pays only a taproot destination.
+const BCRT1 = "bcrt1pmfr3p9j00pfxjh0zmgp99y8zftmd3s5pmedqhyptwy6lm87hf5ssm803es";
 
 const xOnly = (key: Uint8Array): Uint8Array => (key.length === 32 ? key : key.slice(1));
 

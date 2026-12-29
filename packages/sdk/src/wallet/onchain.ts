@@ -4,7 +4,8 @@ import { hex } from "@scure/base";
 import { Coin, SendBitcoinParams } from ".";
 import { Identity } from "../identity";
 import { DEFAULT_NETWORK_NAME, getNetwork, Network, NetworkName } from "../networks";
-import { ESPLORA_URL, EsploraProvider, OnchainProvider } from "../providers/onchain";
+import { defaultOnchainProvider } from "../providers/electrum";
+import { OnchainProvider } from "../providers/onchain";
 import { AnchorBumper, buildAnchorChild, CHILD_DUST_AMOUNT, findP2AOutput } from "../utils/anchor";
 import { TxWeightEstimator } from "../utils/txSizeEstimator";
 import { Transaction } from "../utils/transaction";
@@ -65,7 +66,7 @@ export class OnchainWallet implements AnchorBumper {
         }
 
         const network = getNetwork(networkName);
-        const onchainProvider = provider || new EsploraProvider(ESPLORA_URL[networkName]);
+        const onchainProvider = provider || defaultOnchainProvider(networkName);
         const onchainP2TR = p2tr(pubkey, undefined, network);
 
         return new OnchainWallet(identity, network, onchainP2TR, onchainProvider);

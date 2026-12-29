@@ -12,6 +12,8 @@ import {
     SendDeadlineExceededError,
     type ExtendedVirtualCoin,
     type SendParams,
+    ESPLORA_URL,
+    EsploraProvider,
 } from "../src";
 import { normalizeVtxo } from "../src/wallet/vtxo";
 import { jsonResponse } from "./helpers/response";
@@ -50,6 +52,7 @@ async function makeWallet() {
             "ce66c68f8875c0c98a502c666303dc183a21600130013c06f9d1edf60207abf2",
         ),
         arkProvider: new RestOperatorProvider("http://localhost:7070"),
+        onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         indexerProvider: new RestIndexerProvider("http://localhost:7070"),
         storage: {
             walletRepository: new InMemoryWalletRepository(),

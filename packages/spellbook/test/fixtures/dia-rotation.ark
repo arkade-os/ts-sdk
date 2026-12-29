@@ -1,0 +1,14 @@
+pragma arkade ^0.3.0;
+
+import { DIA } from "@arkade-os/spellbook/lib/oracles/dia.ark";
+
+contract DiaRotation(pubkey owner, bytes keyring, int maxAge) {
+  function spend(int keyIndex, int price, int timestamp, int nonce, int expiry, signature sig) {
+    DIA.verifyWithKeyring(keyring, keyIndex, "BTC/USD", maxAge, price, timestamp, nonce, expiry, sig);
+  }
+
+  function exit(signature ownerSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(ownerSig, owner));
+  }
+}

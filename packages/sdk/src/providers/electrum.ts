@@ -1,9 +1,17 @@
 import { Address, OutScript, Transaction } from "@scure/btc-signer";
 import { sha256 } from "@scure/btc-signer/utils.js";
 import { hex } from "@scure/base";
-import type { Network, NetworkName } from "../networks";
+import { ElectrumWS } from "ws-electrumx-client";
+import { getNetwork, type Network, type NetworkName } from "../networks";
+import { READ_TIMEOUT_MS } from "../utils/fetch";
 import type { Coin } from "../wallet";
-import type { ExplorerTransaction, OnchainProvider } from "./onchain";
+import {
+    ESPLORA_URL,
+    EsploraProvider,
+    type ExplorerTransaction,
+    type OnchainProvider,
+    reconnectDelayMs,
+} from "./onchain";
 
 /**
  * The Electrum client methods the providers call. `ElectrumWS` from
@@ -29,9 +37,10 @@ export interface ElectrumSocket {
  * point at Ark Labs–operated Fulcrum 2.1 deployments (which support
  * `blockchain.transaction.broadcast_package` for atomic 1P1C TRUC
  * relay; see `ElectrumOnchainProvider.broadcastTransaction`). Testnet
- * defaults to Blockstream's public Fulcrum because Ark doesn't host
- * it. Regtest assumes the Fulcrum WebSocket endpoint exposed by the
- * local `arkade-regtest` stack.
+ * lists Blockstream's public Fulcrum, which takes no WebSocket
+ * connections: `defaultOnchainProvider` reads Esplora there. Regtest
+ * assumes the Fulcrum WebSocket endpoint exposed by the local
+ * `arkade-regtest` stack.
  *
  * @example
  * ```typescript
@@ -86,6 +95,14 @@ const SubscribeStatusMethod = "blockchain.scripthash";
 const SubscribeHeadersMethod = "blockchain.headers";
 const GetRelayFeeMethod = "blockchain.relayfee";
 const ListUnspentMethod = "blockchain.scripthash.listunspent";
+
+type ScriptStatusListener = (scripthash: string, status: string | null) => void;
+type ScriptStatusSubscription = {
+    listeners: Set<ScriptStatusListener>;
+    dispatch: (scripthash: unknown, status: unknown) => void;
+    status?: string | null;
+    ready?: Promise<void>;
+};
 
 const MISSING_TRANSACTION = "missingtransaction";
 const MAX_FETCH_TRANSACTIONS_ATTEMPTS = 5;
@@ -219,6 +236,8 @@ export class WsElectrumChainSource {
     // lazily on first call to subscribeHeaders().
     private cachedTip: HeaderSubscribeResult | null = null;
     private headersSubscribePromise: Promise<HeaderSubscribeResult> | null = null;
+    // `ElectrumWS` keeps one callback per scripthash, so every listener on a script shares it.
+    private readonly scriptStatus = new Map<string, ScriptStatusSubscription>();
 
     constructor(
         private ws: ElectrumSocket,
@@ -333,24 +352,64 @@ export class WsElectrumChainSource {
         return { blockHeight: result.block_height };
     }
 
-    async unsubscribeScriptStatus(script: Uint8Array): Promise<void> {
-        await this.ws.unsubscribe(SubscribeStatusMethod, toScriptHash(script)).catch(() => {});
-    }
-
-    async subscribeScriptStatus(
+    /**
+     * Removes `callback`, or every listener on the script when none is given. Does not wait for the
+     * server: a disconnected `ElectrumWS` holds the unsubscribe until it reconnects, if ever.
+     */
+    async unsubscribeScriptStatus(
         script: Uint8Array,
-        callback: (scripthash: string, status: string | null) => void,
+        callback?: ScriptStatusListener,
     ): Promise<void> {
         const scriptHash = toScriptHash(script);
-        await this.ws.subscribe(
-            SubscribeStatusMethod,
-            (scripthash: unknown, status: unknown) => {
-                if (scripthash === scriptHash) {
-                    callback(scripthash as string, status as string | null);
+        const subscription = this.scriptStatus.get(scriptHash);
+        if (callback && subscription) {
+            subscription.listeners.delete(callback);
+            if (subscription.listeners.size > 0) return;
+        }
+        this.scriptStatus.delete(scriptHash);
+        // A caller's own `ElectrumWS` holds this while disconnected, and on reconnect sends it
+        // after re-subscribing a newer watch.
+        const resubscribe = () => {
+            const live = this.scriptStatus.get(scriptHash);
+            if (live)
+                this.ws.subscribe(SubscribeStatusMethod, live.dispatch, scriptHash).catch(() => {});
+        };
+        this.ws.unsubscribe(SubscribeStatusMethod, scriptHash).then(resubscribe, resubscribe);
+    }
+
+    async subscribeScriptStatus(script: Uint8Array, callback: ScriptStatusListener): Promise<void> {
+        const scriptHash = toScriptHash(script);
+        const shared = this.scriptStatus.get(scriptHash);
+        if (shared) {
+            shared.listeners.add(callback);
+            if (shared.status !== undefined) callback(scriptHash, shared.status);
+            return shared.ready;
+        }
+        const subscription: ScriptStatusSubscription = {
+            listeners: new Set([callback]),
+            dispatch: (scripthash, status) => {
+                if (scripthash !== scriptHash) return;
+                subscription.status = status as string | null;
+                for (const listener of [...subscription.listeners]) {
+                    listener(scriptHash, subscription.status);
                 }
             },
+        };
+        this.scriptStatus.set(scriptHash, subscription);
+        subscription.ready = this.ws.subscribe(
+            SubscribeStatusMethod,
+            subscription.dispatch,
             scriptHash,
         );
+        try {
+            await subscription.ready;
+        } catch (err) {
+            // All listeners share the refused subscription: drop them so the next watch retries.
+            if (this.scriptStatus.get(scriptHash) === subscription) {
+                await this.unsubscribeScriptStatus(script);
+            }
+            throw err;
+        }
     }
 
     async fetchHistories(scripts: Uint8Array[]): Promise<TransactionHistory[][]> {
@@ -398,18 +457,30 @@ export class WsElectrumChainSource {
 
         this.headersSubscribePromise = new Promise<HeaderSubscribeResult>((resolve, reject) => {
             let resolved = false;
+            // Disconnected, `subscribe` resolves before any header; a late one still fills the cache.
+            const timer = setTimeout(() => {
+                resolved = true;
+                const seconds = READ_TIMEOUT_MS / 1000;
+                reject(
+                    new Error(
+                        `Electrum did not answer ${SubscribeHeadersMethod}.subscribe within ${seconds}s`,
+                    ),
+                );
+            }, READ_TIMEOUT_MS);
             this.ws
                 .subscribe(SubscribeHeadersMethod, (header: unknown) => {
                     if (!isHeaderSubscribeResult(header)) return;
                     this.cachedTip = header;
                     if (!resolved) {
                         resolved = true;
+                        clearTimeout(timer);
                         resolve(header);
                     }
                 })
                 .catch((err) => {
                     if (!resolved) {
                         resolved = true;
+                        clearTimeout(timer);
                         reject(err);
                     }
                 });
@@ -488,11 +559,12 @@ export class WsElectrumChainSource {
     waitForAddressReceivesTx(addr: string): Promise<void> {
         return new Promise((resolve, reject) => {
             const script = OutScript.encode(Address(this.network).decode(addr));
-            this.subscribeScriptStatus(script, (_, status) => {
-                if (status !== null) {
-                    resolve();
-                }
-            }).catch(reject);
+            const onStatus: ScriptStatusListener = (_, status) => {
+                if (status === null) return;
+                this.unsubscribeScriptStatus(script, onStatus).catch(() => {});
+                resolve();
+            };
+            this.subscribeScriptStatus(script, onStatus).catch(reject);
         });
     }
 
@@ -1091,26 +1163,29 @@ export class ElectrumOnchainProvider implements OnchainProvider {
         // Register all subscriptions in parallel; if any one fails, tear
         // down the others so we don't leak server-side subscriptions on
         // a connection the caller never gets a stop() handle for.
+        const onStatus: ScriptStatusListener = (scripthash, status) => {
+            if (status !== null) {
+                handleStatusChange(scripthash).catch(console.error);
+            }
+        };
         const subscribed: Uint8Array[] = [];
         try {
             await Promise.all(
                 scripts.map(async (script) => {
-                    await this.chain.subscribeScriptStatus(script, (scripthash, status) => {
-                        if (status !== null) {
-                            handleStatusChange(scripthash).catch(console.error);
-                        }
-                    });
+                    await this.chain.subscribeScriptStatus(script, onStatus);
                     subscribed.push(script);
                 }),
             );
         } catch (err) {
-            await Promise.allSettled(subscribed.map((s) => this.chain.unsubscribeScriptStatus(s)));
+            await Promise.allSettled(
+                subscribed.map((s) => this.chain.unsubscribeScriptStatus(s, onStatus)),
+            );
             throw err;
         }
 
         return () => {
             for (const script of scripts) {
-                this.chain.unsubscribeScriptStatus(script).catch(() => {});
+                this.chain.unsubscribeScriptStatus(script, onStatus).catch(() => {});
             }
         };
     }
@@ -1119,6 +1194,232 @@ export class ElectrumOnchainProvider implements OnchainProvider {
     async close(): Promise<void> {
         await this.chain.close();
     }
+}
+
+type Waiter = { resolve: (ws: ElectrumWS) => void; reject: (err: Error) => void };
+type KeptSubscription = {
+    method: string;
+    params: (string | number)[];
+    callback: (...payload: unknown[]) => unknown;
+};
+
+/**
+ * An {@link ElectrumSocket} that owns reconnection: `ws-electrumx-client` never dials again after a
+ * failed dial, so each attempt is a new `ElectrumWS`. Dials on first use. A request waits for a
+ * connection and rejects if its socket drops; a subscription is kept and sent to every new socket,
+ * and again while that socket refuses it.
+ */
+export class ReconnectingElectrumSocket implements ElectrumSocket {
+    /** The socket being dialed or in use. */
+    private ws?: ElectrumWS;
+    private connected = false;
+    private closed = false;
+    private failures = 0;
+    private redial?: ReturnType<typeof setTimeout>;
+    private dialDeadline?: ReturnType<typeof setTimeout>;
+    /** Re-sends of a refused subscription, all on the current socket. */
+    private readonly retries = new Set<ReturnType<typeof setTimeout>>();
+    private readonly waiting = new Set<Waiter>();
+    private readonly subscriptions = new Map<string, KeptSubscription>();
+
+    constructor(
+        private readonly url: string,
+        private readonly backoffBaseMs?: number,
+        private readonly connectTimeoutMs = READ_TIMEOUT_MS,
+    ) {}
+
+    private dial(): void {
+        if (this.closed || this.ws || this.redial !== undefined) return;
+        let ws: ElectrumWS;
+        try {
+            ws = new ElectrumWS(this.url);
+        } catch {
+            this.scheduleRedial();
+            return;
+        }
+        // Private in the library, whose instances all share one options object that `close()`
+        // writes to. Its own copy, so that no other socket's `close()` reaches this one.
+        Object.assign(ws, { options: { reconnect: false, verbose: false } });
+        this.ws = ws;
+        ws.on("connected", () => this.onConnected(ws));
+        ws.on("close", () => this.drop(ws));
+        // The library sets no handshake deadline, and `ws` on Node none either: one that never
+        // completes would hold `this.ws` forever.
+        this.dialDeadline = setTimeout(() => this.drop(ws), this.connectTimeoutMs);
+    }
+
+    private onConnected(ws: ElectrumWS): void {
+        if (this.ws !== ws) return;
+        clearTimeout(this.dialDeadline);
+        this.connected = true;
+        for (const waiter of this.waiting) waiter.resolve(ws);
+        this.waiting.clear();
+        const kept = [...this.subscriptions.values()];
+        // After the library's own resubscribe loop, which would otherwise send these twice.
+        queueMicrotask(() => {
+            Promise.all(kept.map((s) => this.replay(ws, s, 0))).then(() => {
+                // Not before: a server that drops every new socket would be re-dialed at the
+                // base delay.
+                if (this.ws === ws) this.failures = 0;
+            });
+        });
+    }
+
+    /** A refusal is retried alone: re-dialing would end every other subscription with it. */
+    private replay(ws: ElectrumWS, kept: KeptSubscription, attempt: number): Promise<void> {
+        const key = subscriptionKey(kept.method, kept.params);
+        const current = () => this.ws === ws && this.subscriptions.get(key) === kept;
+        return ws.subscribe(kept.method, kept.callback, ...kept.params).catch(() => {
+            if (!current()) return;
+            const retry = setTimeout(
+                () => {
+                    this.retries.delete(retry);
+                    if (current()) this.replay(ws, kept, attempt + 1);
+                },
+                reconnectDelayMs(attempt, this.backoffBaseMs),
+            );
+            this.retries.add(retry);
+        });
+    }
+
+    private drop(ws: ElectrumWS): void {
+        if (this.ws !== ws) return;
+        this.ws = undefined;
+        this.connected = false;
+        this.clearTimers();
+        // Rejects the requests in flight, which the library leaves to their timeout.
+        ws.close("disconnected").catch(() => {});
+        this.scheduleRedial();
+    }
+
+    private clearTimers(): void {
+        clearTimeout(this.dialDeadline);
+        for (const retry of this.retries) clearTimeout(retry);
+        this.retries.clear();
+    }
+
+    private scheduleRedial(): void {
+        this.redial = setTimeout(
+            () => {
+                this.redial = undefined;
+                this.dial();
+            },
+            reconnectDelayMs(this.failures++, this.backoffBaseMs),
+        );
+    }
+
+    private closedError(): Error {
+        return new Error(`Electrum ${this.url} socket is closed`);
+    }
+
+    // `ElectrumWS` waits for a connection with no deadline; Esplora reads give up at this one.
+    private bounded<T>(what: string, answer: Promise<T>): Promise<T> {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const deadline = new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+                const seconds = READ_TIMEOUT_MS / 1000;
+                reject(new Error(`Electrum ${this.url} did not answer ${what} within ${seconds}s`));
+            }, READ_TIMEOUT_MS);
+        });
+        return Promise.race([answer, deadline]).finally(() => clearTimeout(timer));
+    }
+
+    request<T = unknown>(
+        method: string,
+        ...params: (boolean | string | number | (string | number)[])[]
+    ): Promise<T> {
+        let waiter: Waiter | undefined;
+        const socket = new Promise<ElectrumWS>((resolve, reject) => {
+            if (this.closed) return reject(this.closedError());
+            if (this.ws && this.connected) return resolve(this.ws);
+            waiter = { resolve, reject };
+            this.waiting.add(waiter);
+            this.dial();
+        });
+        const answer = socket.then((ws) => ws.request<T>(method, ...params));
+        // A request given up on must not be sent later: it may be a broadcast.
+        return this.bounded(method, answer).finally(() => waiter && this.waiting.delete(waiter));
+    }
+
+    async subscribe(
+        method: string,
+        callback: (...payload: unknown[]) => unknown,
+        ...params: (string | number)[]
+    ): Promise<void> {
+        if (this.closed) throw this.closedError();
+        this.subscriptions.set(subscriptionKey(method, params), { method, params, callback });
+        const ws = this.ws;
+        if (!ws || !this.connected) return this.dial();
+        try {
+            await ws.subscribe(method, callback, ...params);
+        } catch (err) {
+            // Dropped rather than refused: the next socket gets it.
+            if (this.ws === ws || this.closed) throw err;
+        }
+    }
+
+    // Unbounded: settling triggers a newer watch's re-subscribe, which must follow the send.
+    async unsubscribe(method: string, ...params: (string | number)[]): Promise<unknown> {
+        this.subscriptions.delete(subscriptionKey(method, params));
+        // Disconnected, there is nothing to send: the next socket never learns of the entry.
+        if (!this.ws || !this.connected) return;
+        return this.ws.unsubscribe(method, ...params);
+    }
+
+    async close(): Promise<boolean> {
+        this.closed = true;
+        this.connected = false;
+        clearTimeout(this.redial);
+        this.clearTimers();
+        for (const waiter of this.waiting) waiter.reject(this.closedError());
+        this.waiting.clear();
+        this.subscriptions.clear();
+        const ws = this.ws;
+        this.ws = undefined;
+        return ws ? ws.close("close") : true;
+    }
+}
+
+/** Every wallet in the realm reads through it: one caller must not end another's watches. */
+class SharedElectrumSocket extends ReconnectingElectrumSocket {
+    override async close(): Promise<boolean> {
+        return true;
+    }
+}
+
+/** As `ElectrumWS` keys its subscriptions. */
+function subscriptionKey(method: string, params: (string | number)[]): string {
+    return typeof params[0] === "string" ? `${method}-${params[0]}` : method;
+}
+
+const defaultProviders = new Map<NetworkName, OnchainProvider>();
+
+/**
+ * The onchain provider when the caller passes none, one per network per realm. Testnet reads Esplora
+ * at `ESPLORA_URL.testnet`. Every other network reads Electrum over a connection opened on first use
+ * and never closed, re-dialing with backoff after a failed dial or an outage: its `close()` does
+ * nothing, since every wallet in the realm shares it, and a read the server leaves unanswered rejects
+ * after `READ_TIMEOUT_MS`.
+ */
+export function defaultOnchainProvider(network: NetworkName): OnchainProvider {
+    let provider = defaultProviders.get(network);
+    if (!provider) {
+        if (network === "testnet") {
+            // Its `ELECTRUM_WS_URL` entry takes no WebSocket connections.
+            provider = new EsploraProvider(ESPLORA_URL.testnet);
+        } else {
+            const url: string | undefined = ELECTRUM_WS_URL[network];
+            if (!url) {
+                throw new Error(
+                    `No default onchain provider for network '${network}': pass one explicitly`,
+                );
+            }
+            const socket = new SharedElectrumSocket(url);
+            provider = new ElectrumOnchainProvider(socket, getNetwork(network));
+        }
+        defaultProviders.set(network, provider);
+    }
+    return provider;
 }
 
 function toScriptHash(script: Uint8Array): string {

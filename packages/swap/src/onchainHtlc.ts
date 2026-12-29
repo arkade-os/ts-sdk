@@ -120,6 +120,17 @@ export const taprootProgram = (script: Uint8Array, field: string): Uint8Array =>
     return script.slice(2);
 };
 
+/** Whether the address pays a v1 P2TR script on any L1 network: the only payout the unified HTLC claims to. */
+export const isTaprootAddress = (address: string): boolean =>
+    (Object.keys(L1_NETWORKS) as OnchainNetwork[]).some((network) => {
+        try {
+            taprootProgram(l1ScriptForAddress(address, network), "payout");
+            return true;
+        } catch {
+            return false;
+        }
+    });
+
 /**
  * The `payoutPkScript` the claim pays the fill to. Resolve it EARLY: nothing else
  * names the spender's destination, and one that cannot be encoded must be refused before the swap

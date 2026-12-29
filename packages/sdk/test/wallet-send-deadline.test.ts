@@ -11,6 +11,8 @@ import {
     SendDeadlineExceededError,
     OnchainCosignNotSubmittedError,
     type ExtendedVirtualCoin,
+    ESPLORA_URL,
+    EsploraProvider,
 } from "../src";
 import { jsonResponse } from "./helpers/response";
 import { MockEventSource } from "./mocks/eventSource";
@@ -48,6 +50,7 @@ async function makeWallet() {
     const signer = identity();
     const walletRepository = new InMemoryWalletRepository();
     const wallet = await Wallet.create({
+        onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         identity: signer,
         storage: {
             walletRepository,

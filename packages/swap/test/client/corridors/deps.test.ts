@@ -7,7 +7,7 @@
  * promise is that the refusal lands at dep resolution, before funding.
  */
 import {
-    ESPLORA_URL,
+    defaultOnchainProvider,
     ProviderUnavailableError,
     type OperatorInfo,
     type IWallet,
@@ -66,16 +66,20 @@ describe("resolveCorridorDeps", () => {
     });
 
     describe("the onchain chain source", () => {
-        it("defaults to one built on `ESPLORA_URL[network]`", () => {
-            const fetchImpl = vi.fn(async () =>
-                Response.json([{ id: "b", height: 101, mediantime: 1_700_000_000 }]),
-            );
-            const base = corridorBaseFor("regtest", { fetchImpl: fetchImpl as never });
-            const { chain } = resolveCorridorDeps("onchain", undefined, base);
-            return chain.getMtp().then((mtp) => {
-                expect(mtp).toBe(1_700_000_000);
-                expect(fetchImpl).toHaveBeenCalledWith(`${ESPLORA_URL.regtest}/blocks`);
-            });
+        it("defaults to the SDK's shared Electrum provider for the network", async () => {
+            const fetchImpl = vi.fn();
+            const getChainTip = vi
+                .spyOn(defaultOnchainProvider("regtest"), "getChainTip")
+                .mockResolvedValue({ height: 101, time: 1_700_000_000, hash: "tip" });
+            try {
+                const base = corridorBaseFor("regtest", { fetchImpl: fetchImpl as never });
+                const { chain } = resolveCorridorDeps("onchain", undefined, base);
+                expect(await chain.getMtp()).toBe(1_700_000_000);
+                expect(getChainTip).toHaveBeenCalled();
+                expect(fetchImpl).not.toHaveBeenCalled();
+            } finally {
+                getChainTip.mockRestore();
+            }
         });
 
         it("takes an esplora URL", () => {
@@ -114,6 +118,19 @@ describe("resolveCorridorDeps", () => {
                     corridorBaseFor("regtest"),
                 ),
             ).toThrow(/the onchain corridor has no chain source/);
+        });
+
+        it("defaults on testnet too, where the SDK's provider reads Esplora", async () => {
+            const getChainTip = vi
+                .spyOn(defaultOnchainProvider("testnet"), "getChainTip")
+                .mockResolvedValue({ height: 7, time: 42, hash: "tip" });
+            try {
+                const base = corridorBaseFor("testnet");
+                const { chain } = resolveCorridorDeps("onchain", undefined, base);
+                expect(await chain.getMtp()).toBe(42);
+            } finally {
+                getChainTip.mockRestore();
+            }
         });
     });
 

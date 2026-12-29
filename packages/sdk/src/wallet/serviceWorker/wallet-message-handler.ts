@@ -332,6 +332,7 @@ export type ResponseGetSpendableVtxos = ResponseEnvelope & {
 
 export type RequestGetBoardingUtxos = RequestEnvelope & {
     type: "GET_BOARDING_UTXOS";
+    payload?: { selectable?: true };
 };
 
 export type RequestArkadeCash = RequestEnvelope & {
@@ -868,7 +869,7 @@ export type RequestSendOnchain = RequestEnvelope & {
     type: "SEND_ONCHAIN";
     payload: SendOnchainParams;
 };
-/** A dry run of `SEND_ONCHAIN`: its own type, so a worker that predates it cannot send for real. */
+/** A dry run of `SEND_ONCHAIN`: its own type, so it is never mistaken for a send. */
 export type RequestCanSendOnchain = RequestEnvelope & {
     type: "CAN_SEND_ONCHAIN";
     payload: SendOnchainParams;
@@ -1816,7 +1817,9 @@ export class WalletMessageHandler
                     if (!readonlyWallet) {
                         throw new WalletNotInitializedError();
                     }
-                    const utxos = await readonlyWallet.getBoardingUtxos();
+                    const utxos = message.payload?.selectable
+                        ? await readonlyWallet.getSelectableBoardingUtxos()
+                        : await readonlyWallet.getBoardingUtxos();
                     return this.tagged({
                         id,
                         type: "BOARDING_UTXOS",

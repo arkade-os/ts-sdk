@@ -167,6 +167,9 @@ export {
     // wallet can follow the doc without re-implementing the chunk/page loop.
     getAllNormalizedVtxos,
     getNormalizedVtxos,
+    // Exported for callers that want bounded pages of the other reads, such as
+    // virtual txs and chains. `getVtxos` pages itself when no page is named.
+    indexerPages,
     toOffchainInputFeeParams,
     collabExitResolver,
     assetMintResolver,
@@ -264,6 +267,7 @@ import {
     ELECTRUM_WS_URL,
     ElectrumOnchainProvider,
     WsElectrumChainSource,
+    defaultOnchainProvider,
 } from "./providers/electrum";
 import type {
     ElectrumSocket,
@@ -398,9 +402,11 @@ import {
     networks,
     Network,
     NetworkName,
+    OperatorNetworkName,
     defaultEmulatorPubkey,
     resolveEmulatorPubkey,
     DEFAULT_ARKADE_EMULATOR_URL,
+    OPERATOR_URL,
     BITCOIN_EMULATOR_PUBKEY,
     MUTINYNET_EMULATOR_PUBKEY,
     REGTEST_EMULATOR_PUBKEY,
@@ -814,6 +820,7 @@ export {
     ELECTRUM_TCP_HOST,
     ElectrumOnchainProvider,
     WsElectrumChainSource,
+    defaultOnchainProvider,
     RestOperatorProvider,
     RestArkProvider,
     CachingOperatorProvider,
@@ -928,6 +935,7 @@ export {
     defaultEmulatorPubkey,
     resolveEmulatorPubkey,
     DEFAULT_ARKADE_EMULATOR_URL,
+    OPERATOR_URL,
     BITCOIN_EMULATOR_PUBKEY,
     MUTINYNET_EMULATOR_PUBKEY,
     REGTEST_EMULATOR_PUBKEY,
@@ -1177,6 +1185,7 @@ export type {
     // Network types
     Network,
     NetworkName,
+    OperatorNetworkName,
     // Script types
     ArkTapscript,
     RelativeTimelock,

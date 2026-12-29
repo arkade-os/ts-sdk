@@ -17,6 +17,8 @@ import {
     type BatchSignableIdentity,
     type Identity,
     type SignRequest,
+    ESPLORA_URL,
+    EsploraProvider,
 } from "../src";
 import { HDDescriptorProvider } from "../src/wallet/hdDescriptorProvider";
 import { WalletReceiveRotator } from "../src/wallet/walletReceiveRotator";
@@ -102,6 +104,7 @@ function makeHdWallet(
         // in explicitly.
         walletMode: "hd",
         arkProvider: new RestOperatorProvider("http://localhost:7070"),
+        onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         storage: {
             walletRepository: walletRepo ?? new InMemoryWalletRepository(),
             contractRepository: contractRepo ?? new InMemoryContractRepository(),
@@ -188,6 +191,7 @@ describe("Wallet HD rotation", () => {
                     "ce66c68f8875c0c98a502c666303dc183a21600130013c06f9d1edf60207abf2",
                 ),
                 arkProvider: new RestOperatorProvider("http://localhost:7070"),
+                onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
                 storage: {
                     walletRepository: repo,
                     contractRepository: new InMemoryContractRepository(),
@@ -812,6 +816,7 @@ describe("Wallet HD rotation", () => {
                 }),
                 walletMode: "static",
                 arkProvider: new RestOperatorProvider("http://localhost:7070"),
+                onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
                 storage: {
                     walletRepository: repo,
                     contractRepository: new InMemoryContractRepository(),
@@ -847,6 +852,7 @@ describe("Wallet HD rotation", () => {
                 }),
                 // walletMode intentionally omitted → defaults to 'auto'.
                 arkProvider: new RestOperatorProvider("http://localhost:7070"),
+                onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
                 storage: {
                     walletRepository: repo,
                     contractRepository: new InMemoryContractRepository(),
@@ -865,6 +871,7 @@ describe("Wallet HD rotation", () => {
                     ),
                     walletMode: "hd",
                     arkProvider: new RestOperatorProvider("http://localhost:7070"),
+                    onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
                     storage: {
                         walletRepository: new InMemoryWalletRepository(),
                         contractRepository: new InMemoryContractRepository(),
@@ -886,6 +893,7 @@ describe("Wallet HD rotation", () => {
                 ),
                 walletMode: provider as never,
                 arkProvider: new RestOperatorProvider("http://localhost:7070"),
+                onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
                 storage: {
                     walletRepository: repo,
                     contractRepository: new InMemoryContractRepository(),
@@ -920,6 +928,7 @@ describe("Wallet HD rotation", () => {
                     ),
                     walletMode: provider as never,
                     arkProvider: new RestOperatorProvider("http://localhost:7070"),
+                    onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
                     storage: {
                         walletRepository: new InMemoryWalletRepository(),
                         contractRepository: new InMemoryContractRepository(),
@@ -1467,6 +1476,7 @@ describe("Wallet batch signing (BatchSignableIdentity)", () => {
         const wallet = await Wallet.create({
             identity,
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
             storage: {
                 walletRepository: new InMemoryWalletRepository(),
                 contractRepository: contractRepo ?? new InMemoryContractRepository(),
@@ -1552,6 +1562,7 @@ describe("Wallet batch signing (BatchSignableIdentity)", () => {
         const wallet = await Wallet.create({
             identity: base,
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
             storage: {
                 walletRepository: new InMemoryWalletRepository(),
                 contractRepository: new InMemoryContractRepository(),

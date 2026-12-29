@@ -83,6 +83,7 @@ describe("Wallet settlement cleanup with SQLite intent locks", () => {
             intentRepository: repository,
             _addPendingSpends: vi.fn(),
             _removePendingSpends: vi.fn(),
+            _assertNotInFlight: vi.fn(),
             _settlingOutpoints: new Set<string>(),
             getAddress: vi
                 .fn()
@@ -98,7 +99,7 @@ describe("Wallet settlement cleanup with SQLite intent locks", () => {
                 message: deleteMessage,
             }),
             logUngatedInputs: vi.fn(),
-            markCollabExitRecovery: vi.fn().mockResolvedValue([]),
+            editCollabExitRecovery: vi.fn().mockResolvedValue(undefined),
             getContractManager: vi.fn().mockResolvedValue({ assertAnnotatable: vi.fn() }),
             safeRegisterIntent: Wallet.prototype.safeRegisterIntent,
             createBatchHandler: vi.fn().mockReturnValue({}),

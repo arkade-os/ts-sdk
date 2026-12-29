@@ -1,7 +1,7 @@
 import { hex } from "@scure/base";
 import { NETWORK, TEST_NETWORK } from "@scure/btc-signer/utils.js";
 import { toXOnly } from "./utils/keys";
-import { toXOnlySignerHex } from "./wallet/signerRotation";
+import { retiredBeforeBirth, toXOnlySignerHex } from "./wallet/signerRotation";
 
 export type NetworkName = "bitcoin" | "testnet" | "signet" | "mutinynet" | "regtest";
 
@@ -76,6 +76,22 @@ export const DEFAULT_OPERATOR_URL = "https://arkade.computer" as const;
 export const DEFAULT_ARKADE_EMULATOR_URL = "https://emulator.arkade.computer" as const;
 export const DEFAULT_NETWORK = networks.bitcoin;
 export const DEFAULT_NETWORK_NAME = "bitcoin" as const satisfies NetworkName;
+
+/** Arkade's hosted operator on each network that has one: what `{ network }` connects to. */
+export const OPERATOR_URL = {
+    bitcoin: DEFAULT_OPERATOR_URL,
+    mutinynet: "https://mutinynet.arkade.sh",
+    signet: "https://signet.arkade.sh",
+} as const satisfies Partial<Record<NetworkName, string>>;
+
+/** A network with a hosted operator in {@link OPERATOR_URL}. */
+export type OperatorNetworkName = keyof typeof OPERATOR_URL;
+
+/** The hosted cosigner that emulates Arkade Script; signet has none. */
+export const ARKADE_EMULATOR_URL: Partial<Record<OperatorNetworkName, string>> = {
+    bitcoin: DEFAULT_ARKADE_EMULATOR_URL,
+    mutinynet: "https://emulator.mutinynet.arkade.sh",
+};
 
 /**
  * 33-byte compressed secp256k1 point, lowercase hex. The covenant leaf is indifferent
@@ -201,12 +217,26 @@ export function resolveEmulatorPubkey(network: Network, override?: string): stri
 }
 
 /**
+ * Unix seconds, 2026-12-21 10:00 CET: when the keys below stopped minting. Pinned without margin;
+ * any slack belongs in the date.
+ */
+const ARKADE_KEYS_RETIRED_AT = 1797843600;
+
+/**
  * Arkade's delegators, replaced by executors, with the operator signers each cosigned under.
  * Discovery still derives their `delegate` contracts so coins delegated before the switch are
- * found on restore; never used to mint. No regtest entry: each local stack has its own keys.
+ * found on restore; never used to mint. `retiredAt` (Unix seconds) is when the delegator stopped
+ * minting. No regtest entry: each local stack has its own keys.
  */
 const RETIRED_DELEGATES: Partial<
-    Record<NetworkName, { operatorSigners: readonly string[]; delegatePubkeys: readonly string[] }>
+    Record<
+        NetworkName,
+        {
+            operatorSigners: readonly string[];
+            delegatePubkeys: readonly string[];
+            retiredAt: number;
+        }
+    >
 > = {
     bitcoin: {
         operatorSigners: [
@@ -214,6 +244,7 @@ const RETIRED_DELEGATES: Partial<
             "022b74c2011af089c849383ee527c72325de52df6a788428b68d49e9174053aaba",
         ],
         delegatePubkeys: ["026d7d45360014bce9a8ad30a10c28dd1571a22a2e90c9682268404d37b5b114a6"],
+        retiredAt: ARKADE_KEYS_RETIRED_AT,
     },
     mutinynet: {
         operatorSigners: [
@@ -221,21 +252,54 @@ const RETIRED_DELEGATES: Partial<
             "03fa73c6e4876ffb2dfc961d763cca9abc73d4b88efcb8f5e7ff92dc55e9aa553d",
         ],
         delegatePubkeys: ["032903b15efe236d9609da10e536fb32cdf1d144778797bbf32a9b94e86601be6a"],
+        retiredAt: ARKADE_KEYS_RETIRED_AT,
     },
 };
 
 /**
- * x-only keys of the retired delegators of the wallet's operator, or `[]` when it is not Arkade's.
+ * Arkade's deprecated operator signers (x-only hex) → when each stopped minting (Unix seconds).
+ * Pin a key only once it no longer mints; a later addition puts its slack in the date.
+ */
+const RETIRED_SIGNERS: Partial<Record<NetworkName, Record<string, number>>> = {
+    bitcoin: {
+        "2b74c2011af089c849383ee527c72325de52df6a788428b68d49e9174053aaba": ARKADE_KEYS_RETIRED_AT,
+        "39c196415da47b26456a101daaa12ba9e445bfe153197f1e2b750bf40e52092e": ARKADE_KEYS_RETIRED_AT,
+    },
+    mutinynet: {
+        fa73c6e4876ffb2dfc961d763cca9abc73d4b88efcb8f5e7ff92dc55e9aa553d: ARKADE_KEYS_RETIRED_AT,
+        f823b9b2febc81f4af967e77aed2f541cbd3397c6d8f5a72e32eb7b471af889a: ARKADE_KEYS_RETIRED_AT,
+    },
+};
+
+/**
+ * When Arkade's operator retired this signer (hex, compressed or x-only; Unix seconds), if pinned.
+ * A malformed key is not pinned, so the lookup never fails boot or restore.
+ */
+export function pinnedSignerRetiredAt(network: Network, signer: string): number | undefined {
+    const pinned = network.name ? RETIRED_SIGNERS[network.name] : undefined;
+    if (!pinned) return undefined;
+    try {
+        return pinned[toXOnlySignerHex(signer)];
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * x-only keys of the retired delegators of the wallet's operator, or `[]` when it is not Arkade's
+ * or `birthday` is after they stopped minting.
  *
  * @param operatorSigners - hex, compressed or x-only: current ∪ deprecated. Malformed entries are
  *   skipped, so the lookup never fails boot or restore.
+ * @param birthday - the wallet's birthday; without one the delegators are returned.
  */
 export function retiredDelegatePubKeys(
     network: Network,
     operatorSigners: Iterable<string>,
+    birthday?: Date,
 ): Uint8Array[] {
     const pinned = network.name ? RETIRED_DELEGATES[network.name] : undefined;
-    if (!pinned) return [];
+    if (!pinned || retiredBeforeBirth(pinned.retiredAt, birthday)) return [];
     const pinnedSigners = new Set(pinned.operatorSigners.map(toXOnlySignerHex));
     for (const signer of operatorSigners) {
         let xOnly: string;

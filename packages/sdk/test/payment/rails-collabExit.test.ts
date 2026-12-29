@@ -1,8 +1,9 @@
 import { hex } from "@scure/base";
 import { describe, expect, it, vi } from "vitest";
-import { ArkAddress } from "../../src";
+import { ArkAddress, SendDeadlineExceededError, type SendParams } from "../../src";
 import { collabExitRail, CollabExitReturnedError } from "../../src/payment/rails/collabExit";
 import type { CollabExitStatus } from "../../src/wallet/executor";
+import { assertSendDeadline } from "../../src/wallet/sendDeadline";
 import type { RouterContext } from "../../src/payment/types";
 
 const segwit = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
@@ -48,15 +49,18 @@ const events = () => {
     };
 };
 const contractScript = hex.encode(ArkAddress.decode(contract).pkScript);
+/** The result of a payment that funded `contract`: what an app needs to ask after a restart. */
+const funded = { railId: "collab-exit", txid: "txFUND", contractAddress: contract };
 
 const rail = (ex: ReturnType<typeof executor> | null = executor()) =>
-    collabExitRail({ feeInfo: async () => fees as never, executor: async () => ex ?? undefined });
+    collabExitRail({ executor: async () => ex ?? undefined });
 
 /** What the operator advertises; `-1` is unlimited. */
 const limits = (l: { utxoMin?: bigint; utxoMax?: bigint; vtxoMax?: bigint } = {}) => ({
     utxoMinAmount: l.utxoMin ?? 0n,
     utxoMaxAmount: l.utxoMax ?? -1n,
     vtxoMaxAmount: l.vtxoMax ?? -1n,
+    fees: fees as unknown,
 });
 
 const ctx = (
@@ -213,15 +217,22 @@ describe("collabExitRail", () => {
             expect(await named(expiring(80))).toBe(true);
         });
 
-        it("passes the floor to send, for the named coins and the unselected alike", async () => {
-            const before = BigInt(Math.floor(Date.now() / 1000) + 75 * 60);
+        it("passes the floor and a deadline to send, for the named coins and the unselected alike", async () => {
             const send = vi.fn(async () => "txFUND");
             const quote = await rail().quote(req, ctx(send));
-            await (await quote.send()).settled();
-            const [[params]] = send.mock.calls as unknown as [
-                [{ inputExpiryFloor: { value: bigint } }],
-            ];
-            expect(params.inputExpiryFloor.value >= before).toBe(true);
+            // A quote held past the margin: both count from the send, not the quote.
+            vi.useFakeTimers({ toFake: ["Date"] });
+            vi.setSystemTime(Date.now() + 30 * 60_000);
+            const now = Math.floor(Date.now() / 1000);
+            try {
+                await (await quote.send()).settled();
+            } finally {
+                vi.useRealTimers();
+            }
+            const [[params]] = send.mock.calls as unknown as [[SendParams]];
+            expect(params.inputExpiryFloor).toEqual({ kind: "time", value: BigInt(now + 75 * 60) });
+            // 70 minutes under the floor: the reclaim's hour and its loop
+            expect(params.validUntil).toBe(now + 5 * 60);
 
             const coin = lasting(20_000);
             const named = await rail().quote({ ...req, selectedVtxos: [coin] as never }, ctx(send));
@@ -230,7 +241,43 @@ describe("collabExitRail", () => {
                 recipients: [{ address: contract, amount: 10_304 }],
                 selectedVtxos: [coin],
                 inputExpiryFloor: { kind: "time", value: expect.any(BigInt) },
+                validUntil: expect.any(Number),
             });
+        });
+
+        it("fails with nothing sent when the send waits past its deadline", async () => {
+            // the wallet's own check, after its lock was held for six minutes
+            const send = vi.fn(async ({ validUntil }: SendParams) => {
+                vi.setSystemTime(Date.now() + 6 * 60_000);
+                assertSendDeadline(validUntil);
+                return "txFUND";
+            });
+            const quote = await rail().quote(req, ctx(send as never));
+            vi.useFakeTimers({ toFake: ["Date"] });
+            try {
+                const handle = await quote.send();
+                const seen: string[] = [];
+                handle.subscribe((u) => seen.push(u.status));
+                await expect(handle.settled()).rejects.toThrow(SendDeadlineExceededError);
+                expect(seen).toEqual(["pending", "failed"]);
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it("registers nothing when the coins fall under the floor between the quote and the send", async () => {
+            const ex = executor();
+            const send = vi.fn(async () => "txFUND");
+            const quote = await rail(ex).quote(req, ctx(send, [expiring(80)]));
+            vi.useFakeTimers({ toFake: ["Date"] });
+            vi.setSystemTime(Date.now() + 10 * 60_000);
+            try {
+                await expect((await quote.send()).settled()).rejects.toThrow("outlive the reclaim");
+            } finally {
+                vi.useRealTimers();
+            }
+            expect(ex.registerCollabExit).not.toHaveBeenCalled();
+            expect(send).not.toHaveBeenCalled();
         });
     });
 
@@ -241,12 +288,13 @@ describe("collabExitRail", () => {
         expect(quote).toMatchObject({ amount: 10_000, fee: 304, total: 10_304 });
 
         const handle = await quote.send();
-        expect(await handle.settled()).toEqual({ railId: "collab-exit", txid: "txFUND" });
+        expect(await handle.settled()).toEqual(funded);
         expect(handle.status).toBe("settled");
-        expect(ex.registerCollabExit).toHaveBeenCalledWith(segwit, { maxFee: 608 });
+        expect(ex.registerCollabExit).toHaveBeenCalledWith(segwit, { maxFee: 804 });
         expect(send).toHaveBeenCalledWith({
             recipients: [{ address: contract, amount: 10_304 }],
             inputExpiryFloor: { kind: "time", value: expect.any(BigInt) },
+            validUntil: expect.any(Number),
         });
         expect(ex.registerCollabExit.mock.invocationCallOrder[0]).toBeLessThan(
             send.mock.invocationCallOrder[0],
@@ -256,17 +304,13 @@ describe("collabExitRail", () => {
     it("prices an expiry-based fee program on the funding's earliest input", async () => {
         const soon = { value: 100_000, expiresAt: new Date(Date.now() + 80 * 60_000) };
         const late = { value: 100_000, expiresAt: new Date(Date.now() + 86_400_000) };
-        const r = collabExitRail({
-            feeInfo: async () =>
-                ({
-                    intentFee: { offchainInput: "expiry - now() < 7200.0 ? 50.0 : 10.0" },
-                }) as never,
-            executor: async () => executor(),
+        const wallet = ctx(undefined, [late, soon], {
+            ...limits(),
+            fees: { intentFee: { offchainInput: "expiry - now() < 7200.0 ? 50.0 : 10.0" } },
         });
-        const wallet = ctx(undefined, [late, soon]);
-        expect((await r.quote({ raw: segwit, amount: 10_000 }, wallet)).fee).toBe(50);
+        expect((await rail().quote({ raw: segwit, amount: 10_000 }, wallet)).fee).toBe(50);
         const named = { raw: segwit, amount: 10_000, selectedVtxos: [late] as never };
-        expect((await r.quote(named, wallet)).fee).toBe(10);
+        expect((await rail().quote(named, wallet)).fee).toBe(10);
     });
 
     it("does not fund the contract when the executor refuses the registration", async () => {
@@ -298,7 +342,7 @@ describe("collabExitRail", () => {
                 req,
                 ctx(undefined, undefined, limits(), world.manager),
             );
-            const updates: { status: string; error?: unknown }[] = [];
+            const updates: { status: string; result?: unknown; error?: unknown }[] = [];
             const handle = await quote.send();
             handle.subscribe((u) => updates.push(u));
             // subscribe replays the current update
@@ -311,11 +355,11 @@ describe("collabExitRail", () => {
             const { ex, world, handle, updates } = await paying({ status: "pending" }, exited);
             await flush();
             expect(handle.status).toBe("sent");
-            expect(updates.map((u) => u.status)).toEqual(["sent"]);
+            expect(updates).toEqual([{ status: "sent", result: funded }]);
             expect(ex.collabExitStatus).toHaveBeenCalledWith(contract, "txFUND");
 
             world.emit({ type: "vtxo_spent", contractScript, vtxos: [], timestamp: 1 });
-            expect(await handle.settled()).toEqual({ railId: "collab-exit", txid: "txFUND" });
+            expect(await handle.settled()).toEqual(funded);
             expect(updates.map((u) => u.status)).toEqual(["sent", "settled"]);
             expect(world.listeners.size).toBe(0);
         });
@@ -409,15 +453,36 @@ describe("collabExitRail", () => {
                 });
             });
 
-            it("stops reading after three hours", async () => {
+            it("stops reading, and listening, after three hours", async () => {
                 await withTimers(async () => {
-                    const { ex } = await paying({ status: "pending" });
+                    const { ex, world } = await paying({ status: "pending" });
                     await tick(3 * 60 * MINUTE);
+                    expect(world.listeners.size).toBe(0);
                     const reads = ex.collabExitStatus.mock.calls.length;
                     await tick(10 * MINUTE);
                     expect(ex.collabExitStatus.mock.calls.length).toBe(reads);
                 });
             });
+        });
+
+        it("leaves a payment pending when the wallet is disposed as the contract is funded", async () => {
+            const ex = executor();
+            const manager = {
+                isDisposed: false,
+                // as the service-worker proxy does once its wallet is disposed
+                onContractEvent: vi.fn(() => {
+                    throw new Error("Service worker wallet is disposed");
+                }),
+            };
+            const quote = await rail(ex).quote(req, ctx(undefined, undefined, limits(), manager));
+            const handle = await quote.send();
+            handle.subscribe((u) => {
+                if (u.status === "sent") manager.isDisposed = true;
+            });
+            await flush();
+
+            expect(handle.status).toBe("sent");
+            expect(ex.collabExitStatus).not.toHaveBeenCalled();
         });
 
         it("does not fail a payment whose status could not be read", async () => {
@@ -447,6 +512,24 @@ describe("collabExitRail", () => {
             const req = { raw: segwit, amount: 10_000 };
             expect(await rail(null).available!(req, wallet)).toBe(false);
             expect(getOperatorInfo).not.toHaveBeenCalled();
+        });
+
+        it("does not ask the operator for an executor without the template", async () => {
+            const getOperatorInfo = vi.fn();
+            const wallet = { wallet: { getOperatorInfo }, prefs: {} } as never;
+            expect(await rail(executor(false)).available!(req, wallet)).toBe(false);
+            expect(getOperatorInfo).not.toHaveBeenCalled();
+        });
+
+        it("reads the operator once, for its limits and its fee schedule alike", async () => {
+            const getOperatorInfo = vi.fn(async () => limits());
+            const base = ctx();
+            const wallet = { ...base, wallet: { ...base.wallet, getOperatorInfo } } as never;
+            const own = rail();
+            expect(await own.available!(req, wallet)).toBe(true);
+            expect(getOperatorInfo).toHaveBeenCalledTimes(1);
+            expect(await own.quote(req, wallet)).toMatchObject({ fee: 304 });
+            expect(getOperatorInfo).toHaveBeenCalledTimes(2);
         });
 
         it("drops itself under the payout floor, the larger of dust and utxoMinAmount", async () => {
@@ -488,30 +571,45 @@ describe("collabExitRail", () => {
     });
 
     describe("the fee headroom", () => {
-        const registered = async (amount: number, operator = limits()) => {
+        const registered = async (amount: number, operator = limits(), intentFee = {}) => {
             const ex = executor();
-            const r = collabExitRail({
-                feeInfo: async () => ({ intentFee: {} }) as never,
-                executor: async () => ex,
-            });
-            const quote = await r.quote(
+            const quote = await rail(ex).quote(
                 { raw: segwit, amount },
-                ctx(undefined, undefined, operator),
+                ctx(undefined, undefined, { ...operator, fees: { intentFee } }),
             );
             await (await quote.send()).settled();
-            return { fee: quote.fee, maxFee: ex.registerCollabExit.mock.calls[0][1].maxFee };
+            const { maxFee } = ex.registerCollabExit.mock.calls[0][1];
+            // what the contract enforces: the payout is the funded total less `maxFee` at worst
+            expect(quote.minAmount).toBe(quote.total - maxFee);
+            return { fee: quote.fee, maxFee, minAmount: quote.minAmount };
         };
 
         it("allows 500 sats over a quote of nothing", async () => {
-            expect(await registered(10_000)).toEqual({ fee: 0, maxFee: 500 });
+            expect(await registered(10_000)).toEqual({
+                fee: 0,
+                maxFee: 500,
+                minAmount: 9_500,
+            });
+        });
+
+        it("allows twice a quote over 500 sats", async () => {
+            expect(await registered(10_000, limits(), { onchainOutput: "800.0" })).toEqual({
+                fee: 800,
+                maxFee: 1_600,
+                minAmount: 9_200,
+            });
         });
 
         it("caps it so the payout stays at the operator's minimum", async () => {
             // 600 sats can lose only 54 before it is under the 546 floor
-            expect(await registered(600)).toEqual({ fee: 0, maxFee: 54 });
-            expect(await registered(546)).toEqual({ fee: 0, maxFee: 0 });
+            expect(await registered(600)).toEqual({ fee: 0, maxFee: 54, minAmount: 546 });
+            expect(await registered(546)).toEqual({ fee: 0, maxFee: 0, minAmount: 546 });
             const floor = limits({ utxoMin: 1_000n });
-            expect(await registered(1_200, floor)).toEqual({ fee: 0, maxFee: 200 });
+            expect(await registered(1_200, floor)).toEqual({
+                fee: 0,
+                maxFee: 200,
+                minAmount: 1_000,
+            });
         });
     });
 

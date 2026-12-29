@@ -44,8 +44,8 @@ describe("ElectrumOnchainProvider integration tests", () => {
         provider = new ElectrumOnchainProvider(ws, networks.regtest);
         chain = new WsElectrumChainSource(ws, networks.regtest);
         // Make sure the connection is actually open before the first test —
-        // ws-electrumx-client lazy-connects on the first request, so any
-        // setup error surfaces here rather than inside a test body.
+        // ws-electrumx-client connects in its constructor, and awaiting one
+        // request here surfaces a setup error rather than inside a test body.
         const version = await ws.request<[string, string]>("server.version", "ts-sdk-e2e", "1.4");
         expect(Array.isArray(version)).toBe(true);
     }, 15_000);

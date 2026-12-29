@@ -15,6 +15,8 @@ import {
     type Contract,
     type ExtendedVirtualCoin,
     type IndexerProvider,
+    ESPLORA_URL,
+    EsploraProvider,
 } from "../src";
 import { Transaction } from "../src/utils/transaction";
 import { prepareOwnedInput } from "../src/contracts/onchainSpend";
@@ -167,6 +169,7 @@ async function seededWallet(program: arkade.Program) {
     ]);
 
     const wallet = await Wallet.create({
+        onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         // Key 1: its x-only pubkey is TEST_PUB_KEY, the program's `$user`, so the
         // router can actually sign the contract's `collab` function.
         identity: SingleKey.fromHex("00".repeat(31) + "01"),
