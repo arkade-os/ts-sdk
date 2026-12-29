@@ -117,8 +117,8 @@ importers:
         version: 1.0.5
     devDependencies:
       '@arkade-os/compiler':
-        specifier: 0.2.0
-        version: 0.2.0
+        specifier: 0.3.1
+        version: 0.3.1
       '@arkade-os/compiler-0.1.0':
         specifier: npm:@arkade-os/compiler@0.1.0
         version: '@arkade-os/compiler@0.1.0'
@@ -185,8 +185,8 @@ importers:
         version: 2.4.0
     devDependencies:
       '@arkade-os/compiler':
-        specifier: 0.2.0
-        version: 0.2.0
+        specifier: 0.3.1
+        version: 0.3.1
       '@arkade-os/sdk':
         specifier: workspace:*
         version: link:../sdk
@@ -237,8 +237,8 @@ packages:
     resolution: {integrity: sha512-GNiltjTqAvIGclUSGbgIvb+OkpDY5c7hrml5WvhSH5oJv7zrytTVqvDmplOp+nrWpMpnl9rfQs2j/sAI902J3g==}
     engines: {node: '>=22.12.0'}
 
-  '@arkade-os/compiler@0.2.0':
-    resolution: {integrity: sha512-gWvGNC6KLWYQ4KWXX7gFD1E9jFqUt/GLrLfC4C4sonAskOBeLAEGF5yMOZ7kuXL2jZiOP0Op8WNlaB9ZWLB7rg==}
+  '@arkade-os/compiler@0.3.1':
+    resolution: {integrity: sha512-y9u4qK3y4kisNyx3IQVPUydSVsh7CKxnMAIIrLQO1clNMRGHJsnDoqc08gh5xKhpH8mbHiw5tt0QRDzqQV07Ow==}
     engines: {node: '>=22.12.0'}
 
   '@arkade-os/solver-discovery@0.5.0':
@@ -3717,7 +3717,7 @@ snapshots:
 
   '@arkade-os/compiler@0.1.0': {}
 
-  '@arkade-os/compiler@0.2.0': {}
+  '@arkade-os/compiler@0.3.1': {}
 
   '@arkade-os/solver-discovery@0.5.0(typescript@5.9.2)':
     dependencies:

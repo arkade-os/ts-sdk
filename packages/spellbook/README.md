@@ -1,6 +1,6 @@
 # @arkade-os/spellbook
 
-Reusable Arkade Language spells to import into your own contracts, living under `lib/<topic>/` (today `oracles/`). Each spell is one exported object; its `files` hold every spell's source, keyed by package path (`@arkade-os/spellbook/lib/oracles/dia.ark`), and drop into a compile input with whatever the spell imports. See the TSDoc on the package entry for examples.
+Reusable Arkade Language spells to import into your own contracts, living under `lib/<topic>/` (today `oracles/` and `lifecycle/`). Each spell is one exported object; its `files` hold every spell's source, keyed by package path (`@arkade-os/spellbook/lib/oracles/dia.ark`), and drop into a compile input with whatever the spell imports. See the TSDoc on the package entry for examples.
 
 ## Use a spell
 
@@ -14,6 +14,7 @@ Each topic folder's README documents its spells; a new spell's docs go there.
 | --- | --- | --- | --- |
 | `DIA` | `@arkade-os/spellbook/lib/oracles/dia.ark` | Verifies DIA OracleUpdate intents. | [lib/oracles/README.md#dia](lib/oracles/README.md#dia) |
 | `OCR2` | `@arkade-os/spellbook/lib/oracles/ocr2.ark` | Verifies Chainlink OCR2 median reports. | [lib/oracles/README.md#chainlink-ocr2-median-reports](lib/oracles/README.md#chainlink-ocr2-median-reports) |
+| `Renewable` | `@arkade-os/spellbook/lib/lifecycle/renewable.ark` | Lets a coin renew itself near its batch's expiry. | [lib/lifecycle/README.md#renewable](lib/lifecycle/README.md#renewable) |
 
 ## Commit your artifacts
 

@@ -10,7 +10,7 @@ import {
     type VirtualCoin,
 } from "@arkade-os/sdk";
 import { expect, it, vi } from "vitest";
-import { DIA, OCR2 } from "../../src";
+import { DIA, OCR2, Renewable } from "../../src";
 import apple from "../fixtures/aapl-ocr2.json";
 import diaRotation from "../fixtures/dia-rotation.ark";
 import ocr2Floor from "../fixtures/ocr2-floor.ark";
@@ -166,6 +166,40 @@ it("spends only with a price DIA signed", { timeout: TIMEOUT }, async () => {
     await spend(INTENT);
     expect(await vtxosAt(receiver)).toContainEqual(
         expect.objectContaining({ value: Number(AMOUNT) }),
+    );
+});
+
+it("renews a Renewable coin with no owner key", { timeout: TIMEOUT }, async () => {
+    const entry = "contracts/box.ark";
+    const source = `pragma arkade ^0.3.0;
+import { Renewable } from "${Renewable.path}";
+contract Box(pubkey owner) is Renewable(86400) {
+  function exit(signature ownerSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(ownerSig, owner));
+  }
+}`;
+    const { program } = await compile(
+        { entry, files: { [entry]: source, ...Renewable.files } },
+        { singleOperatorKey: true },
+    );
+    const keeper = await connect();
+    const contract = keeper.contract(program, { owner: await randomOwner() });
+    const [coin] = await fund(contract);
+
+    const { commitmentTxid } = await arkade.renewProgramContractOutputs(keeper, [
+        { contract, coin },
+    ]);
+
+    const { vtxos } = await indexer.getVtxos({ outpoints: [{ txid: coin.txid, vout: coin.vout }] });
+    expect(vtxos[0].settledBy).toBe(commitmentTxid);
+    await vi.waitFor(
+        async () => {
+            const [renewed] = await vtxosAt(contract.pkScript);
+            expect(renewed.txid).not.toBe(coin.txid);
+            expect(renewed.value).toBe(Number(AMOUNT));
+        },
+        { timeout: 30_000, interval: 250 },
     );
 });
 
