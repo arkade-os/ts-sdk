@@ -3152,7 +3152,7 @@ export class Wallet
     private _collabExitTimer?: ReturnType<typeof setTimeout>;
     /** The running pass of offchain sends, which `dispose` waits for. */
     private _collabExitPass?: Promise<void>;
-    /** The running batch recoveries, which `dispose` does not wait for. */
+    /** The running scan for batch recoveries, their batches excluded; `dispose` does not wait. */
     private _collabExitRecovery?: Promise<void>;
     /** What it does wait for: a recovery reading its coins, or between the lock and reservation. */
     private _collabExitSetup?: Promise<unknown>;
@@ -3683,16 +3683,16 @@ export class Wallet
                 }
             },
         )
-            .then(async () => {
-                await Promise.all(batches);
-            })
             .catch((e) =>
                 console.warn("Failed to recover the collab exits the executor did not process", e),
             )
             .finally(() => {
                 this._collabExitRecovery = undefined;
             });
-        return this._collabExitRecovery;
+        // Outside the guard: a batch that never comes must not stop the next scans.
+        return this._collabExitRecovery.then(async () => {
+            await Promise.all(batches);
+        });
     }
 
     /** The unheld coins the watched collab-exit rows still hold an hour after funding. */

@@ -905,6 +905,27 @@ describe("a collab exit the Executor does not process", () => {
             await Promise.all([wallet.dispose(), second.wallet.dispose()]);
         });
 
+        it("recovers a coin that expires while an earlier recovery waits for its batch", async () => {
+            webLocks();
+            const { wallet, coin, give, register, join, start } = await batchPending(
+                storageOf(true),
+            );
+            register.mockResolvedValueOnce("intent-1").mockResolvedValueOnce("intent-2");
+            const { recovery, commit } = await start();
+            const late = coin("cc", 2 * HOUR_MS, { isSwept: true });
+            await give(late);
+            const settle = vi.spyOn(wallet as any, "settleCollabExitRecovery");
+
+            const next = wallet.recoverCollabExits();
+            await vi.waitFor(() => expect(join).toHaveBeenCalledTimes(2));
+
+            // the first coin is still in flight: only the new one is settled
+            expect(settle.mock.calls.map(([p]: any) => p.inputs[0].txid)).toEqual([late.txid]);
+            commit();
+            await Promise.all([recovery, next]);
+            await wallet.dispose();
+        });
+
         it("does not hold a second coin back while the first waits for its batch", async () => {
             webLocks();
             const { wallet, contract, coin, give, register, join, start } = await batchPending(
