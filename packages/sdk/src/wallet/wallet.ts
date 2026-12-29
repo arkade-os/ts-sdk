@@ -426,7 +426,7 @@ const COLLAB_EXIT_RECLAIM_AFTER_MS = 60 * 60 * 1000;
 const COLLAB_EXIT_PASS_INTERVAL_MS = 10 * 60 * 1000;
 /** Web Locks name for a reclaim pass: one context per origin sends the coins back. */
 const COLLAB_EXIT_RECLAIM_LOCK_NAME = "arkade-collab-exit-reclaim";
-/** Web Locks name for the batch recoveries, which outlast a pass: one context per origin. */
+/** Web Locks name for the batch recoveries, held until the intent of each coin is stored. */
 const COLLAB_EXIT_RECOVER_LOCK_NAME = "arkade-collab-exit-recover";
 /** Thrown into a recovery that `dispose` overtook: not a failure to report. */
 const COLLAB_EXIT_DISPOSED = new Error("The wallet was disposed before the recovery registered");
@@ -3633,6 +3633,7 @@ export class Wallet
      */
     recoverCollabExits(): Promise<void> {
         if (!this._executorManager || this._executorStopping) return Promise.resolve();
+        const batches: Promise<void>[] = [];
         this._collabExitRecovery ??= runWithCrossInstanceLock(
             COLLAB_EXIT_RECOVER_LOCK_NAME,
             async () => {
@@ -3658,17 +3659,33 @@ export class Wallet
                         continue;
                     }
                     if (this.isHeld(vtxo)) continue;
-                    try {
-                        await (await this.getVtxoManager()).recoverCollabExitCoin(vtxo, (params) =>
-                            this.settleCollabExitRecovery(params),
+                    // The lock goes once a stored intent locks the coin: another tab can release
+                    // that intent, and this batch would then never come, nor the lock go.
+                    await new Promise<void>((stored) => {
+                        const recover = async () => {
+                            const manager = await this.getVtxoManager();
+                            await manager.recoverCollabExitCoin(vtxo, (params) =>
+                                this.settleCollabExitRecovery(params, stored),
+                            );
+                        };
+                        batches.push(
+                            recover()
+                                .catch((e) => {
+                                    if (e === COLLAB_EXIT_DISPOSED) return;
+                                    console.warn(
+                                        `Failed to recover the collab exit coin ${outpoint}`,
+                                        e,
+                                    );
+                                })
+                                .finally(stored),
                         );
-                    } catch (e) {
-                        if (e === COLLAB_EXIT_DISPOSED) return;
-                        console.warn(`Failed to recover the collab exit coin ${outpoint}`, e);
-                    }
+                    });
                 }
             },
         )
+            .then(async () => {
+                await Promise.all(batches);
+            })
             .catch((e) =>
                 console.warn("Failed to recover the collab exits the executor did not process", e),
             )
@@ -5284,9 +5301,13 @@ export class Wallet
     /**
      * The `settle` of a collab-exit recovery: it releases the lock once the inputs are reserved,
      * so the wait for a batch holds up neither a send nor `dispose`. Nothing is registered once
-     * `dispose` has begun.
+     * `dispose` has begun. `onIntentStored` runs once a stored intent locks the inputs for every
+     * other context too, if the wallet stores intents.
      */
-    private settleCollabExitRecovery(params: SettleParams): Promise<string> {
+    private settleCollabExitRecovery(
+        params: SettleParams,
+        onIntentStored: () => void,
+    ): Promise<string> {
         const assertNotDisposed = () => {
             if (this._executorStopping) throw COLLAB_EXIT_DISPOSED;
         };
@@ -5298,7 +5319,12 @@ export class Wallet
                 release();
                 done();
             };
-            return this._settleImpl(params, undefined, onReserved, assertNotDisposed).finally(done);
+            return this._settleImpl(params, undefined, onReserved, () => {
+                assertNotDisposed();
+                // Without a repository nothing is stored, and another tab would register the coin
+                // again, which makes the operator drop this intent.
+                if (this.intentRepository) onIntentStored();
+            }).finally(done);
         });
     }
 

@@ -17,6 +17,7 @@ import {
     ESPLORA_URL,
     EsploraProvider,
     type SettlementConfig,
+    type StorageConfig,
 } from "../src";
 import { serializeArkadeContractParams } from "../src/arkade/program";
 import { RETIRED_EMULATOR_PUBKEYS } from "../src/networks";
@@ -89,9 +90,14 @@ async function boardingRow(owner: Uint8Array) {
 async function hdWallet({
     opted = true,
     settlementConfig = false,
+    storage = {
+        walletRepository: new InMemoryWalletRepository(),
+        contractRepository: new InMemoryContractRepository(),
+    },
 }: {
     opted?: boolean;
     settlementConfig?: false | SettlementConfig;
+    storage?: StorageConfig;
 } = {}) {
     vi.stubGlobal(
         "EventSource",
@@ -105,7 +111,7 @@ async function hdWallet({
     });
     const hd = MnemonicIdentity.fromMnemonic(MNEMONIC, { isMainnet: false });
     const owner = await hd.compressedPublicKey();
-    const contractRepository = new InMemoryContractRepository();
+    const { contractRepository } = storage;
     if (opted) {
         await contractRepository.saveContract((await renewalRow({ owner })).contract);
         await contractRepository.saveContract(await boardingRow(owner));
@@ -116,7 +122,7 @@ async function hdWallet({
         walletMode: "hd",
         arkProvider: new RestArkProvider("http://localhost:7070"),
         onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
-        storage: { walletRepository: new InMemoryWalletRepository(), contractRepository },
+        storage,
         settlementConfig,
         executorProvider: executor.provider,
     });
@@ -609,12 +615,14 @@ describe("a collab exit the Executor does not process", () => {
         await wallet.dispose();
     });
 
+    const deleteProof = { proof: "", message: { type: "delete", expire_at: 0 } };
+
     /**
-     * A real recovery held at its batch, which `commit` ends, beside a live coin a reclaim sends
-     * back. Only the operator and the offchain submission are stubbed.
+     * A real recovery held at its batch, beside a live coin a reclaim sends back. `commit` ends
+     * every batch pending. Only the operator and the offchain submission are stubbed.
      */
-    async function batchPending() {
-        const exit = await withExitContract({ settlementConfig: {} });
+    async function batchPending(storage?: StorageConfig) {
+        const exit = await withExitContract({ settlementConfig: {}, storage });
         const { wallet, coin, give } = exit;
         const live = coin("aa", 2 * HOUR_MS);
         const swept = coin("bb", 2 * HOUR_MS, { isSwept: true });
@@ -623,15 +631,16 @@ describe("a collab exit the Executor does not process", () => {
         const sign = vi
             .spyOn(w, "makeRegisterIntentSignature")
             .mockResolvedValue({ proof: "", message: {} });
-        vi.spyOn(w, "makeDeleteIntentSignature").mockResolvedValue({ proof: "", message: {} });
+        vi.spyOn(w, "makeDeleteIntentSignature").mockResolvedValue(deleteProof);
         vi.spyOn(w, "createBatchHandler").mockReturnValue({});
         vi.spyOn(w.arkProvider, "getEventStream").mockImplementation(async function* () {});
         const register = vi.spyOn(w.arkProvider, "registerIntent").mockResolvedValue("intent");
         vi.spyOn(w.arkProvider, "deleteIntent").mockResolvedValue(undefined);
-        let commit!: () => void;
+        const batches: (() => void)[] = [];
         const join = vi
             .spyOn(Batch, "join")
-            .mockImplementation(() => new Promise((r) => (commit = () => r("txCOMMIT"))));
+            .mockImplementation(() => new Promise((r) => batches.push(() => r("txCOMMIT"))));
+        const commit = () => batches.forEach((end) => end());
         const submit = vi
             .spyOn(w, "_buildAndSubmitOffchainTx")
             .mockResolvedValue({ arkTxid: "txBACK", signedCheckpointTxs: [] });
@@ -639,9 +648,9 @@ describe("a collab exit the Executor does not process", () => {
         const start = async () => {
             const recovery = wallet.recoverCollabExits();
             await vi.waitFor(() => expect(join).toHaveBeenCalled());
-            return { recovery, commit: () => commit() };
+            return { recovery, commit };
         };
-        return { ...exit, live, swept, sign, register, submit, start };
+        return { ...exit, live, swept, sign, register, submit, join, start };
     }
 
     /** Holds the next call of `spy` until `release`, then answers with `result`. */
@@ -799,6 +808,120 @@ describe("a collab exit the Executor does not process", () => {
 
         expect(request).toHaveBeenCalledOnce();
         expect(restarted).not.toHaveBeenCalled();
+    });
+
+    describe("the Web Lock of a recovery", () => {
+        const LOCK = "arkade-collab-exit-recover";
+
+        /** Web Locks shared by every wallet of the test; returns the names held. */
+        function webLocks() {
+            const held = new Map<string, Promise<void>>();
+            const request = async (name: string, options: LockOptions, run: any) => {
+                if (options.ifAvailable && held.has(name)) return run(null);
+                while (held.has(name)) await held.get(name);
+                let free!: () => void;
+                held.set(name, new Promise((r) => (free = r)));
+                try {
+                    return await run({});
+                } finally {
+                    held.delete(name);
+                    free();
+                }
+            };
+            vi.stubGlobal("navigator", { locks: { request } });
+            return held;
+        }
+
+        const storageOf = (intents: boolean): StorageConfig => ({
+            walletRepository: new InMemoryWalletRepository(),
+            contractRepository: new InMemoryContractRepository(),
+            ...(intents && { intentRepository: new InMemoryBatchRegistrationRepository() }),
+        });
+
+        /** Another tab: a second wallet on the same storage, and what it registers. */
+        async function secondTab(storage: StorageConfig) {
+            const proto = Wallet.prototype as any;
+            vi.spyOn(proto, "makeRegisterIntentSignature").mockResolvedValue({
+                proof: "",
+                message: {},
+            });
+            vi.spyOn(proto, "makeDeleteIntentSignature").mockResolvedValue(deleteProof);
+            const register = vi
+                .spyOn(RestArkProvider.prototype, "registerIntent")
+                .mockResolvedValue("intent-2");
+            vi.spyOn(RestArkProvider.prototype, "deleteIntent").mockResolvedValue(undefined);
+            vi.spyOn(RestArkProvider.prototype, "getEventStream").mockImplementation(
+                async function* () {},
+            );
+            const { wallet } = await hdWallet({ opted: false, settlementConfig: {}, storage });
+            return { wallet, register };
+        }
+
+        it("is held until the intent is stored, then released before the batch ends", async () => {
+            const locks = webLocks();
+            const { wallet, sign, start } = await batchPending(storageOf(true));
+            const finishSigning = held(sign, async () => ({ proof: "", message: {} }) as never);
+            const started = start();
+            await vi.waitFor(() => expect(sign).toHaveBeenCalled());
+            expect(locks.has(LOCK)).toBe(true);
+
+            finishSigning();
+            const { recovery, commit } = await started;
+
+            expect(locks.has(LOCK)).toBe(false);
+            commit();
+            await recovery;
+            await wallet.dispose();
+        });
+
+        it("lets a second tab recover the coin whose intent it released at boot", async () => {
+            webLocks();
+            const storage = storageOf(true);
+            const { wallet, start } = await batchPending(storage);
+            const { recovery, commit } = await start();
+
+            const second = await secondTab(storage);
+
+            await vi.waitFor(() => expect(second.register).toHaveBeenCalledOnce());
+            commit();
+            await recovery;
+            await Promise.all([wallet.dispose(), second.wallet.dispose()]);
+        });
+
+        it("is held through the batch when no intent is stored to lock the coin", async () => {
+            const locks = webLocks();
+            const storage = storageOf(false);
+            const { wallet, start } = await batchPending(storage);
+            const { recovery, commit } = await start();
+            expect(locks.has(LOCK)).toBe(true);
+
+            // registering the coin again would have the operator drop the first intent
+            const second = await secondTab(storage);
+            await second.wallet.recoverCollabExits();
+
+            expect(second.register).not.toHaveBeenCalled();
+            commit();
+            await recovery;
+            await Promise.all([wallet.dispose(), second.wallet.dispose()]);
+        });
+
+        it("does not hold a second coin back while the first waits for its batch", async () => {
+            webLocks();
+            const { wallet, contract, coin, give, register, join, start } = await batchPending(
+                storageOf(true),
+            );
+            await give(coin("cc", 2 * HOUR_MS, { isSwept: true }));
+            register.mockResolvedValueOnce("intent-1").mockResolvedValueOnce("intent-2");
+
+            const { recovery, commit } = await start();
+            await vi.waitFor(() => expect(join).toHaveBeenCalledTimes(2));
+
+            commit();
+            await recovery;
+            const rows = await getVtxosForContract(wallet.walletRepository, contract);
+            expect(rows.filter((v) => v.settledBy === "txCOMMIT")).toHaveLength(2);
+            await wallet.dispose();
+        });
     });
 
     /**
