@@ -17,7 +17,8 @@ const bound = {
 };
 
 // Before any coin exists: the script of each input, to fund.
-const { inputs, offlineSpend } = await instantiate(bound);
+// offlineRefusal says why the services cannot spend it while the wallet is offline.
+const { inputs, offlineRefusal } = await instantiate(bound);
 
 // Once funded: the unsigned PSBT that spends the coins.
 const { psbt, fee } = await build({

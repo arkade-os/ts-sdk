@@ -165,22 +165,22 @@ test("instantiate derives the script of every output the vectors spend", async (
     const offline = ["onchain", "proof-plain-leaf", "virtual-plain-leaf"];
     for (const v of builds) {
         await t.test(v.name, async () => {
-            const { inputs, offlineSpend } = await instantiate(bindRequest(v));
+            const { inputs, offlineRefusal } = await instantiate(bindRequest(v));
             assert.deepEqual(
                 inputs.map((i) => i.pkScript),
                 v.request.sources.map((s) => outputScripts(s.tx_hex)[s.vout]),
             );
-            if (offline.includes(v.name)) refused("spend", "unsupported")(offlineSpend);
-            else assert.equal(offlineSpend, true);
+            if (offline.includes(v.name)) refused("spend", "unsupported")(offlineRefusal);
+            else assert.equal(offlineRefusal, undefined);
         });
     }
 });
 
 test("directOnchain changes whether the services can spend offline", async () => {
     const request = bindRequest(byName("boarding"));
-    assert.equal((await instantiate(request)).offlineSpend, true);
-    const { offlineSpend } = await instantiate({ ...request, directOnchain: true });
-    refused("spend", "unsupported")(offlineSpend);
+    assert.equal((await instantiate(request)).offlineRefusal, undefined);
+    const { offlineRefusal } = await instantiate({ ...request, directOnchain: true });
+    refused("spend", "unsupported")(offlineRefusal);
 });
 
 const xOnly = (key) => key.slice(2);
@@ -212,6 +212,10 @@ test("<OPERATOR_EXIT_DELAY> is the operator's exit delay", async () => {
     const key = xOnly(byName("onchain").bindings.keys.batch_cosigner);
     assert.equal(await leaf({ value: 144n, type: "blocks" }), `029000b27520${key}ac`);
     assert.equal(await leaf({ value: 512n, type: "seconds" }), `03010040b27520${key}ac`);
+    assert.equal(await leaf({ value: 65_535n, type: "blocks" }), `03ffff00b27520${key}ac`);
+    for (const value of [65_536n, 70_000n]) {
+        await assert.rejects(leaf({ value, type: "blocks" }), EngineError);
+    }
     await assert.rejects(instantiate(request), refused("instantiate", "unsupported"));
 });
 

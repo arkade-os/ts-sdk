@@ -98,8 +98,8 @@ type inputContract struct {
 
 type instantiateResult struct {
 	Inputs []inputContract `json:"inputs"`
-	// true, or the engine's refusal
-	OfflineSpend any `json:"offlineSpend"`
+	// Absent when the services can spend offline.
+	OfflineRefusal *templateError `json:"offlineRefusal,omitempty"`
 }
 
 type buildResult struct {
@@ -207,6 +207,13 @@ func (r bindRequest) bindings() (template.Bindings, template.Runtime, error) {
 			b.Keys.ExitDelay.Type = arklib.LocktimeTypeSecond
 		case "blocks":
 			b.Keys.ExitDelay.Type = arklib.LocktimeTypeBlock
+			// BIP68 reads the low 16 bits, and BIP68Sequence bounds only seconds.
+			if value > arklib.SEQUENCE_LOCKTIME_MASK {
+				return b, runtime, fmt.Errorf(
+					"keys.exitDelay.value: %d blocks exceeds %d",
+					value, arklib.SEQUENCE_LOCKTIME_MASK,
+				)
+			}
 		default:
 			return b, runtime, fmt.Errorf(`keys.exitDelay.type: %q is not "seconds" or "blocks"`, d.Type)
 		}
@@ -382,7 +389,7 @@ func instantiate(raw []byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	res := instantiateResult{OfflineSpend: true}
+	var res instantiateResult
 	for slot := range t.Inputs() {
 		res.Inputs = append(res.Inputs, inputContract{
 			PkScript:   hex.EncodeToString(i.PkScript(slot)),
@@ -394,7 +401,8 @@ func instantiate(raw []byte) (any, error) {
 		if !errors.As(err, &refusal) {
 			return nil, err
 		}
-		res.OfflineSpend = errorJSON(refusal)
+		e := errorJSON(refusal)
+		res.OfflineRefusal = &e
 	}
 	return res, nil
 }

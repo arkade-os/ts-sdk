@@ -40,7 +40,7 @@ export interface BindRequest extends CompileRequest {
 }
 
 export interface InstantiateRequest extends BindRequest {
-    /** Asks `offlineSpend` about a spend broadcast onchain rather than settled by the operator. */
+    /** Asks `offlineRefusal` about a spend broadcast onchain rather than settled by the operator. */
     directOnchain?: boolean;
 }
 
@@ -53,10 +53,10 @@ export interface InstantiateResult {
         tapscripts: string[];
     }[];
     /**
-     * Whether the services alone can sign the spend while the wallet is offline, or why not. A
-     * refusal leaves the scripts valid.
+     * Why the services alone cannot sign the spend while the wallet is offline; absent when they
+     * can. The scripts are valid either way.
      */
-    offlineSpend: true | TemplateError;
+    offlineRefusal?: TemplateError;
 }
 
 export interface Source {
@@ -233,14 +233,12 @@ export async function compile(request: CompileRequest): Promise<CompileResult> {
 
 /** Derives the contract of each input before any coin exists. */
 export async function instantiate(request: InstantiateRequest): Promise<InstantiateResult> {
-    const out = await call<
-        Omit<InstantiateResult, "offlineSpend"> & { offlineSpend: true | Refusal }
+    const { inputs, offlineRefusal } = await call<
+        Pick<InstantiateResult, "inputs"> & { offlineRefusal?: Refusal }
     >("instantiate", encode(request));
-    const { inputs, offlineSpend } = out;
-    return {
-        inputs,
-        offlineSpend: offlineSpend === true ? true : new TemplateError(offlineSpend),
-    };
+    return offlineRefusal
+        ? { inputs, offlineRefusal: new TemplateError(offlineRefusal) }
+        : { inputs };
 }
 
 /** Builds the unsigned transaction that spends `sources`. */
