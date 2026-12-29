@@ -181,6 +181,7 @@ import {
     pruneExitBranches,
 } from "./exit/capture";
 import { createExitChainResolver, ExitDataSource } from "./exit/resolver";
+import { DEFAULT_PAGE_SIZE, OUTPOINT_QUERY_CHUNK_SIZE } from "../contracts/constants";
 import {
     ArkError,
     ProviderUnavailableError,
@@ -197,7 +198,11 @@ import { Batch } from "./batch";
 import { Estimator } from "../arkfee";
 import { DelegateProvider } from "../providers/delegate";
 import type { ExecutorProvider } from "../providers/executor";
-import type { ExecutorDefault, ExecutorWatchTemplate } from "../script/executor/executorTemplate";
+import {
+    segwitProgram,
+    type ExecutorDefault,
+    type ExecutorWatchTemplate,
+} from "../script/executor/executorTemplate";
 import { buildTransactionHistory } from "../utils/transactionHistory";
 import { createDefaultActivityRegistry, buildActivities, type Activity } from "./activity";
 import { AssetManager, ReadonlyAssetManager } from "./asset-manager";
@@ -211,6 +216,7 @@ import { delegateDiscoveryKeys } from "../contracts/handlers/delegate";
 import { resolveOperator, resolveOperatorUrl } from "../arkade/service";
 import type {
     ContractManagerConfig,
+    IContractManager,
     ContractSyncState,
     CreateContractParams,
 } from "../contracts/contractManager";
@@ -3003,6 +3009,23 @@ export class ReadonlyWallet implements IReadonlyWallet {
 }
 
 /**
+ * `exit` with the coins a batch has already spent marked unresolved, so that `collabExitOutcome`
+ * reads them `pending`: whether the Executor exited one or the wallet took it back was recorded on
+ * the row the restore lost.
+ */
+function markBatchSpends(
+    exit: CreateContractParams,
+    coins: readonly NormalizedVirtualCoin[],
+): CreateContractParams {
+    const marks: Record<string, CollabExitRecoveryMark> = {};
+    for (const coin of coins) {
+        if (coin.script !== exit.script || !coin.settledBy) continue;
+        marks[`${coin.txid}:${coin.vout}`] = { restored: coin.settledBy };
+    }
+    return { ...exit, metadata: { ...exit.metadata, [COLLAB_EXIT_RECOVERY_KEY]: marks } };
+}
+
+/**
  * Main wallet implementation for Bitcoin transactions with Arkade protocol support.
  *
  * @example
@@ -4316,8 +4339,15 @@ export class Wallet
      * for HD wallets, the single default pubkey otherwise. Throws on operational failure (a
      * truncated restore is loud), never because of identity/mode. Idempotent.
      *
-     * Ordering: scan → advance the HD watermark → inline VTXO pull → only THEN surface handler
-     * errors, so safely-discovered funds are recovered even when one handler failed.
+     * Ordering: scan → advance the HD watermark → inline VTXO pull → pending collab exits → only
+     * THEN surface handler errors, so safely-discovered funds are recovered even when one handler
+     * failed.
+     *
+     * With an `executorProvider` that lists the collab-exit template, it also stores again the
+     * contracts of collab exits still pending, which do not derive from the seed. To find them it
+     * sends the Executor the addresses of the unspent outputs of the wallet's own sends that it
+     * holds no contract for, other recipients' included. This step is best-effort: a failure is
+     * logged and does not reject `restore()`.
      *
      * @param opts.gapLimit - Consecutive-unused-index window. Default 20. A non-positive /
      * non-integer value throws synchronously.
@@ -4487,6 +4517,7 @@ export class Wallet
         // pull inherits the global cursor (already advanced by the boot reconcile) and recovers
         // only the last OVERLAP_MS of the newly discovered contracts' history.
         await manager.refreshVtxos({ includeInactive: true, after: 0 });
+        await this.restoreCollabExits(manager);
 
         const causes = result.handlerErrors.map((e) =>
             e.error instanceof Error ? e.error : new Error(String(e.error)),
@@ -4511,6 +4542,81 @@ export class Wallet
                     `the gap window may have closed early — retry is safe (idempotent).`,
             );
         }
+    }
+
+    /**
+     * Find the collab-exit coins this wallet funded and the executor has not exited yet, so the
+     * reclaim can take them back. Their contracts do not derive from the seed: they are looked for
+     * among the unspent outputs of the wallet's own sends. Best-effort: an executor that is down
+     * must not fail the rest of the restore, and the next one looks again.
+     */
+    private async restoreCollabExits(manager: ContractManager): Promise<void> {
+        const executor = this._executorManager;
+        if (!executor) return;
+        try {
+            // first: an executor that runs no collab exit is told no address
+            if (!(await executor.listsCollabExit())) return;
+            const addresses = await this.unknownSendAddresses(manager);
+            const exits = await executor.findCollabExits(addresses);
+            if (exits.length === 0) return;
+            const scripts = exits.map((exit) => exit.script);
+            // read first: if this fails nothing is stored, and the next restore looks again
+            const coins = await getAllNormalizedVtxos(this.indexerProvider, scripts);
+            await manager.createContracts(exits.map((exit) => markBatchSpends(exit, coins)));
+            // again: `createContracts` swallows a retryable failure, and later syncs look back 24 h
+            await manager.refreshVtxos({ scripts, after: 0 });
+        } catch (e) {
+            console.warn("Failed to look for collab exits to restore", e);
+        }
+    }
+
+    /**
+     * The addresses of the unspent outputs of the wallet's own sends that it holds no contract for,
+     * newest first.
+     */
+    private async unknownSendAddresses(manager: IContractManager): Promise<string[]> {
+        const rows = await manager.getStoredContractsWithVtxos();
+        const known = new Set(rows.map(({ contract }) => contract.script));
+        const sends = [
+            ...new Set(rows.flatMap(({ vtxos }) => vtxos.flatMap((v) => v.arkTxId || []))),
+        ];
+        const outpoints: Outpoint[] = [];
+        for (let i = 0; i < sends.length; i += OUTPOINT_QUERY_CHUNK_SIZE) {
+            const txids = sends.slice(i, i + OUTPOINT_QUERY_CHUNK_SIZE);
+            for await (const { txs } of indexerPages((pageIndex) =>
+                this.indexerProvider.getVirtualTxs(txids, {
+                    pageIndex,
+                    pageSize: DEFAULT_PAGE_SIZE,
+                }),
+            )) {
+                for (const psbt of txs) {
+                    const tx = Transaction.fromPSBT(base64.decode(psbt));
+                    for (let vout = 0; vout < tx.outputsLength; vout++) {
+                        const { script } = tx.getOutput(vout);
+                        const segwit = script && segwitProgram(script);
+                        // Arkade addresses are P2TR alone; the anchor is a shorter v1 program
+                        if (segwit?.version !== 1 || segwit.program.length !== 32) continue;
+                        if (!known.has(hex.encode(script!))) outpoints.push({ txid: tx.id, vout });
+                    }
+                }
+            }
+        }
+        const unspent: NormalizedVirtualCoin[] = [];
+        for (let i = 0; i < outpoints.length; i += OUTPOINT_QUERY_CHUNK_SIZE) {
+            const { vtxos } = await getNormalizedVtxos(this.indexerProvider, {
+                outpoints: outpoints.slice(i, i + OUTPOINT_QUERY_CHUNK_SIZE),
+                pageSize: OUTPOINT_QUERY_CHUNK_SIZE,
+            });
+            unspent.push(...vtxos.filter((v) => !isVtxoSpent(v)));
+        }
+        unspent.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+        return [...new Set(unspent.map((v) => v.script))].map((script) =>
+            new ArkAddress(
+                this.operatorPubkey,
+                hex.decode(script).subarray(2),
+                this.network.hrp,
+            ).encode(),
+        );
     }
 
     public readonly settlementConfig: SettlementConfig | false;

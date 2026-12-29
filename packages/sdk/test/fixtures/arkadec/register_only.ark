@@ -1,0 +1,17 @@
+pragma arkade ^0.2.0;
+
+// A coin anyone may renew near its expiry, its covenant accepting only a `register` intent proof.
+contract RegisterOnly(pubkey owner) {
+  function renew() {
+    requireRenewal(86400);
+  }
+
+  function renew(signature operatorSig) tapscript {
+    require(checkSig(operatorSig, tweak(operator, renew)));
+  }
+
+  function unilateral(signature ownerSig) tapscript {
+    require(older(operatorExitDelay));
+    require(checkSig(ownerSig, owner));
+  }
+}
