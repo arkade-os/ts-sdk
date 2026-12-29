@@ -234,6 +234,7 @@ import {
     COLLAB_EXIT_DESTINATION_KEY,
     COLLAB_EXIT_WATCH_GRACE_MS,
     collabExitRegisteredAt,
+    watchCollabExit,
     COLLAB_EXIT_RECOVERY_KEY,
     delegatedContracts,
     type DelegatedContractWatch,
@@ -3726,8 +3727,7 @@ export class Wallet
         if (old.length === 0) return;
         let rows;
         try {
-            // One call and a required sync: `setContractWatchState` looks once more, but retires
-            // whatever it finds there, so a coin that only shows up then would be unwatched.
+            // One call for every row, not one sync each through `setContractWatchState`
             rows = await manager.getContractsWithVtxos(
                 { script: old.map((c) => c.script) },
                 undefined,
@@ -3747,6 +3747,12 @@ export class Wallet
                     if (!row || watchStateOf(row) !== "watched") return;
                     if (collabExitRegisteredAt(row) > settled()) return;
                     await manager.setContractWatchState(row.script, "retained");
+                    // Its last sync stores what it finds and retires all the same. Read the
+                    // repository: a manager read starts a sync that `dispose` does not wait for.
+                    const coins = await getVtxosForContract(this.walletRepository, row);
+                    if (coins.some((v) => !isVtxoSpent(v))) {
+                        await manager.setContractWatchState(row.script, "watched");
+                    }
                 });
             } catch (e) {
                 console.warn(`Failed to stop watching the collab exit ${contract.script}`, e);
@@ -8031,6 +8037,9 @@ export class Wallet
 
         const sentAmount = recipients.reduce((sum, r) => sum + r.amount, 0);
 
+        // Here, not at registration: the wait for the lock may have outlasted the grace.
+        if (this._executorManager) await this.watchPaidCollabExits(recipients);
+
         return this._submitOffchainSpend(
             selectedCoins,
             outputs,
@@ -8048,6 +8057,21 @@ export class Wallet
             !selectedVtxos,
             { validUntil },
         );
+    }
+
+    /** Watch again each collab exit among `recipients`, before it is funded. */
+    private async watchPaidCollabExits(recipients: readonly Recipient[]): Promise<void> {
+        const manager = await this.getContractManager();
+        const script = recipients.map((r) => hex.encode(ArkAddress.decode(r.address).pkScript));
+        const paid = (await manager.getContracts({ script })).filter(
+            (c) => typeof c.metadata?.[COLLAB_EXIT_DESTINATION_KEY] === "string",
+        );
+        for (const { script } of paid) {
+            await withCollabExitRows(async () => {
+                const [row] = await manager.getContracts({ script });
+                if (row) await watchCollabExit(manager, row);
+            });
+        }
     }
 
     /**

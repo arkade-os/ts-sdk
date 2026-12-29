@@ -11,7 +11,7 @@ import {
     type ExecutorTemplate,
 } from "../providers/executor";
 import { isRetryableProviderError } from "../providers/availability";
-import type { CreateContractParams } from "../contracts/contractManager";
+import type { CreateContractParams, IContractManager } from "../contracts/contractManager";
 import { watchStateOf, type Contract } from "../contracts/types";
 import type { ContractFilter } from "../repositories/contractRepository";
 import {
@@ -120,6 +120,20 @@ const COLLAB_EXIT_ROWS_LOCK_NAME = "arkade-collab-exit-rows";
 export function collabExitRegisteredAt(contract: Pick<Contract, "metadata" | "createdAt">): number {
     const at = contract.metadata?.[COLLAB_EXIT_REGISTERED_KEY];
     return typeof at === "number" && Number.isFinite(at) ? at : contract.createdAt;
+}
+
+/**
+ * Watch the collab exit of `row` and start its grace over, ahead of a payment to it: the wallet may
+ * have stopped watching it. Call under {@link withCollabExitRows}.
+ */
+export async function watchCollabExit(manager: IContractManager, row: Contract): Promise<void> {
+    if (watchStateOf(row) !== "watched") {
+        await manager.setContractWatchState(row.script, "watched");
+    }
+    // `updateContract` replaces the metadata: keep the recovery record beside it
+    await manager.updateContract(row.script, {
+        metadata: { ...row.metadata, [COLLAB_EXIT_REGISTERED_KEY]: Date.now() },
+    });
 }
 
 let collabExitRowsChain: Promise<unknown> = Promise.resolve();
@@ -932,13 +946,7 @@ export class ExecutorManagerImpl implements IExecutorManager {
         // wallet stopped watching must watch it again, and must not be retired before it is funded.
         await withCollabExitRows(async () => {
             const row = await manager.createContract(collabExitRow(script, address, destination));
-            if (watchStateOf(row) !== "watched") {
-                await manager.setContractWatchState(row.script, "watched");
-            }
-            // `updateContract` replaces the metadata: keep the recovery record beside it
-            await manager.updateContract(row.script, {
-                metadata: { ...row.metadata, [COLLAB_EXIT_REGISTERED_KEY]: Date.now() },
-            });
+            await watchCollabExit(manager, row);
         });
         return { address, templateId: COLLAB_EXIT_TEMPLATE_ID, variables, delegation };
     }

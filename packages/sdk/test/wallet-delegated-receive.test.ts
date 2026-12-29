@@ -1218,6 +1218,69 @@ describe("a collab exit the Executor does not process", () => {
             await wallet.dispose();
         });
 
+        it("watches a retired row again before a send that waited past the grace pays it", async () => {
+            vi.useFakeTimers({ toFake: ["Date"] });
+            const { wallet, contract } = await withExitContract();
+            const w = wallet as any;
+            await freshSync(wallet, () => []);
+            let atSubmit: Set<string> | undefined;
+            vi.spyOn(w, "_buildAndSubmitOffchainTx").mockImplementation(async () => {
+                atSubmit = await watched(wallet);
+                return { arkTxid: "ab".repeat(32), signedCheckpointTxs: [] };
+            });
+            vi.spyOn(w, "updateDbAfterOffchainTx").mockResolvedValue(undefined);
+            const funding = createMockExtendedVtxo({
+                txid: "cc".repeat(32),
+                value: 10_304,
+                script: wallet.defaultContractScript,
+            });
+            // another spend holds the lock while the exit's funding waits for it
+            let release!: () => void;
+            const busy = w._withTxLock(() => new Promise<void>((r) => (release = r)));
+            const send = wallet.send({
+                recipients: [{ address: contract.address, amount: 10_304 }],
+                selectedVtxos: [funding],
+            });
+            pastGrace();
+            await wallet.reclaimCollabExits();
+            expect(await watched(wallet)).not.toContain(contract.script);
+
+            release();
+            await busy;
+            await send;
+
+            expect(atSubmit).toContain(contract.script);
+            // the grace starts over, so the next pass does not undo it
+            await wallet.reclaimCollabExits();
+            expect(await watched(wallet)).toContain(contract.script);
+            await wallet.dispose();
+        });
+
+        it("keeps watching a row whose coin shows up at the retiring sync", async () => {
+            vi.useFakeTimers({ toFake: ["Date"] });
+            const { wallet, contract, coin } = await withExitContract();
+            const late = coin("aa", 0);
+            // empty when the pass reads it, funded by the time it retires
+            await freshSync(wallet, () => []);
+            const manager = await wallet.getContractManager();
+            const retire = manager.setContractWatchState.bind(manager);
+            const indexer = vi.spyOn(RestIndexerProvider.prototype, "getVtxos");
+            vi.spyOn(manager, "setContractWatchState").mockImplementation(async (script, watch) => {
+                if (watch === "retained") {
+                    indexer.mockResolvedValueOnce({ vtxos: [late] });
+                }
+                await retire(script, watch);
+            });
+            pastGrace();
+
+            await wallet.reclaimCollabExits();
+
+            const [row] = await manager.getStoredContractsWithVtxos({ script: contract.script });
+            expect(row.vtxos.map((v) => v.txid)).toEqual([late.txid]);
+            expect(await watched(wallet)).toContain(contract.script);
+            await wallet.dispose();
+        });
+
         it("does not retire a row registered while the pass waits on the lock", async () => {
             vi.useFakeTimers({ toFake: ["Date"] });
             const { wallet, contract } = await withExitContract();
