@@ -48,7 +48,7 @@ import {
     type RfqQuote,
     type RfqStatus,
 } from "../../src/rfq";
-import { UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
+import { UNIFIED_HTLC_V1, UNIFIED_HTLC_V2 } from "../../src/rfq-contract";
 import type { AttestingRfqTransport } from "../../src/client/transport";
 import { encodeInvoice } from "../helpers/bolt11";
 
@@ -550,6 +550,8 @@ export const onchainSendAnswer = (
     const script = unifiedArkadeLockup(terms, amount);
     const fee = BigInt(profile.max_network_fee as string);
     const netPayout = quoteAmount(over.quote?.to_amount ?? take, take) - fee;
+    const v2 = (payload.contract_versions as string[] | undefined)?.[0] === UNIFIED_HTLC_V2;
+    const payoutPkScript = hex.decode(profile.payout_pk_script as string);
     const htlcAddress = UnifiedHTLC.script({
         rail: "bitcoin",
         sender: HTLC_REFUND_PUBKEY,
@@ -562,7 +564,8 @@ export const onchainSendAnswer = (
         soloRefundDelay: seconds(BITCOIN_REFUND_DELAY),
         minExitDelay: seconds(Number(ARK_INFO.boardingExitDelay)),
         senderScript: SOLVER_REFUND_PK_SCRIPT.slice(2),
-        receiverScript: hex.decode(profile.payout_pk_script as string).slice(2),
+        receiverScript: UnifiedHTLC.payoutProgram(payoutPkScript),
+        ...(v2 ? { payoutPkScript } : {}),
         minClaimSat: netPayout > 0n ? netPayout : 1n,
         claimFeeCapSat: fee,
     }).onchainAddress(NETWORK);
@@ -580,7 +583,7 @@ export const onchainSendAnswer = (
     // `over.quote` with a `from_amount` that covers the gross-up.
     return {
         ...baseQuote(payload, clock),
-        contract_version: UNIFIED_HTLC_V1,
+        contract_version: v2 ? UNIFIED_HTLC_V2 : UNIFIED_HTLC_V1,
         from_amount: give,
         to_amount: take,
         profile: {

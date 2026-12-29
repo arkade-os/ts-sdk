@@ -147,19 +147,12 @@ describe("rail conformance", () => {
         expect(quote).not.toHaveBeenCalled();
     });
 
-    it("drops itself for a destination that is not P2TR, without asking the client", async () => {
+    it("routes a P2WPKH payout through the swap client", async () => {
         const client = double();
-        const resolve = vi.spyOn(client, "resolve");
         const rail = onchainSwapRail(client, { claimFeeRateSatVb: CLAIM_RATE });
         const ctx = { wallet: ctxWallet, prefs: {} };
-        expect(await rail.available?.({ raw: BCRT1_P2WPKH, amount: 10_000 }, ctx)).toBe(false);
-        expect(
-            await rail.available?.(
-                { raw: "tb1qmt3ue2senlg6ddgmr76hwsk0rdvdk4rgeaen7l", amount: 10_000 },
-                ctx,
-            ),
-        ).toBe(false);
-        expect(resolve).not.toHaveBeenCalled();
+        expect(await rail.available?.({ raw: BCRT1_P2WPKH, amount: 10_000 }, ctx)).toBe(true);
+        expect(client.inputs()).toEqual([{ to: BCRT1_P2WPKH, amount: 10_000n, amountOn: "take" }]);
     });
 
     it("drops itself when no market serves the route, and reports the fault otherwise", async () => {

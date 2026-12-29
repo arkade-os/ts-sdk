@@ -31,7 +31,7 @@ import {
 
 import { unifiedLightningReceive, unifiedLightningSend } from "./e2e/unifiedLightningLockup";
 import { l1Spend } from "./helpers/l1Spend";
-import { UNIFIED_HTLC_V1 } from "../src/rfq-contract";
+import { UNIFIED_HTLC_V1, UNIFIED_HTLC_V2, type UnifiedHtlcVersion } from "../src/rfq-contract";
 import { covenantOnchainHtlc } from "../src/unifiedOnchainHtlc";
 import {
     ONCHAIN_CLAIM_BUMP_SECONDS,
@@ -92,7 +92,7 @@ const HTLC_PARAMS = {
     refundLocktime: HTLC_LOCKTIME,
 };
 
-const htlcOf = () =>
+const htlcOf = (version: UnifiedHtlcVersion = UNIFIED_HTLC_V1) =>
     covenantOnchainHtlc(
         HTLC_PARAMS,
         {
@@ -106,6 +106,7 @@ const htlcOf = () =>
         },
         BigInt(LOCKUP_VALUE),
         "regtest",
+        version,
     );
 
 /** The Arkade lockup, derived exactly the way both legs derive it — ONE `P`
@@ -1184,39 +1185,44 @@ describe("RfqSwapManager — the onchain-send L1 half", () => {
         expect(swap.state).toBe("claimed");
     });
 
-    it("fails loudly when asked to watch an onchain swap with no ChainSource", async () => {
-        const s = spies();
-        const swap = onchainSwap();
-        const failures: string[] = [];
-        const completed: RfqSwap[] = [];
-        const m = new RfqSwapManager(
-            {
-                indexer: fakeIndexer({ vtxos: unspent() }),
-                // A covenant-less fixture models "the request path wrote the
-                // row before funding", so the registration attempt finds it.
-                contracts: fakeContracts({
-                    preexisting: [lockupRowParams(hex.encode(LOCKUP.pkScript))],
-                }),
-            },
-            {
-                now: () => SAFE_NOW,
-                events: {
-                    onSwapFailed: (_s, e) => failures.push(e.message),
-                    onSwapCompleted: (s2) => completed.push(s2),
+    it.each([UNIFIED_HTLC_V1, UNIFIED_HTLC_V2] as const)(
+        "fails once when asked to watch %s with no ChainSource",
+        async (version) => {
+            const s = spies();
+            const swap = onchainSwap({ htlc: htlcOf(version) });
+            const failures: string[] = [];
+            const completed: RfqSwap[] = [];
+            const m = new RfqSwapManager(
+                {
+                    indexer: fakeIndexer({ vtxos: unspent() }),
+                    // A covenant-less fixture models "the request path wrote the
+                    // row before funding", so the registration attempt finds it.
+                    contracts: fakeContracts({
+                        preexisting: [lockupRowParams(hex.encode(LOCKUP.pkScript))],
+                    }),
                 },
-            },
-        );
-        m.setCallbacks(s.callbacks);
-        await m.start([swap]);
-        await m.stop();
+                {
+                    now: () => SAFE_NOW,
+                    events: {
+                        onSwapFailed: (_s, e) => failures.push(e.message),
+                        onSwapCompleted: (s2) => completed.push(s2),
+                    },
+                },
+            );
+            m.setCallbacks(s.callbacks);
+            await m.start([swap]);
+            await m.poll();
+            await m.stop();
 
-        expect(swap.state).toBe("failed");
-        expect(failures[0]).toMatch(/ChainSource/);
-        expect(await m.hasSwap(RFQ_ID)).toBe(false);
-        // and NOT through onSwapCompleted: a listener by that name firing on a
-        // failure is a trap this manager avoids
-        expect(completed).toHaveLength(0);
-    });
+            expect(swap.state).toBe("failed");
+            expect(failures).toHaveLength(1);
+            expect(failures[0]).toMatch(/ChainSource/);
+            expect(await m.hasSwap(RFQ_ID)).toBe(false);
+            // and NOT through onSwapCompleted: a listener by that name firing on a
+            // failure is a trap this manager avoids
+            expect(completed).toHaveLength(0);
+        },
+    );
 
     it("treats a chain read that failed as nothing learned, not as an answer", async () => {
         const s = spies();
@@ -3746,6 +3752,43 @@ describe("RfqSwapManager — bookkeeping", () => {
         await expect(waiting).resolves.toEqual({ state: "claimed", txid: "dd".repeat(32) });
         expect(await m.hasSwap(RFQ_ID)).toBe(true); // still watching the lockup
     });
+
+    it.each([false, true])(
+        "waits for a verified v2 payout with getTxStatus=%s",
+        async (reportsStatus) => {
+            const claim = l1Spend(FILL, [new Uint8Array(64), PREIMAGE], PAYOUT, 1_000n);
+            const chain: Parameters<typeof fakeChain>[0] = {
+                utxos: [FILL],
+                status: reportsStatus ? { [claim.txid]: false } : undefined,
+            };
+            const s = spies();
+            s.callbacks.claimOnchain = async () => ({ txid: claim.txid });
+            const swap = onchainSwap({ htlc: htlcOf(UNIFIED_HTLC_V2) });
+            const m = manager({ chain: fakeChain(chain), now: SAFE_NOW, spies: s });
+            await m.addSwap(swap);
+            await m.poll();
+            expect(swap.claimTxid).toBe(claim.txid);
+
+            const decided: unknown[] = [];
+            void m.waitForSwapCompletion(RFQ_ID).then((outcome) => decided.push(outcome));
+            await Promise.resolve();
+            expect(decided).toEqual([]);
+
+            chain.utxos = [];
+            chain.spend = claim;
+            await m.poll();
+            if (chain.status) {
+                expect(decided).toEqual([]);
+                chain.status[claim.txid] = true;
+                await m.poll();
+            }
+            await Promise.resolve();
+            const expected = { state: "claimed", txid: claim.txid };
+            expect(decided).toEqual([expected]);
+            await expect(m.waitForSwapCompletion(RFQ_ID)).resolves.toEqual(expected);
+            expect(await m.hasSwap(RFQ_ID)).toBe(true);
+        },
+    );
 
     it("resolves for a claimed onchain send the refund refusal has since relabelled", async () => {
         // The shape a restart loads when the Arkade half was refused after the

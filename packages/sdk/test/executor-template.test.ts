@@ -1,6 +1,6 @@
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
 import { hex } from "@scure/base";
-import { hash160 } from "@scure/btc-signer/utils.js";
+import { hash160, sha256 } from "@scure/btc-signer/utils.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
     arkade,
@@ -10,6 +10,7 @@ import {
     networks,
     UNIFIED_CLAIM_TEMPLATE_ID,
     UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
+    UNIFIED_ONCHAIN_CLAIM_V2_TEMPLATE_ID,
     UnifiedClaimDelegationError,
     unifiedClaimDelegation,
     UnifiedHTLC,
@@ -226,7 +227,7 @@ describe("unifiedClaimDelegation", () => {
         {
             name: "an asset lockup",
             lockup: { ...lockup, asset: { txid: secret(11), groupIndex: 0, amount: 1n } },
-            error: "asset lockups wait",
+            error: "v1 and v2 do not support asset lockups",
         },
     ])("refuses $name", (refused) => {
         const build = () =>
@@ -252,6 +253,41 @@ describe("unifiedClaimDelegation", () => {
         expect(() =>
             unifiedClaimDelegation({ ...onchainLockup, asset }, preimage, executor),
         ).toThrow("no asset on the Bitcoin rail");
+    });
+
+    it.each([
+        ["P2WPKH", "0014" + "12".repeat(20), ""],
+        ["P2WSH", "0020" + "ab".repeat(32), ""],
+        ["P2TR", "5120" + hex.encode(xOnly(5)), "01"],
+        ["P2SH", "a914" + "12".repeat(20) + "87", "81"],
+        ["P2PKH", "76a914" + "12".repeat(20) + "88ac", "81"],
+    ])("seals a Bitcoin v2 claim to the exact %s output", (_, script, version) => {
+        const payoutPkScript = hex.decode(script);
+        const receiverScript = version === "81" ? sha256(payoutPkScript) : payoutPkScript.slice(2);
+        const terms = { ...onchainLockup, payoutPkScript, receiverScript };
+        const claim = unifiedClaimDelegation(terms, preimage, executor);
+        expect(claim.templateId).toBe(UNIFIED_ONCHAIN_CLAIM_V2_TEMPLATE_ID);
+        expect(claim.script).toBe(hex.encode(UnifiedHTLC.script(terms).pkScript));
+        expect(claim.variables).toMatchObject({
+            receiver_program: hex.encode(receiverScript),
+            receiver_version: version,
+            receiver_script: script,
+        });
+        const sealed = hex.decode(claim.variables.preimage);
+        expect(open(secret(8), sealed, claim.templateId)).toEqual(preimage);
+        expect(() => open(secret(8), sealed, UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID)).toThrow(
+            /^ecies: decrypt:/,
+        );
+    });
+
+    it.each([
+        [{ receiverScript: secret(12) }, "receiver program"],
+        [{ claimFeeCapSat: 0n }, "positive fee"],
+        [{ asset: { txid: secret(11), groupIndex: 0, amount: 1n } }, "no asset"],
+    ] as const)("refuses incompatible v2 terms %o", (overrides, reason) => {
+        const payoutPkScript = hex.decode("0020" + hex.encode(onchainLockup.receiverScript));
+        const terms = { ...onchainLockup, payoutPkScript, ...overrides };
+        expect(() => unifiedClaimDelegation(terms, preimage, executor)).toThrow(reason);
     });
 
     it("reads the Executor's operator key in either case", () => {

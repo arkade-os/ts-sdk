@@ -142,7 +142,7 @@ artifact is an invoice whose claim secret has to be durable before a payer can a
 off it would show a payer an invoice this client could not yet claim; the verb removes the
 ordering from the caller.
 
-New Lightning and Arkade-to-Bitcoin HTLC quotes require `unified-htlc-v1` and an operator
+Lightning quotes require `unified-htlc-v1`. Bitcoin withdrawals negotiate v1 or v2. Both need an operator
 whose signer runs Arkade Script. A solver that doesn't offer the version refuses the quote
 (`contract_version_unsupported`); one that predates contract versions answers with an unversioned
 quote, which the client rejects. Either way nothing is funded. The client claims incoming
@@ -171,11 +171,22 @@ that trusts it with, and for the claim template it must have registered.
 `corridors.onchain.executor` does the same for a withdrawal's Bitcoin HTLC, after the lockup is
 funded. The Executor claims after one confirmation, so only a quote asking for one is delegated.
 
-Arkade-to-Bitcoin withdrawals through the client are currently unavailable: no released solver
-serves unified Bitcoin quotes yet, so they are refused before funding, as above. The rest of
-this section applies once one does.
+Bitcoin withdrawals support P2WPKH, P2WSH, P2TR, P2SH and P2PKH. The client requests
+`unified-htlc-v2` for non-Taproot destinations and by default with an onchain Executor.
+Other Taproot withdrawals use v1 by default. V1 delegation may pay more than the minimum
+when the Executor spends less than the fee budget. V2 delegation needs the active
+`htlc_onchain_v2` template. If delegation is unavailable, keep the client online to claim.
 
-Bitcoin withdrawals require a Taproot destination. Quotes bind a claim fee budget in sats.
+For a bridge deposit, set `policy.rfq.onchainHtlcVersion` to `"unified-htlc-v2"` even for
+Taproot and request the exact deposit in sats with `amountOn: "take"`. Use a fresh address
+on the correct network and a quote that allows enough time for funding, confirmation and claim.
+The built-in claim pays one destination. Routes that require a separate memo output, an asset
+transfer or an additional payment need a different transaction. Check the operator's boarding
+delay against the wallet's refund window before offering this route.
+
+Quotes bind a claim fee budget in sats. The payment rail uses the quote's `onchainClaimFee`
+to report `meta.claimFeeSats` and `meta.htlcAmountSats`. If the quote omits that budget,
+both fields are absent. Treat missing values as unknown.
 With a fixed receive amount, the
 client asks the solver to lock the payout plus that budget. The default claim uses the full
 budget as miner fee and arkd co-signs it once the fill is claimable. The budget is priced from

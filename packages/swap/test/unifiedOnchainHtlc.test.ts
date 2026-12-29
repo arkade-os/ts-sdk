@@ -13,11 +13,11 @@ import {
     covenantOnchainHtlc,
     deriveCovenantOnchainSend,
     UNIFIED_ONCHAIN_CLAIM_VSIZE,
+    UNIFIED_V2_CLAIM_VSIZE,
     verifyCovenantClaimFee,
     verifyCovenantOnchainWindow,
 } from "../src/unifiedOnchainHtlc";
 import { ONCHAIN_CLAIM_MARGIN_SECONDS, paymentHashOf, type ChainSource } from "../src/onchainHtlc";
-
 const now = 1_800_000_000;
 const preimage = new Uint8Array(32).fill(4);
 const pubkey = (value: number) =>
@@ -99,6 +99,26 @@ describe("unified HTLC Bitcoin leg", () => {
         ).toThrow(message);
     });
 
+    it.each([
+        ["0014" + "11".repeat(20), 330n],
+        ["0020" + "22".repeat(32), 330n],
+        ["a914" + "33".repeat(20) + "87", 540n],
+        ["76a914" + "44".repeat(20) + "88ac", 546n],
+    ] as const)("checks the dust floor for %s", async (script, dust) => {
+        const quote = await quoteTerms();
+        const payoutPkScript = hex.decode(script);
+        const derive = (amount: bigint) =>
+            deriveCovenantOnchainSend({
+                ...quote,
+                contractVersion: "unified-htlc-v2",
+                payoutPkScript,
+                takeAmount: quote.maxNetworkFee + amount,
+            });
+        expect(() => derive(dust - 1n)).toThrow(/relayable/);
+        expect(derive(dust).htlc.covenant.minClaimSat).toBe(dust);
+        expect(() => deriveCovenantOnchainSend({ ...quote, payoutPkScript })).toThrow(/version/);
+    });
+
     it("requires both Arkade refund paths to leave enough L1 solo-refund recourse", async () => {
         const { htlc } = deriveCovenantOnchainSend(await quoteTerms());
         const terms = {
@@ -133,25 +153,62 @@ describe("unified HTLC Bitcoin leg", () => {
         ).toThrow(/co-sign window/);
     });
 
-    it("budgets the serialized claim at the maximum ScriptNum amount and fee widths", async () => {
+    it.each([
+        ["unified-htlc-v1", UNIFIED_ONCHAIN_CLAIM_VSIZE, 0x51],
+        ["unified-htlc-v2", UNIFIED_V2_CLAIM_VSIZE, 0x51],
+        ["unified-htlc-v2", UNIFIED_V2_CLAIM_VSIZE, 0],
+    ] as const)(
+        "budgets the serialized %s claim at maximum amount and fee widths (%i vB, opcode %i)",
+        async (contractVersion, claimVsize, opcode) => {
+            const quote = await quoteTerms();
+            quote.payoutPkScript[0] = opcode;
+            const takeAmount = 2_100_000_000_000_000n;
+            const maxNetworkFee = 1_000_000_000_000_000n;
+            const { htlc } = deriveCovenantOnchainSend({
+                ...quote,
+                contractVersion,
+                takeAmount,
+                maxNetworkFee,
+                profile: {
+                    ...quote.profile,
+                    htlc_locktime: 0xffff_ffff,
+                    max_network_fee: maxNetworkFee.toString(),
+                },
+            });
+            const info = operatorInfo(quote.serverKey);
+            const rateAtBudget = Math.floor(Number(maxNetworkFee) / claimVsize);
+
+            await expect(
+                verifyCovenantClaimFee(info, htlc, takeAmount, rateAtBudget),
+            ).resolves.toBeUndefined();
+            await expect(
+                verifyCovenantClaimFee(info, htlc, takeAmount, rateAtBudget + 1),
+            ).rejects.toThrow(/below the minimum claim budget/);
+        },
+    );
+
+    it.each([-1n, 1n])("withholds a v2 claim when funding differs by %s sat", async (delta) => {
         const quote = await quoteTerms();
-        const takeAmount = 2_100_000_000_000_000n;
-        const maxNetworkFee = 1_000_000_000_000_000n;
         const { htlc } = deriveCovenantOnchainSend({
             ...quote,
-            takeAmount,
-            maxNetworkFee,
-            profile: { ...quote.profile, max_network_fee: maxNetworkFee.toString() },
+            contractVersion: "unified-htlc-v2",
         });
-        const info = operatorInfo(quote.serverKey);
-        const rateAtBudget = Math.floor(Number(maxNetworkFee) / UNIFIED_ONCHAIN_CLAIM_VSIZE);
-
+        const getRawTransaction = vi.fn();
+        const beforeSubmit = vi.fn();
         await expect(
-            verifyCovenantClaimFee(info, htlc, takeAmount, rateAtBudget),
-        ).resolves.toBeUndefined();
-        await expect(
-            verifyCovenantClaimFee(info, htlc, takeAmount, rateAtBudget + 1),
-        ).rejects.toThrow(/below the minimum claim budget/);
+            claimCovenantOnchainFill({
+                chain: { getRawTransaction } as unknown as ChainSource,
+                wallet: {} as IWallet,
+                htlc,
+                utxo: { txid: "bb".repeat(32), vout: 0, amount: quote.takeAmount + delta },
+                preimage,
+                feeRateSatVb: 1,
+                now,
+                beforeSubmit,
+            }),
+        ).rejects.toThrow(/quoted amount/);
+        expect(getRawTransaction).not.toHaveBeenCalled();
+        expect(beforeSubmit).not.toHaveBeenCalled();
     });
 
     it("enforces the fee target on the first claim and retries with the committed fee", async () => {

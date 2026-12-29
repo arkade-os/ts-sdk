@@ -1375,6 +1375,7 @@ export {
     DELEGATED_BOARDING_PROGRAM,
     UNIFIED_CLAIM_TEMPLATE_ID,
     UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
+    UNIFIED_ONCHAIN_CLAIM_V2_TEMPLATE_ID,
 } from "./script/executor/executorTemplate";
 export {
     assertClaimDelegation,

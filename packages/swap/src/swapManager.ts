@@ -648,6 +648,7 @@ export class RfqSwapManager {
      * costs at most one rejected re-claim.
      */
     private readonly claimedOutpoints = new Map<string, Set<string>>();
+    private readonly verifiedPayouts = new WeakMap<OnchainSendSwap, string>();
     /** Live `onContractEvent` subscription, held so `stop()` can drop it. */
     private unsubscribeContracts: (() => void) | null = null;
     /** Recent terminal swaps; older durable outcomes are read from the record store on demand. */
@@ -1054,9 +1055,8 @@ export class RfqSwapManager {
     }
 
     /**
-     * Resolve once this swap's PAYOUT is decided: for onchain-send that is the L1 claim
-     * (`claimTxid` set), whatever the record's later label; otherwise `settled`/`refunded`
-     * (see {@link isPayoutDecided}).
+     * Resolve on settlement, refund or an L1 payout. V2 requires an observed spend paying
+     * the quoted script and amount. When the chain reports confirmations, wait for one.
      *
      * Rejects only on `failed`. `refunded` resolves, and on a receive leg it means the swap
      * was lost — read `state`, do not infer success from resolution.
@@ -1074,7 +1074,7 @@ export class RfqSwapManager {
         }
         if (!swap) throw new Error(`swap ${rfqId} is not monitored`);
         if (swap.state === "failed") throw new Error(swap.failure ?? `swap ${rfqId} failed`);
-        if (isPayoutDecided(swap, this.reportsConfirmations)) return outcomeOf(swap);
+        if (this.isPayoutDecided(swap)) return outcomeOf(swap);
 
         return new Promise<RfqSwapOutcome>((resolve, reject) => {
             const set = this.waiters.get(rfqId) ?? new Set();
@@ -1086,6 +1086,7 @@ export class RfqSwapManager {
     // ── internals ────────────────────────────────────────────────────────────
 
     private track(swap: RfqSwap): void {
+        if (swap.kind === "onchain_send") this.verifiedPayouts.delete(swap);
         this.monitored.set(swap.rfqId, swap);
         this.byLockupScript.set(hex.encode(swap.lockupPkScript), swap);
     }
@@ -1254,6 +1255,7 @@ export class RfqSwapManager {
     private async runPass(swap: RfqSwap): Promise<void> {
         // Monitored only until a failed save lands: a fresh read must not rewrite the ending.
         if (isRfqSwapTerminal(swap.state)) return;
+        if (swap.kind === "onchain_send") this.verifiedPayouts.delete(swap);
 
         // 0. Register the lockup (no-op after the first pass).
         await this.ensureRegistered(swap);
@@ -1311,7 +1313,11 @@ export class RfqSwapManager {
             // An onchain send is paid on L1, so the solver holding `P` is no proof the
             // trader was paid: its refund leaf can still replace an unconfirmed claim and
             // take both sides. No ChainSource, no L1 half to read.
-            if (swap.kind === "onchain_send" && fate.fate === "claimed" && this.deps.chain) {
+            if (
+                swap.kind === "onchain_send" &&
+                fate.fate === "claimed" &&
+                (this.deps.chain || swap.htlc.covenant?.payoutPkScript !== undefined)
+            ) {
                 return this.driveOnchainPayout(swap);
             }
             this.setState(swap, fate.fate === "claimed" ? "settled" : "refunded");
@@ -1554,6 +1560,7 @@ export class RfqSwapManager {
         // A chain that can confirm must say so. `undefined` here is a claim we cannot name
         // (neither saved nor found above): the solver holding `P` proves it went out, not
         // that it landed.
+        if (swap.htlc.covenant?.payoutPkScript !== undefined && l1 !== "claimed") return;
         const confirmed = await this.readClaimConfirmed(swap);
         if (this.reportsConfirmations ? confirmed !== true : confirmed === false) return;
         this.setState(swap, "settled");
@@ -1598,8 +1605,10 @@ export class RfqSwapManager {
         return confirmed;
     }
 
-    /** `handled` ends the pass; `continue` and `swept` fall through to the refund gate. */
-    private async driveOnchain(swap: OnchainSendSwap): Promise<"handled" | "continue" | "swept"> {
+    /** Only a witnessed L1 payout reports claimed. The other results control the refund gate. */
+    private async driveOnchain(
+        swap: OnchainSendSwap,
+    ): Promise<"handled" | "continue" | "swept" | "claimed"> {
         if (!this.deps.chain) {
             // Blind, the claim window would pass in silence. A wiring mistake, so fail on the
             // first pass while there is still time to configure a chain and re-add the swap.
@@ -1711,7 +1720,9 @@ export class RfqSwapManager {
             }
             this.setOnchainState(swap, "claimed");
             await this.readClaimConfirmed(swap);
-            return "continue";
+            if (swap.htlc.covenant?.payoutPkScript !== undefined)
+                this.verifiedPayouts.set(swap, phase.txid);
+            return "claimed";
         }
 
         if (phase.phase === "swept") return "swept";
@@ -2070,13 +2081,23 @@ export class RfqSwapManager {
         else this.finished.set(swap.rfqId, swap);
     }
 
+    private isPayoutDecided(swap: RfqSwap): boolean {
+        if (swap.state === "settled" || swap.state === "refunded") return true;
+        if (swap.kind !== "onchain_send" || swap.claimTxid === undefined) return false;
+        if (this.reportsConfirmations && swap.claimConfirmed !== true) return false;
+        return (
+            swap.htlc.covenant?.payoutPkScript === undefined ||
+            (!this.dirty.has(swap.rfqId) && this.verifiedPayouts.get(swap) === swap.claimTxid)
+        );
+    }
+
     private settleWaiters(swap: RfqSwap): void {
         const waiting = this.waiters.get(swap.rfqId);
         if (!waiting) return;
         if (swap.state === "failed") {
             const error = new Error(swap.failure ?? `swap ${swap.rfqId} failed`);
             for (const waiter of waiting) waiter.reject(error);
-        } else if (isPayoutDecided(swap, this.reportsConfirmations)) {
+        } else if (this.isPayoutDecided(swap)) {
             const outcome = outcomeOf(swap);
             for (const waiter of waiting) waiter.resolve(outcome);
         } else {
@@ -2100,18 +2121,6 @@ export interface RfqSwapOutcome {
 /** The trader's own claim on this swap, whichever leg it belongs to. */
 const traderClaimTxid = (swap: RfqSwap): string | undefined =>
     swap.kind === "lightning_send" ? undefined : swap.claimTxid;
-
-// Keyed on the txid, not the label, which may read `needs_counterparty` after a real L1
-// payout. A receive's claim txid deliberately does NOT decide it: an Arkade submission can
-// still go `claimed -> refunded`, so it waits for `settled`. `confirmations` says the
-// chain can report a transaction mined: then a send's claim decides only once it IS one,
-// the solver's refund leaf being able to replace it until then.
-const isPayoutDecided = (swap: RfqSwap, confirmations = false): boolean =>
-    swap.state === "settled" ||
-    swap.state === "refunded" ||
-    (swap.kind === "onchain_send" &&
-        swap.claimTxid !== undefined &&
-        (confirmations ? swap.claimConfirmed === true : true));
 
 const outcomeOf = (swap: RfqSwap): RfqSwapOutcome => {
     // A lost receive's `claimTxid` names a submission the chain never took; omitted here,

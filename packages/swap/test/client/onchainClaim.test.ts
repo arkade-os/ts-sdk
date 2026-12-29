@@ -10,6 +10,7 @@ import {
     SingleKey,
     Transaction,
     UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
+    UNIFIED_ONCHAIN_CLAIM_V2_TEMPLATE_ID,
     type ExecutorProvider,
     type IWallet,
 } from "@arkade-os/sdk";
@@ -18,7 +19,7 @@ import { createSwapDrive } from "../../src/client/drive";
 import { offlineClaimExecutor } from "../../src/client/offlineClaim";
 import { ONCHAIN_CLAIM_FEE_RATE_SATVB, resolveCorridorDeps } from "../../src/client/corridors/deps";
 import { ONCHAIN_CLAIM_VSIZE, ONCHAIN_DUST_SATS } from "../../src/onchainHtlc";
-import { UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
+import { UNIFIED_HTLC_V1, UNIFIED_HTLC_V2 } from "../../src/rfq-contract";
 import { onchainSendProfile } from "../../src/rfqCorridors";
 import { RFQ_CONFIGURATION_REFUSAL } from "../../src/swapManager";
 import { covenantOnchainHtlc } from "../../src/unifiedOnchainHtlc";
@@ -262,10 +263,13 @@ const HTLC_LOCKTIME = REFUND_LOCKTIME + 200 * 3600;
  * address-checks it, so a fixture-shaped one is not an option), the claim
  * secret carried stored, and the payout script the quote pinned.
  */
-const onchainSendRecord = async () => {
+const onchainSendRecord = async (external?: string) => {
     const payoutPubkey = await SENDER.xOnlyPublicKey();
     const solverRefundKey = await SingleKey.fromRandomBytes().xOnlyPublicKey();
-    const payoutPkScript = Uint8Array.from([0x51, 0x20, ...payoutPubkey]);
+    const payoutPkScript = external
+        ? hex.decode(external)
+        : Uint8Array.from([0x51, 0x20, ...payoutPubkey]);
+    const contractVersion = external ? UNIFIED_HTLC_V2 : UNIFIED_HTLC_V1;
     const htlcParams = {
         paymentHash: CLAIM_PAYMENT_HASH,
         claimKey: payoutPubkey,
@@ -281,7 +285,7 @@ const onchainSendRecord = async () => {
         maxNetworkFee: "1000",
         boardingExitDelay: 8192,
     };
-    const htlc = covenantOnchainHtlc(htlcParams, onchainHtlc, 99_152n, "regtest");
+    const htlc = covenantOnchainHtlc(htlcParams, onchainHtlc, 99_152n, "regtest", contractVersion);
     const profile = {
         signer: { signingDescriptor: `tr(${hex.encode(payoutPubkey)})` },
         hashlock: { paymentHash: CLAIM_PAYMENT_HASH, preimageHex: hex.encode(PREIMAGE) },
@@ -300,6 +304,7 @@ const onchainSendRecord = async () => {
         payoutPkScript,
         record: corridorRecord({
             kind: "onchain_send",
+            contractVersion,
             fundingTxid: "aa".repeat(32),
             profile,
         }),
@@ -395,65 +400,91 @@ describe("the drive's offline claim of a withdrawal", () => {
         await drive.dispose();
     });
 
-    it("settles a withdrawal the Executor claimed while the client was away", async () => {
-        const { htlc, payoutPkScript, record } = await onchainSendRecord();
-        const fill = { txid: "bb".repeat(32), vout: 0, amount: 99_152n };
-        const l1Claim = new Transaction();
-        l1Claim.addInput({ txid: hex.decode(fill.txid), index: fill.vout });
-        l1Claim.addOutput({ script: payoutPkScript, amount: fill.amount - 1_000n });
-        l1Claim.updateInput(0, { finalScriptWitness: [new Uint8Array(64), PREIMAGE] });
-        const repository = memoryRepository();
-        await repository.saveSwapRecord({
-            ...record,
-            profile: {
-                ...record.profile,
-                executorClaim: {
-                    templateId: UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
-                    variables: { preimage: "aa" },
-                    script: hex.encode(htlc.pkScript),
-                    delegationId: 9,
+    it.each(["v1", "v2", "wrong address", "wrong amount"] as const)(
+        "recovers a delegated withdrawal with %s",
+        async (kind) => {
+            const { htlc, payoutPkScript, record } = await onchainSendRecord(
+                kind === "v1" ? undefined : "0014" + "12".repeat(20),
+            );
+            const fill = { txid: "bb".repeat(32), vout: 0, amount: 99_152n };
+            const l1Claim = new Transaction();
+            l1Claim.addInput({ txid: hex.decode(fill.txid), index: fill.vout });
+            l1Claim.addOutput({
+                script:
+                    kind === "wrong address"
+                        ? hex.decode("0014" + "34".repeat(20))
+                        : payoutPkScript,
+                amount: fill.amount - (kind === "wrong amount" ? 999n : 1_000n),
+            });
+            l1Claim.updateInput(0, { finalScriptWitness: [new Uint8Array(64), PREIMAGE] });
+            const repository = memoryRepository();
+            await repository.saveSwapRecord({
+                ...record,
+                profile: {
+                    ...record.profile,
+                    executorClaim: {
+                        templateId:
+                            kind === "v1"
+                                ? UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID
+                                : UNIFIED_ONCHAIN_CLAIM_V2_TEMPLATE_ID,
+                        variables: { preimage: "aa" },
+                        script: hex.encode(htlc.pkScript),
+                        delegationId: 9,
+                    },
                 },
-            },
-        });
-        // The client never saw the fill: nothing is left at the script, only its history.
-        const chain = {
-            ...chainWithFill(htlc, 0n).chain,
-            getScriptUtxos: async () => [],
-            getScriptFundings: async () => [fill],
-            getSpendingTx: async () => ({ txHex: l1Claim.hex }),
-            getTxStatus: async () => "confirmed",
-        };
-        const lockupSpend = claimSpend(PREIMAGE);
-        const contracts = fakeContracts([SEND_LOCKUP]);
-        const drive = createSwapDrive({
-            wallet: fakeWallet({ contracts, identity: SENDER }).wallet,
-            repository,
-            corridors: fakeCorridors({ chain }),
-            network: async () => "regtest",
-            operator: fakeOperator(),
-            indexer: fakeIndexer({
-                vtxos: [{ ...LOCKUP_OUTPOINT, spentBy: lockupSpend.txid }],
-                txs: [lockupSpend],
-            }),
-            contracts,
-            now: () => BEFORE,
-            pollIntervalMs: 10 * 60 * 1000,
-        });
-        await drive.ready;
-        await drive.idle();
+            });
+            // The client never saw the fill: nothing is left at the script, only its history.
+            const chain = {
+                ...chainWithFill(htlc, 0n).chain,
+                getScriptUtxos: async () => [],
+                getScriptFundings: async () => [fill],
+                getSpendingTx: async () => ({ txHex: l1Claim.hex }),
+                getTxStatus: async () => "confirmed",
+            };
+            const lockupSpend = claimSpend(PREIMAGE);
+            const contracts = fakeContracts([SEND_LOCKUP]);
+            const drive = createSwapDrive({
+                wallet: fakeWallet({ contracts, identity: SENDER }).wallet,
+                repository,
+                corridors: fakeCorridors({ chain }),
+                network: async () => "regtest",
+                operator: fakeOperator(),
+                indexer: fakeIndexer({
+                    vtxos: [{ ...LOCKUP_OUTPOINT, spentBy: lockupSpend.txid }],
+                    txs: [lockupSpend],
+                }),
+                contracts,
+                now: () => BEFORE,
+                pollIntervalMs: 10 * 60 * 1000,
+            });
+            await drive.ready;
+            await drive.idle();
 
-        expect(drive.swap("q1")?.outcome).toBe("claimed");
-        expect(await repository.getSwapRecord("q1")).toMatchObject({
-            state: "settled",
-            profile: { claimTxid: l1Claim.id },
-        });
-        await drive.dispose();
-    });
+            const stored = await repository.getSwapRecord("q1");
+            if (kind === "v1" || kind === "v2") {
+                expect(drive.swap("q1")?.outcome).toBe("claimed");
+                expect(stored).toMatchObject({
+                    state: "settled",
+                    profile: { claimTxid: l1Claim.id },
+                });
+            } else {
+                expect(drive.swap("q1")?.outcome).toBe("funded");
+                expect(stored).not.toHaveProperty("profile.claimTxid");
+            }
+            await drive.dispose();
+        },
+    );
 });
 
 describe("the wallet-backed default claim", () => {
-    it("co-signs the claim itself when no claim callback is wired", async () => {
-        const { htlc, payoutPkScript, record } = await onchainSendRecord();
+    it.each([
+        undefined,
+        "0014" + "12".repeat(20),
+        "0020" + "34".repeat(32),
+        "a914" + "56".repeat(20) + "87",
+        "76a914" + "78".repeat(20) + "88ac",
+    ])("restores and co-signs a claim with payout override %s", async (external) => {
+        const { htlc, payoutPkScript, record } = await onchainSendRecord(external);
         const { chain, broadcasts } = chainWithFill(htlc, 99_152n);
         const repository = memoryRepository();
         await repository.saveSwapRecord(record);

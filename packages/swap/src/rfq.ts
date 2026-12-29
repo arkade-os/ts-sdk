@@ -76,6 +76,7 @@ import {
     RFQ_CONTRACT_VERSION_UNSUPPORTED,
     RFQ_CONTRACT_VERSIONS_KEY,
     UNIFIED_HTLC_V1,
+    type UnifiedHtlcVersion,
 } from "./rfq-contract";
 import type { AttestingRfqTransport } from "./client/transport";
 
@@ -779,19 +780,20 @@ async function exchangeVersionedQuote(
 export async function requestUnifiedHtlcQuote(
     transport: RfqTransport,
     makeRequest: (rfqId: string) => Record<string, unknown>,
-): Promise<{ quote: RfqQuote; rfqId: string; contractVersion: typeof UNIFIED_HTLC_V1 }> {
+    contractVersion: UnifiedHtlcVersion = UNIFIED_HTLC_V1,
+): Promise<{ quote: RfqQuote; rfqId: string; contractVersion: UnifiedHtlcVersion }> {
     const rfqId = newRfqId();
     const quote = await transport.requestQuote({
         ...makeRequest(rfqId),
         rfq_id: rfqId,
-        [RFQ_CONTRACT_VERSIONS_KEY]: [UNIFIED_HTLC_V1],
+        [RFQ_CONTRACT_VERSIONS_KEY]: [contractVersion],
     });
-    if (quote[RFQ_CONTRACT_VERSION_KEY] !== UNIFIED_HTLC_V1) {
+    if (quote[RFQ_CONTRACT_VERSION_KEY] !== contractVersion) {
         throw new SolverResponseInvalid(
-            `solver chose contract version ${String(quote[RFQ_CONTRACT_VERSION_KEY])}; expected ${UNIFIED_HTLC_V1}`,
+            `solver chose contract version ${String(quote[RFQ_CONTRACT_VERSION_KEY])}; expected ${contractVersion}`,
         );
     }
-    return { quote, rfqId, contractVersion: UNIFIED_HTLC_V1 };
+    return { quote, rfqId, contractVersion };
 }
 
 /** The pair of a request we built, when it named one. */

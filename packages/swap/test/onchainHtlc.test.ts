@@ -1,6 +1,7 @@
 /** The L1 side of the onchain corridor: fill watching, spend classification, preimage recovery. */
 import { describe, expect, it, vi } from "vitest";
 import { hex } from "@scure/base";
+import { Transaction } from "@scure/btc-signer";
 import { schnorr } from "@noble/curves/secp256k1.js";
 
 import {
@@ -27,7 +28,7 @@ const LOCKTIME = 1_800_000_000;
 const UTXO = { txid: "11".repeat(32), vout: 0, amount: 100_000n };
 const PAYOUT = Uint8Array.from([0x51, 0x20, ...key(5)]);
 
-const htlc = (refundLocktime = LOCKTIME) =>
+const htlc = (refundLocktime = LOCKTIME, version?: "unified-htlc-v2") =>
     covenantOnchainHtlc(
         { paymentHash: PAYMENT_HASH, claimKey: key(1), refundKey: key(3), refundLocktime },
         {
@@ -41,6 +42,7 @@ const htlc = (refundLocktime = LOCKTIME) =>
         },
         UTXO.amount,
         "bitcoin",
+        version,
     );
 
 const SPEND_FEE = 400n;
@@ -172,6 +174,54 @@ describe("classifyOnchainHtlc", () => {
         ).toBe("unfunded");
     });
 
+    it.each([
+        ["swept", 99_000n, 99_000n, 0],
+        ["claimed", 98_999n, 99_000n, 1],
+        ["unfunded", 99_000n, 98_999n, 1],
+    ] as const)(
+        "classifies a batched v2 spend as %s using the matched input and output",
+        async (expected, first, second, revealedAt) => {
+            const tx = new Transaction({ allowUnknownInputs: true });
+            tx.addOutput({ script: PAYOUT, amount: first });
+            tx.addOutput({ script: PAYOUT, amount: second });
+            tx.addInput({ txid: "22".repeat(32), index: 0 });
+            tx.addInput({ txid: UTXO.txid, index: UTXO.vout });
+            for (const i of [0, 1]) {
+                tx.updateInput(i, {
+                    finalScriptWitness: [i === revealedAt ? PREIMAGE : new Uint8Array(64)],
+                });
+            }
+            const phase = await classifyOnchainHtlc(fakeChain({ spend: { txHex: tx.hex } }), {
+                htlc: htlc(LOCKTIME, "unified-htlc-v2"),
+                minConfirmations: 2,
+                funding: { txid: UTXO.txid, vout: UTXO.vout },
+            });
+            expect(phase.phase).toBe(expected);
+            if (phase.phase === "claimed") expect(phase.preimage).toEqual(PREIMAGE);
+            if (phase.phase === "claimed" || phase.phase === "swept")
+                expect(phase.txid).toBe(tx.id);
+        },
+    );
+
+    it("only considers exact funding for a v2 payout, including after a restart", async () => {
+        const watched = htlc(LOCKTIME, "unified-htlc-v2");
+        const wrong = [-1n, 1n].map((delta, i) => ({
+            ...funded(3),
+            vout: i + 1,
+            amount: UTXO.amount + delta,
+        }));
+        const input = { htlc: watched, minConfirmations: 2 };
+        expect(await classifyOnchainHtlc(fakeChain({ utxos: wrong }), input)).toEqual({
+            phase: "unfunded",
+        });
+        const chain = fakeChain({ utxos: [...wrong, funded(2)], mtp: LOCKTIME - 1 });
+        expect(await classifyOnchainHtlc(chain, input)).toEqual({
+            phase: "claimable",
+            utxo: funded(2),
+        });
+        expect(await awaitOnchainFill(chain, watched, 2, { pollMs: 1 })).toEqual(funded(2));
+    });
+
     it("classifies a confirmed output ahead of a larger one that has not confirmed", async () => {
         const decoy = { ...UTXO, txid: "22".repeat(32), amount: 1_000_000n, confirmations: 0 };
         const phase = await classifyOnchainHtlc(
@@ -232,6 +282,17 @@ describe("findClaimedFunding", () => {
             txid: claim.txid,
             feeRateSatVb: Number(SPEND_FEE) / claim.vsize,
         });
+    });
+
+    it("keeps an exact v2 claim visible beside larger unrelated deposits", async () => {
+        const { chain, getSpendingTx } = history(
+            [...["31", "32", "33"].map((id) => output(id, UTXO.amount + 1n)), output("22")],
+            l1Spend(output("22"), [PREIMAGE], PAYOUT, 1_000n),
+        );
+        expect(
+            await findClaimedFunding(chain, htlc(LOCKTIME, "unified-htlc-v2"), Number(UTXO.amount)),
+        ).toEqual(claimed("22"));
+        expect(getSpendingTx).toHaveBeenCalledTimes(1);
     });
 
     it("skips an output below the agreed amount without a lookup", async () => {

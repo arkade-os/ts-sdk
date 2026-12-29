@@ -16,7 +16,7 @@ import {
     resolveSendAmount,
     tryResolveSendAmount,
 } from "@arkade-os/sdk";
-import { ONCHAIN_CLAIM_VSIZE, ONCHAIN_DUST_SATS, isTaprootAddress } from "../onchainHtlc";
+import { ONCHAIN_CLAIM_VSIZE, payoutDustForAddress } from "../onchainHtlc";
 import type { QuoteInput } from "../client/quote";
 import {
     quoteMeta,
@@ -68,13 +68,9 @@ export function onchainSwapRail(client: SwapRailClient, deps: OnchainSwapRailDep
             if (assetsOf(req).length > 0) return false;
             const address = btcTarget(req.raw);
             if (address === undefined) return false;
-            // The covenant pays a v1 program, so any other destination would refuse at quote.
-            if (!isTaprootAddress(address)) return false;
-            // Amountless defers to `quote()`, where "an amount is required" belongs.
+            const dust = payoutDustForAddress(address);
             const amount = tryResolveSendAmount(req.raw, req.amount);
-            if (amount === undefined) return false;
-            // The payout IS the requested amount, so sub-dust is out of range here.
-            if (BigInt(amount) < ONCHAIN_DUST_SATS) return false;
+            if (dust === undefined || amount === undefined || BigInt(amount) < dust) return false;
             // The corridor validates the address's network, so a `tb1…` on mainnet drops here.
             return railAvailable(client, inputFor(address, amount));
         },
@@ -86,11 +82,14 @@ export function onchainSwapRail(client: SwapRailClient, deps: OnchainSwapRailDep
             }
             assertNoAssets(ONCHAIN_SWAP_RAIL, req);
             const amount = resolveSendAmount(ONCHAIN_SWAP_RAIL, req.raw, req.amount);
-            // Refused before the client is asked, so nothing is disclosed.
-            if (BigInt(amount) < ONCHAIN_DUST_SATS) {
+            const dust = payoutDustForAddress(address);
+            if (dust === undefined) {
+                throw new Error(`${ONCHAIN_SWAP_RAIL}: unsupported Bitcoin destination`);
+            }
+            if (BigInt(amount) < dust) {
                 throw new Error(
                     `${ONCHAIN_SWAP_RAIL}: a payout of ${amount} sat is under the ` +
-                        `${ONCHAIN_DUST_SATS} sat dust limit`,
+                        `${dust} sat dust limit`,
                 );
             }
             const quote = await client.quote(inputFor(address, amount));

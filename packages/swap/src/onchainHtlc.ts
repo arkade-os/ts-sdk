@@ -13,7 +13,8 @@ import { hex } from "@scure/base";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { ripemd160 } from "@noble/hashes/legacy.js";
 import * as btc from "@scure/btc-signer";
-import { assertTimerMs } from "@arkade-os/sdk";
+import { UnifiedHTLC, assertTimerMs } from "@arkade-os/sdk";
+import { UNIFIED_HTLC_V1, UNIFIED_HTLC_V2, type UnifiedHtlcVersion } from "./rfq-contract";
 
 // ── Guardrail constants (rfq.ts re-exports these; defined here to keep the
 //    claim path free of an rfq.ts import cycle) ───────────────────────────────
@@ -36,14 +37,7 @@ export const MAX_MIN_CONFIRMATIONS = 6;
 export const LOCKTIME_THRESHOLD = 500_000_000;
 /** Conservative block interval for converting depths into wall-clock time. */
 export const ONCHAIN_SECONDS_PER_BLOCK = 600;
-/**
- * Outputs below this are unspendable in practice; builders refuse them.
- *
- * 330, not 546: dust depends on output type, and both payouts here are taproot (546 is P2PKH).
- * The higher figure would refuse relayable refunds. A legacy `payoutPkScript` would need a
- * script-derived threshold. `BigInt(330)`, not `330n`: consumers read this source directly and
- * may target below ES2020.
- */
+/** The corridor floor. Non-witness payouts have a higher relay threshold. */
 export const ONCHAIN_DUST_SATS = BigInt(330);
 
 /**
@@ -120,16 +114,35 @@ export const taprootProgram = (script: Uint8Array, field: string): Uint8Array =>
     return script.slice(2);
 };
 
-/** Whether the address pays a v1 P2TR script on any L1 network: the only payout the unified HTLC claims to. */
-export const isTaprootAddress = (address: string): boolean =>
-    (Object.keys(L1_NETWORKS) as OnchainNetwork[]).some((network) => {
+export function bitcoinPayout(
+    script: Uint8Array,
+    required?: UnifiedHtlcVersion,
+    hasExecutor = false,
+) {
+    const program = UnifiedHTLC.payoutProgram(script);
+    const taproot = script[0] === 0x51;
+    const contractVersion =
+        required ?? (taproot && !hasExecutor ? UNIFIED_HTLC_V1 : UNIFIED_HTLC_V2);
+    if (contractVersion !== UNIFIED_HTLC_V2 && !(taproot && contractVersion === UNIFIED_HTLC_V1)) {
+        throw new Error("Bitcoin payout script does not match the HTLC version");
+    }
+    const dust = script[0] === 0x76 ? 546n : script[0] === 0xa9 ? 540n : ONCHAIN_DUST_SATS;
+    return { program, contractVersion, dust } as const;
+}
+
+export function payoutDustForAddress(
+    address: string,
+    required?: UnifiedHtlcVersion,
+): bigint | undefined {
+    for (const network of Object.keys(L1_NETWORKS) as OnchainNetwork[]) {
         try {
-            taprootProgram(l1ScriptForAddress(address, network), "payout");
-            return true;
+            return bitcoinPayout(l1ScriptForAddress(address, network), required).dust;
         } catch {
-            return false;
+            continue;
         }
-    });
+    }
+    return undefined;
+}
 
 /**
  * The `payoutPkScript` the claim pays the fill to. Resolve it EARLY: nothing else
@@ -156,7 +169,15 @@ export interface WatchedOnchainHtlc {
     pkScript: Uint8Array;
     paymentHash: string;
     refundLocktime: number;
+    covenant?: Pick<
+        Extract<UnifiedHTLC.Options, { rail: "bitcoin" }>,
+        "payoutPkScript" | "minClaimSat" | "claimFeeCapSat"
+    >;
 }
+
+const matchesFunding = ({ covenant }: WatchedOnchainHtlc, amount: bigint): boolean =>
+    covenant?.payoutPkScript === undefined ||
+    covenant.minClaimSat + covenant.claimFeeCapSat === amount;
 
 export interface HtlcUtxo {
     txid: string;
@@ -241,7 +262,9 @@ export async function awaitOnchainFill(
         async () => {
             const utxos = await chain.getScriptUtxos(htlc.pkScript);
             return utxos
-                .filter((u) => u.confirmations >= minConfirmations)
+                .filter(
+                    (u) => matchesFunding(htlc, u.amount) && u.confirmations >= minConfirmations,
+                )
                 .sort((a, b) => (b.amount > a.amount ? 1 : -1))[0];
         },
         options,
@@ -277,11 +300,46 @@ export async function readOnchainHtlcSpend(
 > {
     const spend = await chain.getSpendingTx(funding.txid, funding.vout, htlc.pkScript);
     if (!spend) return null;
-    const preimage = extractPreimage(spend.txHex, htlc.paymentHash);
+    let preimage: Uint8Array | null;
     const tx = btc.Transaction.fromRaw(hex.decode(spend.txHex), {
         allowUnknownInputs: true,
         allowUnknownOutputs: true,
     });
+    const { covenant } = htlc;
+    if (covenant?.payoutPkScript !== undefined) {
+        if (funding.amount !== undefined && !matchesFunding(htlc, BigInt(funding.amount)))
+            return null;
+        let index = 0;
+        for (; index < tx.inputsLength; index++) {
+            const input = tx.getInput(index);
+            if (
+                input.index === funding.vout &&
+                input.txid &&
+                hex.encode(input.txid) === funding.txid
+            )
+                break;
+        }
+        if (index === tx.inputsLength) return null;
+        const witness = tx.getInput(index).finalScriptWitness;
+        if (!witness?.length) return null;
+        preimage =
+            witness.find(
+                (item) => item.length === 32 && paymentHashOf(item) === htlc.paymentHash,
+            ) ?? null;
+        if (preimage) {
+            if (index >= tx.outputsLength) return null;
+            // Only a registration proof offsets the index. This is a Bitcoin spend.
+            const output = tx.getOutput(index);
+            if (
+                output.amount !== covenant.minClaimSat ||
+                !output.script ||
+                hex.encode(output.script) !== hex.encode(covenant.payoutPkScript)
+            )
+                return null;
+        }
+    } else {
+        preimage = extractPreimage(spend.txHex, htlc.paymentHash);
+    }
     if (!preimage) return { phase: "swept", txid: tx.id };
     // The stock claim has one input and one output. Its rate is recoverable from the spent value.
     if (funding.amount !== undefined && tx.inputsLength === 1 && tx.outputsLength === 1) {
@@ -312,7 +370,10 @@ export async function findClaimedFunding(
     if (!chain.getScriptFundings) return undefined;
     if (!Number.isSafeInteger(expectedAmount) || expectedAmount <= 0) return undefined;
     const candidates = (await chain.getScriptFundings(htlc.pkScript))
-        .filter((output) => output.amount >= BigInt(expectedAmount))
+        .filter(
+            (output) =>
+                matchesFunding(htlc, output.amount) && output.amount >= BigInt(expectedAmount),
+        )
         .sort((a, b) => (b.amount > a.amount ? 1 : -1))
         .slice(0, MAX_FUNDING_LOOKUPS);
     for (const { txid, vout, amount } of candidates) {
@@ -347,7 +408,9 @@ export async function classifyOnchainHtlc(
         expectedAmount?: number;
     },
 ): Promise<OnchainHtlcPhase> {
-    const utxos = await chain.getScriptUtxos(input.htlc.pkScript);
+    const utxos = (await chain.getScriptUtxos(input.htlc.pkScript)).filter((utxo) =>
+        matchesFunding(input.htlc, utxo.amount),
+    );
     const deep = (u: ChainUtxo) => u.confirmations >= input.minConfirmations;
     const { funding } = input;
     const recorded =
