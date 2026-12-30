@@ -1,0 +1,133 @@
+pragma arkade ^0.3.0;
+import { VaultControl } from "@arkade-os/spellbook/lib/vaults/vault_control.ark";
+import { BeaconElasticLiquidity } from "./beacon_elastic_liquidity.ark";
+
+contract BeaconElasticBank(
+  AssetId controlId, AssetId shareId, ScriptPubKey reservePayout,
+  int depositFeeBps, int withdrawalFeeBps, int recoveryMargin,
+  AssetId gameA, AssetId gameB, AssetId gameC, AssetId gameD
+) {
+  @allow(output-script-unchecked, "only the zero value extension and anchor")
+  private function tail(int n) {
+    require(tx.numOutputs == n + 2 && tx.outputs[n].value == 0 && tx.outputs[n + 1].value == 0, "exact outputs");
+  }
+
+  private function bank() {
+    require(this.activeInputIndex == 0 && tx.inputs[0].packet(35) == 0x00, "bank at zero");
+    require(!checkTime(this.expiry - max(6000, recoveryMargin + 3600)), "bank lifetime");
+    require(!tx.packet.has(36) && !tx.packet.has(37) && !tx.packet.has(46), "clear orders");
+    VaultControl.soleInput(controlId, 0);
+    tail(2);
+  }
+
+  private function continueBank() {
+    require(tx.outputs[0].script == tx.inputs[0].script && tx.outputs[0].value > 330 && tx.outputs[0].value <= 5000330, "bank continuation");
+    VaultControl.soleOutput(controlId, 0);
+    require(tx.packet(34) == 0x00000000 && tx.packet(35) == 0x00, "idle bank");
+  }
+
+  function scale() {
+    bank();
+    continueBank();
+    require(tx.numInputs == 2 && tx.assetGroups.length == 2, "one slot");
+    require(tx.inputs[1].packet(35) == 0x00 && tx.inputs[1].assets.length == 1, "idle slot");
+    AssetId game = tx.inputs[1].assets[0].assetId;
+    require(game == gameA || game == gameB || game == gameC || game == gameD, "known game");
+    VaultControl.soleInput(game, 1);
+    VaultControl.soleOutput(game, 1);
+    require(tx.outputs[1].script == tx.inputs[1].script && tx.packet(32) == tx.inputs[0].packet(32), "preserve script and supply");
+    int count = bytes2uint(tx.inputs[0].packet(33));
+    int cash = tx.inputs[0].value - 330;
+    int before = tx.inputs[1].value - 330;
+    int after = tx.outputs[1].value - 330;
+    require(cash + before == tx.outputs[0].value - 330 + after, "balance");
+    if (before == 0) {
+      require(count < 4 && after >= 2500 && after <= 1000000 && after <= cash / 2, "split");
+      count = count + 1;
+      // Preserve room for every active game to return at its maximum value.
+      require(cash - after + count * 1000000 <= 5000000, "merge headroom");
+    } else {
+      require(before > 0 && before <= 1000000 && count > 0 && count <= 4 && after == 0, "merge");
+      count = count - 1;
+    }
+    require(tx.packet(33) == int2bytes(count, 4), "active games");
+  }
+
+  private function retire(int i, AssetId id) {
+    VaultControl.soleInput(id, i);
+    require(tx.inputs[i].value == 330 && tx.inputs[i].packet(35) == 0x00, "parked");
+    VaultControl.retired(id);
+  }
+
+  function liquidity() {
+    bank();
+    require(tx.inputs[1].script == new BeaconElasticLiquidity(controlId, shareId, recoveryMargin), "LP gate");
+    require(depositFeeBps >= 0 && depositFeeBps <= 1000 && withdrawalFeeBps >= 0 && withdrawalFeeBps <= 1000, "fees");
+    bytes terms = tx.inputs[1].packet(46);
+    bytes kind = left(terms, 1);
+    require(tx.inputs[0].packet(33) == 0x00000000 || kind == 0x03, "explicit cash-only exit");
+    ScriptPubKey payout = {version: 1, program: substr(terms, 1, 32)};
+    require(tx.outputs[1].script == payout && tx.inputs[1].value >= 330, "LP destination");
+    int amount = bytes2uint(substr(terms, 33, 6));
+    int supply = bytes2int(tx.inputs[0].packet(32));
+    int nav = tx.inputs[0].value - 330;
+    require(supply > 0 && supply <= 1000000000000 && nav >= 1 && nav <= 5000000 && amount > 0, "bounds");
+
+    let shares = tx.assetGroups.lookup(shareId);
+    require(!shares.isFresh && !shares.hasControl, "existing shares");
+    if (kind == 0x01) {
+      require(amount <= 1000000 - nav && tx.inputs[1].value >= amount + 330, "deposit");
+      require(tx.inputs[1].assets.length == 0 && shares.numInputs == 0, "no shares in");
+      int minted = (amount - (amount * depositFeeBps + 9999) / 10000) * supply / nav;
+      require(minted > 0 && shares.numOutputs == 1 && shares.sumOutputs == minted && shares.outputs[0].index == 1, "mint");
+      require(tx.outputs[1].assets.length == 1 && tx.outputs[1].assets.lookup(shareId) == minted, "member shares");
+      require(tx.outputs[1].value == tx.inputs[1].value - amount, "LP change");
+      supply = supply + minted;
+      nav = nav + amount;
+    } else {
+      int held = tx.inputs[1].assets.lookup(shareId);
+      require((kind == 0x02 || (kind == 0x03 && amount < supply)) && amount <= held && held <= supply, "burn amount");
+      require(tx.inputs[1].assets.length == 1 && shares.numInputs == 1 && shares.sumInputs == held, "share input");
+      require(shares.inputs[0].type == 1 && shares.inputs[0].index == 1 && shares.sumOutputs == held - amount, "local burn");
+      if (held == amount) {
+        require(shares.numOutputs == 0 && tx.outputs[1].assets.length == 0, "fully redeemed");
+      } else {
+        require(shares.numOutputs == 1 && shares.outputs[0].index == 1, "share change");
+        require(tx.outputs[1].assets.length == 1 && tx.outputs[1].assets.lookup(shareId) == held - amount, "remaining shares");
+      }
+
+      int sats = nav;
+      if (amount < supply) {
+        int gross = amount * nav / supply;
+        sats = gross - (gross * withdrawalFeeBps + 9999) / 10000;
+      }
+      require(sats > 0 && tx.outputs[1].value == tx.inputs[1].value + sats, "redemption");
+      supply = supply - amount;
+      nav = nav - sats;
+    }
+
+    if (supply == 0) {
+      require(tx.numInputs == 6 && tx.assetGroups.length == 6, "all controls");
+      retire(2, gameA);
+      retire(3, gameB);
+      retire(4, gameC);
+      retire(5, gameD);
+      VaultControl.retired(controlId);
+      require(tx.outputs[0].script == reservePayout && tx.outputs[0].value == 1650 && tx.outputs[0].assets.length == 0, "return reserves");
+      require(!tx.packet.has(32) && !tx.packet.has(33) && !tx.packet.has(34) && !tx.packet.has(35), "closed");
+    } else {
+      require(tx.numInputs == 2 && tx.assetGroups.length == 2, "bank and LP");
+      continueBank();
+      require(supply > 0 && supply <= 1000000000000 && tx.outputs[0].value == nav + 330, "LP accounting");
+      require(tx.packet(32) == bytes(supply) && tx.packet(33) == tx.inputs[0].packet(33), "supply and count");
+    }
+  }
+
+  function renew() {
+    requireRenewal(max(7200, recoveryMargin + 4800));
+    int i = this.activeInputIndex;
+    require(tx.assetGroups.length == 1 && tx.inputs[i].assets.length == 1 && tx.inputs[i].assets.lookup(controlId) == 1, "renew control");
+    for (p) in 32..36 { require(tx.packet(p) == tx.inputs[i].packet(p), "preserve accounting"); }
+    require(!tx.packet.has(36) && !tx.packet.has(37) && !tx.packet.has(46), "idle");
+  }
+}
