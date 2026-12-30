@@ -83,6 +83,7 @@ describe("Wallet settlement cleanup with SQLite intent locks", () => {
             intentRepository: repository,
             _addPendingSpends: vi.fn(),
             _removePendingSpends: vi.fn(),
+            _assertNotInFlight: vi.fn(),
             _settlingOutpoints: new Set<string>(),
             getAddress: vi
                 .fn()

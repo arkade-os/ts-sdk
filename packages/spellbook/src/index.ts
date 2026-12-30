@@ -22,6 +22,8 @@ import ocr2Source from "../lib/oracles/ocr2.ark";
 import renewableSource from "../lib/lifecycle/renewable.ark";
 import evmnetSource from "../lib/randomness/evmnet.ark";
 import quicknetSource from "../lib/randomness/quicknet.ark";
+import vaultSource from "../lib/vaults/vault.ark";
+import vaultControlSource from "../lib/vaults/vault_control.ark";
 import { diaKeyring, median4Witness } from "./oracles";
 import { evmnetTimeOfRound, quicknetTimeOfRound, verifyEvmnet, verifyQuicknet } from "./randomness";
 
@@ -30,6 +32,8 @@ const OCR2_PATH = "@arkade-os/spellbook/lib/oracles/ocr2.ark";
 const RENEWABLE_PATH = "@arkade-os/spellbook/lib/lifecycle/renewable.ark";
 const QUICKNET_PATH = "@arkade-os/spellbook/lib/randomness/quicknet.ark";
 const EVMNET_PATH = "@arkade-os/spellbook/lib/randomness/evmnet.ark";
+const VAULT_PATH = "@arkade-os/spellbook/lib/vaults/vault.ark";
+const VAULT_CONTROL_PATH = "@arkade-os/spellbook/lib/vaults/vault_control.ark";
 
 // ponytail: every spell's `files` is the whole book, as the compiler reads only what imports reach
 // and the artifact stays the same. Ceiling: each compile input carries every spell's source.
@@ -39,6 +43,8 @@ const BOOK: Record<string, string> = {
     [RENEWABLE_PATH]: renewableSource,
     [QUICKNET_PATH]: quicknetSource,
     [EVMNET_PATH]: evmnetSource,
+    [VAULT_PATH]: vaultSource,
+    [VAULT_CONTROL_PATH]: vaultControlSource,
 };
 
 /** Library verifying DIA's signed OracleUpdate intents: see `lib/oracles/dia.ark` and the README. */
@@ -72,3 +78,9 @@ export const Evmnet = {
     timeOfRound: evmnetTimeOfRound,
     verify: verifyEvmnet,
 };
+
+/** Library keeping a vault's control and splitting its balance: see `lib/vaults/README.md`. */
+export const Vault = { path: VAULT_PATH, files: BOOK };
+
+/** Library checking where a vault's control enters and leaves a spend: see `lib/vaults/README.md`. */
+export const VaultControl = { path: VAULT_CONTROL_PATH, files: BOOK };

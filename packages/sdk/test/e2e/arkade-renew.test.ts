@@ -8,6 +8,7 @@ import {
     RestOperatorProvider,
     RestEmulatorProvider,
     RestIndexerProvider,
+    REGTEST_EMULATOR_PUBKEY,
     type VirtualCoin,
 } from "../../src";
 import {
@@ -25,14 +26,16 @@ describe("renewProgramContractOutputs", () => {
     const arkProvider = new RestOperatorProvider(OPERATOR_URL);
     const indexer = new RestIndexerProvider(OPERATOR_URL);
     const emulator = new RestEmulatorProvider(EMULATOR_URL);
-    const renewable = arkade.programFromArtifact(
-        JSON.parse(
-            readFileSync(
-                new URL("../fixtures/arkadec/renewable.artifact.json", import.meta.url),
-                "utf8",
+    const fixture = (name: string) =>
+        arkade.programFromArtifact(
+            JSON.parse(
+                readFileSync(
+                    new URL(`../fixtures/arkadec/${name}.artifact.json`, import.meta.url),
+                    "utf8",
+                ),
             ),
-        ),
-    );
+        );
+    const renewable = fixture("anyone_renews");
 
     beforeEach(beforeEachFaucet, 60000);
 
@@ -139,6 +142,37 @@ describe("renewProgramContractOutputs", () => {
             hash: sha256(preimage),
             preimage,
         });
+        faucetOffchain(contract.address, 5000);
+        const [coin] = await spendableAt(contract.pkScript, 1);
+
+        const { commitmentTxid } = await arkade.renewProgramContractOutputs(keeper, [
+            { contract, coin },
+        ]);
+
+        const [renewed] = await spendableAt(contract.pkScript, 1, [`${coin.txid}:${coin.vout}`]);
+        expect(renewed.value).toBe(5000);
+        const { vtxos: old } = await indexer.getVtxos({
+            outpoints: [{ txid: coin.txid, vout: coin.vout }],
+        });
+        expect(old[0].settledBy).toBe(commitmentTxid);
+    });
+
+    it("renews a coin whose covenant accepts only a register proof", {
+        timeout: 120000,
+    }, async () => {
+        // Naming the emulator's key puts the leaf on the emulator route, where the delete proof is
+        // refused; without it the operator's key is used and the operator runs the covenant.
+        const keeper = await arkade.Arkade.connect({
+            arkade: arkProvider,
+            emulator,
+            emulatorPubkey: REGTEST_EMULATOR_PUBKEY,
+            indexer,
+            network: networks.regtest,
+        });
+        const contract = keeper.contract(fixture("register_only"), {
+            owner: await createTestIdentity().xOnlyPublicKey(),
+        });
+        expect(keeper.isOperatorKey(contract.keys.emulatorKey)).toBe(false);
         faucetOffchain(contract.address, 5000);
         const [coin] = await spendableAt(contract.pkScript, 1);
 

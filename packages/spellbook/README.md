@@ -1,6 +1,6 @@
 # @arkade-os/spellbook
 
-Reusable Arkade Language spells to import into your own contracts, living under `lib/<topic>/` (today `oracles/`, `lifecycle/` and `randomness/`). Each spell is one exported object; its `files` hold every spell's source, keyed by package path (`@arkade-os/spellbook/lib/oracles/dia.ark`), and drop into a compile input with whatever the spell imports. See the TSDoc on the package entry for examples.
+Reusable Arkade Language spells to import into your own contracts live under `lib/<topic>/`. Each spell exports a `files` map with every spell's source keyed by package path (`@arkade-os/spellbook/lib/oracles/dia.ark`). Pass the map to the compiler alongside your own source. See the TSDoc on the package entry for examples.
 
 ## Use a spell
 
@@ -17,6 +17,8 @@ Each topic folder's README documents its spells; a new spell's docs go there.
 | `Renewable` | `@arkade-os/spellbook/lib/lifecycle/renewable.ark` | Lets a coin renew itself near its batch's expiry. | [lib/lifecycle/README.md#renewable](lib/lifecycle/README.md#renewable) |
 | `Quicknet` | `@arkade-os/spellbook/lib/randomness/quicknet.ark` | Verifies drand Quicknet rounds. | [lib/randomness/README.md#quicknet](lib/randomness/README.md#quicknet) |
 | `Evmnet` | `@arkade-os/spellbook/lib/randomness/evmnet.ark` | Verifies drand EVMnet rounds, for test funds only. | [lib/randomness/README.md#evmnet](lib/randomness/README.md#evmnet) |
+| `VaultControl` | `@arkade-os/spellbook/lib/vaults/vault_control.ark` | Checks where the control asset enters and leaves a spend. | [lib/vaults/README.md#vaultcontrol](lib/vaults/README.md#vaultcontrol) |
+| `Vault` | `@arkade-os/spellbook/lib/vaults/vault.ark` | Keeps the control with its script and splits the balance between claims. | [lib/vaults/README.md#vault](lib/vaults/README.md#vault) |
 
 ## Commit your artifacts
 
