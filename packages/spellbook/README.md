@@ -15,6 +15,8 @@ Each topic folder's README documents its spells; a new spell's docs go there.
 | `DIA` | `@arkade-os/spellbook/lib/oracles/dia.ark` | Verifies DIA OracleUpdate intents. | [lib/oracles/README.md#dia](lib/oracles/README.md#dia) |
 | `OCR2` | `@arkade-os/spellbook/lib/oracles/ocr2.ark` | Verifies Chainlink OCR2 median reports. | [lib/oracles/README.md#chainlink-ocr2-median-reports](lib/oracles/README.md#chainlink-ocr2-median-reports) |
 | `Renewable` | `@arkade-os/spellbook/lib/lifecycle/renewable.ark` | Lets a coin renew itself near its batch's expiry. | [lib/lifecycle/README.md#renewable](lib/lifecycle/README.md#renewable) |
+| `Quicknet` | `@arkade-os/spellbook/lib/randomness/quicknet.ark` | Verifies drand Quicknet rounds. | [lib/randomness/README.md#quicknet](lib/randomness/README.md#quicknet) |
+| `Evmnet` | `@arkade-os/spellbook/lib/randomness/evmnet.ark` | Verifies drand EVMnet rounds, for test funds only. | [lib/randomness/README.md#evmnet](lib/randomness/README.md#evmnet) |
 | `VaultControl` | `@arkade-os/spellbook/lib/vaults/vault_control.ark` | Checks where the control asset enters and leaves a spend. | [lib/vaults/README.md#vaultcontrol](lib/vaults/README.md#vaultcontrol) |
 | `Vault` | `@arkade-os/spellbook/lib/vaults/vault.ark` | Keeps the control with its script and splits the balance between claims. | [lib/vaults/README.md#vault](lib/vaults/README.md#vault) |
 

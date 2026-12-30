@@ -1,0 +1,26 @@
+{
+    "evmnet": [
+        {
+            "round": 65536,
+            "signature": "0e56590bfa207c5152f15d47f9254ebe91cc9c083fec13545771e39aedb448dc18a92f63484e59ee282c4f1238f38d105992993f6a31840649d0cb12cf178c10",
+            "randomness": "96ad0a751ea7a3a6a828c9ab04d5c74e44d449ee93dc1a0030a79079a4e32f2a"
+        },
+        {
+            "round": 22936001,
+            "signature": "283a18ff6478bc340f3d8c80ae3d58b638b5e8b41d822a0c8b0c98b25140d8fa03a040fb491af56a84fd8acd3f0382db6b1d73f36e3bcfedc00f4fd175091201",
+            "randomness": "5ad52de025db883ffef9c72a6ae63868cfd0492afa34de299e4588db0f1a6e17"
+        }
+    ],
+    "quicknet": [
+        {
+            "round": 34739869,
+            "signature": "b4e8d7936bbd0a2b935855bc4bff29855c95ad2e4ec86d19474f959e518af12227cbf88be4cdd70c22d7752ed4e22438",
+            "randomness": "b094366724aaa3f95d3d5ece2e7734615fed4a115bf3ba75510cdada9e30d6ce"
+        },
+        {
+            "round": 34740468,
+            "signature": "8479b599b87c4313dce6768e8a04a84710a0f15091ef6f452790f39d43427cf3a088217f15c7a8dec98cd675747ccc35",
+            "randomness": "45b4da8373d1efa946021d6d501f6896e3f0f0b16e8e098f7e70fbeae6824d7b"
+        }
+    ]
+}

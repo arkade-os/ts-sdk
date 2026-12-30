@@ -11,12 +11,15 @@ import {
     type VirtualCoin,
 } from "@arkade-os/sdk";
 import { expect, it, vi } from "vitest";
-import { DIA, OCR2, Renewable, Vault } from "../../src";
+import { DIA, Evmnet, OCR2, Quicknet, Renewable, Vault } from "../../src";
 import apple from "../fixtures/aapl-ocr2.json";
 import claimVault from "../fixtures/claim-vault.ark";
 import diaRotation from "../fixtures/dia-rotation.ark";
+import published from "../fixtures/drand.json";
+import evmnetRelease from "../fixtures/evmnet.ark";
 import ocr2Floor from "../fixtures/ocr2-floor.ark";
 import priceFloor from "../fixtures/price-floor.ark";
+import quicknetRelease from "../fixtures/quicknet.ark";
 
 const operatorUrl = `http://localhost:${process.env.ARKD_PORT ?? "7070"}`;
 const indexer = new RestIndexerProvider(operatorUrl);
@@ -327,6 +330,41 @@ contract Box(pubkey owner) is Renewable(86400) {
         { timeout: 30_000, interval: 250 },
     );
 });
+
+const beacons = [
+    { name: "EVMnet", spell: Evmnet, source: evmnetRelease, rounds: published.evmnet },
+];
+// The arkd signer in .env.regtest predates Arkade Script VM 0.2.2, the first to check BLS12-381.
+if (process.env.SPELLBOOK_TEST_QUICKNET === "1") {
+    const rounds = published.quicknet;
+    beacons.push({ name: "Quicknet", spell: Quicknet, source: quicknetRelease, rounds });
+}
+
+it.each(beacons)(
+    "releases only on the committed $name round",
+    { timeout: TIMEOUT },
+    async ({ spell, source, rounds: [draw, other] }) => {
+        const { program } = await compile(
+            { entry: "release.ark", files: { "release.ark": source, ...spell.files } },
+            { singleOperatorKey: true },
+        );
+        const receiver = await randomP2TR();
+        const contract = (await connect()).contract(program, {
+            round: BigInt(draw.round),
+            recipient: { version: 1n, program: receiver.slice(2) },
+        });
+        const [vtxo] = await fund(contract);
+        const spend = (proof: string) =>
+            contract.functions
+                .release({ arkadeScript: [Buffer.from(proof, "hex")] })
+                .from(vtxo)
+                .to(receiver, AMOUNT)
+                .send();
+        await expect(spend(other.signature)).rejects.toMatchObject({ name: "INVALID_ARK_PSBT" });
+        await spend(draw.signature);
+        expect(await vtxosAt(receiver)).toMatchObject([{ value: Number(AMOUNT) }]);
+    },
+);
 
 const randomOwner = () => SingleKey.fromRandomBytes().xOnlyPublicKey();
 
