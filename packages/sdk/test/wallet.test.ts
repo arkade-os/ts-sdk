@@ -27,6 +27,8 @@ import {
     type OperatorProvider,
     type OnchainProvider,
     DelegateProvider,
+    ESPLORA_URL,
+    EsploraProvider,
 } from "../src";
 import { TEST_PUB_KEY, TEST_DELEGATE_PUB_KEY, TEST_SERVER_PUB_KEY } from "./contracts/helpers";
 import type { ExtendedCoin, ExtendedVirtualCoin } from "../src/wallet";
@@ -37,7 +39,7 @@ import { IndexedDBWalletRepository, IndexedDBContractRepository } from "../src/r
 import type { Coin, VirtualCoin } from "../src/wallet";
 import { MockEventSource } from "./mocks/eventSource";
 import { timelockToSequence } from "../src/utils/timelock";
-import { DEFAULT_ARKADE_SERVER_URL } from "../src/networks";
+import { DEFAULT_OPERATOR_URL } from "../src/networks";
 import { jsonResponse, textResponse } from "./helpers/response";
 import { OVERLAP_MS } from "../src/utils/syncCursors";
 
@@ -68,6 +70,8 @@ describe("Wallet", () => {
     // X-only pubkey (without the 02/03 prefix)
     const mockServerKeyHex = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
     const mockIdentity = SingleKey.fromHex(mockPrivKeyHex);
+    const mutinynetOnchainWallet = () =>
+        OnchainWallet.create(mockIdentity, "mutinynet", new EsploraProvider(ESPLORA_URL.mutinynet));
 
     beforeEach(async () => {
         mockFetch.mockReset();
@@ -88,6 +92,7 @@ describe("Wallet", () => {
             // never seen this wallet's VTXOs: phantom coins and missed receipts, no error.
             await expect(
                 Wallet.create({
+                    onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
                     identity: mockIdentity,
                     arkProvider: {
                         getInfo: vi.fn(),
@@ -168,7 +173,7 @@ describe("Wallet", () => {
         it("should calculate balance from coins", async () => {
             mockFetch.mockResolvedValueOnce(jsonResponse(mockUTXOs));
 
-            const wallet = await OnchainWallet.create(mockIdentity, "mutinynet");
+            const wallet = await mutinynetOnchainWallet();
 
             const balance = await wallet.getBalance();
             expect(balance).toBe(100000);
@@ -258,6 +263,7 @@ describe("Wallet", () => {
             const wallet = await Wallet.create({
                 identity: mockIdentity,
                 arkProvider: new RestOperatorProvider("http://localhost:7070"),
+                onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
             });
             await (await wallet.getContractManager()).whenBooted?.();
 
@@ -289,7 +295,7 @@ describe("Wallet", () => {
         it("should return coins from provider", async () => {
             mockFetch.mockResolvedValueOnce(jsonResponse(mockUTXOs));
 
-            const wallet = await OnchainWallet.create(mockIdentity, "mutinynet");
+            const wallet = await mutinynetOnchainWallet();
 
             const coins = await wallet.getCoins();
             expect(coins).toEqual(mockUTXOs);
@@ -373,7 +379,7 @@ describe("Wallet", () => {
         });
 
         it("should throw error when amount is negative", async () => {
-            const wallet = await OnchainWallet.create(mockIdentity, "mutinynet");
+            const wallet = await mutinynetOnchainWallet();
 
             await expect(
                 wallet.send({
@@ -389,7 +395,7 @@ describe("Wallet", () => {
             mockFetch.mockResolvedValueOnce(jsonResponse(mockUTXOs));
             mockFetch.mockResolvedValueOnce(jsonResponse({ "1": mockFeeRate }));
 
-            const wallet = await OnchainWallet.create(mockIdentity, "mutinynet");
+            const wallet = await mutinynetOnchainWallet();
 
             await expect(
                 wallet.send({
@@ -400,7 +406,7 @@ describe("Wallet", () => {
         });
 
         it("should throw when amount is below dust", async () => {
-            const wallet = await OnchainWallet.create(mockIdentity, "mutinynet");
+            const wallet = await mutinynetOnchainWallet();
             await expect(
                 wallet.send({
                     address: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx",
@@ -410,7 +416,7 @@ describe("Wallet", () => {
         });
 
         it("should send funds when change amount is below dust", async () => {
-            const wallet = await OnchainWallet.create(mockIdentity, "mutinynet");
+            const wallet = await mutinynetOnchainWallet();
 
             mockFetch.mockResolvedValueOnce(jsonResponse(mockUTXOs));
             mockFetch.mockResolvedValueOnce(jsonResponse({ "1": mockFeeRate }));
@@ -425,7 +431,7 @@ describe("Wallet", () => {
         });
 
         it("should calculate different tx sizes for Segwit vs Taproot", async () => {
-            const wallet = await OnchainWallet.create(mockIdentity, "mutinynet");
+            const wallet = await mutinynetOnchainWallet();
 
             const coins: Coin[] = [
                 {
@@ -473,7 +479,7 @@ describe("Wallet", () => {
         });
 
         it("should resolve oscillation when change is near dust limit", async () => {
-            const wallet = await OnchainWallet.create(mockIdentity, "mutinynet");
+            const wallet = await mutinynetOnchainWallet();
 
             const feeRate = 10;
             // Tx with 1 input, 1 output (no change) ≈ 111 vBytes. Fee ≈ 1110.
@@ -533,7 +539,7 @@ describe("Wallet", () => {
             const submit = vi.fn().mockResolvedValue("txid");
             const thisArg: any = {
                 offchainTapscript: tapscript,
-                arkServerPublicKey: TEST_SERVER_PUB_KEY,
+                operatorPubkey: TEST_SERVER_PUB_KEY,
                 serverUnrollScript: {},
                 network: { hrp: "ark" },
                 dustAmount: 330n,
@@ -777,6 +783,7 @@ describe("Wallet", () => {
             const wallet = await Wallet.create({
                 identity: mockIdentity,
                 arkProvider: new RestOperatorProvider("http://localhost:7070"),
+                onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
             });
 
             const readonlyWallet = await wallet.toReadonly();
@@ -804,6 +811,7 @@ describe("Wallet", () => {
             const wallet = await Wallet.create({
                 identity: mockIdentity,
                 arkProvider: new RestOperatorProvider("http://localhost:7070"),
+                onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
             });
 
             const readonlyWallet = await wallet.toReadonly();
@@ -858,6 +866,7 @@ describe("Wallet", () => {
             const wallet = await Wallet.create({
                 identity: mockIdentity,
                 arkProvider: new RestOperatorProvider("http://localhost:7070"),
+                onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
             });
 
             const readonlyWallet = await wallet.toReadonly();
@@ -1835,7 +1844,7 @@ describe("ReadonlyWallet", () => {
         mockFetch.mockReset();
     });
 
-    it("should create ReadonlyWallet with the default Arkade server URL", async () => {
+    it("should create ReadonlyWallet with the default operator URL", async () => {
         const key = SingleKey.fromRandomBytes();
         const compressedPubKey = await key.compressedPublicKey();
         const readonlyIdentity = ReadonlySingleKey.fromPublicKey(compressedPubKey);
@@ -1843,6 +1852,7 @@ describe("ReadonlyWallet", () => {
         mockFetch.mockResolvedValueOnce(jsonResponse(mockArkInfo));
 
         const readonlyWallet = await ReadonlyWallet.create({
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
             identity: readonlyIdentity,
             storage: {
                 walletRepository: new InMemoryWalletRepository(),
@@ -1854,7 +1864,7 @@ describe("ReadonlyWallet", () => {
         // the URL is the claim; the second argument carries the fetch's own
         // timeout budget (an AbortSignal where the runtime has one)
         expect(mockFetch).toHaveBeenCalledWith(
-            `${DEFAULT_ARKADE_SERVER_URL}/v1/info`,
+            `${DEFAULT_OPERATOR_URL}/v1/info`,
             expect.objectContaining({ signal: expect.any(AbortSignal) }),
         );
     });
@@ -1990,6 +2000,7 @@ describe("ReadonlyWallet", () => {
         const readonlyWallet = await ReadonlyWallet.create({
             identity: readonlyIdentity,
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         });
 
         const balance = await readonlyWallet.getBalance();
@@ -2009,6 +2020,7 @@ describe("ReadonlyWallet", () => {
         const readonlyWallet = await ReadonlyWallet.create({
             identity: readonlyIdentity,
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         });
 
         // Should not have transaction methods
@@ -2193,6 +2205,7 @@ describe("Wallet._settleImpl", () => {
             },
             _addPendingSpends: vi.fn(),
             _removePendingSpends: vi.fn(),
+            _assertNotInFlight: vi.fn(),
             _settlingOutpoints: new Set<string>(),
             getAddress: vi.fn().mockResolvedValue(walletAddress),
             makeRegisterIntentSignature: vi.fn().mockResolvedValue({
@@ -2207,6 +2220,7 @@ describe("Wallet._settleImpl", () => {
             getContractManager: vi.fn().mockResolvedValue({
                 assertAnnotatable: vi.fn().mockResolvedValue(undefined),
             }),
+            editCollabExitRecovery: vi.fn().mockResolvedValue(undefined),
             safeRegisterIntent,
             createBatchHandler,
             updateDbAfterSettle,
@@ -2234,7 +2248,11 @@ describe("Wallet._settleImpl", () => {
         expect(stream.next).toHaveBeenCalledTimes(2);
         expect(stream.return).toHaveBeenCalledTimes(1);
         expect(createBatchHandler).toHaveBeenCalledWith("intent-id", [input], [], undefined);
-        expect(updateDbAfterSettle).toHaveBeenCalledWith([input], "commitment-txid");
+        expect(updateDbAfterSettle).toHaveBeenCalledWith(
+            expect.anything(),
+            [input],
+            "commitment-txid",
+        );
         // A successful settle feeds its resolved inputs to the rotate-on-board
         // hook (which decides whether a boarding UTXO was consumed).
         expect(thisArg.maybeRotateBoardingAfterBoard).toHaveBeenCalledWith([input]);
@@ -2280,6 +2298,7 @@ describe("Wallet._settleImpl", () => {
             },
             _addPendingSpends: vi.fn(),
             _removePendingSpends: vi.fn(),
+            _assertNotInFlight: vi.fn(),
             _settlingOutpoints: new Set<string>(),
             getAddress: vi.fn().mockResolvedValue(walletAddress),
             makeRegisterIntentSignature: vi.fn().mockResolvedValue({
@@ -2294,6 +2313,7 @@ describe("Wallet._settleImpl", () => {
             getContractManager: vi.fn().mockResolvedValue({
                 assertAnnotatable: vi.fn().mockResolvedValue(undefined),
             }),
+            editCollabExitRecovery: vi.fn().mockResolvedValue(undefined),
             safeRegisterIntent: Wallet.prototype.safeRegisterIntent,
             createBatchHandler: vi.fn(),
             updateDbAfterSettle: vi.fn(),
@@ -2355,6 +2375,7 @@ describe("Wallet._settleImpl", () => {
             },
             _addPendingSpends: vi.fn(),
             _removePendingSpends: vi.fn(),
+            _assertNotInFlight: vi.fn(),
             _settlingOutpoints: new Set<string>(),
             getAddress: vi.fn().mockResolvedValue(walletAddress),
             makeRegisterIntentSignature: vi.fn().mockResolvedValue({
@@ -2369,6 +2390,7 @@ describe("Wallet._settleImpl", () => {
             getContractManager: vi.fn().mockResolvedValue({
                 assertAnnotatable: vi.fn().mockResolvedValue(undefined),
             }),
+            editCollabExitRecovery: vi.fn().mockResolvedValue(undefined),
             safeRegisterIntent: Wallet.prototype.safeRegisterIntent,
             persistIntentSnapshot: vi.fn(),
         };
@@ -2403,6 +2425,7 @@ describe("Wallet._settleImpl", () => {
             },
             _addPendingSpends: vi.fn(),
             _removePendingSpends: vi.fn(),
+            _assertNotInFlight: vi.fn(),
             _settlingOutpoints: settling,
             getAddress: vi.fn().mockResolvedValue(walletAddress),
             makeRegisterIntentSignature: vi.fn().mockResolvedValue({
@@ -2417,6 +2440,7 @@ describe("Wallet._settleImpl", () => {
             getContractManager: vi.fn().mockResolvedValue({
                 assertAnnotatable: vi.fn().mockResolvedValue(undefined),
             }),
+            editCollabExitRecovery: vi.fn().mockResolvedValue(undefined),
             safeRegisterIntent: vi.fn().mockRejectedValue(new Error("register failed")),
             persistIntentSnapshot: vi.fn(async (_id: string, state: string) => {
                 claimedAt[state] = settling.has(key);
@@ -2454,6 +2478,7 @@ describe("Wallet._settleImpl", () => {
             },
             _addPendingSpends: vi.fn(),
             _removePendingSpends: vi.fn(),
+            _assertNotInFlight: vi.fn(),
             _settlingOutpoints: new Set<string>(),
             getAddress: vi.fn().mockResolvedValue(walletAddress),
             makeRegisterIntentSignature: vi.fn().mockResolvedValue({
@@ -2468,6 +2493,7 @@ describe("Wallet._settleImpl", () => {
             getContractManager: vi.fn().mockResolvedValue({
                 assertAnnotatable: vi.fn().mockResolvedValue(undefined),
             }),
+            editCollabExitRecovery: vi.fn().mockResolvedValue(undefined),
             safeRegisterIntent: vi.fn().mockResolvedValue("intent-id"),
             createBatchHandler: vi.fn().mockReturnValue({} as Batch.Handler),
             updateDbAfterSettle: vi.fn().mockRejectedValue(new Error("db write failed")),
@@ -2515,6 +2541,7 @@ describe("Wallet._settleImpl", () => {
             },
             _addPendingSpends: vi.fn(),
             _removePendingSpends: vi.fn(),
+            _assertNotInFlight: vi.fn(),
             _settlingOutpoints: new Set<string>(),
             getAddress: vi.fn().mockResolvedValue(walletAddress),
             makeRegisterIntentSignature: vi.fn().mockResolvedValue({
@@ -2526,6 +2553,7 @@ describe("Wallet._settleImpl", () => {
                 message: { type: "delete", expire_at: 0 },
             }),
             logUngatedInputs: vi.fn().mockResolvedValue(undefined),
+            editCollabExitRecovery: vi.fn().mockResolvedValue(undefined),
             getContractManager: vi.fn().mockResolvedValue({
                 assertAnnotatable: vi.fn().mockResolvedValue(undefined),
                 annotateVtxos: vi.fn().mockResolvedValue([]),
@@ -2641,6 +2669,7 @@ describe("Wallet._settleImpl", () => {
                     message: { type: "delete", expire_at: 0 },
                 }),
                 _addPendingSpends: vi.fn(),
+                _assertNotInFlight: vi.fn(),
             };
             return { thisArg, sentinel, getCaptured: () => capturedInputs };
         };
@@ -2854,7 +2883,7 @@ describe("Wallet.updateDbAfterOffchainTx", () => {
         return {
             thisArg: {
                 network: { hrp: "ark" },
-                arkServerPublicKey: new Uint8Array(32),
+                operatorPubkey: new Uint8Array(32),
                 walletRepository: { saveVtxos, saveTransactions },
                 getContractManager,
             } as any,
@@ -3059,17 +3088,17 @@ describe("Wallet.updateDbAfterOffchainTx", () => {
         expect(saveVtxos).not.toHaveBeenCalled();
     });
 
-    it("binds the change VTXO metadata to the snapshot, not to this.offchainTapscript / this.arkServerPublicKey", async () => {
+    it("binds the change VTXO metadata to the snapshot, not to this.offchainTapscript / this.operatorPubkey", async () => {
         // PR #489 review #1 contract test: the change output's pkScript
         // is captured under `_txLock` BEFORE the offchain round-trip,
         // but the change-VTXO metadata (`forfeitTapLeafScript`,
         // `tapTree`, `script`, `primaryAddress`) is written AFTER the
         // round-trip — `rotateServerSigner` could swap
-        // `this.offchainTapscript` AND `this.arkServerPublicKey` in
+        // `this.offchainTapscript` AND `this.operatorPubkey` in
         // between. The fix threads the pre-round-trip snapshot (tapscript
         // + server key) down as parameters and derives all fields from
         // them. A regression that re-reads `this.offchainTapscript` or
-        // `this.arkServerPublicKey` inside the function would bind the
+        // `this.operatorPubkey` inside the function would bind the
         // change/primaryAddress to the post-rotation epoch while the
         // server's VTXO is locked to the pre-rotation one — the exact P1
         // race we're guarding against.
@@ -3136,15 +3165,14 @@ describe("Wallet.updateDbAfterOffchainTx", () => {
         const thisArg = {
             network: { hrp: "ark" },
             // Deliberately the WRONG server key on `this`. A regression that
-            // re-reads `this.arkServerPublicKey` would derive `primaryAddress`
+            // re-reads `this.operatorPubkey` would derive `primaryAddress`
             // from this instead of the snapshot below.
-            arkServerPublicKey: TEST_PUB_KEY,
+            operatorPubkey: TEST_PUB_KEY,
             // Deliberately the WRONG tapscript on `this`. A regression
             // that re-reads `this.offchainTapscript` inside the
             // function would bind the change to this instead of the
             // snapshot.
             offchainTapscript: tapscriptOld,
-            arkAddress: tapscriptOld.address("ark", TEST_SERVER_PUB_KEY),
             walletRepository: { saveVtxos, saveTransactions },
             getContractManager,
         } as any;
@@ -3183,7 +3211,7 @@ describe("Wallet.updateDbAfterOffchainTx", () => {
 
         // `primaryAddress` (the address `saveTransactions` is keyed by)
         // also derives from the snapshot tapscript + server key, not from
-        // `this.offchainTapscript` / `this.arkServerPublicKey`. With the wrong
+        // `this.offchainTapscript` / `this.operatorPubkey`. With the wrong
         // server key on `this`, a regression would key it by neither CHANGE_ADDR
         // nor SPEND_ADDR.
         expect(saveTransactions).toHaveBeenCalledTimes(1);
@@ -3205,18 +3233,18 @@ describe("Wallet.updateDbAfterSettle", () => {
         const syncOnchain = vi.fn().mockResolvedValue(undefined);
         const markOnchainSpendPending = vi.fn().mockResolvedValue(undefined);
         const getContracts = vi.fn().mockResolvedValue(overrides.contracts);
-        const getContractManager = vi.fn().mockResolvedValue({
+        const manager = {
             annotateVtxos: overrides.annotateVtxos,
             getContracts,
             syncOnchain,
             markOnchainSpendPending,
-        });
+        };
         return {
             thisArg: {
                 walletRepository: { saveVtxos },
-                getContractManager,
                 network: { bech32: "bcrt", hrp: "tark" },
             } as any,
+            manager,
             saveVtxos,
             syncOnchain,
             markOnchainSpendPending,
@@ -3263,12 +3291,17 @@ describe("Wallet.updateDbAfterSettle", () => {
     it("saves single-contract settle rows under the primary bucket", async () => {
         const input = makeVtxoInput(PRIMARY_SCRIPT, "1");
         const annotateVtxos = vi.fn().mockResolvedValue([input]);
-        const { thisArg, saveVtxos } = makeThisArg({
+        const { thisArg, manager, saveVtxos } = makeThisArg({
             annotateVtxos,
             contracts: [{ script: PRIMARY_SCRIPT, address: PRIMARY_ADDR }],
         });
 
-        await (Wallet.prototype as any).updateDbAfterSettle.call(thisArg, [input], "commitment-tx");
+        await (Wallet.prototype as any).updateDbAfterSettle.call(
+            thisArg,
+            manager,
+            [input],
+            "commitment-tx",
+        );
 
         expect(saveVtxos).toHaveBeenCalledTimes(1);
         const [addr, vtxos] = saveVtxos.mock.calls[0];
@@ -3284,7 +3317,7 @@ describe("Wallet.updateDbAfterSettle", () => {
         const primaryInput = makeVtxoInput(PRIMARY_SCRIPT, "1");
         const delegateInput = makeVtxoInput(DELEGATE_SCRIPT, "2");
         const annotateVtxos = vi.fn().mockResolvedValue([primaryInput, delegateInput]);
-        const { thisArg, saveVtxos } = makeThisArg({
+        const { thisArg, manager, saveVtxos } = makeThisArg({
             annotateVtxos,
             contracts: [
                 { script: PRIMARY_SCRIPT, address: PRIMARY_ADDR },
@@ -3294,6 +3327,7 @@ describe("Wallet.updateDbAfterSettle", () => {
 
         await (Wallet.prototype as any).updateDbAfterSettle.call(
             thisArg,
+            manager,
             [primaryInput, delegateInput],
             "commitment-tx",
         );
@@ -3314,13 +3348,14 @@ describe("Wallet.updateDbAfterSettle", () => {
         });
         const boardingInput = makeBoardingCoin(boardingScript, "b");
         const annotateVtxos = vi.fn().mockResolvedValue([]);
-        const { thisArg, saveVtxos, syncOnchain, markOnchainSpendPending } = makeThisArg({
+        const { thisArg, manager, saveVtxos, syncOnchain, markOnchainSpendPending } = makeThisArg({
             annotateVtxos,
             contracts: [{ script: PRIMARY_SCRIPT, address: PRIMARY_ADDR }],
         });
 
         await (Wallet.prototype as any).updateDbAfterSettle.call(
             thisArg,
+            manager,
             [boardingInput],
             "commitment-tx",
         );
@@ -3348,13 +3383,14 @@ describe("Wallet.updateDbAfterSettle", () => {
         expect(previousScript.pkScript).not.toEqual(currentScript.pkScript);
         const previousInput = makeBoardingCoin(previousScript, "d");
         const annotateVtxos = vi.fn().mockResolvedValue([]);
-        const { thisArg, syncOnchain } = makeThisArg({
+        const { thisArg, manager, syncOnchain } = makeThisArg({
             annotateVtxos,
             contracts: [{ script: PRIMARY_SCRIPT, address: PRIMARY_ADDR }],
         });
 
         await (Wallet.prototype as any).updateDbAfterSettle.call(
             thisArg,
+            manager,
             [previousInput],
             "commitment-tx",
         );
@@ -3365,13 +3401,18 @@ describe("Wallet.updateDbAfterSettle", () => {
     it("rethrows when a settled VTXO has no script", async () => {
         const input = makeVtxoInput(PRIMARY_SCRIPT, "1");
         const annotateVtxos = vi.fn().mockResolvedValue([{ ...input, script: undefined }]);
-        const { thisArg, saveVtxos } = makeThisArg({
+        const { thisArg, manager, saveVtxos } = makeThisArg({
             annotateVtxos,
             contracts: [{ script: PRIMARY_SCRIPT, address: PRIMARY_ADDR }],
         });
 
         await expect(
-            (Wallet.prototype as any).updateDbAfterSettle.call(thisArg, [input], "commitment-tx"),
+            (Wallet.prototype as any).updateDbAfterSettle.call(
+                thisArg,
+                manager,
+                [input],
+                "commitment-tx",
+            ),
         ).rejects.toThrow(/has no script/);
 
         expect(saveVtxos).not.toHaveBeenCalled();
@@ -3381,13 +3422,18 @@ describe("Wallet.updateDbAfterSettle", () => {
         const input = makeVtxoInput(PRIMARY_SCRIPT, "1");
         const orphan = { ...input, script: "ee".repeat(34) };
         const annotateVtxos = vi.fn().mockResolvedValue([orphan]);
-        const { thisArg, saveVtxos } = makeThisArg({
+        const { thisArg, manager, saveVtxos } = makeThisArg({
             annotateVtxos,
             contracts: [{ script: PRIMARY_SCRIPT, address: PRIMARY_ADDR }],
         });
 
         await expect(
-            (Wallet.prototype as any).updateDbAfterSettle.call(thisArg, [orphan], "commitment-tx"),
+            (Wallet.prototype as any).updateDbAfterSettle.call(
+                thisArg,
+                manager,
+                [orphan],
+                "commitment-tx",
+            ),
         ).rejects.toThrow(/no contract owns script/);
 
         expect(saveVtxos).not.toHaveBeenCalled();

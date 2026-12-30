@@ -20,7 +20,7 @@ import {
     type Network,
 } from "@arkade-os/sdk";
 
-import { lightningSendContract } from "../src/rfq";
+import { unifiedLightningSend } from "./e2e/unifiedLightningLockup";
 import { arkadeRefunder } from "../src/arkadeRefunder";
 import { RefundNotLocallyPossibleError } from "../src/refundBlocked";
 import { LockupNeedsRecoveryError } from "../src/refund";
@@ -37,17 +37,19 @@ const REFUND_LOCKTIME = 1_800_000_000;
 const SENDER = SingleKey.fromPrivateKey(priv(13));
 const PAYMENT_HASH = hex.encode(sha256(new Uint8Array(32).fill(7)));
 
-const LOCKUP = lightningSendContract({
-    solverPubkey: key(1),
-    operatorPubkey: key(3),
-    paymentHash: PAYMENT_HASH,
-    refundLocktime: REFUND_LOCKTIME,
-    claimDelay: 4096,
-    emulatorPubkey: key(9),
-    refundPkScript: p2tr(key(5)),
-    senderPubkey: key(13),
-    receiverPkScript: p2tr(key(1)),
-});
+const LOCKUP = unifiedLightningSend(
+    {
+        solverPubkey: key(1),
+        operatorPubkey: key(3),
+        paymentHash: PAYMENT_HASH,
+        refundLocktime: REFUND_LOCKTIME,
+        claimDelay: 4096,
+        refundPkScript: p2tr(key(5)),
+        senderPubkey: key(13),
+        receiverPkScript: p2tr(key(1)),
+    },
+    100_000,
+);
 
 const CHECKPOINT_TAPSCRIPT = hex.encode(
     CSVMultisigTapscript.encode({
@@ -79,7 +81,7 @@ const fakeContracts = (over: { unspent?: typeof FUNDED; swept?: typeof FUNDED } 
             {
                 contract: {
                     script: "5120",
-                    type: "vhtlc-v2",
+                    type: "arkade",
                     params: {},
                     address: "ark1lockup",
                     state: "active",

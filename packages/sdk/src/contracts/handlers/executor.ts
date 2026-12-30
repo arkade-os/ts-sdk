@@ -13,11 +13,13 @@ import { sequenceToTimelock } from "../../utils/timelock";
 import {
     Contract,
     ContractHandler,
+    DerivedContractTapscripts,
     Discoverable,
     DiscoveredContract,
     DiscoveryDeps,
     PathContext,
     PathSelection,
+    TapscriptDeriving,
 } from "../types";
 import {
     detectUsedScripts,
@@ -28,7 +30,7 @@ import {
 } from "./helpers";
 
 /**
- * Typed parameters for delegated contracts: a default template's variables and the Executor's
+ * Typed parameters for delegated contracts: a default template's variables and an executor's
  * keys. Keys are compressed, delays are BIP 68 sequences.
  */
 export interface ExecutorContractParams {
@@ -39,10 +41,17 @@ export interface ExecutorContractParams {
     maxFee: number;
     /** boarding only */
     boardingExitDelay?: number;
-    cosignerPubKey: Uint8Array;
-    serverPubKey: Uint8Array;
-    emulatorPubKey: Uint8Array;
+    batchCosignerPubKey: Uint8Array;
+    operatorPubKey: Uint8Array;
+    /** Only when a standalone emulator co-signs the function with Arkade Script. */
+    emulatorPubKey?: Uint8Array;
 }
+
+/**
+ * A delegated contract's script, with the Arkade Script hashes a spend through `forfeit()`
+ * reveals to the operator: none when a standalone emulator co-signs.
+ */
+export type ExecutorScript = DefaultVtxo.Script & { readonly operatorKeyTweaks: Uint8Array[] };
 
 const TEMPLATES: readonly string[] = ["renewal", "boarding"];
 
@@ -68,7 +77,7 @@ export function evenOwnerKey(xOnly: Uint8Array): Uint8Array {
     return key;
 }
 
-/** The serialized params of `owner`'s `template` contract under the Executor's `keys`. */
+/** The serialized params of `owner`'s `template` contract under an executor's `keys`. */
 export function executorContractParams(
     template: ExecutorDefault,
     owner: Uint8Array,
@@ -82,57 +91,75 @@ export function executorContractParams(
         renewalWindow: params.renewalWindow,
         maxFee: params.maxFee,
         ...(template === "boarding" ? { boardingExitDelay: params.boardingExitDelay } : {}),
-        cosignerPubKey: hex.decode(keys.cosignerPubkey),
-        serverPubKey: hex.decode(keys.serverPubkey),
-        emulatorPubKey: hex.decode(keys.emulatorPubkey),
+        batchCosignerPubKey: hex.decode(keys.batchCosignerPubkey),
+        operatorPubKey: hex.decode(keys.operatorPubkey),
+        ...(keys.emulatorPubkey === undefined
+            ? {}
+            : { emulatorPubKey: hex.decode(keys.emulatorPubkey) }),
     });
 }
 
-/** The Executor keys a contract's params were derived from. */
+/** The executor keys a contract's params were derived from. */
 export function executorKeysOf(p: ExecutorContractParams): ExecutorContractKeys {
     return {
-        cosignerPubkey: hex.encode(p.cosignerPubKey),
-        serverPubkey: hex.encode(p.serverPubKey),
-        emulatorPubkey: hex.encode(p.emulatorPubKey),
+        batchCosignerPubkey: hex.encode(p.batchCosignerPubKey),
+        operatorPubkey: hex.encode(p.operatorPubKey),
+        ...(p.emulatorPubKey === undefined ? {} : { emulatorPubkey: hex.encode(p.emulatorPubKey) }),
     };
 }
 
+function revealing(script: ExecutorScript, path: PathSelection): PathSelection {
+    return script.operatorKeyTweaks.length > 0 && equalBytes(path.leaf[1], script.forfeit()[1])
+        ? { ...path, operatorKeyTweaks: script.operatorKeyTweaks }
+        : path;
+}
+
 /**
- * Handler for the coins a wallet delegated to the Executor under its default templates:
- * virtual outputs at the renewal contract, which the Executor renews in place, and onchain
+ * Handler for the coins a wallet delegated to an executor under its default templates:
+ * virtual outputs at the renewal contract, which the executor renews in place, and onchain
  * deposits at the boarding contract, which it boards to the renewal contract. The scripts derive
- * from the bundled templates, the owner key, the params and the Executor's keys, so a restored
- * wallet needs no round-trip to the Executor.
+ * from the bundled templates, the owner key, the params and the executor's keys, so a restored
+ * wallet needs no round-trip to the executor.
  *
- * - forfeit: (Owner + Operator) multisig, the wallet's collaborative path
- * - exit: (Owner) + CSV, the wallet's unilateral path
- * - renew/board: (Operator + Emulator), emulator-enforced, the Executor's; never offered
+ * - the wallet's function that needs the operator's signature: (Owner + Operator) multisig
+ * - the wallet's exit path: (Owner) + CSV
+ * - the executor's function with Arkade Script: the operator's key tweaked by that script, or
+ *   (Operator + Emulator) multisig in a contract with an emulator key; never offered
  *
  * Restore probes every index under each of `deps.executorWatches`: an HD wallet registers a watch
  * per boarding key it rotates to.
  */
-export const ExecutorContractHandler: ContractHandler<ExecutorContractParams, DefaultVtxo.Script> &
-    Discoverable = {
+export const ExecutorContractHandler: ContractHandler<ExecutorContractParams, ExecutorScript> &
+    Discoverable &
+    TapscriptDeriving<ExecutorScript> = {
     type: "executor",
 
-    /** The default script of the owner with the emulator-enforced leaf after forfeit and exit. */
-    createScript(params: Record<string, string>): DefaultVtxo.Script {
+    /** The owner's default script, plus the executor's function with Arkade Script. */
+    createScript(params: Record<string, string>): ExecutorScript {
         const p = this.deserializeParams(params);
         const derived = defaultContract(p.template, executorKeysOf(p), p.owner, p);
+        // An emulator's templates declare the function with Arkade Script last, the others first.
         const script = new DefaultVtxo.Script(
             {
                 pubKey: p.owner.subarray(1),
-                serverPubKey: p.serverPubKey.subarray(1),
+                serverPubKey: p.operatorPubKey.subarray(1),
                 csvTimelock: sequenceToTimelock(p.boardingExitDelay ?? p.exitDelay),
             },
-            derived.scripts.slice(2),
+            p.emulatorPubKey === undefined ? [] : derived.scripts.slice(2),
+            p.emulatorPubKey === undefined ? derived.scripts.slice(0, -2) : [],
         );
         if (!equalBytes(script.pkScript, derived.pkScript)) {
             throw new Error(
-                `delegated ${p.template} contract is not forfeit, exit and an emulator-enforced leaf`,
+                `delegated ${p.template} contract is not the owner's default script plus a function with Arkade Script`,
             );
         }
-        return script;
+        const forfeit = derived.compiled.find(
+            (fn) => hex.encode(fn.leafScript) === script.forfeitScript,
+        );
+        if (!forfeit) {
+            throw new Error(`delegated ${p.template} contract has no forfeit function`);
+        }
+        return Object.assign(script, { operatorKeyTweaks: derived.operatorKeyTweaks(forfeit) });
     },
 
     serializeParams(params: ExecutorContractParams): Record<string, string> {
@@ -145,15 +172,18 @@ export const ExecutorContractHandler: ContractHandler<ExecutorContractParams, De
             ...(params.boardingExitDelay !== undefined
                 ? { boardingExitDelay: params.boardingExitDelay.toString() }
                 : {}),
-            cosignerPubKey: hex.encode(params.cosignerPubKey),
-            serverPubKey: hex.encode(params.serverPubKey),
-            emulatorPubKey: hex.encode(params.emulatorPubKey),
+            batchCosignerPubKey: hex.encode(params.batchCosignerPubKey),
+            // stored as serverPubKey, the name every contract type stores the operator pubkey under
+            serverPubKey: hex.encode(params.operatorPubKey),
+            ...(params.emulatorPubKey === undefined
+                ? {}
+                : { emulatorPubKey: hex.encode(params.emulatorPubKey) }),
         };
     },
 
     deserializeParams(params: Record<string, string>): ExecutorContractParams {
         if (!TEMPLATES.includes(params.template)) {
-            throw new Error(`unknown Executor template ${params.template}`);
+            throw new Error(`unknown executor template ${params.template}`);
         }
         return {
             template: params.template as ExecutorDefault,
@@ -164,34 +194,55 @@ export const ExecutorContractHandler: ContractHandler<ExecutorContractParams, De
             ...(params.template === "boarding"
                 ? { boardingExitDelay: integer(params.boardingExitDelay, "boardingExitDelay") }
                 : {}),
-            cosignerPubKey: compressed(params.cosignerPubKey, "cosignerPubKey"),
-            serverPubKey: compressed(params.serverPubKey, "serverPubKey"),
-            emulatorPubKey: compressed(params.emulatorPubKey, "emulatorPubKey"),
+            // rows stored before the key rename in 0.5.15 hold it as cosignerPubKey
+            batchCosignerPubKey: compressed(
+                params.batchCosignerPubKey ?? params.cosignerPubKey,
+                "batchCosignerPubKey",
+            ),
+            operatorPubKey: compressed(params.serverPubKey, "serverPubKey"),
+            ...(params.emulatorPubKey === undefined
+                ? {}
+                : { emulatorPubKey: compressed(params.emulatorPubKey, "emulatorPubKey") }),
         };
     },
 
     selectPath(
-        script: DefaultVtxo.Script,
+        script: ExecutorScript,
         contract: Contract,
         context: PathContext,
     ): PathSelection | null {
-        return selectForfeitOrExitPath(script, contract, context);
+        const path = selectForfeitOrExitPath(script, contract, context);
+        return path && revealing(script, path);
     },
 
     getAllSpendingPaths(
-        script: DefaultVtxo.Script,
+        script: ExecutorScript,
         contract: Contract,
         context: PathContext,
     ): PathSelection[] {
-        return forfeitExitAllPaths(script, contract, context);
+        return forfeitExitAllPaths(script, contract, context).map((p) => revealing(script, p));
     },
 
     getSpendablePaths(
-        script: DefaultVtxo.Script,
+        script: ExecutorScript,
         contract: Contract,
         context: PathContext,
     ): PathSelection[] {
-        return forfeitExitSpendablePaths(script, contract, context);
+        return forfeitExitSpendablePaths(script, contract, context).map((p) =>
+            revealing(script, p),
+        );
+    },
+
+    deriveTapscripts(script: ExecutorScript): DerivedContractTapscripts {
+        const leaf = script.forfeit();
+        return {
+            forfeitTapLeafScript: leaf,
+            proofTapLeafScript: leaf,
+            tapTree: script.encode(),
+            ...(script.operatorKeyTweaks.length > 0
+                ? { operatorKeyTweaks: script.operatorKeyTweaks }
+                : {}),
+        };
     },
 
     /** The wallet's own money, renewed by the service. */
@@ -204,7 +255,8 @@ export const ExecutorContractHandler: ContractHandler<ExecutorContractParams, De
 
 /**
  * Both contracts of a watch at every index where either is used: its renewal contract holds
- * boarded coins, its boarding contract coins not boarded yet.
+ * boarded coins, its boarding contract is used once it has any transaction. History, not unspent
+ * coins: a deposit the Executor boards between the two probes is gone from both otherwise.
  */
 async function discoverExecutorRange(
     entries: readonly { index: number; descriptor: string }[],
@@ -224,7 +276,7 @@ async function discoverExecutorRange(
         })),
     );
     const onchain = deps.onchainNetwork;
-    const [used, funded] = await Promise.all([
+    const [used, touched] = await Promise.all([
         detectUsedScripts(
             deps.indexerProvider,
             pairs.map((p) => p.renewal.contract.script),
@@ -232,14 +284,17 @@ async function discoverExecutorRange(
         Promise.all(
             pairs.map(async ({ boarding }) =>
                 boarding && onchain
-                    ? (await deps.onchainProvider.getCoins(boarding.script.onchainAddress(onchain)))
-                          .length > 0
+                    ? (
+                          await deps.onchainProvider.getTransactions(
+                              boarding.script.onchainAddress(onchain),
+                          )
+                      ).length > 0
                     : false,
             ),
         ),
     ]);
     pairs.forEach(({ index, renewal, boarding }, i) => {
-        if (!used.has(renewal.contract.script) && !funded[i]) return;
+        if (!used.has(renewal.contract.script) && !touched[i]) return;
         out.get(index)!.push(renewal.contract, ...(boarding ? [boarding.contract] : []));
     });
     return out;
@@ -250,7 +305,7 @@ function discovered(
     descriptor: string,
     { keys, params }: ExecutorWatchTemplate,
     deps: DiscoveryDeps,
-): { contract: DiscoveredContract; script: DefaultVtxo.Script } {
+): { contract: DiscoveredContract; script: ExecutorScript } {
     const owner = evenOwnerKey(deriveDescriptorLeafPubKey(descriptor));
     const serialized = executorContractParams(template, owner, keys, params);
     const script = ExecutorContractHandler.createScript(serialized);
@@ -261,7 +316,7 @@ function discovered(
             params: serialized,
             script: hex.encode(script.pkScript),
             address: script
-                .address(deps.network.hrp, hex.decode(keys.serverPubkey).subarray(1))
+                .address(deps.network.hrp, hex.decode(keys.operatorPubkey).subarray(1))
                 .encode(),
             scope: template === "boarding" ? "onchain" : "offchain",
             label: template === "renewal" ? "Delegated renewal" : "Delegated boarding",

@@ -7,7 +7,7 @@
  */
 import * as btc from "@scure/btc-signer";
 import { hex } from "@scure/base";
-import type { OnchainProvider } from "@arkade-os/sdk";
+import type { ExplorerTransaction, OnchainProvider } from "@arkade-os/sdk";
 import type { ChainSource, ChainUtxo, OnchainNetwork, TxStatus } from "./onchainHtlc";
 import { L1_NETWORKS } from "./onchainHtlc";
 
@@ -40,7 +40,20 @@ export const readOutspend = (
         return undefined;
     });
 
-/** `network` is `requestOnchainSend`'s `l1Network`, and only decodes scripts to
+/** The outputs of `address`'s history that pay it. */
+export const fundingsIn = (
+    history: ExplorerTransaction[],
+    address: string,
+): { txid: string; vout: number; amount: bigint }[] =>
+    history.flatMap((tx) =>
+        tx.vout.flatMap((output, vout) =>
+            output.scriptpubkey_address === address
+                ? [{ txid: tx.txid, vout, amount: BigInt(output.value) }]
+                : [],
+        ),
+    );
+
+/** `network` is the onchain send's `l1Network`, and only decodes scripts to
  *  addresses — the provider decides which chain is read, so mismatching the two
  *  yields addresses it knows nothing about rather than an error.
  */
@@ -77,6 +90,11 @@ export const chainSourceFrom = (
             }));
         },
 
+        async getScriptFundings(pkScript: Uint8Array) {
+            const address = addressOf(pkScript, network);
+            return fundingsIn(await provider.getTransactions(address), address);
+        },
+
         async getSpendingTx(
             txid: string,
             vout: number,
@@ -93,6 +111,8 @@ export const chainSourceFrom = (
             const raw = await provider.getRawTransaction(spender);
             return { txHex: hex.encode(raw) };
         },
+
+        getRawTransaction: (txid) => provider.getRawTransaction(txid),
 
         broadcast(txHex: string): Promise<string> {
             return provider.broadcastTransaction(txHex);

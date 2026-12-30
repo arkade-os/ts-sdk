@@ -568,8 +568,18 @@ describe("discoverMarkets with a listed solver whose card did not arrive", () =>
 });
 
 describe("validatePlan", () => {
-    const plan = (give: "base" | "quote", giveAmount: bigint) =>
-        planOffer({ market: btcUsd, give, feedValue: 100000, giveAmount, safetyBps: 0 });
+    const plan = (
+        give: "base" | "quote",
+        giveAmount: bigint,
+        limits: Partial<DiscoveredMarket> = {},
+    ) =>
+        planOffer({
+            market: { ...btcUsd, ...limits },
+            give,
+            feedValue: 100000,
+            giveAmount,
+            safetyBps: 0,
+        });
 
     it("accepts a plan within balance and limits", () => {
         expect(
@@ -592,13 +602,22 @@ describe("validatePlan", () => {
         );
     });
 
-    it("enforces the card give-side floor the SDK limits omit", () => {
-        // 700 sats pays out ~$0.70 — above the converted receive minimum ($0.50),
-        // but below the card's 1,000-sat min_base_amount; the solver would reject
-        // this at fill, so the maker must flag it up front
-        expect(validatePlan(plan("base", BigInt(700)), BigInt(20_000), BigInt(330))).toBe(
-            "below-min",
-        );
+    it.each([
+        ["base", 700n, {}],
+        ["quote", 70_000n, { max_quote_amount: "63000" }],
+    ] as const)(
+        "accepts a %s deposit of %s that only its own limits exclude",
+        (give, amount, limits) => {
+            expect(validatePlan(plan(give, amount, limits), 100_000n, 330n)).toBeUndefined();
+        },
+    );
+
+    it.each([
+        ["base", "quote", { min_base_amount: "0", max_base_amount: "0" }],
+        ["quote", "base", { min_quote_amount: "0", max_quote_amount: "0" }],
+    ] as const)("serves a one-way row giving %s, not %s", (served, unserved, limits) => {
+        expect(validatePlan(plan(served, 10_000n, limits), 10_000n, 330n)).toBeUndefined();
+        expect(validatePlan(plan(unserved, 10_000n, limits), 10_000n, 330n)).toBe("side-disabled");
     });
 
     it("flags a btc side below dust", () => {
@@ -606,6 +625,35 @@ describe("validatePlan", () => {
         const p = plan("quote", BigInt(152)); // -> 1515 sats, within limits
         expect(validatePlan(p, BigInt(1_000), BigInt(2_000))).toBe("below-dust");
         expect(validatePlan(p, BigInt(1_000), BigInt(330))).toBeUndefined();
+    });
+
+    it.each(["btc", "arkade:bitcoin/slip44:0", "arkade:mutinynet/slip44:1"])(
+        "checks dust on a BTC side spelled %s, on either side",
+        (id) => {
+            const market = { ...btcUsd, base_asset: { ...btcUsd.base_asset, id } };
+            for (const give of ["base", "quote"] as const) {
+                const p = planOffer({
+                    market,
+                    give,
+                    feedValue: 100000,
+                    giveAmount: 10_000n,
+                    safetyBps: 0,
+                });
+                const btc = give === "base" ? p.deposit.atomic : p.receive.atomic;
+                expect(validatePlan(p, 20_000n, btc + 1n)).toBe("below-dust");
+                expect(validatePlan(p, 20_000n, 330n)).toBeUndefined();
+            }
+        },
+    );
+
+    it("checks no dust on a CAIP-19 asset pair", () => {
+        const market = {
+            ...xauUsd,
+            base_asset: { ...xauUsd.base_asset, id: `arkade:mutinynet/asset:${XAU_ID}` },
+            quote_asset: { ...xauUsd.quote_asset, id: `arkade:mutinynet/asset:${USD_ID}` },
+        };
+        const p = planOffer({ market, give: "base", feedValue: 1, giveAmount: 200n, safetyBps: 0 });
+        expect(validatePlan(p, 1_000n, 330n)).toBeUndefined();
     });
 
     it("skips the dust check when neither leg is BTC (#857)", () => {

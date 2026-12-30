@@ -1,20 +1,19 @@
 /**
- * The onchain corridor's default {@link ChainSource}.
+ * The onchain corridor's Esplora {@link ChainSource}, chosen with `{ esploraUrl }`.
  *
  * Built from an esplora URL, not the wallet's provider: `onchainProvider` exists only on the
- * concrete `Wallet`, never on `IWallet`, which every swap entry point takes. The default URL is
- * `ESPLORA_URL[network]`.
+ * concrete `Wallet`, never on `IWallet`, which every swap entry point takes. The default is
+ * `chainSourceFrom` over the SDK's `defaultOnchainProvider`.
  *
  * `getMtp` reads `/blocks`, where `mediantime` is explicit: an MTP that runs high makes
- * `classifyOnchainHtlc` report `refundable` early and abandons a still-live L1 claim. A `{ provider }`
- * override goes through `chainSourceFrom`, trusting `getChainTip().time`, which the interface pins to
- * MTP.
+ * `classifyOnchainHtlc` report `refundable` early and abandons a still-live L1 claim.
+ * `chainSourceFrom` trusts `getChainTip().time`, which the interface pins to MTP.
  */
 import { hex } from "@scure/base";
 import * as btc from "@scure/btc-signer";
 import { EsploraProvider, type OnchainProvider } from "@arkade-os/sdk";
 import type { ChainSource, ChainUtxo, TxStatus } from "../../onchainHtlc";
-import { readOutspend } from "../../chainSource";
+import { fundingsIn, readOutspend } from "../../chainSource";
 
 /** The chain tip, as the two reads that need it want it. */
 export interface L1Tip {
@@ -90,6 +89,16 @@ export const chainSourceOver = (
             }));
         },
 
+        async getScriptFundings(pkScript: Uint8Array) {
+            let address: string;
+            try {
+                address = addressOfScript(pkScript, network);
+            } catch {
+                return [];
+            }
+            return fundingsIn(await backend.provider.getTransactions(address), address);
+        },
+
         async getSpendingTx(
             txid: string,
             vout: number,
@@ -106,6 +115,8 @@ export const chainSourceOver = (
                 txHex: hex.encode(await backend.provider.getRawTransaction(spender)),
             };
         },
+
+        getRawTransaction: (txid) => backend.provider.getRawTransaction(txid),
 
         broadcast(txHex: string): Promise<string> {
             return backend.provider.broadcastTransaction(txHex);
@@ -152,10 +163,9 @@ export const esploraTip = async (esploraUrl: string, fetchImpl?: typeof fetch): 
     return { height: tip.height, mtp: tip.mediantime };
 };
 
-/** The default: core's Esplora provider at `esploraUrl`, with the tip read off
- * `/blocks` beside it. */
+/** Core's Esplora provider at `esploraUrl`, with the tip read off `/blocks` beside it. */
 export const esploraChainSource = (input: {
-    /** Esplora REST base — the corridor's override, or `ESPLORA_URL[network]`. */
+    /** Esplora REST base, from the corridor's `{ esploraUrl }`. */
     esploraUrl: string;
     /** Address parameters for the script-to-address encode. */
     network: AddressParams;

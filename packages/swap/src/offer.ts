@@ -12,16 +12,13 @@ import { concatBytes } from "@scure/btc-signer/utils.js";
 import {
     ASSET_CARRIER_SATS as SDK_ASSET_CARRIER_SATS,
     ArkAddress,
-    RestOperatorProvider,
-    RestEmulatorProvider,
-    RestIndexerProvider,
     arkade,
     asset,
     networkFromOperatorInfo,
-    resolveEmulatorPubkey,
     toXOnlySignerHex,
     type ArkTxInput,
     type OperatorInfo,
+    type SubmitProvider,
     type EmulatorProvider,
     type IWallet,
     type Outpoint,
@@ -31,10 +28,10 @@ import {
 import {
     ASSET_SWAP_BASELINE,
     ASSET_SWAP_CONTRACTS,
-    ASSET_SWAP_DIRECTED,
-    ASSET_SWAP_DIRECTED_NONCE,
+    ASSET_SWAP_DIRECTED_NONCE_V2,
     type AssetSwapContractVersion,
     assetSwapContractVersion,
+    bindsNonce,
     swapPrograms,
 } from "./program";
 import {
@@ -98,7 +95,7 @@ type SwapProgramBinding = {
     version: AssetSwapContractVersion;
     program: ConstructorParameters<typeof arkade.ArkadeProgramScript>[0];
     args: ConstructorParameters<typeof arkade.ArkadeProgramScript>[1];
-    keys: ConstructorParameters<typeof arkade.ArkadeProgramScript>[2];
+    keys: arkade.ProgramKeys;
 };
 
 /**
@@ -111,9 +108,9 @@ type SwapProgramBinding = {
  * `csv.value` resolves a `$param`); the declarative form would need six drift-prone files.
  */
 export function withExitClosure(
-    program: ReturnType<typeof arkade.parseArtifact>,
+    program: ReturnType<typeof arkade.parseProgram>,
     exit: RelativeTimelock | undefined,
-): ReturnType<typeof arkade.parseArtifact> {
+): ReturnType<typeof arkade.parseProgram> {
     if (!exit) return program;
     // Spread, never mutate: `swapPrograms` is shared module state, so appending in place would give
     // later exit-less offers a third leaf and an unbound `$exitDelay`.
@@ -146,20 +143,20 @@ export function swapProgramBinding(
     if (offer.makerPkScript.length !== FIELDS.makerPkScript.width) {
         throw new Error("makerPkScript is not a 34-byte taproot scriptPubKey");
     }
-    const directed = offer.taker !== undefined;
-    const candidate =
-        offer.nonce !== undefined
-            ? ASSET_SWAP_DIRECTED_NONCE
-            : directed
-              ? ASSET_SWAP_DIRECTED
-              : ASSET_SWAP_BASELINE;
+    const nonced = offer.nonce !== undefined;
+    if (contractVersion === undefined && !nonced && offer.taker !== undefined) {
+        throw new Error("an offer with a taker and no nonce uses the removed asset-swap-directed");
+    }
+    const candidate: AssetSwapContractVersion = nonced
+        ? ASSET_SWAP_DIRECTED_NONCE_V2
+        : ASSET_SWAP_BASELINE;
     const version = contractVersion ?? candidate;
     const expected = offer.swapPkScript;
     if (!expected?.length) return bindSwapProgram(offer, operatorPubkey, version);
     const binding = bindSwapProgram(offer, operatorPubkey, candidate);
-    if (pkOf(binding) === hex.encode(expected)) return binding;
     // No match (usually a rotated operator key): callers throw with that diagnosis.
-    return bindSwapProgram(offer, operatorPubkey, directed ? candidate : version);
+    if (pkOf(binding) === hex.encode(expected) || (nonced && !bindsNonce(version))) return binding;
+    return bindSwapProgram(offer, operatorPubkey, version);
 }
 
 function bindSwapProgram(
@@ -167,7 +164,7 @@ function bindSwapProgram(
     operatorPubkey: Uint8Array,
     contractVersion: AssetSwapContractVersion,
 ): SwapProgramBinding {
-    if (offer.nonce !== undefined && contractVersion !== ASSET_SWAP_DIRECTED_NONCE) {
+    if (offer.nonce !== undefined && !bindsNonce(contractVersion)) {
         throw new Error(`${contractVersion} binds no nonce`);
     }
     const { programs, args } = ASSET_SWAP_CONTRACTS[assetSwapContractVersion(contractVersion)];
@@ -190,7 +187,7 @@ function bindSwapProgram(
             ...(offer.nonce && { nonce: offer.nonce }),
         }),
         keys: {
-            serverKey: operatorPubkey,
+            operatorKey: operatorPubkey,
             userKey: user,
             emulatorKey: offer.emulatorPubkey,
         },
@@ -241,8 +238,8 @@ export interface OfferBinding {
     readonly offerAsset?: asset.AssetId;
     /** The funder's x-only key: `cancel`'s and `exit`'s signer. */
     readonly userPublicKey: Uint8Array;
-    /** x-only Arkade Service key the covenant was funded under. */
-    readonly serverPublicKey: Uint8Array;
+    /** The operator's x-only key that the contract was funded under. */
+    readonly operatorPublicKey: Uint8Array;
     readonly emulatorPublicKey: Uint8Array;
     /** Omitted removes the exit leaf, which changes the address. */
     readonly exitDelay?: RelativeTimelock;
@@ -251,9 +248,28 @@ export interface OfferBinding {
     readonly nonce?: Uint8Array;
 }
 
-const isOfferBinding = (offer: Offer | OfferBinding): offer is OfferBinding => "version" in offer;
+/**
+ * An {@link OfferBinding} that names the operator key `serverPublicKey`, its deprecated name.
+ * @deprecated Use `OfferBinding`, which names the key `operatorPublicKey`.
+ */
+export type LegacyOfferBinding = Omit<OfferBinding, "operatorPublicKey"> & {
+    /** @deprecated Use `operatorPublicKey`. */
+    readonly serverPublicKey: Uint8Array;
+};
 
-const termsOf = (binding: OfferBinding): Omit<Offer, "swapPkScript"> => ({
+/**
+ * The operator key of a binding that may name it `serverPublicKey`, its deprecated name. Read by
+ * value, not by presence, so an `operatorPublicKey: undefined` spread in does not mask it.
+ */
+const operatorKeyOf = (binding: OfferBinding | LegacyOfferBinding): Uint8Array =>
+    (binding as Partial<OfferBinding>).operatorPublicKey ??
+    (binding as LegacyOfferBinding).serverPublicKey;
+
+const isOfferBinding = (
+    offer: Offer | OfferBinding | LegacyOfferBinding,
+): offer is OfferBinding | LegacyOfferBinding => "version" in offer;
+
+const termsOf = (binding: OfferBinding | LegacyOfferBinding): Omit<Offer, "swapPkScript"> => ({
     wantAmount: binding.amount,
     ...(binding.wantAsset && { wantAsset: binding.wantAsset }),
     ...(binding.offerAsset && { offerAsset: binding.offerAsset }),
@@ -266,15 +282,17 @@ const termsOf = (binding: OfferBinding): Omit<Offer, "swapPkScript"> => ({
 });
 
 /** Either form as an {@link Offer}, given the script a binding compiled to. */
-export const offerOf = (offer: Offer | OfferBinding, swapPkScript: Uint8Array): Offer =>
-    isOfferBinding(offer) ? { ...termsOf(offer), swapPkScript } : offer;
+export const offerOf = (
+    offer: Offer | OfferBinding | LegacyOfferBinding,
+    swapPkScript: Uint8Array,
+): Offer => (isOfferBinding(offer) ? { ...termsOf(offer), swapPkScript } : offer);
 
 /** The binding's program, args and keys, at the binding's own version. */
-export function bindingProgram(binding: OfferBinding): SwapProgramBinding {
+export function bindingProgram(binding: OfferBinding | LegacyOfferBinding): SwapProgramBinding {
     if (Boolean(binding.wantAsset) === Boolean(binding.offerAsset)) {
         throw new Error("an offer binding names exactly one of wantAsset or offerAsset");
     }
-    return swapProgramBinding(termsOf(binding), binding.serverPublicKey, binding.version);
+    return swapProgramBinding(termsOf(binding), operatorKeyOf(binding), binding.version);
 }
 
 /**
@@ -293,7 +311,7 @@ export function bindingFromOffer(offer: Offer, operatorPubkey: Uint8Array): Offe
         ...(offer.wantAsset && { wantAsset: offer.wantAsset }),
         ...(offer.offerAsset && { offerAsset: offer.offerAsset }),
         userPublicKey: offer.makerPublicKey,
-        serverPublicKey: operatorPubkey,
+        operatorPublicKey: operatorPubkey,
         emulatorPublicKey: offer.emulatorPubkey,
         ...(offer.exitDelay && { exitDelay: offer.exitDelay }),
         ...(offer.taker && { taker: offer.taker }),
@@ -302,7 +320,7 @@ export function bindingFromOffer(offer: Offer, operatorPubkey: Uint8Array): Offe
 }
 
 /** The offer a binding compiles to: what its packet encodes. */
-export function offerFromBinding(binding: OfferBinding): Offer {
+export function offerFromBinding(binding: OfferBinding | LegacyOfferBinding): Offer {
     return offerOf(binding, compileSwapBinding(bindingProgram(binding)).pkScript);
 }
 
@@ -314,6 +332,10 @@ export interface RecordedOfferBinding {
     readonly wantAsset?: string;
     readonly offerAsset?: string;
     readonly userPublicKey: string;
+    /**
+     * {@link OfferBinding.operatorPublicKey}, kept under this name so older releases still read
+     * records this one writes.
+     */
     readonly serverPublicKey: string;
     readonly emulatorPublicKey: string;
     readonly exitDelay?: { readonly type: RelativeTimelock["type"]; readonly value: string };
@@ -321,14 +343,16 @@ export interface RecordedOfferBinding {
     readonly nonce?: string;
 }
 
-export const recordOfferBinding = (binding: OfferBinding): RecordedOfferBinding => ({
+export const recordOfferBinding = (
+    binding: OfferBinding | LegacyOfferBinding,
+): RecordedOfferBinding => ({
     version: binding.version,
     receiverPkScript: hex.encode(binding.receiverPkScript),
     amount: binding.amount.toString(),
     ...(binding.wantAsset && { wantAsset: binding.wantAsset.toString() }),
     ...(binding.offerAsset && { offerAsset: binding.offerAsset.toString() }),
     userPublicKey: hex.encode(binding.userPublicKey),
-    serverPublicKey: hex.encode(binding.serverPublicKey),
+    serverPublicKey: hex.encode(operatorKeyOf(binding)),
     emulatorPublicKey: hex.encode(binding.emulatorPublicKey),
     ...(binding.exitDelay && {
         exitDelay: { type: binding.exitDelay.type, value: binding.exitDelay.value.toString() },
@@ -351,7 +375,7 @@ export const offerBindingOf = (recorded: RecordedOfferBinding): OfferBinding => 
         throw new Error(`recorded binding names no known contract version (${recorded.version})`);
     }
     const { exitDelay, wantAsset, offerAsset, taker, nonce } = recorded;
-    if ((recorded.version === ASSET_SWAP_DIRECTED_NONCE) !== (nonce !== undefined)) {
+    if (bindsNonce(recorded.version) !== (nonce !== undefined)) {
         throw new Error(
             `recorded binding nonce does not match contract version ${recorded.version}`,
         );
@@ -363,7 +387,7 @@ export const offerBindingOf = (recorded: RecordedOfferBinding): OfferBinding => 
         ...(wantAsset !== undefined && { wantAsset: asset.AssetId.fromString(wantAsset) }),
         ...(offerAsset !== undefined && { offerAsset: asset.AssetId.fromString(offerAsset) }),
         userPublicKey: hex.decode(recorded.userPublicKey),
-        serverPublicKey: hex.decode(recorded.serverPublicKey),
+        operatorPublicKey: hex.decode(recorded.serverPublicKey),
         emulatorPublicKey: hex.decode(recorded.emulatorPublicKey),
         ...(exitDelay && {
             exitDelay: { type: exitDelay.type, value: decimal(exitDelay.value, "exitDelay") },
@@ -711,7 +735,7 @@ export async function restoreOfferCoverage(
     if (live.length === 0) return;
 
     const [info, contractManager] = await Promise.all([
-        wallet.getArkadeInfo({ requireLive: true }),
+        wallet.getOperatorInfo({ requireLive: true }),
         wallet.getContractManager(),
     ]);
     const operatorPubkey = hex.decode(toXOnlySignerHex(info.signerPubkey));
@@ -771,13 +795,13 @@ export async function restoreOfferCoverage(
  * 512 it is blocks, otherwise seconds. A missing value arrives as `0` (`RestOperatorProvider` defaults
  * it) and is refused: an offer claiming an exit it does not have is worse than one that never did.
  */
-function serverExitDelay(delay: bigint): RelativeTimelock {
+function operatorExitDelay(delay: bigint): RelativeTimelock {
     // `typeof` too: a provider predating the field omits it, and comparing that to a bigint throws a
     // TypeError naming neither the field nor the way out
     if (typeof delay !== "bigint" || delay <= BigInt(0)) {
         throw new Error(
-            "the server reports no usable unilateralExitDelay; pass `exitDelay` to set the offer's " +
-                "exit closure explicitly, or `noExit: true` to publish without one",
+            "the operator reports no usable unilateralExitDelay; pass `exitDelay` to set the offer's " +
+                "exit path explicitly, or `noExit: true` to publish without one",
         );
     }
     return assertExitDelay({ value: delay, type: delay < BigInt(512) ? "blocks" : "seconds" });
@@ -836,8 +860,6 @@ export interface OfferParams {
     wantAmount: bigint;
     wantAsset?: asset.AssetId;
     offerAsset?: asset.AssetId;
-    /** Co-signer key override (33-byte compressed hex); see
-     * {@link resolveEmulatorPubkey}. */
     emulatorPubkey?: string;
     /** Override the exit closure's delay. Defaults to the operator's own
      * `unilateralExitDelay`, which is the delay solverd uses too. */
@@ -846,7 +868,7 @@ export interface OfferParams {
      * operator — as the only way back out. See the note on {@link createOffer}. */
     noExit?: boolean;
     /**
-     * A live `getArkadeInfo` the caller already made.
+     * A live `getOperatorInfo` the caller already made.
      *
      * Passing it is what lets one live read bind both the derivation and the
      * registration that follows it; omitting it makes the read here. It must be
@@ -921,6 +943,33 @@ export function resolveReceivePkScript(
     return address.pkScript;
 }
 
+/** X-only emulator key for a swap contract's Arkade Script: `override`, else the operator's. */
+export function emulatorPubkeyFor(
+    info: Pick<OperatorInfo, "signerPubkey">,
+    override?: string,
+): Uint8Array {
+    return hex.decode(
+        toXOnlySignerHex(
+            override === undefined ? info.signerPubkey : arkade.validateEmulatorPubkey(override),
+        ),
+    );
+}
+
+/** An RFQ asset swap settles under {@link ASSET_SWAP_DIRECTED_NONCE_V2}, which the operator co-signs
+ * alone, so a co-signer the caller named would otherwise be dropped without a word. */
+export function assertOperatorCosigner(
+    info: Pick<OperatorInfo, "signerPubkey">,
+    override: string | undefined,
+): void {
+    if (override === undefined) return;
+    const named = hex.encode(emulatorPubkeyFor(info, override));
+    if (named !== hex.encode(emulatorPubkeyFor(info))) {
+        throw new Error(
+            `${ASSET_SWAP_DIRECTED_NONCE_V2} is co-signed by the operator alone, not by ${named}`,
+        );
+    }
+}
+
 /** Derive and encode an offer. Writes nothing, locally or remotely. */
 export async function deriveOffer(wallet: IWallet, params: OfferParams): Promise<DerivedOffer> {
     if (Boolean(params.wantAsset) === Boolean(params.offerAsset)) {
@@ -932,7 +981,7 @@ export async function deriveOffer(wallet: IWallet, params: OfferParams): Promise
     const [info, maker] = await Promise.all([
         // requireLive: this binds signerPubkey into the covenant, and a snapshot could derive an
         // address the operator no longer co-signs for — fail closed instead
-        params.info ?? wallet.getArkadeInfo({ requireLive: true }),
+        params.info ?? wallet.getOperatorInfo({ requireLive: true }),
         params.maker ??
             (async () => {
                 const [address, publicKey] = await Promise.all([
@@ -944,9 +993,7 @@ export async function deriveOffer(wallet: IWallet, params: OfferParams): Promise
     ]);
     const operatorPubKey = hex.decode(toXOnlySignerHex(info.signerPubkey));
     const network = networkFromOperatorInfo(info);
-    const emuKey = hex.decode(
-        toXOnlySignerHex(resolveEmulatorPubkey(network, params.emulatorPubkey)),
-    );
+    const emuKey = emulatorPubkeyFor(info, params.emulatorPubkey);
 
     // the script derives from every other field, so build the binding first — an Offer value never
     // exists with an empty swapPkScript
@@ -967,7 +1014,7 @@ export async function deriveOffer(wallet: IWallet, params: OfferParams): Promise
             ? undefined
             : params.exitDelay
               ? assertExitDelay(params.exitDelay)
-              : serverExitDelay(info.unilateralExitDelay),
+              : operatorExitDelay(info.unilateralExitDelay),
         ...(params.taker && { taker: params.taker }),
         ...(params.nonce && { nonce: params.nonce }),
     });
@@ -1030,7 +1077,7 @@ export async function registerDerivedOffer(
  */
 export async function cancelOffer(
     wallet: IWallet,
-    offerHex: string | OfferBinding,
+    offerHex: string | OfferBinding | LegacyOfferBinding,
     opts: {
         repository: AssetSwapRepository;
         fundingTxid?: string;
@@ -1129,7 +1176,7 @@ export interface PreparedOfferCancel {
  */
 export async function prepareOfferCancel(
     wallet: IWallet,
-    offerHex: string | Offer | OfferBinding,
+    offerHex: string | Offer | OfferBinding | LegacyOfferBinding,
     opts: {
         fundingTxid?: string;
         fundingOutpoint?: FillOutpoint;
@@ -1146,14 +1193,14 @@ export async function prepareOfferCancel(
               ? undefined
               : offerHex;
 
-    const [contractManager, info, reader, broadcaster] = await Promise.all([
+    const [contractManager, info, reader, submitter] = await Promise.all([
         wallet.getContractManager(),
-        wallet.getArkadeInfo({ requireLive: true }),
-        wallet.getArkadeReader(),
-        wallet.getArkadeBroadcaster(),
+        wallet.getOperatorInfo({ requireLive: true }),
+        wallet.getOutputIndexer(),
+        wallet.getSubmitProvider(),
     ]);
     const client = await arkade.Arkade.connect({
-        arkade: { getInfo: async () => info, ...broadcaster },
+        arkade: operatorVia(info, submitter),
         indexer: reader,
         identity: wallet.identity,
         // registered offers resolve VTXOs from the contract repository; the indexer is the fallback
@@ -1173,8 +1220,8 @@ export async function prepareOfferCancel(
     let rebuilt: InstanceType<typeof arkade.ArkadeProgramScript>;
     try {
         binding = decoded
-            ? swapProgramBinding(decoded, pinned?.serverPubKey ?? client.serverKey)
-            : bindingProgram(offerHex as OfferBinding);
+            ? swapProgramBinding(decoded, pinned?.serverPubKey ?? client.operatorKey)
+            : bindingProgram(offerHex as OfferBinding | LegacyOfferBinding);
         rebuilt = compileSwapBinding(binding);
     } catch (cause) {
         // a pinned key that is not a curve point throws in the taproot encoder — same diagnosis
@@ -1183,7 +1230,8 @@ export async function prepareOfferCancel(
     if (funded && hex.encode(rebuilt.pkScript) !== hex.encode(funded)) {
         throw new OfferCovenantMismatchError(hex.encode(funded));
     }
-    const offer = decoded ?? offerOf(offerHex as OfferBinding, rebuilt.pkScript);
+    const offer =
+        decoded ?? offerOf(offerHex as OfferBinding | LegacyOfferBinding, rebuilt.pkScript);
     const contract = new arkade.ArkadeContract(client, binding.program, binding.args, binding.keys);
 
     const [vtxos, makerAddress] = await Promise.all([contract.getUtxos(), wallet.getAddress()]);
@@ -1268,8 +1316,7 @@ export interface SponsorFillInput {
  */
 export async function fillOffer(
     wallet: IWallet,
-    arkServerUrl: string,
-    offerHex: string | OfferBinding,
+    offerHex: string | OfferBinding | LegacyOfferBinding,
     opts: {
         fund: FillFunding[];
 
@@ -1283,7 +1330,8 @@ export async function fillOffer(
 
         assetCarrierSats?: bigint;
 
-        emulator: EmulatorProvider | string;
+        /** Not needed when the operator holds the offer's emulator key: it cosigns the fill. */
+        emulator?: EmulatorProvider;
 
         emulatorPubkey?: string;
     },
@@ -1299,7 +1347,7 @@ export async function fillOffer(
         emulatorPubkey,
     } = opts;
     const target = typeof offerHex === "string" ? decodeOffer(hex.decode(offerHex)) : offerHex;
-    const contract = await connectFillContract(wallet, arkServerUrl, target, {
+    const contract = await connectFillContract(wallet, target, {
         swapAddress,
         emulator,
         emulatorPubkey,
@@ -1318,29 +1366,38 @@ export async function fillOffer(
     return txid;
 }
 
+/** Forwards rather than spreads: a spread drops the methods of a class-based provider. */
+function operatorVia(info: OperatorInfo, submitter: SubmitProvider) {
+    return {
+        getInfo: async () => info,
+        submitTx: (...args: Parameters<SubmitProvider["submitTx"]>) => submitter.submitTx(...args),
+        finalizeTx: (...args: Parameters<SubmitProvider["finalizeTx"]>) =>
+            submitter.finalizeTx(...args),
+    };
+}
+
 export async function connectFillContract(
     wallet: IWallet,
-    arkServerUrl: string,
-    offer: Offer | OfferBinding,
+    offer: Offer | OfferBinding | LegacyOfferBinding,
     opts: {
         swapAddress?: string;
-        emulator?: EmulatorProvider | string;
+        emulator?: EmulatorProvider;
         emulatorPubkey?: string;
     } = {},
 ): Promise<arkade.ArkadeContract> {
     const { swapAddress, emulator, emulatorPubkey } = opts;
-    const contractManager = await wallet.getContractManager();
+    const [contractManager, info, indexer, submitter] = await Promise.all([
+        wallet.getContractManager(),
+        wallet.getOperatorInfo({ requireLive: true }),
+        wallet.getOutputIndexer(),
+        wallet.getSubmitProvider(),
+    ]);
     const client = await arkade.Arkade.connect({
-        arkade: new RestOperatorProvider(arkServerUrl),
-        indexer: new RestIndexerProvider(arkServerUrl),
+        arkade: operatorVia(info, submitter),
+        indexer,
         identity: wallet.identity,
         contractManager,
-        ...(emulator !== undefined
-            ? {
-                  emulator:
-                      typeof emulator === "string" ? new RestEmulatorProvider(emulator) : emulator,
-              }
-            : {}),
+        ...(emulator !== undefined ? { emulator } : {}),
         ...(emulatorPubkey ? { emulatorPubkey } : {}),
     });
 
@@ -1348,12 +1405,12 @@ export async function connectFillContract(
     // a binding pins its own key, so there the funded address is only what it must compile to
     const binding = isOfferBinding(offer)
         ? bindingProgram(offer)
-        : swapProgramBinding(offer, pinned?.serverPubKey ?? client.serverKey);
+        : swapProgramBinding(offer, pinned?.serverPubKey ?? client.operatorKey);
     const funded = isOfferBinding(offer) ? pinned?.pkScript : offer.swapPkScript;
     const rebuilt = compileSwapBinding(binding);
     if (funded && hex.encode(rebuilt.pkScript) !== hex.encode(funded)) {
         throw new Error(
-            "rebuilt covenant does not match the offer's swapPkScript — the server " +
+            "rebuilt covenant does not match the offer's swapPkScript — the operator " +
                 "signing key has likely rotated since funding; pass swapAddress (the " +
                 "funded address) to pin the original key",
         );

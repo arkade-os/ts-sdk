@@ -24,7 +24,15 @@ it("rejects storage in the provider form", () => {
     }).not.toExtend<Options>();
 });
 
-it("rejects a network one-liner other than mainnet", () => {
-    expectTypeOf({ network: "mutinynet" as const }).not.toExtend<arkade.ArkadeService>();
-    expectTypeOf({ network: "bitcoin" as const }).toExtend<arkade.ArkadeService>();
+it("accepts a network one-liner only for a network with a hosted operator", () => {
+    expectTypeOf({ network: "bitcoin" as const }).toExtend<arkade.OperatorConfig>();
+    expectTypeOf({ network: "mutinynet" as const }).toExtend<arkade.OperatorConfig>();
+    expectTypeOf({ network: "signet" as const }).toExtend<arkade.OperatorConfig>();
+    expectTypeOf({ network: "regtest" as const }).not.toExtend<arkade.OperatorConfig>();
+    expectTypeOf({ network: "testnet" as const }).not.toExtend<arkade.OperatorConfig>();
+});
+
+it("keeps ArkadeService and ResolvedArkadeService as deprecated aliases", () => {
+    expectTypeOf<arkade.ArkadeService>().toEqualTypeOf<arkade.OperatorConfig>();
+    expectTypeOf<arkade.ResolvedArkadeService>().toEqualTypeOf<arkade.ResolvedOperator>();
 });

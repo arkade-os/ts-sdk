@@ -17,11 +17,14 @@ import {
     type BatchSignableIdentity,
     type Identity,
     type SignRequest,
+    ESPLORA_URL,
+    EsploraProvider,
 } from "../src";
 import { HDDescriptorProvider } from "../src/wallet/hdDescriptorProvider";
 import { WalletReceiveRotator } from "../src/wallet/walletReceiveRotator";
 import type { Contract, ContractEvent, ExtendedVirtualCoin } from "../src";
 import { jsonResponse } from "./helpers/response";
+import { ProviderUnavailableError } from "../src/providers/errors";
 
 /**
  * Hand-crafted integration tests for HD receive rotation against the
@@ -101,6 +104,7 @@ function makeHdWallet(
         // in explicitly.
         walletMode: "hd",
         arkProvider: new RestOperatorProvider("http://localhost:7070"),
+        onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         storage: {
             walletRepository: walletRepo ?? new InMemoryWalletRepository(),
             contractRepository: contractRepo ?? new InMemoryContractRepository(),
@@ -108,14 +112,14 @@ function makeHdWallet(
     });
 }
 
-// The server key these fixtures configure their wallets with. A mocked
+// The operator key these fixtures configure their wallets with. A mocked
 // `submitTx` has to co-sign what it hands back, or the wallet rejects it.
-const ARK_SERVER_KEY = SingleKey.fromHex(
+const OPERATOR_KEY = SingleKey.fromHex(
     "0000000000000000000000000000000000000000000000000000000000000001",
 );
 
 async function serverSignArkTx(arkTxB64: string): Promise<string> {
-    const signed = await ARK_SERVER_KEY.sign(Transaction.fromPSBT(base64.decode(arkTxB64)));
+    const signed = await OPERATOR_KEY.sign(Transaction.fromPSBT(base64.decode(arkTxB64)));
     return base64.encode(signed.toPSBT());
 }
 
@@ -123,7 +127,7 @@ function serverSignCheckpoints(checkpointsB64: string[]): Promise<string[]> {
     return Promise.all(
         checkpointsB64.map(async (b64) =>
             base64.encode(
-                (await ARK_SERVER_KEY.sign(Transaction.fromPSBT(base64.decode(b64)), [0])).toPSBT(),
+                (await OPERATOR_KEY.sign(Transaction.fromPSBT(base64.decode(b64)), [0])).toPSBT(),
             ),
         ),
     );
@@ -187,6 +191,7 @@ describe("Wallet HD rotation", () => {
                     "ce66c68f8875c0c98a502c666303dc183a21600130013c06f9d1edf60207abf2",
                 ),
                 arkProvider: new RestOperatorProvider("http://localhost:7070"),
+                onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
                 storage: {
                     walletRepository: repo,
                     contractRepository: new InMemoryContractRepository(),
@@ -811,6 +816,7 @@ describe("Wallet HD rotation", () => {
                 }),
                 walletMode: "static",
                 arkProvider: new RestOperatorProvider("http://localhost:7070"),
+                onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
                 storage: {
                     walletRepository: repo,
                     contractRepository: new InMemoryContractRepository(),
@@ -846,6 +852,7 @@ describe("Wallet HD rotation", () => {
                 }),
                 // walletMode intentionally omitted → defaults to 'auto'.
                 arkProvider: new RestOperatorProvider("http://localhost:7070"),
+                onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
                 storage: {
                     walletRepository: repo,
                     contractRepository: new InMemoryContractRepository(),
@@ -864,6 +871,7 @@ describe("Wallet HD rotation", () => {
                     ),
                     walletMode: "hd",
                     arkProvider: new RestOperatorProvider("http://localhost:7070"),
+                    onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
                     storage: {
                         walletRepository: new InMemoryWalletRepository(),
                         contractRepository: new InMemoryContractRepository(),
@@ -885,6 +893,7 @@ describe("Wallet HD rotation", () => {
                 ),
                 walletMode: provider as never,
                 arkProvider: new RestOperatorProvider("http://localhost:7070"),
+                onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
                 storage: {
                     walletRepository: repo,
                     contractRepository: new InMemoryContractRepository(),
@@ -919,6 +928,7 @@ describe("Wallet HD rotation", () => {
                     ),
                     walletMode: provider as never,
                     arkProvider: new RestOperatorProvider("http://localhost:7070"),
+                    onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
                     storage: {
                         walletRepository: new InMemoryWalletRepository(),
                         contractRepository: new InMemoryContractRepository(),
@@ -1286,12 +1296,12 @@ describe("Wallet HD rotation", () => {
                 .mockResolvedValue(undefined);
 
             // Output script: any well-formed pkScript works since
-            // submitTx is mocked. Use the wallet's own arkAddress so
+            // submitTx is mocked. Use the wallet's own script so
             // we don't have to invent one.
             const outputs = [
                 {
                     amount: BigInt(coin.value - 1000),
-                    script: wallet.arkAddress.pkScript,
+                    script: wallet.offchainTapscript.pkScript,
                 },
             ];
 
@@ -1344,7 +1354,7 @@ describe("Wallet HD rotation", () => {
                 [
                     {
                         amount: BigInt(coin.value - 1000),
-                        script: wallet.arkAddress.pkScript,
+                        script: wallet.offchainTapscript.pkScript,
                     },
                 ],
             );
@@ -1466,6 +1476,7 @@ describe("Wallet batch signing (BatchSignableIdentity)", () => {
         const wallet = await Wallet.create({
             identity,
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
             storage: {
                 walletRepository: new InMemoryWalletRepository(),
                 contractRepository: contractRepo ?? new InMemoryContractRepository(),
@@ -1524,7 +1535,7 @@ describe("Wallet batch signing (BatchSignableIdentity)", () => {
                 [
                     {
                         amount: BigInt(coin.value - 1000),
-                        script: wallet.arkAddress.pkScript,
+                        script: wallet.offchainTapscript.pkScript,
                     },
                 ],
             ),
@@ -1551,6 +1562,7 @@ describe("Wallet batch signing (BatchSignableIdentity)", () => {
         const wallet = await Wallet.create({
             identity: base,
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
             storage: {
                 walletRepository: new InMemoryWalletRepository(),
                 contractRepository: new InMemoryContractRepository(),
@@ -1572,7 +1584,7 @@ describe("Wallet batch signing (BatchSignableIdentity)", () => {
             [
                 {
                     amount: BigInt(coin.value - 1000),
-                    script: wallet.arkAddress.pkScript,
+                    script: wallet.offchainTapscript.pkScript,
                 },
             ],
         );
@@ -1619,7 +1631,7 @@ describe("Wallet batch signing (BatchSignableIdentity)", () => {
 
         await wallet.buildAndSubmitOffchainTx(
             [coin],
-            [{ amount: BigInt(coin.value - 1000), script: wallet.arkAddress.pkScript }],
+            [{ amount: BigInt(coin.value - 1000), script: wallet.offchainTapscript.pkScript }],
         );
 
         // Batch path taken: one signMultiple, no per-tx sign.
@@ -1652,7 +1664,7 @@ describe("Wallet batch signing (BatchSignableIdentity)", () => {
 
         await wallet.buildAndSubmitOffchainTx(
             [coin],
-            [{ amount: BigInt(coin.value - 1000), script: wallet.arkAddress.pkScript }],
+            [{ amount: BigInt(coin.value - 1000), script: wallet.offchainTapscript.pkScript }],
         );
 
         expect(tapscriptSignerPubkeysHex(submitSpy.mock.calls[0][1][0], 0)).toEqual([]);
@@ -1689,7 +1701,7 @@ describe("Wallet batch signing (BatchSignableIdentity)", () => {
         await expect(
             wallet.buildAndSubmitOffchainTx(
                 [coin],
-                [{ amount: BigInt(coin.value - 1000), script: wallet.arkAddress.pkScript }],
+                [{ amount: BigInt(coin.value - 1000), script: wallet.offchainTapscript.pkScript }],
             ),
         ).rejects.toThrow(/submitTx returned 2 checkpoints, expected 1/);
 
@@ -1717,7 +1729,7 @@ describe("Wallet batch signing (BatchSignableIdentity)", () => {
         // returns from submitTx and persists for recovery.
         const offchain = buildOffchainTx(
             [{ ...coin, tapLeafScript: coin.forfeitTapLeafScript }],
-            [{ amount: BigInt(coin.value - 1000), script: wallet.arkAddress.pkScript }],
+            [{ amount: BigInt(coin.value - 1000), script: wallet.offchainTapscript.pkScript }],
             wallet.serverUnrollScript,
         );
         const serverCheckpointB64 = await serverSignCheckpoint(
@@ -1771,7 +1783,7 @@ describe("Wallet batch signing (BatchSignableIdentity)", () => {
     ) {
         const offchain = buildOffchainTx(
             [{ ...coin, tapLeafScript: coin.forfeitTapLeafScript }],
-            [{ amount: BigInt(coin.value - 1000), script: wallet.arkAddress.pkScript }],
+            [{ amount: BigInt(coin.value - 1000), script: wallet.offchainTapscript.pkScript }],
             unroll,
         );
         return {
@@ -1804,6 +1816,31 @@ describe("Wallet batch signing (BatchSignableIdentity)", () => {
         const result = await wallet.finalizePendingTxs(coins);
         return { result, finalizeSpy };
     }
+
+    it("rethrows a transient finalize failure during recovery but not on a live boot", async () => {
+        const { wallet } = await makeStaticBatchWallet();
+        const coin = makeBaselineCoin(wallet);
+        const pending = await pendingTxFor(wallet, coin);
+        const info = await wallet.arkProvider.getInfo();
+        await (wallet as any).setPendingTxFlag(true);
+        vi.spyOn(wallet.arkProvider, "getPendingTxs").mockResolvedValue([pending] as never);
+        const finalizeSpy = vi
+            .spyOn(wallet.arkProvider, "finalizeTx")
+            .mockRejectedValue(new ProviderUnavailableError("operator offline"));
+
+        // The per-tx catch would otherwise report a pass that reached a conclusion,
+        // unfencing sends on an operator that vanished mid-recovery.
+        await expect(
+            (wallet as any).finalizePendingTxsImpl([coin], { info, isCurrent: () => true }),
+        ).rejects.toThrow("operator offline");
+
+        const result = await wallet.finalizePendingTxs([coin]);
+        expect(result.finalized).toEqual([]);
+        expect(result.pending).toEqual([pending.arkTxid]);
+        expect(finalizeSpy).toHaveBeenCalledTimes(2);
+
+        await wallet.dispose();
+    });
 
     it("leaves a pending tx alone when its checkpoint does not rebuild", async () => {
         const { wallet } = await makeStaticBatchWallet();
@@ -1870,7 +1907,7 @@ describe("Wallet batch signing (BatchSignableIdentity)", () => {
         const coin = makeBaselineCoin(wallet);
         const offchain = buildOffchainTx(
             [{ ...coin, tapLeafScript: coin.forfeitTapLeafScript }],
-            [{ amount: BigInt(coin.value - 1000), script: wallet.arkAddress.pkScript }],
+            [{ amount: BigInt(coin.value - 1000), script: wallet.offchainTapscript.pkScript }],
             wallet.serverUnrollScript,
         );
         const serverOnly = await SERVER_KEY.sign(offchain.arkTx, [0]);

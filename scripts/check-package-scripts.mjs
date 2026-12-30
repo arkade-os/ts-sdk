@@ -11,11 +11,19 @@
 import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-const REQUIRED = ["build", "typecheck", "lint", "test", "test:unit", "smoke:dist"];
+const REQUIRED = ["build", "typecheck", "lint", "test", "test:unit", "smoke:dist", "prepack"];
 
 // snap's dist/bundle.js is a webpack bundle for the MetaMask platform, not an
 // importable library surface, so the generic smoke-dist checks do not apply.
-const EXEMPT = { snap: ["smoke:dist"] };
+const EXEMPT = {
+    snap: ["smoke:dist", "prepack"],
+    "sats-connect": ["prepack"],
+    "sats-connect-react": ["prepack"],
+    "wallet-providers": ["prepack"],
+    "solver-discovery": ["smoke:dist"],
+    spellbook: ["smoke:dist"],
+    vm: ["smoke:dist"],
+};
 
 const pkgRoot = resolve(process.cwd(), "packages");
 

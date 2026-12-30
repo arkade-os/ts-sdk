@@ -7,6 +7,9 @@ export interface RouteResult {
     txid?: string;
     preimage?: string;
     swapId?: string;
+    /** The contract the payment funded, on a rail that pays through one (`collab-exit`). Store it
+     *  with {@link txid} to ask after a restart. */
+    contractAddress?: string;
 }
 
 /** An in-flight payment. Observe it — its outcome may also arrive out-of-band
@@ -29,7 +32,10 @@ export interface PaymentHandle {
  * A priced route. The amounts are **receiver-exact** on every rail, so options rank on cost and
  * rails swap without changing what the recipient gets. Rails whose primitive *deducts* its fee
  * (collaborative exit) gross the amount up; a rail that can't (it doesn't choose the fee) flags
- * it via `claimFeeDeductedFromPayout`.
+ * it via `claimFeeDeductedFromPayout`. `collab-exit` is the exception: the executor takes its
+ * actual fee out of the funded `total`, up to twice `fee` or `fee` + 500 sats, whichever is more
+ * (never so much that the payout falls under the operator's minimum), so the recipient gets
+ * `amount` only when the executor charges the quoted fee, and `minAmount` at worst.
  *
  * `fee` is an estimate where cost is fixed later: the collaborative exit omits per-input intent
  * fees unless {@link PaymentRequest.selectedVtxos} is named. A display/ranking figure, not a
@@ -39,6 +45,8 @@ export interface RouteQuote {
     railId: string;
     /** Sats delivered to the recipient. */
     amount: number;
+    /** The least the recipient can get, set by a rail whose payout can fall under {@link amount}. */
+    minAmount?: number;
     /** Sats charged on top of {@link amount}; an estimate where the cost is fixed later. */
     fee: number;
     /** `amount + fee` — what leaves the wallet. */
@@ -99,8 +107,8 @@ export interface PaymentRequest {
     /**
      * Spend exactly these (normalized) virtual outputs, as {@link SendParams.selectedVtxos}:
      * ungated like `settle({ inputs })`, and a shortfall is an error, not a top-up. Only rails
-     * spending the wallet's own coins (`ark`, `ark-asset`, `onchain`) can honour it;
-     * counterparty-funded rails must REFUSE, not ignore it.
+     * spending the wallet's own coins (`ark`, `ark-asset`, `onchain`, `collab-exit`) can honour
+     * it; counterparty-funded rails must REFUSE, not ignore it.
      */
     selectedVtxos?: NormalizedExtendedVirtualCoin[];
 }

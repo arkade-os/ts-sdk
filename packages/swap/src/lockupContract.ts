@@ -7,16 +7,68 @@ import { registerContractCoverage, type CoverageRegistrationOptions } from "./co
 import { hex } from "@scure/base";
 import {
     ArkAddress,
-    VHTLCV2ContractHandler,
+    ArkadeContractHandler,
+    UnifiedHTLC,
+    arkade,
     type IContractManager,
-    type VHTLC,
+    type ArkTxInput,
 } from "@arkade-os/sdk";
+import { UNIFIED_HTLC_V1 } from "./rfq-contract";
 
-/** The contract type a swap lockup registers under: the SDK's handler for `VHTLC.ScriptV2`.
- *
- * @deprecated Lockup registration is internal to `accept()`; no replacement. Moved off the package root to `@arkade-os/swap/protocol`.
- */
-export const SWAP_LOCKUP_CONTRACT_TYPE = "vhtlc-v2";
+export type SwapLockupScript = InstanceType<typeof arkade.ArkadeProgramScript>;
+
+export function isUnifiedLockup(script: SwapLockupScript): boolean {
+    if (script.program === UnifiedHTLC.program) return true;
+
+    try {
+        const expected = new arkade.ArkadeProgramScript(
+            UnifiedHTLC.program,
+            script.args,
+            script.keys,
+        );
+        return (
+            hex.encode(script.pkScript) === hex.encode(expected.pkScript) &&
+            expected.compiled.every(({ name, leafScript }) => {
+                const actual = script.functionByName(name);
+                return (
+                    actual !== undefined && hex.encode(actual.leafScript) === hex.encode(leafScript)
+                );
+            })
+        );
+    } catch {
+        return false;
+    }
+}
+
+export function lockupTerms(script: SwapLockupScript) {
+    const { preimageHash, refundLocktime, senderScript } = script.args;
+    if (
+        !(preimageHash instanceof Uint8Array) ||
+        preimageHash.length !== 20 ||
+        typeof refundLocktime !== "bigint" ||
+        !(senderScript instanceof Uint8Array) ||
+        senderScript.length !== 32
+    )
+        throw new Error("invalid unified HTLC arguments");
+    const senderPkScript = new Uint8Array(34);
+    senderPkScript.set([0x51, 0x20]);
+    senderPkScript.set(senderScript, 2);
+    return { preimageHash, refundLocktime, senderPkScript, server: script.keys.operatorKey };
+}
+
+export function lockupSpendPath(
+    script: SwapLockupScript,
+    name: "claim" | "refundWithoutReceiver",
+): Pick<ArkTxInput, "tapLeafScript" | "operatorKeyTweaks"> {
+    const fn = script.functionByName(name);
+    if (!fn) throw new Error(`unified HTLC missing ${name} leaf`);
+    return { tapLeafScript: fn.tapLeafScript, operatorKeyTweaks: script.operatorKeyTweaks(fn) };
+}
+
+export function lockupEarlyRefundLeaf(script: SwapLockupScript): string | undefined {
+    const leaf = script.functionByName("nonInteractiveRefund");
+    return leaf === undefined ? undefined : hex.encode(leaf.leafScript);
+}
 
 /** @deprecated Lockup registration is internal to `accept()`; no replacement. Moved off the package root to `@arkade-os/swap/protocol`. */
 export const SWAP_LOCKUP_CONTRACT_LABEL = "Arkade RFQ swap lockup";
@@ -70,10 +122,9 @@ export class LockupRegistrationFailed extends Error {
     /** The lockup address that was never registered — never fund it: nothing
      * is watching it. */
     readonly address: string;
-    /** The covenant the row would have been written from, so the write is retryable without a
-     * quote. */
-    readonly script: InstanceType<typeof VHTLC.ScriptV2>;
-    constructor(script: InstanceType<typeof VHTLC.ScriptV2>, address: string, cause: unknown) {
+    /** The covenant to pass back to `registerLockupContract` when retrying the write. */
+    readonly script: SwapLockupScript;
+    constructor(script: SwapLockupScript, address: string, cause: unknown) {
         super(`failed to register the lockup contract for ${address}`, { cause });
         this.name = "LockupRegistrationFailed";
         this.address = address;
@@ -82,8 +133,8 @@ export class LockupRegistrationFailed extends Error {
 }
 
 /**
- * Register a lockup covenant so its VTXOs are watched and — via `vhtlc-v2`'s handler, never
- * generically spendable — kept out of ordinary coin selection.
+ * Register a lockup covenant so its VTXOs are watched and, never generically spendable, kept out
+ * of ordinary coin selection.
  *
  * The row carries script-level facts only: rows are keyed by script and first-writer-wins, so
  * anything per-swap written here is stale from the second swap onward. Taking the derived script
@@ -95,21 +146,32 @@ export class LockupRegistrationFailed extends Error {
  */
 export async function registerLockupContract(
     contracts: LockupContractWriter,
-    script: InstanceType<typeof VHTLC.ScriptV2>,
+    script: SwapLockupScript,
     address: string,
     options: CoverageRegistrationOptions = {},
 ): Promise<void> {
     try {
+        if (!isUnifiedLockup(script)) {
+            throw new Error("unsupported Arkade HTLC lockup program");
+        }
         await registerContractCoverage(
             hex.encode(script.pkScript),
             () =>
                 contracts.createContract({
-                    type: SWAP_LOCKUP_CONTRACT_TYPE,
-                    params: VHTLCV2ContractHandler.serializeParams(script.options),
+                    type: ArkadeContractHandler.type,
+                    params: ArkadeContractHandler.serializeParams({
+                        program: script.program,
+                        args: script.args,
+                        ...script.keys,
+                    }),
                     script: hex.encode(script.pkScript),
                     address,
                     label: SWAP_LOCKUP_CONTRACT_LABEL,
-                    metadata: { genericallySpendable: false, kind: SWAP_LOCKUP_CONTRACT_KIND },
+                    metadata: {
+                        genericallySpendable: false,
+                        kind: SWAP_LOCKUP_CONTRACT_KIND,
+                        contractVersion: UNIFIED_HTLC_V1,
+                    },
                 }),
             options,
         );
@@ -133,9 +195,23 @@ export async function registerLockupContract(
 export async function lockupContractParams(
     contracts: LockupContractReader,
     lockupAddress: string,
+    contractVersion?: string,
 ): Promise<Record<string, string>> {
+    if (contractVersion !== undefined && contractVersion !== UNIFIED_HTLC_V1) {
+        throw new Error(`unsupported HTLC contract version ${contractVersion}`);
+    }
     const script = hex.encode(ArkAddress.decode(lockupAddress).pkScript);
     const [row] = await contracts.getContracts({ script });
     if (!row) throw new LockupContractMissing(lockupAddress, script);
+    if (row.type === ArkadeContractHandler.type) {
+        if (
+            contractVersion !== UNIFIED_HTLC_V1 ||
+            row.metadata?.contractVersion !== UNIFIED_HTLC_V1
+        ) {
+            throw new Error(`Arkade lockup contract version mismatch for ${lockupAddress}`);
+        }
+    } else if (contractVersion === UNIFIED_HTLC_V1) {
+        throw new Error(`expected a unified HTLC lockup contract for ${lockupAddress}`);
+    }
     return row.params;
 }

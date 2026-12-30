@@ -1,18 +1,14 @@
 /**
  * The override matrix: default, replaced and `null` for every
- * `CorridorOverrides` key, plus the two deps that reach `MissingCorridorDep` by
- * another door — the arkade repository, which has no default to fall back to,
- * and the co-signer key, which is required on the networks nobody pinned.
+ * `CorridorOverrides` key, plus the arkade repository, which has no default.
  *
  * Called through `resolveCorridorDeps` rather than through a quote: "at quote
  * time" names an entry point a later milestone owns, and this milestone's
  * promise is that the refusal lands at dep resolution, before funding.
  */
 import {
-    BITCOIN_EMULATOR_PUBKEY,
-    ESPLORA_URL,
+    defaultOnchainProvider,
     ProviderUnavailableError,
-    REGTEST_EMULATOR_PUBKEY,
     type OperatorInfo,
     type IWallet,
     type OnchainProvider,
@@ -69,46 +65,21 @@ describe("resolveCorridorDeps", () => {
         });
     });
 
-    describe("the covclaimd deployment key", () => {
-        it("defaults to absent, which is the internal ephemeral seal", () => {
-            expect(
-                resolveCorridorDeps("lightning", undefined, corridorBaseFor("regtest")).covclaimd,
-            ).toBe(undefined);
-        });
-
-        it("takes a deployment key", () => {
-            const covclaimd = { pubkey: `02${"11".repeat(32)}` };
-            expect(
-                resolveCorridorDeps(
-                    "lightning",
-                    { lightning: { covclaimd } },
-                    corridorBaseFor("regtest"),
-                ).covclaimd,
-            ).toEqual(covclaimd);
-        });
-
-        it("refuses `null`", () => {
-            expect(() =>
-                resolveCorridorDeps(
-                    "lightning",
-                    { lightning: { covclaimd: null } },
-                    corridorBaseFor("regtest"),
-                ),
-            ).toThrow(/the lightning corridor has no covclaimd deployment key/);
-        });
-    });
-
     describe("the onchain chain source", () => {
-        it("defaults to one built on `ESPLORA_URL[network]`", () => {
-            const fetchImpl = vi.fn(async () =>
-                Response.json([{ id: "b", height: 101, mediantime: 1_700_000_000 }]),
-            );
-            const base = corridorBaseFor("regtest", { fetchImpl: fetchImpl as never });
-            const { chain } = resolveCorridorDeps("onchain", undefined, base);
-            return chain.getMtp().then((mtp) => {
-                expect(mtp).toBe(1_700_000_000);
-                expect(fetchImpl).toHaveBeenCalledWith(`${ESPLORA_URL.regtest}/blocks`);
-            });
+        it("defaults to the SDK's shared Electrum provider for the network", async () => {
+            const fetchImpl = vi.fn();
+            const getChainTip = vi
+                .spyOn(defaultOnchainProvider("regtest"), "getChainTip")
+                .mockResolvedValue({ height: 101, time: 1_700_000_000, hash: "tip" });
+            try {
+                const base = corridorBaseFor("regtest", { fetchImpl: fetchImpl as never });
+                const { chain } = resolveCorridorDeps("onchain", undefined, base);
+                expect(await chain.getMtp()).toBe(1_700_000_000);
+                expect(getChainTip).toHaveBeenCalled();
+                expect(fetchImpl).not.toHaveBeenCalled();
+            } finally {
+                getChainTip.mockRestore();
+            }
         });
 
         it("takes an esplora URL", () => {
@@ -147,6 +118,19 @@ describe("resolveCorridorDeps", () => {
                     corridorBaseFor("regtest"),
                 ),
             ).toThrow(/the onchain corridor has no chain source/);
+        });
+
+        it("defaults on testnet too, where the SDK's provider reads Esplora", async () => {
+            const getChainTip = vi
+                .spyOn(defaultOnchainProvider("testnet"), "getChainTip")
+                .mockResolvedValue({ height: 7, time: 42, hash: "tip" });
+            try {
+                const base = corridorBaseFor("testnet");
+                const { chain } = resolveCorridorDeps("onchain", undefined, base);
+                expect(await chain.getMtp()).toBe(42);
+            } finally {
+                getChainTip.mockRestore();
+            }
         });
     });
 
@@ -247,31 +231,16 @@ describe("resolveCorridorDeps", () => {
     });
 
     describe("the operator's cosigner that emulates Arkade Script", () => {
-        it("resolves from the network name, never from the operator's self-report", () => {
-            expect(
-                resolveCorridorDeps("arkade", undefined, corridorBaseFor("regtest")).emulatorPubkey,
-            ).toBe(REGTEST_EMULATOR_PUBKEY);
-            expect(
-                resolveCorridorDeps("arkade", undefined, corridorBaseFor("bitcoin")).emulatorPubkey,
-            ).toBe(BITCOIN_EMULATOR_PUBKEY);
-        });
-
-        it("is required on the networks nobody pinned, and its absence is typed", () => {
-            // `EMULATOR_PUBKEYS` pins bitcoin, mutinynet and regtest only. The
-            // v2 id vocabulary admits testnet and signet, where the override is
-            // the only source — and a bare `Error` escaping the module is what
-            // this converts.
-            for (const network of ["testnet", "signet"] as const) {
-                expect(() =>
-                    resolveCorridorDeps("arkade", undefined, corridorBaseFor(network)),
-                ).toThrow(MissingCorridorDep);
-                expect(() =>
-                    resolveCorridorDeps("arkade", undefined, corridorBaseFor(network)),
-                ).toThrow(new RegExp(`emulates Arkade Script \\(none is pinned for ${network}`));
+        it("leaves the key to each quote's live operator info unless overridden", () => {
+            for (const network of ["regtest", "bitcoin", "signet"] as const) {
+                expect(
+                    resolveCorridorDeps("arkade", undefined, corridorBaseFor(network))
+                        .emulatorPubkey,
+                ).toBeUndefined();
             }
         });
 
-        it("takes the override on an unpinned network", () => {
+        it("takes the override", () => {
             const emulatorPubkey = `03${"ab".repeat(32)}`;
             expect(
                 resolveCorridorDeps(
@@ -325,18 +294,18 @@ describe("resolveCorridorDeps", () => {
 
 describe("resolveCorridorBase", () => {
     const info = { network: "regtest", signerPubkey: OPERATOR_SIGNER, deprecatedSigners: [] };
-    const walletAnswering = (getArkadeInfo: IWallet["getArkadeInfo"]): IWallet =>
-        ({ getArkadeInfo }) as IWallet;
+    const walletAnswering = (getOperatorInfo: IWallet["getOperatorInfo"]): IWallet =>
+        ({ getOperatorInfo }) as IWallet;
 
     it("reads live, and derives the network and signer set from that one read", async () => {
-        const getArkadeInfo = vi.fn(async () => info as unknown as OperatorInfo);
+        const getOperatorInfo = vi.fn(async () => info as unknown as OperatorInfo);
         const base = await resolveCorridorBase({
-            wallet: walletAnswering(getArkadeInfo),
+            wallet: walletAnswering(getOperatorInfo),
             operator: {} as SwapOperator,
         });
         // A snapshot would bind a covenant to a signer key the operator may no
         // longer co-sign for.
-        expect(getArkadeInfo).toHaveBeenCalledWith({ requireLive: true });
+        expect(getOperatorInfo).toHaveBeenCalledWith({ requireLive: true });
         expect(base.networkName).toBe("regtest");
         expect(base.network.hrp).toBe("tark");
         expect(base.signerSet.active).toBe(OPERATOR_SIGNER);
@@ -374,18 +343,20 @@ describe("resolveCorridorBase", () => {
         // `requireLive` is the whole point: a snapshot binds a covenant to a
         // signer key the operator may no longer co-sign for, so a wallet that
         // could answer from cache still refuses here.
-        const getArkadeInfo = vi.fn(async (opts?: { requireLive?: boolean }) => {
+        const getOperatorInfo = vi.fn(async (opts?: { requireLive?: boolean }) => {
             if (opts?.requireLive) throw new ProviderUnavailableError("offline");
             return info as unknown as OperatorInfo;
         });
         await expect(
             resolveCorridorBase({
-                wallet: walletAnswering(getArkadeInfo as IWallet["getArkadeInfo"]),
+                wallet: walletAnswering(getOperatorInfo as IWallet["getOperatorInfo"]),
                 operator: {} as SwapOperator,
             }),
         ).rejects.toBeInstanceOf(OperatorUnreachable);
         await expect(
-            (walletAnswering(getArkadeInfo as IWallet["getArkadeInfo"]) as IWallet).getArkadeInfo(),
+            (
+                walletAnswering(getOperatorInfo as IWallet["getOperatorInfo"]) as IWallet
+            ).getOperatorInfo(),
         ).resolves.toMatchObject({ network: "regtest" });
     });
 

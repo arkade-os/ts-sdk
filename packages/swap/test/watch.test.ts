@@ -10,6 +10,7 @@ import {
     recordOfferBinding,
     type Offer,
 } from "../src/offer";
+import { assetRfqNonce } from "../src/program";
 import { InMemoryAssetSwapRepository } from "../src/repository";
 import { addAssetSwap, getAssetSwaps, type AssetSwap } from "../src/store";
 import { retireSettledOfferContracts } from "../src/coverage";
@@ -82,7 +83,7 @@ const makeWallet = (getVirtualTxs: (txids: string[]) => Promise<{ txs: string[] 
         // the watcher reads spending txs through this seam, so the fetcher
         // rides the stub wallet — no prototype spy on `RestIndexerProvider`,
         // which is exactly the indirection the seam removes
-        getArkadeReader: async () => ({ getVirtualTxs }),
+        getOutputIndexer: async () => ({ getVirtualTxs }),
     } as any;
     return {
         wallet,
@@ -161,11 +162,10 @@ describe("watchOfferSwaps", () => {
 
     it("classifies a directed swap that carries only its binding", async () => {
         const { swapPkScript: _, ...terms } = makeOffer();
-        const taker = key("77");
+        const bound = { ...terms, taker: key("77"), nonce: assetRfqNonce("cd".repeat(32)) };
         const directed: Offer = {
-            ...terms,
-            taker,
-            swapPkScript: offerContract({ ...terms, taker }, OPERATOR_KEY).pkScript,
+            ...bound,
+            swapPkScript: offerContract(bound, OPERATOR_KEY).pkScript,
         };
         const fill = spendPsbt(directed, "fulfill");
         const repository = new InMemoryAssetSwapRepository();

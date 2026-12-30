@@ -27,6 +27,12 @@ jobs:
           node-version-file: ".nvmrc"
           cache: "pnpm"
 
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: packages/vm/go/go.mod
+          cache-dependency-path: packages/vm/go/go.sum
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
@@ -106,9 +112,7 @@ jobs:
               test/e2e/unilateralExit.test.ts
               test/e2e/unilateralExitDeepChain.test.ts
               test/e2e/exitDataCapture.test.ts
-              test/e2e/vhtlc.test.ts
               test/e2e/non-interactive-htlc.test.ts
-              test/e2e/non-interactive-refund-without-receiver.test.ts
               test/e2e/indexer.test.ts
               test/e2e/electrum.test.ts
               test/e2e/onchain.test.ts
@@ -116,17 +120,24 @@ jobs:
               test/e2e/digestMismatch.test.ts
           - package: sdk-executor
             group: executor
-            test_files: test/e2e/executor.test.ts
-          # Needs an arkd with CosignOnchainTx (ArkLabsHQ/arkd#124, #173).
+            test_files: >-
+              test/e2e/executor.test.ts
+              test/e2e/arkade-board.test.ts
           - package: sdk
             group: onchain-cosign
             test_files: test/e2e/onchain-cosign.test.ts
+          - package: sdk
+            group: unified-htlc
+            test_files: test/e2e/unified-htlc.test.ts
           - package: swap
             group: all
             test_files: ""
           # Same package, second stack: the RFQ corridor needs seconds-typed
           # arkd timelocks and the offer corridor needs block-typed ones.
           - package: swap-rfq
+            group: all
+            test_files: ""
+          - package: spellbook
             group: all
             test_files: ""
 
@@ -152,6 +163,23 @@ jobs:
 
       - name: Make regtest controller executable
         run: chmod +x scripts/regtest.sh
+
+      # The published solver image still predates unified HTLC negotiation.
+      - name: Check out unified HTLC RFQ solver
+        if: matrix.package == 'swap-rfq'
+        uses: actions/checkout@v6
+        with:
+          repository: arkade-os/intent-solver
+          ref: 406553db0dfbad3eb4da082bdaf0cfdbf3865838
+          path: .ci/intent-solver
+          persist-credentials: false
+
+      - name: Build RFQ solver image
+        if: matrix.package == 'swap-rfq'
+        working-directory: .ci/intent-solver
+        run: |
+          docker build --build-arg NODE_VERSION=24 -f packages/solver-app/Dockerfile -t local/intent-solver:regtest-rfq .
+          echo "INTENT_SOLVER_IMAGE=local/intent-solver:regtest-rfq" >> "$GITHUB_ENV"
 
       - name: Start regtest environment
         run: pnpm run regtest:up:${{ matrix.package }}

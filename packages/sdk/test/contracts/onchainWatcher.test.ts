@@ -5,7 +5,6 @@ import {
     ContractManager,
     DefaultVtxo,
     ExecutorContractHandler,
-    IndexerUtxosUnsupportedError,
     InMemoryContractRepository,
     InMemoryWalletRepository,
     networks,
@@ -90,8 +89,8 @@ const executorBoarding = () => {
         renewalWindow: "86400",
         maxFee: "500",
         boardingExitDelay: "4194306",
-        cosignerPubKey: vectors.cosignerPubkey,
-        serverPubKey: vectors.serverPubkey,
+        batchCosignerPubKey: vectors.batchCosignerPubkey,
+        serverPubKey: vectors.operatorPubkey,
         emulatorPubKey: vectors.emulatorPubkey,
     };
     const executorScript = ExecutorContractHandler.createScript(params);
@@ -100,7 +99,7 @@ const executorBoarding = () => {
         params,
         script: hex.encode(executorScript.pkScript),
         address: executorScript
-            .address("tark", hex.decode(vectors.serverPubkey).subarray(1))
+            .address("tark", hex.decode(vectors.operatorPubkey).subarray(1))
             .encode(),
         scope: "onchain" as const,
         onchainAddress: executorScript.onchainAddress(networks.regtest),
@@ -882,19 +881,23 @@ describe("ContractManager.syncOnchain", () => {
         manager.dispose();
     });
 
-    it("falls back to outspends quietly on a server without GetUtxos", async () => {
+    it("falls back to outspends when the arkd spend lookup fails", async () => {
         const getCoins = vi.fn().mockResolvedValueOnce([coin]).mockResolvedValue([]);
+        const failure = new Error("indexer down");
         const { manager, walletRepository } = await setup(getCoins, undefined, async () => {
-            throw new IndexerUtxosUnsupportedError();
+            throw failure;
         });
-        const warn = vi.spyOn(console, "warn");
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
         await manager.syncOnchain();
 
         await manager.syncOnchain();
 
         const [row] = await collectScriptVtxos(walletRepository, boarding.script);
         expect(row).toMatchObject({ isSpent: true, spentBy: "cc".repeat(32) });
-        expect(warn).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledWith(
+            "[contracts] arkd spend lookup failed; using the explorer",
+            failure,
+        );
         warn.mockRestore();
         manager.dispose();
     });

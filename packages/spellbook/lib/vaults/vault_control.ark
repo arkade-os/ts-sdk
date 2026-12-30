@@ -1,0 +1,28 @@
+pragma arkade >=0.2.0 <0.4.0;
+
+library VaultControl {
+  function localInput(AssetId id, int vin) {
+    let token = tx.assetGroups.lookup(id);
+    require(!token.isFresh && !token.hasControl && token.numInputs == 1 && token.sumInputs == 1, "singleton");
+    require(token.inputs[0].type == 1 && token.inputs[0].index == vin, "local control");
+  }
+
+  function singleOutput(AssetId id, int vout) {
+    let token = tx.assetGroups.lookup(id);
+    require(token.numOutputs == 1 && token.sumOutputs == 1 && token.outputs[0].index == vout, "control returned");
+  }
+
+  function soleInput(AssetId id, int vin) {
+    require(tx.inputs[vin].assets.length == 1 && tx.inputs[vin].assets.lookup(id) == 1, "vault input");
+    localInput(id, vin);
+  }
+
+  function soleOutput(AssetId id, int vout) {
+    singleOutput(id, vout);
+    require(tx.outputs[vout].assets.length == 1 && tx.outputs[vout].assets.lookup(id) == 1, "sole control");
+  }
+
+  function retired(AssetId id) {
+    require(tx.assetGroups.lookup(id).numOutputs == 0, "retired control");
+  }
+}

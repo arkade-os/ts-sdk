@@ -6,6 +6,8 @@ import {
     InMemoryWalletRepository,
     InMemoryContractRepository,
     RestOperatorProvider,
+    ESPLORA_URL,
+    EsploraProvider,
 } from "../../src";
 import { jsonResponse } from "../helpers/response";
 
@@ -71,6 +73,7 @@ describe("unsignable boarding input diagnostic", () => {
             identity: MnemonicIdentity.fromMnemonic(MNEMONIC, { isMainnet: false }),
             walletMode: "hd",
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
             storage: {
                 walletRepository: new InMemoryWalletRepository(),
                 contractRepository: new InMemoryContractRepository(),
@@ -97,6 +100,7 @@ describe("unsignable boarding input diagnostic", () => {
             identity: MnemonicIdentity.fromMnemonic(MNEMONIC, { isMainnet: false }),
             walletMode: "hd",
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
             storage: {
                 walletRepository: new InMemoryWalletRepository(),
                 contractRepository: new InMemoryContractRepository(),

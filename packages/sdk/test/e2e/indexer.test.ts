@@ -345,7 +345,7 @@ describe("Indexer provider", () => {
             amount: fundAmount,
         });
 
-        // wait for the ark tx to be processed by the ark server
+        // wait for the operator to process the transaction
         await waitFor(
             async () => {
                 const vtxos = await alice.wallet.getVtxos();

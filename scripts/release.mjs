@@ -75,6 +75,24 @@ const PACKAGES = [
         // committed alongside package.json.
         extraFiles: [path.join(ROOT_DIR, "packages/snap/snap.manifest.json")],
     },
+    {
+        key: "solver-discovery",
+        name: "@arkade-os/solver-discovery",
+        dir: path.join(ROOT_DIR, "packages/solver-discovery"),
+        pkgJson: path.join(ROOT_DIR, "packages/solver-discovery/package.json"),
+        tagPrefix: "@arkade-os/solver-discovery/",
+        order: 7,
+        excludeFromAll: true,
+    },
+    {
+        key: "vm",
+        name: "@arkade-os/vm",
+        dir: path.join(ROOT_DIR, "packages/vm"),
+        pkgJson: path.join(ROOT_DIR, "packages/vm/package.json"),
+        tagPrefix: "@arkade-os/vm/",
+        order: 8,
+        excludeFromAll: true,
+    },
 ];
 
 const PACKAGE_BY_KEY = Object.fromEntries(PACKAGES.map((p) => [p.key, p]));
@@ -287,7 +305,8 @@ ${DEPENDENT_PACKAGES.map(
 
 Releasing SDK implies a dependent release of ${DEPENDENT_PACKAGES.map((p) => p.name).join(" and ")}
 because they depend on SDK via workspace:* (pnpm rewrites this to an exact
-version on pack/publish).
+version on pack/publish). The solver-discovery and vm targets release independently.
+The all target releases the SDK and Swap.
 
 swap is the ONLY fan-out dependent. wallet-providers, sats-connect,
 sats-connect-react and snap depend on the SDK via peer ranges or
@@ -794,7 +813,10 @@ function release(args) {
                 "run",
                 "build",
             ]);
-        } else if (!selectedKeys.includes("sdk")) {
+        } else if (
+            !selectedKeys.includes("sdk") &&
+            selectedKeys.some((key) => PACKAGE_BY_KEY[key].dependsOnSdk)
+        ) {
             // Dependents resolve @arkade-os/sdk to its built dist via the workspace
             // link, so it must be fresh even when SDK isn't part of this release.
             // When SDK *is* selected, its own publish below builds it (via `prepack`)

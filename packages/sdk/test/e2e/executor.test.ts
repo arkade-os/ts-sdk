@@ -1,15 +1,28 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { hex } from "@scure/base";
+import { base64, hex } from "@scure/base";
 import { generateMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
+import { hash160 } from "@scure/btc-signer/utils.js";
 import {
+    assertClaimDelegation,
+    ConditionWitness,
     EsploraProvider,
+    getArkPsbtFields,
     InMemoryContractRepository,
     InMemoryWalletRepository,
     MnemonicIdentity,
     RestArkProvider,
     RestExecutorProvider,
+    RestIndexerProvider,
+    sealTemplateSecret,
     SingleKey,
+    Transaction,
+    UNIFIED_CLAIM_TEMPLATE_ID,
+    UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
+    UnifiedClaimDelegationError,
+    unifiedClaimDelegation,
+    UnifiedHTLC,
+    type ExecutorInfo,
     type Identity,
     Wallet,
     timelockToSequence,
@@ -17,7 +30,9 @@ import {
     type ExecutorWatchRegistration,
 } from "../../src";
 import { ArkAddress } from "../../src/script/address";
-import { ESPLORA_API_URL, faucetOnchain, waitFor } from "./utils";
+import { networks } from "../../src/networks";
+import { ESPLORA_API_URL, faucetOnchain, mineBlocks, waitFor } from "./utils";
+import { ownAddress } from "../helpers/ownAddress";
 
 // The Executor of the sdk-executor stack (arkade-regtest `executor` profile), which seeds and
 // trusts its default templates at startup.
@@ -86,6 +101,7 @@ describe.skipIf(!reachable).sequential("Executor non-interactive boarding", () =
             watch.address,
         );
         expect(watch.delegation?.status).toBe("active");
+        expect(watch.keys.emulatorPubkey).toBeUndefined();
         expect(await alice.getBoardingAddress()).toBe(watch.address);
         // boarding only: receives stay at the wallet's own address
         expect(await alice.getAddress()).toBe(own);
@@ -247,13 +263,14 @@ describe.skipIf(!reachable).sequential("Executor renewal delegation", () => {
         expect((await daemon.getDelegation(renewal.address)).delegation.inputs[0].address).toBe(
             renewal.address,
         );
-        // the delegated contract is watched, and is not the wallet's own address yet
+        // the delegated contract is watched, and is the address the wallet now shows
         const cm = await alice.getContractManager();
         const [row] = (await cm.getContracts({ type: ["executor"] })).filter(
             (c) => c.params.template === "renewal",
         );
         renewalScript = row.script;
-        expect(await alice.getAddress()).not.toBe(renewal.address);
+        expect(await alice.getAddress()).toBe(renewal.address);
+        expect(ownAddress(alice)).not.toBe(renewal.address);
     });
 
     // covers every wait below: two funding waits of 170 s and the renewal wait of 600 s
@@ -266,9 +283,8 @@ describe.skipIf(!reachable).sequential("Executor renewal delegation", () => {
             timeout: 170_000,
             interval: 2_000,
         });
+        // settle pays getAddress(), which is the renewal contract
         await alice.settle();
-        // all of it: an own change coin would be renewed into this contract too
-        await alice.send({ address: renewal.address, amount: 10_000 });
         await waitFor(async () => (await atRenewal()) !== undefined, {
             timeout: 170_000,
             interval: 2_000,
@@ -300,7 +316,7 @@ describe.skipIf(!reachable).sequential("Executor renewal delegation", () => {
 
     // no second wait for the daemon: the test above pins its in-place renewal
     it("keeps the change of a send at the renewal contract", { timeout: 120_000 }, async () => {
-        const own = await alice.getAddress();
+        const shown = await alice.getAddress();
         const held = (await atRenewal())!;
         const bob = await createWallet();
         // named, so an own coin expiring sooner is not spent with it and the change keeps the
@@ -317,7 +333,7 @@ describe.skipIf(!reachable).sequential("Executor renewal delegation", () => {
             const change = await atRenewal();
             return change !== undefined && change.txid !== held.txid;
         });
-        expect(await alice.getAddress()).toBe(own);
+        expect(await alice.getAddress()).toBe(shown);
 
         // still the daemon's to renew: the wallet's own renewal leaves it alone
         const change = (await atRenewal())!;
@@ -328,7 +344,54 @@ describe.skipIf(!reachable).sequential("Executor renewal delegation", () => {
     });
 });
 
-// A watch no Executor serves: made-up cosigner and emulator keys, so no daemon boards its deposits
+// An HD wallet shows the twin of each receive key and registers it before rotating to it: what only
+// the daemon can confirm is that it derives the child key's renewal address and accepts it.
+describe.skipIf(!reachable).sequential("Executor receive address on an HD wallet", () => {
+    const mnemonic = generateMnemonic(wordlist);
+    const daemon = new RestExecutorProvider(EXECUTOR_URL);
+    let alice: Wallet;
+    let first = "";
+
+    beforeAll(async () => {
+        alice = await createWallet(MnemonicIdentity.fromMnemonic(mnemonic, { isMainnet: false }), {
+            walletMode: "hd",
+        });
+    }, 60_000);
+
+    it("shows the identity key's twin once renewal is registered", {
+        timeout: 60_000,
+    }, async () => {
+        const renewal = await (await alice.getExecutorManager())!.registerRenewal(renewalOptions);
+        // the upkeep the poll runs, which settlementConfig: false skips: it moves boarding off the
+        // receive key, so a payment here is not taken for a deposit
+        await alice.refreshExecutorWatches();
+        first = await alice.getAddress();
+        expect(first).toBe(renewal.address);
+        expect(hex.encode(alice.boardingTapscript.options.pubKey)).not.toBe(
+            hex.encode(alice.offchainTapscript.options.pubKey),
+        );
+    });
+
+    it("rotates to a twin the daemon derives once a payment lands at the first", {
+        timeout: 240_000,
+    }, async () => {
+        faucetOnchain(await alice.getBoardingAddress(), 10_000);
+        await waitFor(async () => (await alice.getBalance()).boarding.confirmed === 10_000, {
+            timeout: 170_000,
+            interval: 2_000,
+        });
+        await alice.settle();
+
+        await waitFor(async () => (await alice.getAddress()) !== first, { timeout: 60_000 });
+        const next = await alice.getAddress();
+        expect((await daemon.getDelegation(next)).delegation.inputs[0].address).toBe(next);
+        // the first twin stays watched: its coin is still the wallet's, and the daemon's to renew
+        expect((await daemon.getDelegation(first)).delegation.status).toBe("active");
+        expect((await alice.getBalance()).available).toBeGreaterThan(0);
+    });
+});
+
+// A watch no Executor serves: made-up batch cosigner and emulator keys, so no daemon boards its deposits
 // and the wallet's own hold-back and fallback can be seen.
 describe.skipIf(!reachable).sequential("Executor boarding fallback", () => {
     let alice: Wallet;
@@ -341,8 +404,10 @@ describe.skipIf(!reachable).sequential("Executor boarding fallback", () => {
         const seq = (delay: bigint) =>
             Number(timelockToSequence({ value: delay, type: delay < 512n ? "blocks" : "seconds" }));
         const keys = {
-            cosignerPubkey: hex.encode(await SingleKey.fromRandomBytes().compressedPublicKey()),
-            serverPubkey: info.signerPubkey,
+            batchCosignerPubkey: hex.encode(
+                await SingleKey.fromRandomBytes().compressedPublicKey(),
+            ),
+            operatorPubkey: info.signerPubkey,
             emulatorPubkey: hex.encode(await SingleKey.fromRandomBytes().compressedPublicKey()),
         };
         const contracts = await watchExecutorContracts(
@@ -389,5 +454,183 @@ describe.skipIf(!reachable).sequential("Executor boarding fallback", () => {
             timeout: 50_000,
             interval: 2_000,
         });
+    });
+});
+
+// Only the daemon can confirm that its engine runs UnifiedHTLC's claim, and watches the script the
+// SDK derives: the receiver does nothing after registering.
+describe.skipIf(!reachable).sequential("Executor unified claim", () => {
+    const AMOUNT = 12_000;
+    const daemon = new RestExecutorProvider(EXECUTOR_URL);
+    const indexer = new RestIndexerProvider("http://localhost:7070");
+    const senderKey = SingleKey.fromRandomBytes();
+    let sender: Wallet;
+    let info: ExecutorInfo;
+
+    const lockupFor = async (preimage: Uint8Array) => {
+        const receiverKey = SingleKey.fromRandomBytes();
+        const receiver = await createWallet(receiverKey);
+        const { unilateralExitDelay } = await sender.getOperatorInfo({ requireLive: true });
+        const seconds = (value: bigint) => ({ type: "seconds" as const, value });
+        const programOf = async (wallet: Wallet) =>
+            ArkAddress.decode(await wallet.getAddress()).vtxoTaprootKey;
+        const lockup = {
+            rail: "arkade" as const,
+            sender: await senderKey.xOnlyPublicKey(),
+            receiver: await receiverKey.xOnlyPublicKey(),
+            operatorKey: hex.decode(info.operatorPubkey).subarray(1),
+            preimageHash: hash160(preimage),
+            refundLocktime: BigInt(Math.floor(Date.now() / 1000) + 3600),
+            claimDelay: seconds(unilateralExitDelay),
+            jointRefundDelay: seconds(unilateralExitDelay),
+            soloRefundDelay: seconds(unilateralExitDelay + 512n),
+            senderScript: await programOf(sender),
+            receiverScript: await programOf(receiver),
+            minClaimSat: BigInt(AMOUNT),
+            claimFeeCapSat: 0n,
+        };
+        return { lockup, receiver };
+    };
+
+    beforeAll(async () => {
+        // the Executor seeds the template at startup, under the id the SDK pins
+        const templates = await daemon.listTemplates();
+        expect(templates.find((t) => t.id === UNIFIED_CLAIM_TEMPLATE_ID)?.status).toBe("active");
+        info = await daemon.getInfo();
+
+        sender = await createWallet(senderKey);
+        faucetOnchain(await sender.getBoardingAddress(), 30_000);
+        await waitFor(async () => (await sender.getBalance()).boarding.confirmed === 30_000, {
+            timeout: 100_000,
+            interval: 2_000,
+        });
+        await sender.settle();
+        await waitFor(async () => (await sender.getBalance()).available === 30_000, {
+            timeout: 60_000,
+        });
+    }, 180_000);
+
+    it("claims a funded lockup for the receiver, revealing the preimage", {
+        timeout: 120_000,
+    }, async () => {
+        const preimage = crypto.getRandomValues(new Uint8Array(32));
+        const { lockup, receiver } = await lockupFor(preimage);
+        const claim = unifiedClaimDelegation(lockup, preimage, info);
+        assertClaimDelegation(
+            await daemon.registerDelegation(claim.templateId, claim.variables),
+            claim.script,
+        );
+
+        const { hrp } = ArkAddress.decode(await sender.getAddress());
+        const address = UnifiedHTLC.script(lockup).address(hrp, lockup.operatorKey).encode();
+        await sender.send({ recipients: [{ address, amount: AMOUNT }] });
+        await waitFor(async () => (await receiver.getBalance()).available === AMOUNT, {
+            timeout: 60_000,
+        });
+
+        const { vtxos } = await indexer.getVtxos({ scripts: [claim.script] });
+        expect(vtxos.map((v) => v.isSpent)).toEqual([true]);
+        const { txs } = await indexer.getVirtualTxs([vtxos[0].spentBy!]);
+        const spend = Transaction.fromPSBT(base64.decode(txs[0]));
+        expect(getArkPsbtFields(spend, 0, ConditionWitness).flat().map(hex.encode)).toContain(
+            hex.encode(preimage),
+        );
+    });
+
+    it("derives another address from a seal of another preimage", {
+        timeout: 60_000,
+    }, async () => {
+        const preimage = crypto.getRandomValues(new Uint8Array(32));
+        const { lockup } = await lockupFor(preimage);
+        const claim = unifiedClaimDelegation(lockup, preimage, info);
+        const other = sealTemplateSecret(
+            hex.decode(info.sealingPubkey!),
+            crypto.getRandomValues(new Uint8Array(32)),
+            claim.templateId,
+        );
+        const delegation = await daemon.registerDelegation(claim.templateId, {
+            ...claim.variables,
+            preimage: hex.encode(other),
+        });
+        expect(() => assertClaimDelegation(delegation, claim.script)).toThrow(
+            UnifiedClaimDelegationError,
+        );
+    });
+});
+
+// The Bitcoin rail: the daemon watches the HTLC's output on chain, claims it after one
+// confirmation, and arkd co-signs and broadcasts the claim.
+describe.skipIf(!reachable).sequential("Executor unified onchain claim", () => {
+    const AMOUNT = 20_000;
+    const FEE_CAP = 1_000;
+    const daemon = new RestExecutorProvider(EXECUTOR_URL);
+    const esplora = async (path: string) => (await fetch(`${ESPLORA_URL}${path}`)).json();
+    const seconds = (value: bigint) => ({ type: "seconds" as const, value });
+
+    it("claims a funded HTLC to the receiver's program, revealing the preimage", {
+        timeout: 180_000,
+    }, async () => {
+        const templates = await daemon.listTemplates();
+        expect(templates.find((t) => t.id === UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID)?.status).toBe(
+            "active",
+        );
+        const info = await daemon.getInfo();
+        const preimage = crypto.getRandomValues(new Uint8Array(32));
+        const receiverScript = await SingleKey.fromRandomBytes().xOnlyPublicKey();
+        const lockup = {
+            rail: "bitcoin" as const,
+            sender: await SingleKey.fromRandomBytes().xOnlyPublicKey(),
+            receiver: await SingleKey.fromRandomBytes().xOnlyPublicKey(),
+            operatorKey: hex.decode(info.operatorPubkey).subarray(1),
+            preimageHash: hash160(preimage),
+            refundLocktime: BigInt(Math.floor(Date.now() / 1000) + 3600),
+            claimDelay: seconds(2048n),
+            jointRefundDelay: seconds(1024n),
+            soloRefundDelay: seconds(1024n),
+            minExitDelay: seconds(1024n),
+            senderScript: await SingleKey.fromRandomBytes().xOnlyPublicKey(),
+            receiverScript,
+            minClaimSat: BigInt(AMOUNT - FEE_CAP),
+            claimFeeCapSat: BigInt(FEE_CAP),
+        };
+        const claim = unifiedClaimDelegation(lockup, preimage, info);
+        assertClaimDelegation(
+            await daemon.registerDelegation(claim.templateId, claim.variables),
+            claim.script,
+            claim.templateId,
+        );
+
+        const htlc = UnifiedHTLC.script(lockup).onchainAddress(networks.regtest);
+        faucetOnchain(htlc, AMOUNT);
+        type EsploraTx = {
+            txid: string;
+            vin: { txid: string; witness?: string[] }[];
+            vout: { scriptpubkey: string; value: number }[];
+        };
+        const txsAt = async () => (await esplora(`/address/${htlc}/txs`)) as EsploraTx[];
+        let funding: EsploraTx | undefined;
+        await waitFor(
+            async () => {
+                funding = (await txsAt()).find((t) =>
+                    t.vout.some((o) => o.scriptpubkey === claim.script),
+                );
+                return funding !== undefined;
+            },
+            { timeout: 30_000, interval: 1_000 },
+        );
+        // the claim is the one transaction at the address that spends the funding
+        let tx: EsploraTx | undefined;
+        await waitFor(
+            async () => {
+                mineBlocks(1);
+                tx = (await txsAt()).find((t) => t.vin.some((i) => i.txid === funding!.txid));
+                return tx !== undefined;
+            },
+            { timeout: 120_000, interval: 3_000 },
+        );
+        if (!tx) throw new Error("unreachable");
+        expect(tx.vin[0].witness).toContain(hex.encode(preimage));
+        const payout = tx.vout.find((o) => o.scriptpubkey === `5120${hex.encode(receiverScript)}`);
+        expect(payout?.value).toBeGreaterThanOrEqual(AMOUNT - FEE_CAP);
     });
 });

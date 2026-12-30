@@ -1,85 +1,94 @@
 /**
- * Arkade service resolution — one spelling of "which Arkade deployment", shared by
+ * Resolves an {@link OperatorConfig}: one way to say which operator to use, shared by
  * {@link Arkade.connect} and `Wallet.create`, so the two cannot drift.
  *
  * @module arkade/service
  */
 
 import {
-    DEFAULT_ARKADE_EMULATOR_URL,
-    DEFAULT_ARKADE_SERVER_URL,
+    ARKADE_EMULATOR_URL,
+    OPERATOR_URL,
     type NetworkName,
+    type OperatorNetworkName,
 } from "../networks";
 import { type OperatorInfo, type OperatorProvider, RestOperatorProvider } from "../providers/ark";
 import { type EmulatorProvider, RestEmulatorProvider } from "../providers/emulator";
 import { type IndexerProvider, RestIndexerProvider } from "../providers/indexer";
-import { ESPLORA_URL, EsploraProvider, type OnchainProvider } from "../providers/onchain";
+import { defaultOnchainProvider } from "../providers/electrum";
+import type { OnchainProvider } from "../providers/onchain";
 
 /**
- * The Arkade deployment to talk to.
+ * Which operator to connect to.
  *
- * - `{ network: "bitcoin" }`: the hosted mainnet deployment, including the operator's cosigner
- *   that emulates Arkade Script ({@link DEFAULT_ARKADE_EMULATOR_URL}). Mainnet is the only network
- *   with a one-liner.
+ * - `{ network }`: Arkade's hosted operator on that network ({@link OPERATOR_URL}), including its
+ *   cosigner that emulates Arkade Script where the network has one ({@link ARKADE_EMULATOR_URL}).
  * - `{ operatorUrl, emulatorUrl? }`: a specific operator. A custom operator does not imply the default
- *   emulator: without `emulatorUrl`, covenant (`arkadeScript`) paths stay disabled.
+ *   emulator: without `emulatorUrl`, Arkade Script runs only for contracts built on a key the
+ *   operator holds.
  */
-export type ArkadeService = { network: "bitcoin" } | { operatorUrl: string; emulatorUrl?: string };
+export type OperatorConfig =
+    | { network: OperatorNetworkName }
+    | { operatorUrl: string; emulatorUrl?: string };
 
-/** The providers and operator info an {@link ArkadeService} resolves to. */
-export interface ResolvedArkadeService {
+/** @deprecated Use {@link OperatorConfig}. */
+export type ArkadeService = OperatorConfig;
+
+/** The providers and operator info an {@link OperatorConfig} resolves to. */
+export interface ResolvedOperator {
     arkProvider: OperatorProvider;
     indexerProvider: IndexerProvider;
+    /** `defaultOnchainProvider` for the operator's network. */
     onchainProvider: OnchainProvider;
-    /** The operator's cosigner that emulates Arkade Script; absent for an `operatorUrl` service
+    /** The operator's cosigner that emulates Arkade Script; absent for an `operatorUrl` config
      * without `emulatorUrl`. */
     emulator?: EmulatorProvider;
     info: OperatorInfo;
 }
 
-/** The operator URL a service names. */
-export function arkadeServiceUrl(service: ArkadeService): string {
-    return "operatorUrl" in service ? service.operatorUrl : DEFAULT_ARKADE_SERVER_URL;
+/** @deprecated Use {@link ResolvedOperator}. */
+export type ResolvedArkadeService = ResolvedOperator;
+
+/** The URL of the operator a config names. */
+export function resolveOperatorUrl(config: OperatorConfig): string {
+    if ("operatorUrl" in config) return config.operatorUrl;
+    const url: string | undefined = OPERATOR_URL[config.network];
+    if (!url) throw new Error(`No hosted operator for network '${config.network}'`);
+    return url;
 }
 
 /**
- * Resolve a service into providers and the operator's info.
+ * Resolve an operator config into providers and the operator's info.
  *
  * Pass `opts.arkProvider`/`opts.info` to reuse what the caller already holds (no second
- * `getInfo`). A `network` service whose operator reports another network throws: the caller named
- * the deployment, and silently using another one is the expensive failure.
+ * `getInfo`). A `network` config whose operator reports another network throws: the caller named
+ * the network, and silently using another one is the expensive failure.
  */
-export async function resolveArkadeService(
-    service: ArkadeService,
+export async function resolveOperator(
+    config: OperatorConfig,
     opts: { arkProvider?: OperatorProvider; info?: OperatorInfo } = {},
-): Promise<ResolvedArkadeService> {
-    const operatorUrl = arkadeServiceUrl(service);
+): Promise<ResolvedOperator> {
+    const operatorUrl = resolveOperatorUrl(config);
     const arkProvider = opts.arkProvider ?? new RestOperatorProvider(operatorUrl);
     const info = opts.info ?? (await arkProvider.getInfo());
 
-    if ("network" in service && service.network !== info.network) {
+    if ("network" in config && config.network !== info.network) {
         throw new Error(
-            `Arkade service network mismatch: requested '${service.network}' but the operator at ${operatorUrl} reports '${info.network}'`,
+            `Operator network mismatch: requested '${config.network}' but the operator at ${operatorUrl} reports '${info.network}'`,
         );
     }
 
-    const esploraUrl = ESPLORA_URL[info.network as NetworkName];
-    if (!esploraUrl) {
-        throw new Error(`Arkade service: no default esplora URL for network '${info.network}'`);
-    }
-
-    let emulator: EmulatorProvider | undefined;
-    if ("network" in service) {
-        emulator = new RestEmulatorProvider(DEFAULT_ARKADE_EMULATOR_URL);
-    } else if (service.emulatorUrl) {
-        emulator = new RestEmulatorProvider(service.emulatorUrl);
-    }
+    const emulatorUrl =
+        "network" in config ? ARKADE_EMULATOR_URL[config.network] : config.emulatorUrl;
+    const emulator = emulatorUrl ? new RestEmulatorProvider(emulatorUrl) : undefined;
 
     return {
         arkProvider,
         indexerProvider: new RestIndexerProvider(operatorUrl),
-        onchainProvider: new EsploraProvider(esploraUrl),
+        onchainProvider: defaultOnchainProvider(info.network as NetworkName),
         emulator,
         info,
     };
 }
+
+/** @deprecated Use {@link resolveOperator}. */
+export const resolveArkadeService = resolveOperator;

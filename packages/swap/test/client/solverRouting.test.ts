@@ -599,7 +599,6 @@ describe("solver quote failover", () => {
                     { ...assetCard, solver: "working", discovery_pubkey: second.discovery_pubkey },
                 ],
             },
-            emulatorPubkey: EMULATOR_PUBKEY_HEX,
             policy: { solverRouting: {} },
             fetchImpl: (url, init) =>
                 String(url).includes("offline")

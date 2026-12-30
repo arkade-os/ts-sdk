@@ -12,7 +12,11 @@ import {
     recordOfferBinding,
     type OfferBinding,
 } from "../src/offer";
-import { ASSET_SWAP_DIRECTED } from "../src/program";
+import {
+    ASSET_SWAP_DIRECTED_NONCE_V2,
+    assetRfqNonce,
+    type AssetSwapContractVersion,
+} from "../src/program";
 import {
     classifyDepositSpend,
     classifySpend,
@@ -62,6 +66,15 @@ const makeOffer = (
 
 const scriptOf = (offer: Offer) => hex.encode(offer.swapPkScript);
 
+const nonceBound = (version: AssetSwapContractVersion, emulatorPubkey = EMULATOR_KEY) => {
+    const { swapPkScript: _, ...terms } = makeOffer("want-asset", BigInt(992));
+    const nonce = assetRfqNonce("cd".repeat(32));
+    const bound = { ...terms, emulatorPubkey, taker: key("66"), nonce };
+    const script = offerContract(bound, OPERATOR_KEY, version);
+    const offer: Offer = { ...bound, swapPkScript: script.pkScript };
+    return { offer, script };
+};
+
 /** A funding PSBT: covenant output + the offer packet in the extension. */
 const fundingPsbt = (offer: Offer): { psbt: string; txid: string } => {
     const tx = new Transaction({ allowUnknownOutputs: true });
@@ -83,11 +96,13 @@ const spendPsbt = (
         offer: Offer;
         deposit: { txid: string; vout: number };
         via: "cancel" | "fulfill" | "exit";
+        script?: ReturnType<typeof offerContract>;
     }[],
 ): { psbt: string; txid: string } => {
     const tx = new Transaction({ allowUnknownOutputs: true, allowUnknownInputs: true });
-    for (const { offer, deposit, via } of spends) {
-        const leaf = offerContract(offer, OPERATOR_KEY).functionByName(via)!.tapLeafScript;
+    for (const { offer, deposit, via, script } of spends) {
+        const compiled = script ?? offerContract(offer, OPERATOR_KEY);
+        const leaf = compiled.functionByName(via)!.tapLeafScript;
         tx.addInput({
             txid: hex.decode(deposit.txid),
             index: deposit.vout,
@@ -166,13 +181,7 @@ describe("classifySpend", () => {
 
     it("reads the leaf off a binding as off the offer, a directed one included", () => {
         const undirected = makeOffer("want-asset", BigInt(21_000));
-        const { swapPkScript: _, ...terms } = undirected;
-        const taker = key("66");
-        const directed: Offer = {
-            ...terms,
-            taker,
-            swapPkScript: offerContract({ ...terms, taker }, OPERATOR_KEY).pkScript,
-        };
+        const { offer: directed } = nonceBound(ASSET_SWAP_DIRECTED_NONCE_V2);
         const deposit = { txid: "ab".repeat(32), vout: 0 };
         const parse = (psbt: string) => Transaction.fromPSBT(base64.decode(psbt));
         for (const offer of [undirected, directed]) {
@@ -326,13 +335,7 @@ describe("restoreAssetSwaps", () => {
     });
 
     it("rebuilds a directed swap from its packet as a binding, with no TLV kept", async () => {
-        const { swapPkScript: _, ...terms } = makeOffer("want-asset", BigInt(992));
-        const taker = key("66");
-        const offer: Offer = {
-            ...terms,
-            taker,
-            swapPkScript: offerContract({ ...terms, taker }, OPERATOR_KEY).pkScript,
-        };
+        const { offer } = nonceBound(ASSET_SWAP_DIRECTED_NONCE_V2);
         const funding = fundingPsbt(offer);
         const indexer = makeIndexer([funding], [depositVtxo(offer, funding.txid)]);
 
@@ -741,13 +744,7 @@ describe("restoreAssetSwaps — recovery sources", () => {
         });
 
     it("restores a deposit another source knows and the packet scan does not", async () => {
-        const { swapPkScript: _, ...terms } = makeOffer("want-asset", BigInt(992));
-        const taker = key("66");
-        const offer: Offer = {
-            ...terms,
-            taker,
-            swapPkScript: offerContract({ ...terms, taker }, OPERATOR_KEY).pkScript,
-        };
+        const { offer } = nonceBound(ASSET_SWAP_DIRECTED_NONCE_V2);
         const funding = fundedWith(offer);
         const binding = bindingFromOffer(offer, OPERATOR_KEY);
         const indexer = makeIndexer([funding], [depositVtxo(offer, funding.txid)]);
@@ -855,17 +852,17 @@ describe("restoreAssetSwaps — recovery sources", () => {
         expect(restored).toMatchObject([{ offerHex: hex.encode(encodeOffer(offer)) }]);
     });
 
-    it("skips an answer whose binding does not compile, and keeps the rest", async () => {
+    it("skips an answer bound under a removed version, and keeps the rest", async () => {
         const offer = makeOffer("want-asset", BigInt(992));
         const funding = fundingPsbt(offer);
         const indexer = makeIndexer([funding], [depositVtxo(offer, funding.txid)]);
-        const takerless: OfferBinding = {
+        const removed: OfferBinding = {
             ...bindingFromOffer(offer, OPERATOR_KEY),
-            version: ASSET_SWAP_DIRECTED,
+            version: "asset-swap-directed" as never,
         };
 
         const { restored } = await restoreWith(indexer, funding.txid, [
-            answering([{ fundingTxid: funding.txid, binding: takerless }]),
+            answering([{ fundingTxid: funding.txid, binding: removed }]),
             packetRecoverySource(indexer),
         ]);
 
@@ -940,13 +937,7 @@ describe("restoreAssetSwaps — reopening records the scan left pending", () => 
     });
 
     it("re-answers a directed record that carries only its binding", async () => {
-        const { swapPkScript: _, ...terms } = makeOffer("want-asset", BigInt(992));
-        const taker = key("66");
-        const offer: Offer = {
-            ...terms,
-            taker,
-            swapPkScript: offerContract({ ...terms, taker }, OPERATOR_KEY).pkScript,
-        };
+        const { offer } = nonceBound(ASSET_SWAP_DIRECTED_NONCE_V2);
         const funding = fundingPsbt(offer);
         const deposit = { txid: funding.txid, vout: 0 };
         const fill = spendPsbt([{ offer, deposit, via: "fulfill" }]);
@@ -1057,5 +1048,132 @@ describe("restoreAssetSwaps — reopening records the scan left pending", () => 
         const result = await reask(indexer, [record(offer, funding.txid)]);
 
         expect(result.restored).toMatchObject([{ status: "recoverable" }]);
+    });
+});
+
+describe("a nonce deposit", () => {
+    const shapes = [ASSET_SWAP_DIRECTED_NONCE_V2] as const;
+
+    it.each(shapes)(
+        "restores a %s deposit from its packet and reads its spend",
+        async (version) => {
+            const { offer, script } = nonceBound(version);
+            const funding = fundingPsbt(offer);
+            const deposit = { txid: funding.txid, vout: 0 };
+            for (const [via, status] of [
+                ["fulfill", "fulfilled"],
+                ["cancel", "cancelled"],
+            ] as const) {
+                const spend = spendPsbt([{ offer, deposit, via, script }]);
+                const indexer = makeIndexer(
+                    [funding, spend],
+                    [spentVtxo(offer, funding.txid, spend.txid)],
+                );
+                const { restored } = await restoreAssetSwaps(
+                    indexer,
+                    [walletTx(funding.txid, "sent")],
+                    new Set(),
+                    { operatorPubkey: OPERATOR_KEY, hrp: "tark" },
+                );
+                expect(restored).toMatchObject([
+                    {
+                        status,
+                        binding: { version },
+                        swapAddress: script.address("tark", OPERATOR_KEY).encode(),
+                    },
+                ]);
+            }
+        },
+    );
+
+    it.each([
+        ["asset-swap-directed-nonce", assetRfqNonce("cd".repeat(32))],
+        ["asset-swap-directed", undefined],
+    ] as const)("leaves a deposit under the removed %s unread", async (_, nonce) => {
+        const { nonce: _v2, ...directed } = nonceBound(ASSET_SWAP_DIRECTED_NONCE_V2).offer;
+        const offer: Offer = {
+            ...directed,
+            ...(nonce && { nonce }),
+            swapPkScript: makeOffer("want-asset", BigInt(992)).swapPkScript,
+        };
+        const funding = fundingPsbt(offer);
+        const indexer = makeIndexer([funding], [depositVtxo(offer, funding.txid)]);
+
+        expect(await scan(indexer, [walletTx(funding.txid, "sent")])).toEqual({
+            restored: [],
+            scannedTxids: [],
+        });
+    });
+
+    it("restores a v2 deposit whose emulator key is no curve point", async () => {
+        const { offer, script } = nonceBound(ASSET_SWAP_DIRECTED_NONCE_V2, new Uint8Array(32));
+        const funding = fundingPsbt(offer);
+        const cancel = spendPsbt([
+            { offer, deposit: { txid: funding.txid, vout: 0 }, via: "cancel", script },
+        ]);
+        const indexer = makeIndexer(
+            [funding, cancel],
+            [spentVtxo(offer, funding.txid, cancel.txid)],
+        );
+
+        const { restored } = await scan(indexer, [walletTx(funding.txid, "sent")]);
+
+        expect(restored).toMatchObject([
+            { status: "cancelled", binding: { version: ASSET_SWAP_DIRECTED_NONCE_V2 } },
+        ]);
+    });
+
+    it.each(shapes)("re-answers a %s record from its binding or its offerHex", async (version) => {
+        const { offer, script } = nonceBound(version);
+        const funding = fundingPsbt(offer);
+        const fill = spendPsbt([
+            { offer, deposit: { txid: funding.txid, vout: 0 }, via: "fulfill", script },
+        ]);
+        const indexer = makeIndexer([fill], [spentVtxo(offer, funding.txid, fill.txid)]);
+        const binding = recordOfferBinding(bindingFromOffer(offer, OPERATOR_KEY));
+        expect(binding.version).toBe(version);
+        for (const covenant of [{ binding }, { offerHex: hex.encode(encodeOffer(offer)) }]) {
+            const record: AssetSwap = {
+                id: funding.txid,
+                fromAsset: "btc",
+                toAsset: ASSET_ID,
+                fromAmount: "10000",
+                toAmount: "992",
+                swapAddress: "",
+                swapPkScript: scriptOf(offer),
+                ...covenant,
+                fundingTxid: funding.txid,
+                status: "pending",
+                createdAt: 1_700_000_000_000,
+            };
+            const result = await restoreAssetSwaps(indexer, [], new Set([funding.txid]), {
+                operatorPubkey: OPERATOR_KEY,
+                scanned: new Set([funding.txid]),
+                reopen: [record],
+            });
+            expect(result.restored).toMatchObject([{ status: "fulfilled", spentTxid: fill.txid }]);
+        }
+    });
+
+    it("reads a nonce-v2 fill as no spend of an undirected deposit, and back", () => {
+        const plain = makeOffer("want-asset", BigInt(992));
+        const old = { offer: plain, script: offerContract(plain, OPERATOR_KEY) };
+        const v2 = nonceBound(ASSET_SWAP_DIRECTED_NONCE_V2);
+        const deposit = { txid: "ab".repeat(32), vout: 0 };
+        const fillOf = ({ offer, script }: ReturnType<typeof nonceBound>) =>
+            Transaction.fromPSBT(
+                base64.decode(spendPsbt([{ offer, deposit, via: "fulfill", script }]).psbt),
+            );
+        for (const [own, other] of [
+            [old, v2],
+            [v2, old],
+        ]) {
+            for (const source of [own.offer, bindingFromOffer(own.offer, OPERATOR_KEY)]) {
+                expect(classifySpend(source, OPERATOR_KEY, fillOf(own), deposit)).toBe("fulfilled");
+                expect(classifySpend(source, OPERATOR_KEY, fillOf(other), deposit)).toBe(
+                    "indeterminate",
+                );
+            }
+        }
     });
 });

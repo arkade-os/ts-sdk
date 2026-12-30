@@ -1,0 +1,84 @@
+{
+  "formatVersion": 1,
+  "contractName": "AnyoneRenews",
+  "constructorInputs": [
+    {
+      "name": "owner",
+      "type": "pubkey"
+    }
+  ],
+  "functions": [
+    {
+      "name": "renew",
+      "arkade": {
+        "inputs": [],
+        "asm": [
+          "OP_INSPECTVERSION",
+          "2",
+          "OP_NUMEQUALVERIFY",
+          "OP_PUSHCURRENTINPUTINDEX",
+          "1",
+          "OP_SUB",
+          "7",
+          "0",
+          "OP_TUNNEL"
+        ]
+      },
+      "leaves": [
+        {
+          "name": "renew",
+          "witness": [
+            {
+              "name": "operatorSig",
+              "type": "signature",
+              "encoding": "schnorr-64",
+              "injected": true
+            }
+          ],
+          "asm": [
+            "<OPERATOR_KEY:renew>",
+            "OP_CHECKSIG"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "unilateral",
+      "leaves": [
+        {
+          "name": "unilateral",
+          "witness": [
+            {
+              "name": "ownerSig",
+              "type": "signature",
+              "encoding": "schnorr-64"
+            }
+          ],
+          "asm": [
+            "<OPERATOR_EXIT_DELAY>",
+            "OP_CHECKSEQUENCEVERIFY",
+            "OP_DROP",
+            "<owner>",
+            "OP_CHECKSIG"
+          ]
+        }
+      ]
+    }
+  ],
+  "codeHash": "sha256:9a9fab546612186889cebf7ec3711db93141b99eaf9acad26460ad4890e8c10a",
+  "source": {
+    "entry": "anyone_renews.ark",
+    "files": {
+      "anyone_renews.ark": "pragma arkade ^0.1.0;\n\n// A coin anyone may renew into a new batch without the owner's key.\ncontract AnyoneRenews(pubkey owner) {\n  function renew() {\n    require(tx.version == 2, \"intent only\");\n    require(this.tunnel(this.activeInputIndex - 1), \"tunnel\");\n  }\n\n  function unilateral(signature ownerSig) tapscript {\n    require(older(operatorExitDelay));\n    require(checkSig(ownerSig, owner));\n  }\n}\n"
+    }
+  },
+  "compiler": {
+    "name": "arkadec",
+    "version": "0.1.0",
+    "options": {
+      "optimize": true
+    }
+  },
+  "updatedAt": "2026-12-28T16:15:33.227+00:00",
+  "fingerprint": "sha256:7212e5aa3c6c1d9e10cdd028b0087feb0f18d3b65e0a23bba6c544c3cc612cc6"
+}

@@ -15,7 +15,7 @@
             "renewal_window": "805101"
         }
     },
-    "cosignerPubkey": "022f8bde4d1a07209355b4a7250a5c5128e88b84bddc619ab7cba8d569b240efe4",
+    "batchCosignerPubkey": "022f8bde4d1a07209355b4a7250a5c5128e88b84bddc619ab7cba8d569b240efe4",
     "emulatorPubkey": "02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
     "owner": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
     "renewal": {
@@ -33,5 +33,25 @@
             "renewal_window": "805101"
         }
     },
-    "serverPubkey": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+    "operatorPubkey": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+    "operatorOnly": {
+        "renewal": {
+            "templateId": "c5ddd38b46ed6291f7936a75bb8e228dfaceda4e0929d4af3d71b8bf9470ac6d",
+            "pkScript": "512092acca5d88a032d498a8250bc3985a20b38c6a5b8fec88a7fb0f022ae25a8964",
+            "tapscripts": [
+                "20692909946278381e701ab76ddc9e2288bf7a5b40c2d0a63d751a53abc41e0bbeac",
+                "20c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5ad2079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ac",
+                "03010040b27520c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5ac"
+            ]
+        },
+        "boarding": {
+            "templateId": "da76a9155c5e29919b83d099062d176bf416e3c2449148ca8b13c09268f30fe2",
+            "pkScript": "51200df0eba7315587c257eeb4c7a10c79e1f7bd8f30a3f432666f6574a0c6cba62e",
+            "tapscripts": [
+                "2075f6cfc251b10c5b349373c0b7c325e6a7aa149c56e5cdbc3f912cc2b195fcb9ac",
+                "20c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5ad2079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ac",
+                "03020040b27520c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5ac"
+            ]
+        }
+    }
 }

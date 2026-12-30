@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+import { RestoreQueue } from "../src/wallet/restoreQueue";
 import {
     VtxoManager,
     isVtxoExpiringSoon,
@@ -7,6 +8,7 @@ import {
     getExpiringAndRecoverableVtxos,
     MAX_VTXOS_PER_SETTLEMENT,
     capSettlementBatch,
+    selectTopUpForRecovery,
     SettlementConfig,
     RenewalSplit,
     RenewalSplitContext,
@@ -165,6 +167,91 @@ const createMockVtxo = (
         tapTree: new Uint8Array(),
     } as any;
 };
+
+describe("selectTopUpForRecovery", () => {
+    const coin = (id: string, value: number) => ({ txid: id, vout: 0, value });
+    const netOf = (...coins: ReturnType<typeof coin>[]) =>
+        new Map(coins.map((c) => [`${c.txid}:0`, BigInt(c.value)]));
+    const clearsDust = (subtotal: bigint) => subtotal >= 1000n;
+    const ids = (coins: { txid: string }[]) => coins.map((c) => c.txid);
+
+    it("takes the smallest single coin that clears dust", () => {
+        const recovery = [coin("r", 300)];
+        const pool = [coin("a", 5000), coin("b", 700), coin("c", 600)];
+        const picked = selectTopUpForRecovery(
+            recovery,
+            pool,
+            netOf(...recovery, ...pool),
+            clearsDust,
+            -1n,
+        );
+        expect(ids(picked!.topUp)).toEqual(["b"]);
+        expect(picked!.recovery).toEqual(recovery);
+    });
+
+    it("accumulates largest-first when no single coin suffices", () => {
+        const recovery = [coin("r", 300)];
+        const pool = [coin("a", 200), coin("b", 400), coin("c", 300)];
+        const picked = selectTopUpForRecovery(
+            recovery,
+            pool,
+            netOf(...recovery, ...pool),
+            clearsDust,
+            -1n,
+        );
+        expect(ids(picked!.topUp)).toEqual(["b", "c"]);
+    });
+
+    it("skips a coin that would breach vtxoMaxAmount", () => {
+        const recovery = [coin("r", 300)];
+        const pool = [coin("a", 5000), coin("b", 800)];
+        const picked = selectTopUpForRecovery(
+            recovery,
+            pool,
+            netOf(...recovery, ...pool),
+            clearsDust,
+            2000n,
+        );
+        expect(ids(picked!.topUp)).toEqual(["b"]);
+    });
+
+    it("combines smaller coins when every coin that suffices alone breaches vtxoMaxAmount", () => {
+        const recovery = [coin("r", 300)];
+        const pool = [coin("a", 5000), coin("b", 400), coin("c", 400)];
+        const picked = selectTopUpForRecovery(
+            recovery,
+            pool,
+            netOf(...recovery, ...pool),
+            clearsDust,
+            1200n,
+        );
+        expect(ids(picked!.topUp)).toEqual(["b", "c"]);
+    });
+
+    it("drops the smallest recovery input when the batch is full", () => {
+        const recovery = Array.from({ length: MAX_VTXOS_PER_SETTLEMENT }, (_, i) =>
+            coin(`r${i}`, 10),
+        );
+        const pool = [coin("a", 2000)];
+        const picked = selectTopUpForRecovery(
+            recovery,
+            pool,
+            netOf(...recovery, ...pool),
+            clearsDust,
+            -1n,
+        );
+        expect(picked!.recovery).toEqual(recovery.slice(0, -1));
+        expect(ids(picked!.topUp)).toEqual(["a"]);
+    });
+
+    it("returns null when the pool can't reach dust", () => {
+        const recovery = [coin("r", 300)];
+        const pool = [coin("a", 200)];
+        expect(
+            selectTopUpForRecovery(recovery, pool, netOf(...recovery, ...pool), clearsDust, -1n),
+        ).toBeNull();
+    });
+});
 
 describe("capSettlementBatch", () => {
     const make = (values: number[]) => values.map((value, i) => ({ value, id: i }));
@@ -1919,6 +2006,7 @@ describe("SettlementConfig", () => {
                 reservationWrites: new Set(),
                 _vtxoManager: { dispose: managerDispose },
                 _contractManager: { dispose: contractManagerDispose },
+                _restores: new RestoreQueue(),
             });
 
             await wallet.dispose();
@@ -2461,7 +2549,7 @@ describe("VtxoManager - Boarding UTXO Sweep", () => {
             await (manager as any).pollBoardingUtxos();
 
             expect(error).toHaveBeenCalledWith(
-                "Error refreshing the Executor watches:",
+                "Error refreshing the executor watches:",
                 expect.any(Error),
             );
             error.mockRestore();
@@ -2950,6 +3038,41 @@ describe("VtxoManager - Periodic settle cooldown", () => {
         } finally {
             nowSpy.mockRestore();
         }
+    });
+
+    describe("destination of a periodic settle", () => {
+        const OWN =
+            "tark1qpt0syx7j0jspe69kldtljet0x9jz6ns4xw70m0w0xl30yfhn0mzmxz6yz8rduexx9sv73mqth7ecy8rtzcgm498kad3avmhyhmy097ew6h83g";
+        const TWIN =
+            "tark1qpumuen7l8wthtz45p3ftn58pvrs9xlumvkuu2xet8egzkcklqte34q663w07ee67632l8kxg3tlxr9xcd9ywfg6rswue7wz7wum7wygwf5ygk";
+
+        const settleOutputs = async (value: number, outputFee: string) => {
+            const utxo = makeUnexpiredUtxo(value);
+            const wallet = buildBoardingWallet([utxo]);
+            wallet.arkProvider.getInfo.mockResolvedValue({
+                fees: { intentFee: { offchainOutput: outputFee } },
+            });
+            // the Executor renews more than 500
+            wallet.renewalAddress = vi
+                .fn()
+                .mockImplementation(async (amount: bigint) => (amount > 500n ? TWIN : OWN));
+            const manager = new VtxoManager(wallet, { boardingUtxoSweep: false });
+            manager.dispose();
+            await (manager as any).runPeriodicSettle([utxo]);
+            return (wallet.settle as any).mock.calls[0][0].outputs;
+        };
+
+        it("pays the own address when the output fee takes it to what the Executor cannot renew", async () => {
+            expect(await settleOutputs(1000, "amount * 0.5")).toEqual([
+                { address: OWN, amount: 500n },
+            ]);
+        });
+
+        it("pays the renewal contract when the net amount is still renewable", async () => {
+            expect(await settleOutputs(10_000, "amount * 0.01")).toEqual([
+                { address: TWIN, amount: 9900n },
+            ]);
+        });
     });
 
     it("grows cooldown exponentially with consecutive failures (capped)", async () => {

@@ -137,7 +137,7 @@ describe("server-info digest mismatch across a real signer rotation", () => {
         try {
             // The wallet derived its server key from the baseline (A) signer,
             // and `Wallet.create`'s getInfo cached A's server-info digest.
-            expect(hex.encode(wallet.arkServerPublicKey)).toBe(fromX);
+            expect(hex.encode(wallet.operatorPubkey)).toBe(fromX);
             const probe = wallet.arkProvider as unknown as DigestProbe;
             const digestA = probe._digest;
             expect(digestA).not.toBe("");
@@ -205,11 +205,11 @@ describe("server-info digest mismatch across a real signer rotation", () => {
             // The wallet's serialized onServerInfoChanged handler re-derived
             // onto B (refreshDeprecatedSigners + rotateServerSigner). It runs
             // async off the emit, so poll for the flip.
-            await waitFor(async () => hex.encode(wallet.arkServerPublicKey) === toX, {
+            await waitFor(async () => hex.encode(wallet.operatorPubkey) === toX, {
                 timeout: 30_000,
                 interval: 500,
             });
-            expect(hex.encode(wallet.arkServerPublicKey)).toBe(toX);
+            expect(hex.encode(wallet.operatorPubkey)).toBe(toX);
 
             // Recovery: the digest is now fresh, so a rebuilt mutating request
             // no longer DIGEST_MISMATCHes. It may still fail for an unrelated

@@ -6,7 +6,7 @@ import {
 } from "./indexer";
 import { isFetchTimeoutError } from "./ark";
 import { getExpoFetch, sseStreamIterator } from "./expoUtils";
-import { DEFAULT_ARKADE_SERVER_URL } from "../networks";
+import { DEFAULT_OPERATOR_URL } from "../networks";
 import { sdkVersionHeaders } from "../utils/sdkVersionHeaders";
 
 /**
@@ -23,7 +23,7 @@ import { sdkVersionHeaders } from "../utils/sdkVersionHeaders";
  * ```
  */
 export class ExpoIndexerProvider extends RestIndexerProvider {
-    constructor(serverUrl: string = DEFAULT_ARKADE_SERVER_URL) {
+    constructor(serverUrl: string = DEFAULT_OPERATOR_URL) {
         super(serverUrl);
     }
 

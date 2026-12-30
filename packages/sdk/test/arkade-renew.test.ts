@@ -6,7 +6,7 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@scure/btc-signer/utils.js";
 import { arkade, CSVMultisigTapscript, networks, type VirtualCoin } from "../src";
 import { Transaction } from "../src/utils/transaction";
-import { ConditionWitness, getArkPsbtFields } from "../src/utils/unknownFields";
+import { OperatorKeyTweak, ConditionWitness, getArkPsbtFields } from "../src/utils/unknownFields";
 import { Extension } from "../src/extension";
 import { AssetGroup, AssetId, AssetInput, AssetOutput, Packet } from "../src/extension/asset";
 import { SettlementEventType } from "../src/providers/ark";
@@ -20,14 +20,19 @@ vi.mock("../src/arkade/batch", async (importOriginal) => {
 });
 
 const xOnly = () => schnorr.getPublicKey(schnorr.utils.randomSecretKey());
-const renewable = arkade.programFromArtifact(
-    JSON.parse(
-        readFileSync(
-            new URL("./fixtures/arkadec/renewable.artifact.json", import.meta.url),
-            "utf8",
+const emulatorPubkey = "02" + hex.encode(xOnly());
+const fixture = (name: string) =>
+    arkade.programFromArtifact(
+        JSON.parse(
+            readFileSync(
+                new URL(`./fixtures/arkadec/${name}.artifact.json`, import.meta.url),
+                "utf8",
+            ),
         ),
-    ),
-);
+    );
+const renewable = fixture("anyone_renews");
+/** Its covenant is `requireRenewal`, which refuses every proof but a `register` one. */
+const registerOnly = fixture("register_only");
 
 /** `renewable` whose `renew` leaf also requires `tapscript` (a condition, a timelock, ...). */
 function renewableWith(
@@ -55,6 +60,7 @@ const hashlocked = renewableWith({ asm: ["SHA256", "$hash", "EQUAL"], witness: [
 async function keeper(
     stream: (signal: AbortSignal) => AsyncIterableIterator<never>,
     info: Record<string, unknown> = {},
+    operatorCosigns = false,
 ) {
     const server = xOnly();
     const registerIntent = vi.fn(async () => "intent-1");
@@ -82,8 +88,10 @@ async function keeper(
             submitSignedForfeitTxs: vi.fn(),
         } as any,
         emulator: { submitIntent: vi.fn(async ({ proof }) => proof) } as any,
+        emulatorPubkey,
         indexer: { getVtxos: vi.fn(), getVirtualTxs },
         network: networks.regtest,
+        ...(operatorCosigns ? { emulatorPubkey: "02" + hex.encode(server) } : {}),
     });
     const contract = ark.contract(renewable, { owner: xOnly() });
     const coin = {
@@ -142,7 +150,7 @@ describe("renewProgramContractOutputs", () => {
         expect(deleteIntent).toHaveBeenCalledTimes(1);
     });
 
-    it("refuses a covenant leaf that needs a key besides the server's", async () => {
+    it("refuses a function with Arkade Script that needs a key besides the operator's", async () => {
         const { ark, registerIntent } = await keeper(() => {
             throw new Error("no stream expected");
         });
@@ -167,9 +175,28 @@ describe("renewProgramContractOutputs", () => {
         } as unknown as VirtualCoin;
 
         await expect(arkade.renewProgramContractOutputs(ark, [{ contract, coin }])).rejects.toThrow(
-            /needs a signature besides the server's/,
+            /needs a signature besides the operator's/,
         );
         expect(registerIntent).not.toHaveBeenCalled();
+    });
+
+    it("renews a contract whose function names the operator key only tweaked by its Arkade Script", async () => {
+        const { ark, target, registerIntent } = await keeper(
+            () =>
+                (async function* () {
+                    throw new Error("stream closed");
+                })(),
+            {},
+            true,
+        );
+        expect(target.contract.program.functions.renew.tapscript.signers).toEqual([
+            { tweak: "$operatorKey", fn: "renew" },
+        ]);
+
+        await expect(arkade.renewProgramContractOutputs(ark, [target])).rejects.toThrow(
+            /stream closed/,
+        );
+        expect(registerIntent).toHaveBeenCalledTimes(1);
     });
 
     it("registers no intent when the caller aborts while the proof is being signed", async () => {
@@ -200,7 +227,7 @@ describe("renewProgramContractOutputs", () => {
         delete (ark.arkProvider as { deleteIntent?: unknown }).deleteIntent;
 
         await expect(arkade.renewProgramContractOutputs(ark, [target])).rejects.toThrow(
-            /server provider lacks deleteIntent/,
+            /operator provider lacks deleteIntent/,
         );
         expect(ark.emulator!.submitIntent).not.toHaveBeenCalled();
         expect(registerIntent).not.toHaveBeenCalled();
@@ -297,6 +324,81 @@ describe("renewProgramContractOutputs", () => {
         expect(registerIntent).toHaveBeenCalledTimes(1);
     });
 
+    it("registers without the emulator once the operator holds the emulator key", async () => {
+        const { ark, target, registerIntent } = await keeper(
+            () =>
+                (async function* () {
+                    throw new Error("stream closed");
+                })(),
+            { deprecatedSigners: [{ pubkey: emulatorPubkey, cutoffDate: 0n }] },
+        );
+
+        await expect(arkade.renewProgramContractOutputs(ark, [target])).rejects.toThrow(
+            /stream closed/,
+        );
+        expect(ark.emulator!.submitIntent).not.toHaveBeenCalled();
+        expect(registerIntent).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        ["renew", "renew them separately"],
+        ["missing", "missing has no Arkade Script"],
+        ["unilateral", "unilateral has no Arkade Script"],
+    ])("rejects mixed operator and emulator targets with second function %s", async (fn, error) => {
+        const { ark, target, registerIntent } = await keeper(() => (async function* () {})());
+        const viaOperator = new arkade.ArkadeContract(ark, renewable, target.contract.args, {
+            operatorKey: ark.operatorKey,
+            emulatorKey: ark.operatorKey,
+        });
+        const coin = {
+            ...mintCoin(6000),
+            script: hex.encode(viaOperator.pkScript),
+            status: { confirmed: true },
+        } as unknown as VirtualCoin;
+
+        await expect(
+            arkade.renewProgramContractOutputs(ark, [target, { contract: viaOperator, coin, fn }]),
+        ).rejects.toThrow(error);
+        expect(registerIntent).not.toHaveBeenCalled();
+    });
+
+    it("refuses a leaf that needs both co-signers, before signing", async () => {
+        const { ark, target, registerIntent } = await keeper(() => {
+            throw new Error("no stream expected");
+        });
+        const { renew } = renewable.functions;
+        // The operator key tweaked by `renew`'s script, beside the emulator splice.
+        const contract = new arkade.ArkadeContract(
+            ark,
+            {
+                ...renewable,
+                functions: {
+                    ...renewable.functions,
+                    renew: {
+                        ...renew,
+                        tapscript: {
+                            ...renew.tapscript,
+                            signers: [{ tweak: "$operatorKey", fn: "renew" }],
+                            emulator: "renew",
+                        },
+                    },
+                },
+            } as arkade.Program,
+            target.contract.args,
+        );
+        const coin = {
+            ...mintCoin(5000),
+            script: hex.encode(contract.pkScript),
+            status: { confirmed: true },
+        } as unknown as VirtualCoin;
+
+        await expect(arkade.renewProgramContractOutputs(ark, [{ contract, coin }])).rejects.toThrow(
+            "renew: the leaf needs the operator's and the emulator's co-signatures, and no submit path collects both",
+        );
+        expect(ark.emulator!.submitIntent).not.toHaveBeenCalled();
+        expect(registerIntent).not.toHaveBeenCalled();
+    });
+
     it("keeps each coin's assets at its output, grouped by asset", async () => {
         const { ark, target, registerIntent } = await keeper(() =>
             (async function* () {
@@ -365,6 +467,46 @@ describe("renewProgramContractOutputs", () => {
         const { proof } = (registerIntent.mock.calls[0] as unknown[])[0] as { proof: string };
         const tx = Transaction.fromPSBT(base64.decode(proof));
         expect(getArkPsbtFields(tx, 1, ConditionWitness)).toEqual([[PREIMAGE]]);
+    });
+
+    it("reveals the other Arkade Script hashes on the proof input when a function names only the tweaked operator key", async () => {
+        const { ark, target, registerIntent } = await keeper(() =>
+            (async function* () {
+                throw new Error("stream closed");
+            })(),
+        );
+        const sweep = ["INSPECTVERSION", 2, "NUMEQUAL"] as arkade.AsmToken[];
+        const contract = ark.contract(
+            {
+                ...renewable,
+                functions: {
+                    ...renewable.functions,
+                    sweep: {
+                        tapscript: {
+                            signers: [{ tweak: "$operatorKey", fn: "sweep" }],
+                            emulator: null,
+                        },
+                        arkadeScript: { asm: sweep },
+                    },
+                },
+            } as arkade.Program,
+            { owner: xOnly() },
+        );
+        const coin = {
+            ...mintCoin(5000),
+            script: hex.encode(contract.pkScript),
+            status: { confirmed: true },
+        } as unknown as VirtualCoin;
+
+        await expect(
+            arkade.renewProgramContractOutputs(ark, [target, { contract, coin }]),
+        ).rejects.toThrow(/stream closed/);
+        const { proof } = (registerIntent.mock.calls[0] as unknown[])[0] as { proof: string };
+        const tx = Transaction.fromPSBT(base64.decode(proof));
+        expect(getArkPsbtFields(tx, 1, OperatorKeyTweak)).toEqual([]);
+        expect(getArkPsbtFields(tx, 2, OperatorKeyTweak)).toEqual([
+            [arkade.arkadeScriptHash(arkade.resolveAsm(sweep, {}))],
+        ]);
     });
 
     it("refuses a renew leaf whose witness needs a call argument", async () => {
@@ -482,6 +624,48 @@ describe("renewProgramContractOutputs", () => {
         );
         expect(warn).toHaveBeenCalledTimes(1);
         warn.mockRestore();
+    });
+
+    /** A `requireRenewal` coin, and an emulator that refuses to sign `refused` proofs. */
+    async function registerOnlyCoin(refused: "register" | "delete") {
+        const { ark, registerIntent, deleteIntent } = await keeper(() =>
+            (async function* () {
+                throw new Error("stream closed");
+            })(),
+        );
+        vi.mocked(ark.emulator!.submitIntent).mockImplementation(async ({ proof, message }) => {
+            if (message.type === refused) throw new Error(`refused the ${refused} proof`);
+            return proof;
+        });
+        const contract = ark.contract(registerOnly, { owner: xOnly() });
+        const coin = {
+            ...mintCoin(5000),
+            script: hex.encode(contract.pkScript),
+            status: { confirmed: true },
+        } as unknown as VirtualCoin;
+        return { ark, target: { contract, coin }, registerIntent, deleteIntent };
+    }
+
+    it("registers without a delete proof when the covenant refuses one, and warns on failure", async () => {
+        const { ark, target, registerIntent, deleteIntent } = await registerOnlyCoin("delete");
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+        await expect(arkade.renewProgramContractOutputs(ark, [target])).rejects.toThrow(
+            /stream closed/,
+        );
+        expect(registerIntent).toHaveBeenCalledTimes(1);
+        expect(deleteIntent).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledTimes(1);
+        warn.mockRestore();
+    });
+
+    it("registers nothing when the emulator refuses the register proof", async () => {
+        const { ark, target, registerIntent } = await registerOnlyCoin("register");
+
+        await expect(arkade.renewProgramContractOutputs(ark, [target])).rejects.toThrow(
+            /refused the register proof/,
+        );
+        expect(registerIntent).not.toHaveBeenCalled();
     });
 
     it("leaves no listener on the caller's signal", async () => {

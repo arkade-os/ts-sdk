@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { IndexerUtxosUnsupportedError, RestIndexerProvider, configureEventSource } from "../src";
+import { RestIndexerProvider, configureEventSource } from "../src";
 import { isEventSourceError } from "../src/providers/utils";
 import { MockEventSource } from "./mocks/eventSource";
 import { jsonResponse } from "./helpers/response";
@@ -21,6 +21,58 @@ describe("RestIndexerProvider", () => {
     afterEach(() => {
         vi.unstubAllGlobals();
         configureEventSource(undefined);
+    });
+
+    describe("getAssetDetails", () => {
+        const assetId = "ab".repeat(32) + "0000";
+        const asset = { assetId, supply: "77", metadata: "01067469636b657203414243" };
+
+        it("shares only overlapping reads and decodes independent metadata", async () => {
+            mockFetch.mockImplementation(() => Promise.resolve(jsonResponse(asset)));
+            const provider = new RestIndexerProvider();
+            const results = await Promise.all(
+                Array.from({ length: 12 }, () => provider.getAssetDetails(assetId)),
+            );
+            expect(mockFetch).toHaveBeenCalledTimes(1);
+            expect(results[0].supply).toBe(77n);
+            expect(results[0].metadata).toEqual({ ticker: "ABC" });
+            expect(results[0].metadata).not.toBe(results[1].metadata);
+
+            mockFetch.mockResolvedValueOnce(jsonResponse({ ...asset, supply: "78" }));
+            expect((await provider.getAssetDetails(assetId)).supply).toBe(78n);
+            expect(mockFetch).toHaveBeenCalledTimes(2);
+        });
+
+        it("keeps different assets and provider instances separate", async () => {
+            const other = "cd".repeat(32) + "0000";
+            mockFetch.mockImplementation((url: string) =>
+                Promise.resolve(jsonResponse({ ...asset, assetId: url.split("/").pop() })),
+            );
+            const provider = new RestIndexerProvider();
+            const results = await Promise.all([
+                provider.getAssetDetails(assetId),
+                provider.getAssetDetails(other),
+                new RestIndexerProvider().getAssetDetails(assetId),
+            ]);
+            expect(results.map((result) => result.assetId)).toEqual([assetId, other, assetId]);
+            expect(mockFetch).toHaveBeenCalledTimes(3);
+        });
+
+        it("drops a failed shared read so the next call can recover", async () => {
+            mockFetch
+                .mockResolvedValueOnce(jsonResponse({}))
+                .mockResolvedValueOnce(jsonResponse(asset));
+            const provider = new RestIndexerProvider();
+            const first = provider.getAssetDetails(assetId);
+            const second = provider.getAssetDetails(assetId);
+            await Promise.all(
+                [first, second].map((read) =>
+                    expect(read).rejects.toThrow("Invalid get asset response"),
+                ),
+            );
+            expect((await provider.getAssetDetails(assetId)).supply).toBe(77n);
+            expect(mockFetch).toHaveBeenCalledTimes(2);
+        });
     });
 
     describe("getVtxos", () => {
@@ -367,6 +419,53 @@ describe("RestIndexerProvider", () => {
         });
     });
 
+    describe("getVirtualTxs", () => {
+        it("sends txids and pagination as query params", async () => {
+            mockFetch.mockResolvedValueOnce(jsonResponse({ txs: ["deadbeef"] }));
+
+            const provider = new RestIndexerProvider("http://localhost:7070");
+            const res = await provider.getVirtualTxs(["aa".repeat(32), "bb".repeat(32)], {
+                pageIndex: 2,
+                pageSize: 10,
+            });
+
+            const url = new URL(mockFetch.mock.calls[0][0]);
+            expect(url.pathname).toBe("/v1/indexer/virtualTxs");
+            expect(url.searchParams.getAll("txids")).toEqual(["aa".repeat(32), "bb".repeat(32)]);
+            expect(url.searchParams.get("page.index")).toBe("2");
+            expect(url.searchParams.get("page.size")).toBe("10");
+            expect(res.txs).toEqual(["deadbeef"]);
+        });
+
+        it("answers an empty txid list without a request", async () => {
+            const provider = new RestIndexerProvider("http://localhost:7070");
+
+            await expect(provider.getVirtualTxs([])).resolves.toEqual({ txs: [] });
+            expect(mockFetch).not.toHaveBeenCalled();
+        });
+
+        it("throws on a server error", async () => {
+            mockFetch.mockResolvedValueOnce(
+                jsonResponse({}, { status: 400, statusText: "Bad Request" }),
+            );
+            const provider = new RestIndexerProvider("http://localhost:7070");
+
+            await expect(provider.getVirtualTxs(["aa".repeat(32)])).rejects.toThrow(
+                "Failed to fetch virtual txs: Bad Request",
+            );
+            expect(mockFetch).toHaveBeenCalledTimes(1);
+        });
+
+        it("rejects a malformed response", async () => {
+            mockFetch.mockResolvedValueOnce(jsonResponse({ txs: [1] }));
+            const provider = new RestIndexerProvider("http://localhost:7070");
+
+            await expect(provider.getVirtualTxs(["aa".repeat(32)])).rejects.toThrow(
+                "Invalid virtual txs data received",
+            );
+        });
+    });
+
     describe("getUtxos", () => {
         const spender = "cc".repeat(32);
         const wireUtxo = (spend: Record<string, unknown>) => ({
@@ -446,20 +545,15 @@ describe("RestIndexerProvider", () => {
             expect(mockFetch).not.toHaveBeenCalled();
         });
 
-        it("reports a server without the route, then stops asking", async () => {
+        it("throws on a server error", async () => {
             mockFetch.mockResolvedValueOnce(
-                jsonResponse({ code: 5, message: "Not Found", details: [] }, { status: 404 }),
+                jsonResponse({}, { status: 404, statusText: "Not Found" }),
             );
             const provider = new RestIndexerProvider("http://localhost:7070");
-            const query = { outpoints: [{ txid: "aa".repeat(32), vout: 0 }] };
 
-            await expect(provider.getUtxos(query)).rejects.toBeInstanceOf(
-                IndexerUtxosUnsupportedError,
-            );
-            await expect(provider.getUtxos(query)).rejects.toBeInstanceOf(
-                IndexerUtxosUnsupportedError,
-            );
-            expect(mockFetch).toHaveBeenCalledTimes(1);
+            await expect(
+                provider.getUtxos({ outpoints: [{ txid: "aa".repeat(32), vout: 0 }] }),
+            ).rejects.toThrow("Failed to fetch utxos: Not Found");
         });
 
         it.each([

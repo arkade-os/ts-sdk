@@ -4,7 +4,7 @@ import { hex } from "@scure/base";
 import { Identity, ReadonlyIdentity } from ".";
 import { assertAllowedSighashTypes, Transaction } from "../utils/transaction";
 import { SignerSession, TreeSignerSession } from "../tree/signingSession";
-import { schnorr, signAsync } from "@noble/secp256k1";
+import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
 
 // SIGHASH_NONE / SIGHASH_SINGLE do not commit to the outputs we intend to
 // fund, so a PSBT we did not build must never talk us into one.
@@ -108,8 +108,8 @@ export class SingleKey implements Identity {
         message: Uint8Array,
         signatureType: "schnorr" | "ecdsa" = "schnorr",
     ): Promise<Uint8Array> {
-        if (signatureType === "ecdsa") return signAsync(message, this.key, { prehash: false });
-        return schnorr.signAsync(message, this.key);
+        if (signatureType === "ecdsa") return secp256k1.sign(message, this.key, { prehash: false });
+        return schnorr.sign(message, this.key);
     }
 
     /**
@@ -122,7 +122,7 @@ export class SingleKey implements Identity {
      * unrecoverable, and the loss would only surface at claim time.
      */
     async signSchnorrDeterministic(messageHash: Uint8Array): Promise<Uint8Array> {
-        return schnorr.signAsync(messageHash, this.key, new Uint8Array(32));
+        return schnorr.sign(messageHash, this.key, new Uint8Array(32));
     }
 
     async toReadonly(): Promise<ReadonlySingleKey> {

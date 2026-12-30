@@ -1,7 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { hex } from "@scure/base";
 import { Script } from "@scure/btc-signer";
-import { Wallet, SingleKey, RestOperatorProvider, type Recipient } from "../src";
+import {
+    Wallet,
+    SingleKey,
+    RestOperatorProvider,
+    type Recipient,
+    ESPLORA_URL,
+    EsploraProvider,
+} from "../src";
 import { VtxoScript } from "../src/script/base";
 import { ArkAddress } from "../src/script/address";
 import {
@@ -119,6 +126,33 @@ describe("validateRecipients address binding", () => {
             makeContext(),
         );
         expect(validated).toHaveLength(1);
+    });
+
+    const assets = [{ assetId: "00".repeat(34), amount: 1n }];
+    const address = () => encodeAddr(SERVER_XONLY, "tark");
+
+    it("rejects an asset recipient below dust", () => {
+        expect(() =>
+            validateRecipients([{ address: address(), amount: 999, assets }], 1000, makeContext()),
+        ).toThrow(/Asset recipient amount 999 is below dust 1000/);
+    });
+
+    it("defaults an asset recipient with no amount to dust", () => {
+        const [validated] = validateRecipients(
+            [{ address: address(), assets }],
+            1000,
+            makeContext(),
+        );
+        expect(validated.amount).toBe(1000);
+    });
+
+    it("still routes a BTC recipient below dust to the subdust script", () => {
+        const [validated] = validateRecipients(
+            [{ address: address(), amount: 999 }],
+            1000,
+            makeContext(),
+        );
+        expect(validated.script).toEqual(ArkAddress.decode(address()).subdustPkScript);
     });
 });
 
@@ -244,6 +278,7 @@ describe("Wallet recipient address binding", () => {
         const wallet = await Wallet.create({
             identity: mockIdentity,
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         });
         const fetchCallsAfterCreate = mockFetch.mock.calls.length;
 
@@ -257,6 +292,7 @@ describe("Wallet recipient address binding", () => {
         const wallet = await Wallet.create({
             identity: mockIdentity,
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         });
 
         await expect(
@@ -282,6 +318,7 @@ describe("Wallet recipient address binding", () => {
         const wallet = await Wallet.create({
             identity: mockIdentity,
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         });
 
         const context = (
@@ -299,6 +336,7 @@ describe("Wallet recipient address binding", () => {
         const wallet = await Wallet.create({
             identity: mockIdentity,
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         });
 
         await expect(
@@ -347,6 +385,7 @@ describe("send with caller-selected vtxos", () => {
         Wallet.create({
             identity: mockIdentity,
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         });
 
     beforeEach(() => {
@@ -482,6 +521,7 @@ describe("send automatic asset selection", () => {
         const wallet = await Wallet.create({
             identity,
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         });
         vi.spyOn(wallet.arkProvider, "getInfo").mockResolvedValue({ vtxoMinAmount: 330n } as never);
         const assetA = "aa".repeat(34);
@@ -539,6 +579,7 @@ describe("send argument dispatch", () => {
         Wallet.create({
             identity: mockIdentity,
             arkProvider: new RestOperatorProvider("http://localhost:7070"),
+            onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         });
 
     beforeEach(() => {

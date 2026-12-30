@@ -1,22 +1,16 @@
-import { hex } from "@scure/base";
-import { hash160 } from "@scure/btc-signer/utils.js";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
     ExecutorEvent,
     ExitPackage,
-    networks,
     OnchainProvider,
     OnchainWallet,
     UnilateralExit,
-    VHTLC,
-    VHTLCContractHandler,
 } from "../../src";
 import {
     beforeEachFaucet,
     createTestArkWallet,
     createTestOnchainWallet,
     createVtxo,
-    execCommand,
     faucetOnchain,
     mineBlocks,
     waitFor,
@@ -24,13 +18,6 @@ import {
 
 describe("unilateral exit packages", () => {
     beforeEach(beforeEachFaucet, 20000);
-
-    let SERVER_KEY: Uint8Array;
-    beforeAll(() => {
-        const info = execCommand("curl -fsS --max-time 5 http://localhost:7070/v1/info");
-        const signerPubkey = JSON.parse(info).signerPubkey;
-        SERVER_KEY = hex.decode(signerPubkey).slice(1);
-    });
 
     /**
      * Run the executor to completion, mining on demand:
@@ -211,107 +198,6 @@ describe("unilateral exit packages", () => {
         expect(events.filter((e) => e.status === "failed")).toHaveLength(0);
         expect(events.filter((e) => e.kind === "sweep" && e.status === "confirmed")).toHaveLength(
             2,
-        );
-
-        await waitFor(
-            async () =>
-                (await confirmedBalance(feeWallet.provider, dest.wallet.address)) ===
-                pkg.totals.recoveredSats,
-            { timeout: 30_000 },
-        );
-    });
-
-    it("exits a vhtlc as receiver with the preimage (condition witness)", {
-        timeout: 300_000,
-    }, async () => {
-        const alice = await createTestArkWallet();
-        await createVtxo(alice, 30_000);
-        const bob = await createTestArkWallet();
-
-        const preimage = new TextEncoder().encode("exit-package-preimage");
-        const preimageHash = hash160(preimage);
-        const vhtlcParams = {
-            preimageHash,
-            sender: (await alice.identity.xOnlyPublicKey())!,
-            receiver: (await bob.identity.xOnlyPublicKey())!,
-            server: SERVER_KEY,
-            refundLocktime: 1000n,
-            unilateralClaimDelay: { type: "blocks", value: 9n } as const,
-            unilateralRefundDelay: { type: "blocks", value: 50n } as const,
-            unilateralRefundWithoutReceiverDelay: { type: "blocks", value: 50n } as const,
-        };
-        const vhtlcScript = new VHTLC.Script(vhtlcParams);
-        const vhtlcAddress = vhtlcScript.address(networks.regtest.hrp, SERVER_KEY).encode();
-
-        // fund the vhtlc in a settlement so the chain stays short
-        await alice.wallet.settle({
-            inputs: await alice.wallet.getVtxos(),
-            outputs: [{ address: vhtlcAddress, amount: 30_000n }],
-        });
-
-        // register the contract (with the preimage) in bob's repository.
-        // NOTE: registration goes straight to the repository, so this
-        // exercises the exit flow's explicit-outpoint path without any
-        // wallet-side VTXO tracking. It never goes through
-        // `ContractManager`, and so is untouched by the `vhtlc` handler's
-        // generic-spending gate, which filters generic selection only.
-        await bob.wallet.contractRepository.saveContract({
-            type: "vhtlc",
-            params: {
-                ...VHTLCContractHandler.serializeParams(vhtlcParams),
-                preimage: hex.encode(preimage),
-            },
-            script: hex.encode(vhtlcScript.pkScript),
-            address: vhtlcAddress,
-            state: "active",
-            createdAt: Date.now(),
-        });
-
-        // locate the funded vhtlc outpoint on the indexer
-        let outpoint: { txid: string; vout: number } | undefined;
-        await waitFor(
-            async () => {
-                const res = await bob.wallet.indexerProvider.getVtxos({
-                    scripts: [hex.encode(vhtlcScript.pkScript)],
-                    spendableOnly: true,
-                });
-                if (res.vtxos.length !== 1) return false;
-                outpoint = { txid: res.vtxos[0].txid, vout: res.vtxos[0].vout };
-                return true;
-            },
-            { timeout: 30_000 },
-        );
-
-        const feeWallet = await OnchainWallet.create(bob.identity, "regtest");
-        const dest = await createTestOnchainWallet();
-        const opts = {
-            wallet: bob.wallet,
-            onchainWallet: feeWallet,
-            sweepAddress: dest.wallet.address,
-            feeRate: 2,
-            vtxos: [outpoint!],
-        };
-
-        const quote = await UnilateralExit.estimate(opts);
-        const active = quote.vtxos.filter((v) => !v.skipped);
-        expect(active).toHaveLength(1);
-        expect(active[0].path).toBe("vhtlc:unilateral");
-        expect(active[0].delay).toEqual({ type: "blocks", value: 9 });
-
-        faucetOnchain(feeWallet.address, quote.totals.fundingRequiredSats + 20_000);
-        await waitFor(async () => (await feeWallet.getCoins()).some((c) => c.status.confirmed), {
-            timeout: 30_000,
-        });
-
-        const pkg = await UnilateralExit.prepare(opts);
-        mineBlocks(1);
-
-        // ground truth for condition-witness stack order: the sweep must
-        // be accepted by real consensus with [sig, preimage, script, cb]
-        const events = await driveExecutor(pkg, feeWallet.provider);
-        expect(events.filter((e) => e.status === "failed")).toHaveLength(0);
-        expect(events.filter((e) => e.kind === "sweep" && e.status === "confirmed")).toHaveLength(
-            1,
         );
 
         await waitFor(

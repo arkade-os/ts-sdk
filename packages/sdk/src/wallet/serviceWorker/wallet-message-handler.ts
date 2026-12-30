@@ -1,6 +1,7 @@
 import { hex } from "@scure/base";
 import { requiresWalletScope, walletOperation, type WalletRequestBinding } from "./wallet-request";
 import { OperatorInfo, OperatorProvider, SettlementEvent } from "../../providers/ark";
+import { isTransientOperatorError } from "../../providers/availability";
 import { GetVtxosOptions, IndexerProvider, PaginationOptions } from "../../providers/indexer";
 import { WalletRepository } from "../../repositories";
 import type {
@@ -19,8 +20,8 @@ import type {
     GetSpendablePathsOptions,
 } from "../../contracts/contractManager";
 import {
-    ArkadeBroadcaster,
-    ArkadeReader,
+    OutputIndexer,
+    SubmitProvider,
     GetOperatorInfoOptions,
     ArkTransaction,
     AssetDetails,
@@ -58,7 +59,11 @@ import {
 } from "../wallet";
 import { computeOffchainBalance, toWalletBalance } from "../balance";
 import { getDustAmount } from "../utils";
-import { captureSendDeadline, SendDeadlineExceededError } from "../sendDeadline";
+import {
+    captureSendDeadline,
+    OnchainCosignNotSubmittedError,
+    SendDeadlineExceededError,
+} from "../sendDeadline";
 import { captureInputExpiryFloor } from "../sendInputExpiry";
 import type { InputExpiryFloor } from "../index";
 import { isHDAllocationCapable, isHDWalletCapable } from "../hdWalletCapable";
@@ -215,8 +220,6 @@ export const DEFAULT_MESSAGE_TAG = "WALLET_UPDATER";
 export type RequestInitWallet = RequestEnvelope & {
     type: "INIT_WALLET";
     payload: {
-        arkServerUrl: string;
-        arkServerPublicKey?: string;
         lazyBoarding?: boolean;
     };
 };
@@ -263,7 +266,7 @@ export type ResponseGetOperatorInfo = ResponseEnvelope & {
     payload: { info: OperatorInfo };
 };
 
-// `getArkadeReader()`/`getArkadeBroadcaster()` proxied to the worker, which
+// `getOutputIndexer()`/`getSubmitProvider()` proxied to the worker, which
 // owns the providers. Named `INDEXER_*` rather than reusing `GET_VTXOS`: that
 // one answers the *wallet's own* outputs from repositories, while this is an
 // arbitrary-script query that reaches the operator. Same verb, different
@@ -285,7 +288,7 @@ export type RequestIndexerGetVirtualTxs = RequestEnvelope & {
 };
 export type ResponseIndexerGetVirtualTxs = ResponseEnvelope & {
     type: "INDEXER_VIRTUAL_TXS";
-    payload: Awaited<ReturnType<ArkadeReader["getVirtualTxs"]>>;
+    payload: Awaited<ReturnType<OutputIndexer["getVirtualTxs"]>>;
 };
 
 export type RequestSubmitTx = RequestEnvelope & {
@@ -294,7 +297,7 @@ export type RequestSubmitTx = RequestEnvelope & {
 };
 export type ResponseSubmitTx = ResponseEnvelope & {
     type: "SUBMIT_TX_SUCCESS";
-    payload: Awaited<ReturnType<ArkadeBroadcaster["submitTx"]>>;
+    payload: Awaited<ReturnType<SubmitProvider["submitTx"]>>;
 };
 
 export type RequestFinalizeTx = RequestEnvelope & {
@@ -329,6 +332,7 @@ export type ResponseGetSpendableVtxos = ResponseEnvelope & {
 
 export type RequestGetBoardingUtxos = RequestEnvelope & {
     type: "GET_BOARDING_UTXOS";
+    payload?: { selectable?: true };
 };
 
 export type RequestArkadeCash = RequestEnvelope & {
@@ -364,6 +368,7 @@ export type ResponseGetStatus = ResponseEnvelope & {
         walletInitialized: boolean;
         xOnlyPublicKey: Uint8Array | undefined;
         walletRequestBinding?: WalletRequestBinding;
+        supportsTimedOnchainCosign?: true;
         // Wallet-level provider-connection freshness (boot operator info source
         // composed with contract-manager sync health). Optional so a status
         // response can predate a fully wired worker; always set for an
@@ -381,6 +386,8 @@ export type ResponseGetContractSyncState = ResponseEnvelope & {
 };
 
 export type RequestClear = RequestEnvelope & { type: "CLEAR" };
+export type RequestDispose = RequestEnvelope & { type: "DISPOSE" };
+export type ResponseDispose = ResponseEnvelope & { type: "DISPOSE_SUCCESS" };
 export type ResponseClear = ResponseEnvelope & {
     type: "CLEAR_SUCCESS";
     payload: { cleared: boolean };
@@ -848,6 +855,11 @@ export type RequestCosignOnchainTx = RequestEnvelope & {
     /** Base64 PSBT. */
     payload: { psbt: string };
 };
+export type RequestCosignOnchainTxWithDeadline = RequestEnvelope & {
+    type: "COSIGN_ONCHAIN_TX_WITH_DEADLINE";
+    payload: { psbt: string; validUntil: number };
+};
+
 export type ResponseCosignOnchainTx = ResponseEnvelope & {
     type: "COSIGN_ONCHAIN_TX_SUCCESS";
     payload: { txid: string };
@@ -856,6 +868,20 @@ export type ResponseCosignOnchainTx = ResponseEnvelope & {
 export type RequestSendOnchain = RequestEnvelope & {
     type: "SEND_ONCHAIN";
     payload: SendOnchainParams;
+};
+/** A dry run of `SEND_ONCHAIN`: its own type, so it is never mistaken for a send. */
+export type RequestCanSendOnchain = RequestEnvelope & {
+    type: "CAN_SEND_ONCHAIN";
+    payload: SendOnchainParams;
+};
+export type ResponseCanSendOnchain = ResponseEnvelope & {
+    type: "CAN_SEND_ONCHAIN_SUCCESS";
+    payload: { can: boolean };
+};
+export type ResponseOnchainCosignNotSubmitted = ResponseEnvelope & {
+    type: "ONCHAIN_COSIGN_NOT_SUBMITTED";
+    error: Error;
+    payload: { validUntil: number };
 };
 export type ResponseSendOnchain = ResponseEnvelope & {
     type: "SEND_ONCHAIN_SUCCESS";
@@ -1008,7 +1034,7 @@ export type ResponseGetDeprecatedSignerStatus = ResponseEnvelope & {
 
 export type RequestRestoreWallet = RequestEnvelope & {
     type: "RESTORE_WALLET";
-    payload: { gapLimit?: number };
+    payload: { gapLimit?: number; ignoreBirthday?: boolean };
 };
 export type ResponseRestoreWallet = ResponseEnvelope & {
     type: "RESTORE_WALLET_SUCCESS";
@@ -1046,6 +1072,7 @@ export type WalletRequest =
     | RequestGetStatus
     | RequestGetContractSyncState
     | RequestClear
+    | RequestDispose
     | RequestReloadWallet
     | RequestSignTransaction
     | RequestCreateContract
@@ -1087,7 +1114,9 @@ export type WalletRequest =
     | RequestGetExpiredBoardingUtxos
     | RequestSweepExpiredBoardingUtxos
     | RequestCosignOnchainTx
+    | RequestCosignOnchainTxWithDeadline
     | RequestSendOnchain
+    | RequestCanSendOnchain
     | RequestMigrateDeprecatedSignerVtxos
     | RequestGetDeprecatedSignerStatus
     | RequestRestoreWallet
@@ -1120,6 +1149,7 @@ export type WalletUpdaterResponse = ResponseEnvelope & {
         | ResponseGetStatus
         | ResponseGetContractSyncState
         | ResponseClear
+        | ResponseDispose
         | ResponseReloadWallet
         | ResponseUtxoUpdate
         | ResponseVtxoUpdate
@@ -1166,7 +1196,9 @@ export type WalletUpdaterResponse = ResponseEnvelope & {
         | ResponseGetExpiredBoardingUtxos
         | ResponseSweepExpiredBoardingUtxos
         | ResponseCosignOnchainTx
+        | ResponseOnchainCosignNotSubmitted
         | ResponseSendOnchain
+        | ResponseCanSendOnchain
         | ResponseMigrateDeprecatedSignerVtxos
         | ResponseMigrateDeprecatedSignerVtxosEvent
         | ResponseGetDeprecatedSignerStatus
@@ -1218,8 +1250,11 @@ export class WalletMessageHandler
     private incomingFundsSubscription: (() => void) | undefined;
     private incomingFundsRegistrations = new WeakMap<object, Promise<void>>();
     private contractEventsSubscription: (() => void) | undefined;
+    private retryPendingTxs?: () => Promise<void>;
     private onNextTick: (() => WalletUpdaterResponse | null)[] = [];
-    private channel: { broadcast(response: WalletUpdaterResponse): void } | undefined;
+    private channel:
+        | { broadcast(response: WalletUpdaterResponse): void; release?(): Promise<void> }
+        | undefined;
 
     // One counter per subscription field, bumped exactly where that field is
     // dropped — never where a neighbour's is. They cannot be merged:
@@ -1253,6 +1288,9 @@ export class WalletMessageHandler
         ...params: Parameters<MessageHandler<WalletUpdaterRequest, WalletUpdaterResponse>["start"]>
     ): Promise<void> {
         const [services, repositories, channel] = params;
+        if (services.wallet?.serverInfoSource === "cache") {
+            await services.wallet.deferPendingTxRecovery();
+        }
         this.readonlyWallet = services.readonlyWallet;
         this.wallet = services.wallet;
         this.walletRequestBinding = services.walletRequestBinding
@@ -1263,6 +1301,7 @@ export class WalletMessageHandler
         this.walletRepository = repositories.walletRepository;
         this.channel = channel;
         this.onNextTick = [];
+        this.retryPendingTxs = undefined;
     }
 
     async stop() {
@@ -1278,6 +1317,7 @@ export class WalletMessageHandler
         this.channel = undefined;
         this.walletRequestBinding = undefined;
         this.onNextTick = [];
+        this.retryPendingTxs = undefined;
 
         if (this.incomingFundsSubscription) {
             this.incomingFundsSubscription();
@@ -1306,6 +1346,10 @@ export class WalletMessageHandler
     }
 
     async tick(_now: number) {
+        const retryPendingTxs = this.retryPendingTxs;
+        this.retryPendingTxs = undefined;
+        void retryPendingTxs?.();
+
         // Drain atomically: assigning [] after the await would re-clear anything
         // a concurrent stop()/clear() queued, and resurrect what it dropped.
         const pending = this.onNextTick.splice(0);
@@ -1475,6 +1519,7 @@ export class WalletMessageHandler
             // finished handler could still deliver.
             (message.type === "ARKADE_CASH" && isLongRunningCashAction(message.payload)) ||
             message.type === "COSIGN_ONCHAIN_TX" ||
+            message.type === "COSIGN_ONCHAIN_TX_WITH_DEADLINE" ||
             message.type === "SEND_ONCHAIN"
         );
     }
@@ -1496,6 +1541,11 @@ export class WalletMessageHandler
                     throw new Error("Invalid scoped wallet request");
                 }
                 const context = this.captureRequestContext(message.payload.binding);
+                if (request.type === "DISPOSE") {
+                    const release = this.channel?.release;
+                    await (release ? release() : this.stop());
+                    return this.tagged({ id: request.id, type: "DISPOSE_SUCCESS" });
+                }
                 if (request.type === "CLEAR" && this.longRunningOperations.size > 0) {
                     throw new Error(
                         "Cannot clear the wallet while a long-running operation such as a settlement is in progress",
@@ -1510,6 +1560,7 @@ export class WalletMessageHandler
                     this.contractEventsEpoch++;
                     this.boardingEpoch++;
                     this.onNextTick = [];
+                    this.retryPendingTxs = undefined;
                 }
                 const execution = pending
                     ? settledWithin(pending, this.drainBudgetMs).then((drained) => {
@@ -1613,7 +1664,7 @@ export class WalletMessageHandler
                             const report = await readArkadeCash(
                                 request.token,
                                 readonlyWallet.indexerProvider,
-                                await readonlyWallet.getArkadeInfo(),
+                                await readonlyWallet.getOperatorInfo(),
                                 readonlyWallet.onchainProvider,
                             );
                             return this.tagged({
@@ -1702,7 +1753,7 @@ export class WalletMessageHandler
                 }
                 case "INDEXER_GET_VTXOS": {
                     const { opts } = (message as RequestIndexerGetVtxos).payload;
-                    const reader = await readonlyWallet.getArkadeReader();
+                    const reader = await readonlyWallet.getOutputIndexer();
                     return this.tagged({
                         id,
                         type: "INDEXER_VTXOS",
@@ -1711,7 +1762,7 @@ export class WalletMessageHandler
                 }
                 case "INDEXER_GET_VIRTUAL_TXS": {
                     const { txids, opts } = (message as RequestIndexerGetVirtualTxs).payload;
-                    const reader = await readonlyWallet.getArkadeReader();
+                    const reader = await readonlyWallet.getOutputIndexer();
                     return this.tagged({
                         id,
                         type: "INDEXER_VIRTUAL_TXS",
@@ -1723,8 +1774,8 @@ export class WalletMessageHandler
                     // requireWallet, not readonlyWallet: a readonly worker must
                     // refuse to broadcast rather than answer with someone
                     // else's provider.
-                    const broadcaster = await this.requireWallet(context).getArkadeBroadcaster();
-                    const result = await broadcaster.submitTx(signedArkTx, checkpointTxs);
+                    const submitter = await this.requireWallet(context).getSubmitProvider();
+                    const result = await submitter.submitTx(signedArkTx, checkpointTxs);
                     return this.tagged({
                         id,
                         type: "SUBMIT_TX_SUCCESS",
@@ -1733,8 +1784,8 @@ export class WalletMessageHandler
                 }
                 case "FINALIZE_TX": {
                     const { arkTxid, finalCheckpointTxs } = (message as RequestFinalizeTx).payload;
-                    const broadcaster = await this.requireWallet(context).getArkadeBroadcaster();
-                    await broadcaster.finalizeTx(arkTxid, finalCheckpointTxs);
+                    const submitter = await this.requireWallet(context).getSubmitProvider();
+                    await submitter.finalizeTx(arkTxid, finalCheckpointTxs);
                     return this.tagged({ id, type: "FINALIZE_TX_SUCCESS" });
                 }
                 case "GET_BALANCE": {
@@ -1766,7 +1817,9 @@ export class WalletMessageHandler
                     if (!readonlyWallet) {
                         throw new WalletNotInitializedError();
                     }
-                    const utxos = await readonlyWallet.getBoardingUtxos();
+                    const utxos = message.payload?.selectable
+                        ? await readonlyWallet.getSelectableBoardingUtxos()
+                        : await readonlyWallet.getBoardingUtxos();
                     return this.tagged({
                         id,
                         type: "BOARDING_UTXOS",
@@ -1792,6 +1845,7 @@ export class WalletMessageHandler
                             walletInitialized: true,
                             xOnlyPublicKey: pubKey,
                             walletRequestBinding: binding,
+                            supportsTimedOnchainCosign: true,
                             providerConnectionState: readonlyWallet.getProviderConnectionState(),
                         },
                     });
@@ -2299,6 +2353,38 @@ export class WalletMessageHandler
                         payload: { txid },
                     });
                 }
+                case "COSIGN_ONCHAIN_TX_WITH_DEADLINE": {
+                    const { psbt, validUntil: wireDeadline } = (
+                        message as RequestCosignOnchainTxWithDeadline
+                    ).payload;
+                    const validUntil = captureSendDeadline(wireDeadline, true)!;
+                    try {
+                        const txid = await this.requireWallet(context).cosignOnchainTx(psbt, {
+                            validUntil,
+                        });
+                        return this.tagged({
+                            id,
+                            type: "COSIGN_ONCHAIN_TX_SUCCESS",
+                            payload: { txid },
+                        });
+                    } catch (error) {
+                        if (error instanceof OnchainCosignNotSubmittedError) {
+                            return this.tagged({
+                                id,
+                                type: "ONCHAIN_COSIGN_NOT_SUBMITTED",
+                                error: new Error(error.message),
+                                payload: { validUntil },
+                            });
+                        }
+                        if (!(error instanceof SendDeadlineExceededError)) throw error;
+                        return this.tagged({
+                            id,
+                            type: "SEND_DEADLINE_EXCEEDED",
+                            error,
+                            payload: { validUntil },
+                        });
+                    }
+                }
                 case "SEND_ONCHAIN": {
                     const params = (message as RequestSendOnchain).payload;
                     const txid = await this.requireWallet(context).sendOnchain(params);
@@ -2306,6 +2392,15 @@ export class WalletMessageHandler
                         id,
                         type: "SEND_ONCHAIN_SUCCESS",
                         payload: { txid },
+                    });
+                }
+                case "CAN_SEND_ONCHAIN": {
+                    const params = (message as RequestCanSendOnchain).payload;
+                    const can = await this.requireWallet(context).canSendOnchain(params);
+                    return this.tagged({
+                        id,
+                        type: "CAN_SEND_ONCHAIN_SUCCESS",
+                        payload: { can },
                     });
                 }
                 case "MIGRATE_DEPRECATED_SIGNER_VTXOS": {
@@ -2443,7 +2538,21 @@ export class WalletMessageHandler
 
         // The last INIT to start wins: an older one returns at its next check.
         this.initEpoch++;
+        this.retryPendingTxs = undefined;
         const init = this.newGeneration("init");
+
+        // Scheduled before the awaits below, so a failing INIT still lifts the block.
+        if (
+            signingWallet?.serverInfoSource === "cache" &&
+            !signingWallet.hasDeferredPendingTxRecovery
+        ) {
+            await signingWallet.deferPendingTxRecovery();
+            if (init.stale) return;
+        }
+        const deferred = signingWallet?.hasDeferredPendingTxRecovery === true;
+        if (signingWallet && deferred) {
+            this.schedulePendingTxRecovery(signingWallet, context, init);
+        }
 
         // Initialize contract manager FIRST — this populates the repository
         // with full virtual output history for all contracts (one indexer call per contract)
@@ -2453,9 +2562,7 @@ export class WalletMessageHandler
         await this.refreshCachedData({ lazyBoarding }, context, init);
         if (init.stale) return;
 
-        // Recover pending transactions (init-only, not on reload).
-        // Pending txs only exist if a send was interrupted mid-finalization.
-        if (signingWallet) {
+        if (signingWallet && !deferred) {
             try {
                 const vtxos = await this.getVtxosFromRepo(undefined, context);
                 if (init.stale) return;
@@ -2470,7 +2577,16 @@ export class WalletMessageHandler
                     `Recovered ${finalized.length}/${pending.length} pending transactions: ${finalized.join(", ")}`,
                 );
             } catch (error: unknown) {
-                console.error("Error recovering pending transactions:", error);
+                if (init.stale) return;
+                if (
+                    isTransientOperatorError(error) &&
+                    (await signingWallet.deferPendingTxRecovery())
+                ) {
+                    if (init.stale) return;
+                    this.schedulePendingTxRecovery(signingWallet, context, init);
+                } else {
+                    console.error("Error recovering pending transactions:", error);
+                }
             }
             if (init.stale) return;
         }
@@ -2501,6 +2617,40 @@ export class WalletMessageHandler
                 console.error("Error starting VtxoManager:", error);
             }
         }
+    }
+
+    private schedulePendingTxRecovery(
+        wallet: Wallet,
+        context: WalletRequestContext,
+        init: Generation,
+    ) {
+        const reported = new Set<string>();
+        const retry = async () => {
+            if (init.stale) return;
+            try {
+                await this.runOwnedOperation(context, () =>
+                    wallet.resumeDeferredPendingTxs(() => !init.stale),
+                );
+            } catch (error) {
+                if (init.stale) return;
+                // The wallet unfences sends as soon as a pass reached the operator, so a
+                // wallet still refusing them is exactly what a later tick can still fix.
+                if (!wallet.hasDeferredPendingTxRecovery) {
+                    console.error("Error recovering pending transactions:", error);
+                    return;
+                }
+                if (!isTransientOperatorError(error)) {
+                    // A misconfigured operator fails the same way every tick.
+                    const reason = String(error);
+                    if (!reported.has(reason)) {
+                        reported.add(reason);
+                        console.error("Retrying pending transaction recovery:", error);
+                    }
+                }
+                this.retryPendingTxs = retry;
+            }
+        };
+        this.retryPendingTxs = retry;
     }
 
     private async registerIncomingFunds(

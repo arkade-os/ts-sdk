@@ -59,7 +59,7 @@ export type ExitVtxoInfo = {
     outpoint: string;
     value?: number;
     sweepFee?: number;
-    /** `${contractType}:${pathLabel}` for observability, e.g. "vhtlc:unilateral". */
+    /** `${contractType}:${pathLabel}` for observability, e.g. "default:unilateral". */
     path?: string;
     delay?: ExitDelay;
     skipped?: string;

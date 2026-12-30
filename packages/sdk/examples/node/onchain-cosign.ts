@@ -1,7 +1,7 @@
 /**
  * Spends a boarding coin through arkd's onchain cosigner (no batch round).
  *
- * Needs the regtest stack (arkd >= v0.9.22). From the repo root:
+ * Needs the regtest stack. From the repo root:
  * ```
  * $ pnpm -C packages/sdk regtest
  * $ npx tsx packages/sdk/examples/node/onchain-cosign.ts

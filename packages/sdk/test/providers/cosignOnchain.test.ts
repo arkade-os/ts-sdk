@@ -4,7 +4,6 @@ import {
     FetchError,
     OnchainCosignAmbiguousError,
     OnchainCosignRejectedError,
-    OnchainCosignUnsupportedError,
     RestOperatorProvider,
 } from "../../src";
 
@@ -40,61 +39,6 @@ describe("RestOperatorProvider.cosignOnchainTx", () => {
         expect(JSON.parse(init.body)).toEqual({ tx: "cHNidP8=" });
     });
 
-    it.each([404, 501])(
-        "maps HTTP %i after the post to OnchainCosignAmbiguousError, then caches unsupported",
-        async (status) => {
-            const fetchMock = vi.fn().mockResolvedValue(new Response("Not Found", { status }));
-            vi.stubGlobal("fetch", fetchMock);
-            const p = new RestOperatorProvider("http://ark");
-            await expect(p.cosignOnchainTx("x")).rejects.toBeInstanceOf(
-                OnchainCosignAmbiguousError,
-            );
-            await expect(p.cosignOnchainTx("x")).rejects.toBeInstanceOf(
-                OnchainCosignUnsupportedError,
-            );
-            expect(fetchMock).toHaveBeenCalledTimes(1);
-        },
-    );
-
-    it("retries the network after the server info digest changes", async () => {
-        let digest = "a";
-        const fetchMock = vi.fn(async (url: string) =>
-            url.endsWith("/v1/info")
-                ? okJson({ digest })
-                : new Response("Not Found", { status: 404 }),
-        );
-        vi.stubGlobal("fetch", fetchMock);
-        const p = new RestOperatorProvider("http://ark");
-        await p.getInfo();
-        await expect(p.cosignOnchainTx("x")).rejects.toBeInstanceOf(OnchainCosignAmbiguousError);
-        await expect(p.cosignOnchainTx("x")).rejects.toBeInstanceOf(OnchainCosignUnsupportedError);
-        digest = "b";
-        await p.getInfo();
-        await expect(p.cosignOnchainTx("x")).rejects.toBeInstanceOf(OnchainCosignAmbiguousError);
-        const cosignCalls = fetchMock.mock.calls.filter(([u]) => u.endsWith("/onchain/cosign"));
-        expect(cosignCalls).toHaveLength(2);
-    });
-
-    it("never posts the signed tx to an arkd older than v0.9.22", async () => {
-        for (const [version, posts] of [
-            ["v0.9.21", 0],
-            ["0.8.11", 0],
-            ["v0.9.22", 1],
-            ["dev", 1],
-        ] as const) {
-            const fetchMock = vi.fn(async (url: string) =>
-                url.endsWith("/v1/info") ? okJson({ version, digest: "a" }) : okJson({ txid: "t" }),
-            );
-            vi.stubGlobal("fetch", fetchMock);
-            const p = new RestOperatorProvider("http://ark");
-            await p.getInfo();
-            const outcome = await p.cosignOnchainTx("x").catch((e) => e);
-            const cosignCalls = fetchMock.mock.calls.filter(([u]) => u.endsWith("/onchain/cosign"));
-            expect(cosignCalls, version).toHaveLength(posts);
-            if (!posts) expect(outcome, version).toBeInstanceOf(OnchainCosignUnsupportedError);
-        }
-    });
-
     it("maps a structured arkd rejection to OnchainCosignRejectedError carrying its name", async () => {
         const { err } = cosignWith(okJson(arkErrorBody("INVALID_ARK_PSBT", "too close"), 400));
         const e = await err;
@@ -119,6 +63,8 @@ describe("RestOperatorProvider.cosignOnchainTx", () => {
         ],
         ["an unstructured 500", () => new Response("bad gateway", { status: 500 })],
         ["an unstructured 400", () => new Response("bad request", { status: 400 })],
+        ["an unstructured 404", () => new Response("Not Found", { status: 404 })],
+        ["an unstructured 501", () => new Response("Not Implemented", { status: 501 })],
         ["a FetchError", () => new FetchError("down", { url: "http://ark" })],
         ["a raw fetch rejection", () => new TypeError("network")],
         ["a 2xx without a txid", () => okJson({})],

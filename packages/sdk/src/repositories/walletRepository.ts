@@ -2,9 +2,11 @@ import { ArkTransaction, ExtendedCoin, ExtendedVirtualCoin, type Outpoint } from
 import type { TxKey } from "../wallet";
 import {
     assertCursorAdvanced,
+    assertPageRequest,
     collectPages,
     MAX_COLLECT_PAGES,
     MAX_PAGE_SIZE,
+    pageResult,
     type PageRequest,
     type PageResult,
 } from "./page";
@@ -30,6 +32,7 @@ export function compareTxKeys(a: TxKey, b: TxKey): number {
     return 0;
 }
 
+/** Order of `getTransactionHistoryPage`; use it in a custom `WalletRepository`. */
 export function compareHistoryCursors(
     a: TransactionHistoryPageCursor,
     b: TransactionHistoryPageCursor,
@@ -37,11 +40,13 @@ export function compareHistoryCursors(
     return a.createdAt - b.createdAt || compareTxKeys(a.key, b.key);
 }
 
+/** Order of `getVtxosPage`/`getUtxosPage`; use it in a custom `WalletRepository`. */
 export function compareOutpoints(a: Outpoint, b: Outpoint): number {
     return a.txid < b.txid ? -1 : a.txid > b.txid ? 1 : a.vout - b.vout;
 }
 
-export function assertHistoryPageFilter(filter: TransactionHistoryPageFilter): void {
+/** Validates `since` of `getTransactionHistoryPage`; call it in a custom `WalletRepository`. */
+export function assertHistoryPageFilter(filter: Pick<TransactionHistoryPageFilter, "since">): void {
     if (filter.since !== undefined && (!Number.isSafeInteger(filter.since) || filter.since < 0)) {
         throw new RangeError("history since must be non-negative Unix milliseconds");
     }
@@ -73,6 +78,10 @@ export interface AtomicWalletState {
     update(updater: (state: WalletState) => WalletState): Promise<void>;
 }
 
+/**
+ * Runs an `atomicWalletState.update` updater and rejects an async one. Call it inside the
+ * backend's transaction.
+ */
 export function applyWalletStateUpdate(
     state: WalletState,
     updater: (state: WalletState) => WalletState,
@@ -190,6 +199,48 @@ export function utxoEntries(
     utxos: ExtendedCoin[] = [],
 ): [string, ExtendedCoin[]][] {
     return typeof addressOrBatch === "string" ? [[addressOrBatch, utxos]] : [...addressOrBatch];
+}
+
+/** `getVtxosPage`/`getUtxosPage` over rows already in memory; for a custom `WalletRepository`. */
+export function pageOutpoints<Item extends Outpoint>(
+    rows: Item[],
+    page: PageRequest<Outpoint>,
+): PageResult<Item, Outpoint> {
+    assertPageRequest(page);
+    const selected = rows
+        .filter((row) => page.after === undefined || compareOutpoints(row, page.after) > 0)
+        .sort(compareOutpoints)
+        .slice(0, page.limit + 1);
+    return pageResult(selected, page.limit, ({ txid, vout }) => ({ txid, vout }));
+}
+
+/**
+ * `getTransactionHistoryPage` over the rows of one address, already selected by the caller;
+ * for a custom `WalletRepository`.
+ */
+export function pageTransactionHistory(
+    rows: ArkTransaction[],
+    filter: Pick<TransactionHistoryPageFilter, "since">,
+    page: PageRequest<TransactionHistoryPageCursor>,
+): PageResult<ArkTransaction, TransactionHistoryPageCursor> {
+    assertPageRequest(page);
+    assertHistoryPageFilter(filter);
+    const selected = rows
+        .filter(
+            (tx) =>
+                (filter.since === undefined || tx.createdAt >= filter.since) &&
+                (page.after === undefined ||
+                    compareHistoryCursors({ createdAt: tx.createdAt, key: tx.key }, page.after) >
+                        0),
+        )
+        .sort((a, b) =>
+            compareHistoryCursors(
+                { createdAt: a.createdAt, key: a.key },
+                { createdAt: b.createdAt, key: b.key },
+            ),
+        )
+        .slice(0, page.limit + 1);
+    return pageResult(selected, page.limit, (tx) => ({ createdAt: tx.createdAt, key: tx.key }));
 }
 
 export const collectVtxos = (repository: Pick<WalletRepository, "getVtxosPage">, address: string) =>

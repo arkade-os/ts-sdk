@@ -21,6 +21,9 @@ import { cancelSwap } from "../../src/client/cancel";
 import { createSwapDrive, type SwapDrive } from "../../src/client/drive";
 import type { SwapUpdate } from "../../src/client/outcome";
 import type { OfferSwapRecord } from "../../src/client/record";
+import { NotCancellable } from "../../src/client/errors";
+import { ASSET_SWAP_DIRECTED_NONCE_V2 } from "../../src/rfq-contract";
+import legacyFixture from "../fixtures/legacy-swap-records.json";
 import {
     OfferCovenantMismatchError,
     bindingFromOffer,
@@ -56,7 +59,7 @@ const NOW = 1_700_000_000;
 // Only the network seam. The covenant derivation, the leaf lookup and the spend
 // classification underneath are the production ones.
 const state = vi.hoisted(() => ({
-    serverKey: new Uint8Array(0) as Uint8Array,
+    operatorKey: new Uint8Array(0) as Uint8Array,
     utxos: [] as { txid: string; vout: number; value: number }[],
     sends: 0,
     sendError: undefined as Error | undefined,
@@ -68,7 +71,7 @@ vi.mock("@arkade-os/sdk", async (importOriginal) => {
         ...mod,
         arkade: {
             ...mod.arkade,
-            Arkade: { connect: async () => ({ serverKey: state.serverKey }) },
+            Arkade: { connect: async () => ({ operatorKey: state.operatorKey }) },
             ArkadeContract: class {
                 getUtxos = async () => state.utxos;
                 functions = {
@@ -134,7 +137,7 @@ const build = async (
         txs?: { txid: string; psbt: string }[];
     } = {},
 ): Promise<Harness> => {
-    state.serverKey = OPERATOR;
+    state.operatorKey = OPERATOR;
     state.utxos = [{ txid: FUNDING_TXID, vout: 0, value: 100_000 }];
     state.sends = 0;
     state.sendError = undefined;
@@ -147,8 +150,8 @@ const build = async (
     const base = fakeWallet({ contracts, identity: {} });
     const wallet = {
         ...(base.wallet as unknown as Record<string, unknown>),
-        getArkadeInfo: async () => ({}),
-        getArkadeBroadcaster: async () => ({
+        getOperatorInfo: async () => ({}),
+        getSubmitProvider: async () => ({
             submitTx: async () => ({}),
             finalizeTx: async () => {},
         }),
@@ -194,6 +197,19 @@ const build = async (
             }),
     };
 };
+
+describe("cancel() — a removed contract version", () => {
+    it("refuses before the cancelling gate", async () => {
+        const legacy = (legacyFixture.records as unknown as OfferSwapRecord[]).find(
+            (r) => r.id === "asset-swap-directed-pending",
+        )!;
+        const h = await build({ record: { ...legacy, fundingTxid: FUNDING_TXID } });
+
+        await expect(h.cancel()).rejects.toBeInstanceOf(NotCancellable);
+        expect((await h.stored()).status).toBe("pending");
+        expect(state.sends).toBe(0);
+    });
+});
 
 describe("cancel() — the ordering", () => {
     it("gates on the cancelling write, then records the spend it broadcast", async () => {
@@ -275,7 +291,7 @@ describe("cancel() — a record that carries only its binding", () => {
 
     it("cancels from the binding's own operator key across a rotation", async () => {
         const h = await build({ record: bound() });
-        state.serverKey = key(4);
+        state.operatorKey = key(4);
         await expect(h.cancel()).resolves.toEqual({ outcome: "cancelled" });
         expect(state.sends).toBe(1);
         await h.drive.dispose();
@@ -386,7 +402,7 @@ describe("cancel() — the pinned operator key", () => {
         // `swapAddress` as a required field pinned at accept, so #680's
         // fall-back-to-the-current-key case cannot arise here.
         const h = await build();
-        state.serverKey = key(4);
+        state.operatorKey = key(4);
 
         await expect(h.cancel()).resolves.toEqual({ outcome: "cancelled" });
         await h.drive.dispose();
@@ -450,11 +466,10 @@ describe("cancel() — a deposit funded on the removed asset-swap-v3", () => {
 
 describe("the drive cancels a directed deposit its quote let lapse", () => {
     const { swapPkScript: _, ...terms } = OFFER;
-    const taker = key(30);
+    const directed = { ...terms, taker: key(30), nonce: new Uint8Array(32).fill(7) };
     const DIRECTED: Offer = {
-        ...terms,
-        taker,
-        swapPkScript: offerContract({ ...terms, taker }, OPERATOR).pkScript,
+        ...directed,
+        swapPkScript: offerContract(directed, OPERATOR, ASSET_SWAP_DIRECTED_NONCE_V2).pkScript,
     };
     const lapsed = (over: Partial<OfferSwapRecord> = {}): OfferSwapRecord =>
         offerRecord({
@@ -469,7 +484,7 @@ describe("the drive cancels a directed deposit its quote let lapse", () => {
 
     /** Restored without arming, so a test can stage the chain before `start()` sweeps. */
     const drive = async (records: OfferSwapRecord[], mode: "manual" | "readonly" = "manual") => {
-        state.serverKey = OPERATOR;
+        state.operatorKey = OPERATOR;
         state.utxos = [{ txid: FUNDING_TXID, vout: 0, value: 100_000 }];
         state.sends = 0;
         state.sendError = undefined;
@@ -478,8 +493,8 @@ describe("the drive cancels a directed deposit its quote let lapse", () => {
         const contracts = fakeContracts([]);
         const wallet = {
             ...(fakeWallet({ contracts, identity: {} }).wallet as unknown as object),
-            getArkadeInfo: async () => ({}),
-            getArkadeBroadcaster: async () => ({
+            getOperatorInfo: async () => ({}),
+            getSubmitProvider: async () => ({
                 submitTx: async () => ({}),
                 finalizeTx: async () => {},
             }),

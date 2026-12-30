@@ -669,10 +669,7 @@ export class EsploraProvider implements OnchainProvider {
             // One pending attempt: `error` and `close` both fire for the same dead socket.
             if (stopped || reconnectTimer !== null) return;
 
-            const delay =
-                RECONNECT_BASE_DELAY_MS *
-                2 ** Math.min(reconnectFailures, MAX_RECONNECT_BACKOFF_EXPONENT);
-            reconnectFailures++;
+            const delay = reconnectDelayMs(reconnectFailures++);
 
             reconnectTimer = setTimeout(() => {
                 reconnectTimer = null;
@@ -973,6 +970,11 @@ const RECONNECT_BASE_DELAY_MS = 1_000;
 
 /** Ceiling on the reconnect backoff exponent (32s at the 1s base). */
 const MAX_RECONNECT_BACKOFF_EXPONENT = 5;
+
+/** Delay before the next socket dial, after `failures` dials in a row. */
+export function reconnectDelayMs(failures: number, baseMs = RECONNECT_BASE_DELAY_MS): number {
+    return baseMs * 2 ** Math.min(failures, MAX_RECONNECT_BACKOFF_EXPONENT);
+}
 
 interface AddressWatchSubscriber {
     callback: (txs: ExplorerTransaction[]) => void;

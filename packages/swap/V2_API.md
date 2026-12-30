@@ -150,13 +150,13 @@ the verbs claim destinations themselves, so the root does not carry it):
 ```ts
 import { corridorSet, resolveCorridorBase } from "@arkade-os/swap/advanced";
 
-const broadcaster = await wallet.getArkadeBroadcaster();
+const submitter = await wallet.getSubmitProvider();
 const operator = {
-    getInfo: () => wallet.getArkadeInfo({ requireLive: true }),
+    getInfo: () => wallet.getOperatorInfo({ requireLive: true }),
     submitTx: (signedArkTx: string, checkpointTxs: string[]) =>
-        broadcaster.submitTx(signedArkTx, checkpointTxs),
+        submitter.submitTx(signedArkTx, checkpointTxs),
     finalizeTx: (arkTxid: string, finalCheckpointTxs: string[]) =>
-        broadcaster.finalizeTx(arkTxid, finalCheckpointTxs),
+        submitter.finalizeTx(arkTxid, finalCheckpointTxs),
 };
 
 const base = await resolveCorridorBase({ wallet, operator });
@@ -168,7 +168,7 @@ const corridors = corridorSet(base, {
 const claim = corridors.claim(to);
 ```
 
-`resolveCorridorBase` performs one live `wallet.getArkadeInfo({ requireLive:
+`resolveCorridorBase` performs one live `wallet.getOperatorInfo({ requireLive:
 true })` read and derives the network and signer set from it. A stale snapshot
 is not used for covenant derivation.
 
@@ -213,7 +213,7 @@ carrying forward are:
 - funding is acceptance;
 - exceptions stop before value moves;
 - everything after funding is an outcome, not a thrown setup error;
-- the wallet is the source of Arkade server identity, network and signing
+- the wallet is the source of the operator's identity, network and signing
   policy.
 
 Past funding, the client owns the lifecycle: `cancel` takes back an unfilled

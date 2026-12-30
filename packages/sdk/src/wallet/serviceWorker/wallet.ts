@@ -20,12 +20,14 @@ import {
     BurnParams,
     Recipient,
     SendParams,
+    CosignOnchainOptions,
     SendOnchainParams,
     Outpoint,
 } from "..";
 import type { VtxoReservation } from "../wallet";
 import { vtxoReservationScope } from "../vtxoReservationScope";
 import { requiresWalletScope, walletOperation, type WalletRequestBinding } from "./wallet-request";
+import { birthdaySeconds } from "../signerRotation";
 import { getNetwork, type NetworkName } from "../../networks";
 import {
     OperatorInfo,
@@ -53,12 +55,14 @@ import type {
 } from "../hdWalletCapable";
 import { resolveDescriptorSigner } from "../hdWalletCapable";
 import { runWalletRestoreHooks } from "../restoreHooks";
+import { RestoreQueue } from "../restoreQueue";
 import { WalletRepository } from "../../repositories/walletRepository";
 import { ContractRepository } from "../../repositories/contractRepository";
 import { setupServiceWorker } from "../../worker/browser/utils";
 import { IndexedDBContractRepository, IndexedDBWalletRepository } from "../../repositories";
 import {
     RequestClear,
+    RequestDispose,
     RequestCreateContract,
     RequestDeleteContract,
     RequestGetAddress,
@@ -152,9 +156,12 @@ import {
     RequestSweepExpiredBoardingUtxos,
     ResponseSweepExpiredBoardingUtxos,
     RequestCosignOnchainTx,
+    RequestCosignOnchainTxWithDeadline,
     ResponseCosignOnchainTx,
     RequestSendOnchain,
     ResponseSendOnchain,
+    RequestCanSendOnchain,
+    ResponseCanSendOnchain,
     RequestMigrateDeprecatedSignerVtxos,
     ResponseMigrateDeprecatedSignerVtxos,
     ResponseMigrateDeprecatedSignerVtxosEvent,
@@ -183,7 +190,12 @@ import {
     isSerializedArkadeCashCreateError,
     isSerializedAggregateError,
 } from "./wallet-message-handler";
-import { captureSendDeadline, SendDeadlineExceededError } from "../sendDeadline";
+import {
+    assertSendDeadline,
+    captureSendDeadline,
+    OnchainCosignNotSubmittedError,
+    SendDeadlineExceededError,
+} from "../sendDeadline";
 import { captureInputExpiryFloor } from "../sendInputExpiry";
 import type {
     Contract,
@@ -217,8 +229,8 @@ import type { ContractWatcherConfig } from "../../contracts/contractWatcher";
 import type { DelegateInfo } from "../../providers/delegate";
 import { RestExecutorProvider } from "../../providers/executor";
 import { getRandomId } from "../utils";
-import { DEFAULT_ARKADE_SERVER_URL } from "../../networks";
-import type { ArkadeBroadcaster, ArkadeReader, GetOperatorInfoOptions, VirtualCoin } from "..";
+import { DEFAULT_OPERATOR_URL } from "../../networks";
+import type { GetOperatorInfoOptions, OutputIndexer, SubmitProvider, VirtualCoin } from "..";
 import {
     isMessageBusInitializingError,
     isMessageBusNotInitializedError,
@@ -335,7 +347,10 @@ export const DEFAULT_MESSAGE_TIMEOUTS: Readonly<Record<RequestType, number>> = {
     // Only `get`/`activities`/`reveal`: `create` and `claim` stream with no deadline.
     ARKADE_CASH: 50_000,
     COSIGN_ONCHAIN_TX: 50_000,
+    COSIGN_ONCHAIN_TX_WITH_DEADLINE: 50_000,
     SEND_ONCHAIN: 50_000,
+    // A preflight: one onchain sync, the chain tip and the fee rate.
+    CAN_SEND_ONCHAIN: 30_000,
     // Streaming/long-running like RENEW_VTXOS (rotation + settle); the value is
     // kept for type completeness and is never enforced as an inactivity deadline.
     MIGRATE_DEPRECATED_SIGNER_VTXOS: 50_000,
@@ -348,6 +363,7 @@ export const DEFAULT_MESSAGE_TIMEOUTS: Readonly<Record<RequestType, number>> = {
     INIT_WALLET: 30_000,
     SCOPED_WALLET_REQUEST_V1: 30_000,
     CLEAR: 10_000,
+    DISPOSE: 30_000,
     SIGN_TRANSACTION: 30_000,
     CREATE_CONTRACT: 30_000,
     UPDATE_CONTRACT: 30_000,
@@ -462,6 +478,9 @@ class ServiceWorkerAssetManager extends ServiceWorkerReadonlyAssetManager implem
     }
 }
 
+const toBirthdaySeconds = (birthday?: Date) =>
+    birthday === undefined ? undefined : birthdaySeconds(birthday);
+
 /**
  * Service Worker-based wallet implementation for browser environments.
  *
@@ -475,7 +494,7 @@ class ServiceWorkerAssetManager extends ServiceWorkerReadonlyAssetManager implem
  * // SIMPLE: Recommended approach
  * const wallet = await ServiceWorkerWallet.setup({
  *   serviceWorkerPath: '/service-worker.js',
- *   arkServer: { url: 'https://arkade.computer' },
+ *   operatorUrl: 'https://arkade.computer',
  *   identity: MnemonicIdentity.fromMnemonic('abandon abandon...')
  * });
  *
@@ -483,7 +502,7 @@ class ServiceWorkerAssetManager extends ServiceWorkerReadonlyAssetManager implem
  * const serviceWorker = await setupServiceWorker("/service-worker.js");
  * const wallet = await ServiceWorkerWallet.create({
  *   serviceWorker,
- *   arkServer: { url: 'https://arkade.computer' },
+ *   operatorUrl: 'https://arkade.computer',
  *   identity: MnemonicIdentity.fromMnemonic('abandon abandon...')
  * });
  *
@@ -495,9 +514,13 @@ class ServiceWorkerAssetManager extends ServiceWorkerReadonlyAssetManager implem
 interface ServiceWorkerWalletOptions {
     /** Start contract synchronization in the background; inspect provider connection state. */
     lazyInitialization?: boolean;
+    /** @see ReadonlyWalletConfig.birthday */
+    birthday?: Date;
     /** Defer boarding and history loading; render boarding.loaded=false as unknown. */
     lazyBoarding?: boolean;
-    /** The operator's endpoint. */
+    /** The operator's URL. */
+    operatorUrl?: string;
+    /** @deprecated Use {@link operatorUrl}. */
     arkServer?: {
         url: string;
         /** @deprecated Ignored, as `BaseWalletConfig.arkServerPublicKey`. */
@@ -512,12 +535,16 @@ interface ServiceWorkerWalletOptions {
     identity: ReadonlyIdentity | Identity;
     /** Refuse a worker on another network before exposing a usable proxy. */
     expectedNetwork?: NetworkName;
-    /** Optional delegation service URL. */
+    /**
+     * Optional delegation service URL.
+     *
+     * @deprecated The delegator is retired; pass {@link executorUrl}.
+     */
     delegateUrl?: string;
     /**
-     * URL of the Executor, the service that boards the wallet's deposits while it is offline. Only
+     * URL of an executor, a service that boards the wallet's deposits while it is offline. Only
      * a `ServiceWorkerWallet` registers watches; a readonly wallet reads them. Without one, the
-     * wallet behaves as it does without the Executor.
+     * wallet behaves as it does without an executor.
      */
     executorUrl?: string;
     /**
@@ -591,11 +618,10 @@ export type ServiceWorkerWalletSetupOptions = ServiceWorkerWalletOptions & {
 
 type MessageBusInitConfig = {
     lazyInitialization?: boolean;
+    /** Unix seconds: structured-clones cleanly, unlike a Date through every transport. */
+    birthday?: number;
     wallet: SerializedIdentity;
-    arkServer: {
-        url: string;
-        publicKey?: string;
-    };
+    operatorUrl: string;
     delegateUrl?: string;
     executorUrl?: string;
     timeoutMs?: number;
@@ -699,6 +725,8 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
         number
     >;
     private reinitPromise: Promise<void> | null = null;
+    private disposed = false;
+    private disposePromise?: Promise<void>;
     private pingPromise: Promise<void> | null = null;
     private inflightRequests = new Map<string, Promise<WalletUpdaterResponse>>();
 
@@ -759,6 +787,7 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
             delegateUrl: options.delegateUrl,
             executorUrl: options.executorUrl,
             lazyInitialization: options.lazyInitialization,
+            birthday: toBirthdaySeconds(options.birthday),
             watcherConfig: options.watcherConfig,
         });
     }
@@ -768,18 +797,19 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
         wallet: W,
         options: ServiceWorkerWalletCreateOptions,
         serializedWallet: SerializedIdentity,
-        busConfig: Omit<MessageBusInitConfig, "wallet" | "arkServer" | "messageTimeouts">,
+        busConfig: Omit<MessageBusInitConfig, "wallet" | "operatorUrl" | "messageTimeouts">,
     ): Promise<W> {
-        const arkServer = { ...(options.arkServer ?? { url: DEFAULT_ARKADE_SERVER_URL }) };
+        if (options.operatorUrl !== undefined && options.arkServer !== undefined) {
+            throw new Error("Pass either `operatorUrl` or `arkServer`, not both");
+        }
+        const operatorUrl = options.operatorUrl ?? options.arkServer?.url ?? DEFAULT_OPERATOR_URL;
         wallet.expectedWalletScope = vtxoReservationScope(
-            arkServer.url,
+            operatorUrl,
             await wallet.identity.xOnlyPublicKey(),
         );
         wallet.expectedNetwork = options.expectedNetwork;
         const initWalletPayload = {
             lazyBoarding: options.lazyBoarding,
-            arkServerUrl: arkServer.url,
-            arkServerPublicKey: arkServer.publicKey,
         };
 
         // Precompute the merged timeout map so page-side waiting and
@@ -802,7 +832,7 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
 
         const busInitConfig: MessageBusInitConfig = {
             wallet: serializedWallet,
-            arkServer,
+            operatorUrl,
             ...busConfig,
             messageTimeouts,
         };
@@ -845,7 +875,7 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
      * ```typescript
      * const wallet = await ServiceWorkerReadonlyWallet.setup({
      *   serviceWorkerPath: '/service-worker.js',
-     *   arkServer: { url: 'https://arkade.computer' },
+     *   operatorUrl: 'https://arkade.computer',
      *   identity: ReadonlySingleKey.fromPublicKey('your_public_key_hex')
      * });
      * ```
@@ -891,20 +921,30 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
                     return;
                 }
 
-                if (response.type === "SEND_DEADLINE_EXCEEDED") {
+                if (
+                    response.type === "SEND_DEADLINE_EXCEEDED" ||
+                    response.type === "ONCHAIN_COSIGN_NOT_SUBMITTED"
+                ) {
                     const operation = walletOperation(request);
+                    const onchainRefusal = response.type === "ONCHAIN_COSIGN_NOT_SUBMITTED";
                     if (event.source !== this.serviceWorker || response.tag !== request.tag) return;
                     cleanup();
                     if (
                         (operation?.type === "SEND_WITH_DEADLINE" ||
-                            operation?.type === "SEND_WITH_INPUT_EXPIRY_FLOOR") &&
+                            operation?.type === "SEND_WITH_INPUT_EXPIRY_FLOOR" ||
+                            operation?.type === "COSIGN_ONCHAIN_TX_WITH_DEADLINE") &&
+                        (!onchainRefusal || operation.type === "COSIGN_ONCHAIN_TX_WITH_DEADLINE") &&
                         response.error instanceof Error &&
                         (response.broadcast === undefined || response.broadcast === false) &&
                         Number.isSafeInteger(response.payload?.validUntil) &&
                         response.payload.validUntil > 0 &&
                         response.payload.validUntil === operation.payload.validUntil
                     ) {
-                        reject(new SendDeadlineExceededError(operation.payload.validUntil));
+                        reject(
+                            onchainRefusal
+                                ? new OnchainCosignNotSubmittedError(response.error)
+                                : new SendDeadlineExceededError(operation.payload.validUntil),
+                        );
                     } else {
                         reject(new Error("Invalid timed-send refusal response"));
                     }
@@ -964,6 +1004,7 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
     }
 
     protected async sendMessage(request: WalletUpdaterRequest): Promise<WalletUpdaterResponse> {
+        this.assertNotDisposed();
         if (!DEDUPABLE_REQUEST_TYPES.has(request.type)) {
             return this.sendMessageWithRetry(request);
         }
@@ -1023,11 +1064,13 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
             isComplete: (response: WalletUpdaterResponse) => boolean;
         },
     ): Promise<WalletUpdaterResponse> {
+        this.assertNotDisposed();
         request = this.scopeRequest(request);
         if (this.initConfig) {
             try {
                 await this.pingServiceWorker();
             } catch {
+                this.assertNotDisposed();
                 await this.reinitialize();
             }
         }
@@ -1035,6 +1078,7 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
         const timeoutMs = this.getTimeoutForRequest(request);
         const maxRetries = 2;
         for (let attempt = 0, initWaits = 0; ; attempt++) {
+            this.assertNotDisposed();
             try {
                 if (withEvents) {
                     return await this.sendMessageStreaming(
@@ -1046,6 +1090,7 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
                 return await this.sendMessageDirect(request, timeoutMs);
             } catch (error: any) {
                 if (isMessageBusInitializingError(error)) {
+                    this.assertNotDisposed();
                     if (initWaits >= MAX_INIT_WAITS) throw error;
                     await sleep(initWaitBackoffMs(initWaits++));
                     attempt--;
@@ -1054,6 +1099,7 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
                 if (!isMessageBusNotInitializedError(error) || attempt >= maxRetries) {
                     throw error;
                 }
+                this.assertNotDisposed();
                 await this.reinitialize();
             }
         }
@@ -1090,13 +1136,16 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
     }
 
     private async reinitialize(): Promise<void> {
+        this.assertNotDisposed();
         if (this.reinitPromise) return this.reinitPromise;
 
         this.reinitPromise = (async () => {
             const config = await this.buildInitConfig();
+            this.assertNotDisposed();
             const payload = this.buildInitWalletPayload();
 
             await initializeMessageBus(this.serviceWorker, config, this.messageBusTimeoutMs);
+            this.assertNotDisposed();
 
             const initMessage: RequestInitWallet = {
                 tag: this.messageTag,
@@ -1106,6 +1155,7 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
             };
 
             await this.assertWorkerIdentityMatches();
+            this.assertNotDisposed();
             await this.sendMessageDirect(
                 this.scopeRequest(initMessage),
                 this.getTimeoutForRequest(initMessage),
@@ -1166,6 +1216,54 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
             throw new Error("Worker wallet request scope changed during reinitialization");
         }
         this.walletRequestBinding ??= Object.freeze({ ...binding });
+    }
+
+    private assertNotDisposed(): void {
+        if (this.disposed) throw new Error("Service worker wallet is disposed");
+    }
+
+    /**
+     * Revoke this worker wallet and proxy without deleting persisted data or
+     * holds; call again after a failure to retry.
+     */
+    dispose(): Promise<void> {
+        this.disposed = true;
+        this.disposePromise ??= this.disposeWorker().catch((error) => {
+            this.disposePromise = undefined;
+            throw error;
+        });
+        return this.disposePromise;
+    }
+
+    private async disposeWorker(): Promise<void> {
+        await this.reinitPromise?.catch(() => undefined);
+        const message: RequestDispose = {
+            id: getRandomId(),
+            tag: this.messageTag,
+            type: "DISPOSE",
+        };
+        for (let initWaits = 0; ; ) {
+            try {
+                const response = await this.sendMessageDirect(
+                    this.scopeRequest(message),
+                    this.getTimeoutForRequest(message),
+                );
+                if (response.type !== "DISPOSE_SUCCESS") {
+                    throw new Error("Worker did not confirm wallet disposal");
+                }
+                return;
+            } catch (error) {
+                // The init may be this proxy's own: wait for it, then stop what it started.
+                if (isMessageBusInitializingError(error)) {
+                    if (initWaits >= MAX_INIT_WAITS) throw error;
+                    await sleep(initWaitBackoffMs(initWaits++));
+                    continue;
+                }
+                // No initialized bus runs no wallet: a restarted worker, or one already released.
+                if (isMessageBusNotInitializedError(error)) return;
+                throw error;
+            }
+        }
     }
 
     /** This tells the service worker to wipe all locally persisted wallet data. */
@@ -1245,13 +1343,18 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
         return this.getOperatorInfo(opts);
     }
 
+    /** @deprecated Use {@link getOutputIndexer}. */
+    getArkadeReader(): Promise<OutputIndexer> {
+        return this.getOutputIndexer();
+    }
+
     /**
-     * An {@link ArkadeReader} that speaks to the worker rather than to the
+     * An {@link OutputIndexer} that speaks to the worker rather than to the
      * operator. The page holds no provider, so a caller that built its own from a
      * URL would open a second connection outside the worker's rate gate and
      * caches — this proxy is what keeps chain reads in one place.
      */
-    async getArkadeReader(): Promise<ArkadeReader> {
+    async getOutputIndexer(): Promise<OutputIndexer> {
         return {
             getVtxos: async (opts) => {
                 const message: RequestIndexerGetVtxos = {
@@ -1317,11 +1420,25 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
         }
     }
 
-    async getBoardingUtxos(): Promise<ExtendedCoin[]> {
+    getBoardingUtxos(): Promise<ExtendedCoin[]> {
+        return this.requestBoardingUtxos();
+    }
+
+    /**
+     * @internal See {@link Wallet.getSelectableBoardingUtxos}.
+     */
+    getSelectableBoardingUtxos(): Promise<ExtendedCoin[]> {
+        return this.requestBoardingUtxos({ selectable: true });
+    }
+
+    private async requestBoardingUtxos(
+        payload?: RequestGetBoardingUtxos["payload"],
+    ): Promise<ExtendedCoin[]> {
         const message: RequestGetBoardingUtxos = {
             id: getRandomId(),
             tag: this.messageTag,
             type: "GET_BOARDING_UTXOS",
+            payload,
         };
 
         try {
@@ -1461,11 +1578,13 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
 
     /** Subscribe to contract and coin updates bound to this proxy's wallet. */
     onWalletUpdate(callback: (update: WalletUpdate) => void): () => void {
+        this.assertNotDisposed();
         const binding = this.walletRequestBinding;
         const tag = this.messageTag;
         const messageHandler = (event: MessageEvent) => {
             const response = event.data as WalletUpdate | undefined;
             if (
+                this.disposed ||
                 !binding ||
                 !response ||
                 response.tag !== tag ||
@@ -1927,6 +2046,11 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
                 }
             },
 
+            // The page has no manager of its own to dispose: the wallet's disposal ends this one.
+            get isDisposed(): boolean {
+                return wallet.disposed;
+            },
+
             async dispose(): Promise<void> {
                 // The worker owns this manager's lifecycle.
             },
@@ -1950,8 +2074,9 @@ export class ServiceWorkerWallet
     public readonly identity: Identity;
     private readonly _assetManager: IAssetManager;
     private readonly hasDelegate: boolean;
+    private readonly _restores = new RestoreQueue();
     private readonly executorServiceUrl?: string;
-    private _restoreInFlight?: Promise<void>;
+    private _executorManager?: ExecutorManagerImpl;
     private _concurrentSpending = false;
 
     /** @see WalletConfig.concurrentSpending */
@@ -2033,6 +2158,7 @@ export class ServiceWorkerWallet
             concurrentSpending: options.concurrentSpending,
             walletMode: options.walletMode,
             lazyInitialization: options.lazyInitialization,
+            birthday: toBirthdaySeconds(options.birthday),
             watcherConfig: options.watcherConfig,
             lookAheadWindow: options.lookAheadWindow,
             oneShotSubmit: options.oneShotSubmit,
@@ -2048,7 +2174,7 @@ export class ServiceWorkerWallet
      * ```typescript
      * const wallet = await ServiceWorkerWallet.setup({
      *   serviceWorkerPath: '/service-worker.js',
-     *   arkServer: { url: 'https://arkade.computer' },
+     *   operatorUrl: 'https://arkade.computer',
      *   identity: MnemonicIdentity.fromMnemonic('abandon abandon...')
      * });
      * ```
@@ -2185,13 +2311,18 @@ export class ServiceWorkerWallet
         return resolveDescriptorSigner(descriptor, this.identity);
     }
 
+    /** @deprecated Use {@link getSubmitProvider}. */
+    getArkadeBroadcaster(): Promise<SubmitProvider> {
+        return this.getSubmitProvider();
+    }
+
     /**
-     * An {@link ArkadeBroadcaster} proxied to the worker, which holds the
+     * A {@link SubmitProvider} proxied to the worker, which holds the
      * provider. Only `ServiceWorkerWallet` offers one: a readonly worker
      * refuses `SUBMIT_TX`/`FINALIZE_TX` outright, so exposing it on the
      * readonly class would promise something the boundary rejects.
      */
-    async getArkadeBroadcaster(): Promise<ArkadeBroadcaster> {
+    async getSubmitProvider(): Promise<SubmitProvider> {
         return {
             submitTx: async (signedArkTx, checkpointTxs) => {
                 const message: RequestSubmitTx = {
@@ -2252,24 +2383,20 @@ export class ServiceWorkerWallet
      * Mirrors {@link Wallet.restore} but drives the scan inside the service
      * worker — the materialize() callback used by `scanContracts` cannot
      * cross the postMessage boundary, so the entire flow runs worker-side
-     * and only the gapLimit / outcome cross the wire.
+     * and only the options / outcome cross the wire.
      *
      * Uses the streaming send path so the bus deadline does not race a
      * long indexer-bound scan. AggregateError thrown by the worker is
      * reconstructed here so callers can inspect `.errors`.
      */
-    async restore(opts?: { gapLimit?: number }): Promise<void> {
-        if (this._restoreInFlight) return this._restoreInFlight;
-        this._restoreInFlight = (async () => {
+    async restore(opts?: RequestRestoreWallet["payload"]): Promise<void> {
+        return this._restores.run(opts?.ignoreBirthday === true, async () => {
             await this._restoreWorkerWallet(opts);
             await runWalletRestoreHooks(this);
-        })().finally(() => {
-            this._restoreInFlight = undefined;
         });
-        return this._restoreInFlight;
     }
 
-    private async _restoreWorkerWallet(opts?: { gapLimit?: number }): Promise<void> {
+    private async _restoreWorkerWallet(opts?: RequestRestoreWallet["payload"]): Promise<void> {
         const message: RequestRestoreWallet = {
             id: getRandomId(),
             tag: this.messageTag,
@@ -2304,7 +2431,7 @@ export class ServiceWorkerWallet
         const snapshot = outpoints.map(({ txid, vout }) => ({ txid, vout }));
         const config = await this.buildInitConfig();
         const scope = vtxoReservationScope(
-            config.arkServer.url,
+            config.operatorUrl,
             await this.identity.xOnlyPublicKey(),
         );
         const message: RequestReserveVtxos = {
@@ -2393,13 +2520,38 @@ export class ServiceWorkerWallet
         }
     }
 
-    async cosignOnchainTx(psbt: string | Transaction): Promise<string> {
-        const message: RequestCosignOnchainTx = {
-            tag: this.messageTag,
-            type: "COSIGN_ONCHAIN_TX",
-            id: getRandomId(),
-            payload: { psbt: typeof psbt === "string" ? psbt : base64.encode(psbt.toPSBT()) },
-        };
+    async cosignOnchainTx(
+        psbt: string | Transaction,
+        options?: CosignOnchainOptions,
+    ): Promise<string> {
+        const validUntil = captureSendDeadline(options?.validUntil);
+        if (validUntil !== undefined) {
+            assertSendDeadline(validUntil);
+            const status = await this.getStatus().catch((error) => {
+                throw new OnchainCosignNotSubmittedError(error);
+            });
+            if (status?.supportsTimedOnchainCosign !== true) {
+                throw new OnchainCosignNotSubmittedError(
+                    new Error("Service worker does not support timed onchain cosigning"),
+                );
+            }
+        }
+        let packet: string;
+        try {
+            packet = typeof psbt === "string" ? psbt : base64.encode(psbt.toPSBT());
+        } catch (error) {
+            if (validUntil !== undefined) throw new OnchainCosignNotSubmittedError(error);
+            throw error;
+        }
+        const envelope = { tag: this.messageTag, id: getRandomId() };
+        const message: RequestCosignOnchainTx | RequestCosignOnchainTxWithDeadline =
+            validUntil === undefined
+                ? { ...envelope, type: "COSIGN_ONCHAIN_TX", payload: { psbt: packet } }
+                : {
+                      ...envelope,
+                      type: "COSIGN_ONCHAIN_TX_WITH_DEADLINE",
+                      payload: { psbt: packet, validUntil },
+                  };
         try {
             const response = await this.sendMessage(message);
             return (response as ResponseCosignOnchainTx).payload.txid;
@@ -2421,6 +2573,18 @@ export class ServiceWorkerWallet
         } catch (e) {
             throw cosignWorkerError(e);
         }
+    }
+
+    /** @internal A dry run of `sendOnchain`: its own message, so the worker never mistakes it for a send. */
+    async canSendOnchain(params: SendOnchainParams): Promise<boolean> {
+        const message: RequestCanSendOnchain = {
+            tag: this.messageTag,
+            type: "CAN_SEND_ONCHAIN",
+            id: getRandomId(),
+            payload: params,
+        };
+        const response = await this.sendMessage(message);
+        return (response as ResponseCanSendOnchain).payload.can;
     }
 
     async getDelegateManager(): Promise<IDelegateManager | undefined> {
@@ -2483,7 +2647,12 @@ export class ServiceWorkerWallet
     /** Runs on the page: it talks to the service over REST and records watches through this wallet. */
     async getExecutorManager(): Promise<IExecutorManager | undefined> {
         if (!this.executorServiceUrl) return undefined;
-        return new ExecutorManagerImpl(new RestExecutorProvider(this.executorServiceUrl), this);
+        // One per wallet: the manager caches whether the Executor takes a collab exit.
+        this._executorManager ??= new ExecutorManagerImpl(
+            new RestExecutorProvider(this.executorServiceUrl),
+            this,
+        );
+        return this._executorManager;
     }
 
     async getVtxoManager(): Promise<IVtxoManager> {

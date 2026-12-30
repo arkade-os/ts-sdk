@@ -22,23 +22,24 @@
 import { hex } from "@scure/base";
 import {
     ArkErrorName,
+    OnchainCosignNotSubmittedError,
+    SendDeadlineExceededError,
     assertTimerMs,
     isArkError,
     isContractVtxoEvent,
     maybeArkError,
     type ContractEvent,
     type IContractManager,
-    type VHTLC,
 } from "@arkade-os/sdk";
 
 import {
     ONCHAIN_CLAIM_BUMP_SECONDS,
     ONCHAIN_CLAIM_MARGIN_SECONDS,
     classifyOnchainHtlc,
+    findClaimedFunding,
     readOnchainHtlcSpend,
     type ChainSource,
     type ChainUtxo,
-    type OnchainHtlc,
     type OnchainHtlcPhase,
 } from "./onchainHtlc";
 import {
@@ -50,7 +51,12 @@ import {
     type LockupSpendIndexer,
     type LockupVtxo,
 } from "./refund";
-import { lockupContractParams, registerLockupContract } from "./lockupContract";
+import {
+    lockupContractParams,
+    lockupEarlyRefundLeaf,
+    registerLockupContract,
+    type SwapLockupScript,
+} from "./lockupContract";
 import { collectRfqSwaps, type AssetSwapRepository } from "./repository";
 import {
     assertSameSwap,
@@ -94,7 +100,7 @@ export {
  */
 export interface RfqSwapLockup {
     /** The covenant. Its `pkScript` MUST equal the record's `lockupPkScript`. */
-    script: InstanceType<typeof VHTLC.ScriptV2>;
+    script: SwapLockupScript;
     /** The Arkade address that was funded. */
     address: string;
 }
@@ -160,9 +166,9 @@ export interface LightningSendSwap extends RfqSwapCommon {
 /** `arkade:BTC->onchain:BTC`. Carries the L1 half the trader must claim. */
 export interface OnchainSendSwap extends RfqSwapCommon {
     kind: "onchain_send";
-    /** The locally derived HTLC from `requestOnchainSend` — the manager reads
+    /** The locally derived HTLC — the manager reads
      * `pkScript`, `paymentHash` and `refundLocktime` off it to classify. */
-    htlc: OnchainHtlc;
+    htlc: import("./unifiedOnchainHtlc").CovenantOnchainHtlc;
     /** `profile.min_confirmations` from the quote. */
     minConfirmations: number;
     /** The quote's `to_amount`, captured at REQUEST time: read at claim time it
@@ -180,6 +186,9 @@ export interface OnchainSendSwap extends RfqSwapCommon {
     claimTxid?: string;
     claimFeeRateSatVb?: number;
     claimBroadcastAt?: number;
+    /** When a covenant claim of ours may have left this process, unix seconds. Recorded before
+     * submission: a lost response leaves no {@link claimTxid}, yet `P` may be public. */
+    claimSubmittedAt?: number;
     /** Whether the chain reports {@link claimTxid} confirmed; `undefined` when it cannot
      * say. Read fresh each pass, never persisted: a stale `true` is what loses money. */
     claimConfirmed?: boolean;
@@ -246,7 +255,7 @@ export type OnchainSendAction =
  * it means the trader's claim was missed and only the Arkade-side refund remains.
  *
  * And `classifyOnchainHtlc` reports `claimable` until MTP reaches `refundLocktime`, while
- * `claimOnchainFill` refuses from {@link ONCHAIN_CLAIM_MARGIN_SECONDS} before it
+ * `claimCovenantOnchainFill` refuses from {@link ONCHAIN_CLAIM_MARGIN_SECONDS} before it
  * (publishing P into the solver's live refund window risks losing the race AND the
  * preimage). This function applies that margin so the drive falls back instead of
  * throwing every poll.
@@ -275,6 +284,10 @@ export function nextOnchainAction(input: {
     }
 }
 
+/** A claim of ours is out, or may be: either way `P` may be public. */
+const claimMayBeOut = (swap: OnchainSendSwap): boolean =>
+    swap.claimTxid !== undefined || swap.claimSubmittedAt !== undefined;
+
 // ── Callbacks, events, configuration ─────────────────────────────────────────
 
 /** What the trader's own `refundWithoutReceiver` push returned, or `null` when
@@ -296,14 +309,18 @@ export type ArkadeRefundResult = {
  * instead of retrying for the whole refund window.
  */
 export interface RfqSwapManagerCallbacks {
-    /** Build and broadcast the L1 claim (see `claimOnchainFill`). Called again while a
+    /** Build and broadcast the L1 claim (see `claimCovenantOnchainFill`). Called again while a
      * claim of ours is unconfirmed: to re-publish one the chain dropped, and with `bump`
      * to REPLACE one that is not confirming — return `feeRateSatVb` so the next bump can
-     * clear BIP125's floor over it, as `nextClaimFeeRate` does. */
+     * clear BIP125's floor over it.
+     *
+     * Await `beforeSubmit` right before the claim can leave this process:
+     * it records that `P` may be public, so a claim whose response is lost is retried as a
+     * re-publication. It throws when that record cannot be saved; do not submit then. */
     claimOnchain: (
         swap: OnchainSendSwap,
         utxo: ChainUtxo,
-        options?: { bump?: boolean },
+        options?: { bump?: boolean; beforeSubmit?: () => Promise<void> },
     ) => Promise<{ txid: string; feeRateSatVb?: number }>;
     /**
      * Claim the solver-funded lockup on a receive leg, revealing `P`. Wire it to
@@ -338,6 +355,12 @@ export interface RfqSwapManagerCallbacks {
      * throw ends the pass and is retried on the next one.
      */
     finalizeClaim?: (swap: LightningReceiveSwap) => Promise<void>;
+    /**
+     * Hand a receive's or a withdrawal's claim to whoever claims it while this process is offline,
+     * if that is still owed. Awaited at the start of every pass over a live one of either, so a record it writes
+     * lands before the pass saves; a throw is reported and the pass goes on.
+     */
+    ensureOfflineClaim?: (swap: LightningReceiveSwap | OnchainSendSwap) => Promise<void>;
     /**
      * Push `refundWithoutReceiver` for every output at the lockup (see
      * `pushRefundWithoutReceiver`); return `null` for an empty lockup. Never called for a
@@ -848,7 +871,8 @@ export class RfqSwapManager {
                     "pass options.params",
             );
         }
-        return (record) => lockupContractParams(contracts, record.lockupAddress);
+        return (record) =>
+            lockupContractParams(contracts, record.lockupAddress, record.contractVersion);
     }
 
     /**
@@ -1166,7 +1190,8 @@ export class RfqSwapManager {
     }
 
     /** Stop watching a finished swap's lockup. `retained`, not deleted: the row keeps the
-     * lockup's history readable while leaving the subscription and poll. Best-effort. */
+     * lockup's history readable while leaving the subscription and poll. Best-effort: it syncs
+     * first, so it fails offline, after `finalize` reported completion; the lockup stays watched. */
     private retireContract(swap: RfqSwap): void {
         // Only a confirmed row: retiring a nonexistent one would report a spurious failure.
         if (!this.deps.contracts || !this.registered.get(swap.rfqId)) return;
@@ -1174,7 +1199,9 @@ export class RfqSwapManager {
         if (!LOCKUP_RETIRABLE.includes(swap.state)) return;
         void this.deps.contracts
             .setContractWatchState(hex.encode(swap.lockupPkScript), "retained")
-            .catch((error: unknown) => this.emitFailed(swap, error));
+            .catch((error: unknown) =>
+                console.warn(`[swap] could not retire lockup of ${swap.rfqId}`, error),
+            );
     }
 
     private arm(): void {
@@ -1230,6 +1257,13 @@ export class RfqSwapManager {
 
         // 0. Register the lockup (no-op after the first pass).
         await this.ensureRegistered(swap);
+        if (swap.kind === "lightning_receive" || swap.kind === "onchain_send") {
+            try {
+                await this.callbacks?.ensureOfflineClaim?.(swap);
+            } catch (error) {
+                this.emitFailed(swap, error);
+            }
+        }
 
         // 1. Ask the chain. Anything but a hash-verified claim or fully observed spend is
         //    "nothing learned" and must not end the swap.
@@ -1252,7 +1286,9 @@ export class RfqSwapManager {
             fate.fate === "returned" &&
             this.config.now() < swap.refundLocktime &&
             !fate.leafScripts.every(
-                (script) => script === swap.lockup?.script.nonInteractiveRefundScript,
+                (script) =>
+                    swap.lockup !== undefined &&
+                    script === lockupEarlyRefundLeaf(swap.lockup.script),
             )
         ) {
             fate = { fate: "unknown" };
@@ -1485,6 +1521,24 @@ export class RfqSwapManager {
 
     /** The solver has `P` and the lockup; the trader's payout is the L1 claim alone. */
     private async driveOnchainPayout(swap: OnchainSendSwap): Promise<void> {
+        // The solver holds `P`, so a claim is out. With no live claim of ours on record (the
+        // Executor's, ours lost to a crash, or one whose fill was replaced), the HTLC's history
+        // names the fill it spent: the stored fill and attempts may be gone, or decoys.
+        if (this.deps.chain && (!swap.claimTxid || (await this.claimVanished(swap.claimTxid)))) {
+            const found = await findClaimedFunding(
+                this.deps.chain,
+                swap.htlc,
+                swap.expectedAmount,
+            ).catch(() => undefined); // nothing learned; the next pass asks again
+            // The claim on record, unreadable rather than gone, keeps its bump clock.
+            if (found && found.txid !== swap.claimTxid) {
+                swap.funding = found.funding;
+                // Unconfirmed, it gets the usual interval before a replacement outbids its rate.
+                swap.claimBroadcastAt = this.config.now();
+                if (found.feeRateSatVb !== undefined) swap.claimFeeRateSatVb = found.feeRateSatVb;
+                this.touch(swap);
+            }
+        }
         const l1 = await this.driveOnchain(swap);
         // Never overwrite an ending the drive itself reached.
         if (isRfqSwapTerminal(swap.state)) return;
@@ -1498,7 +1552,7 @@ export class RfqSwapManager {
             );
         }
         // A chain that can confirm must say so. `undefined` here is a claim we cannot name
-        // (lost to a crash before its save): the solver holding `P` proves it went out, not
+        // (neither saved nor found above): the solver holding `P` proves it went out, not
         // that it landed.
         const confirmed = await this.readClaimConfirmed(swap);
         if (this.reportsConfirmations ? confirmed !== true : confirmed === false) return;
@@ -1598,7 +1652,7 @@ export class RfqSwapManager {
                 htlc: swap.htlc,
                 minConfirmations: swap.minConfirmations,
                 funding: swap.funding,
-                claimSubmitted: swap.claimTxid !== undefined,
+                claimSubmitted: claimMayBeOut(swap),
                 expectedAmount: swap.expectedAmount,
             });
         } catch {
@@ -1625,12 +1679,13 @@ export class RfqSwapManager {
 
         // A claim of ours is out, yet the fill is unspent: it is not in this backend's
         // mempool, whatever `getTxStatus` answers, and the `claimed` phase that would bump
-        // it never comes. Past the claim window too, where `P` is already public.
-        if (swap.claimTxid && (phase.phase === "claimable" || phase.phase === "refundable")) {
+        // it never comes. Past the claim window too, where `P` is already public. A submission
+        // whose response was lost has no txid to look up, so it is re-published outright.
+        if (claimMayBeOut(swap) && (phase.phase === "claimable" || phase.phase === "refundable")) {
             const due =
                 this.reportsConfirmations &&
                 this.config.now() - (swap.claimBroadcastAt ?? 0) >= ONCHAIN_CLAIM_BUMP_SECONDS;
-            if (due || (await this.claimVanished(swap.claimTxid))) {
+            if (due || swap.claimTxid === undefined || (await this.claimVanished(swap.claimTxid))) {
                 await this.pushOnchainClaim(swap, phase.utxo, due);
             }
             return "continue";
@@ -1647,14 +1702,15 @@ export class RfqSwapManager {
         }
 
         if (action === "claimed" && phase.phase === "claimed") {
-            // Only the trader holds P, so the spend is one of OUR versions — after a bump,
-            // not necessarily the last. Rate and clock stay the last broadcast's.
+            // Only the trader and its Executor hold P, so the spend is a claim made for the
+            // trader — after a bump, not necessarily the last. Rate and clock stay the last
+            // broadcast's.
             if (swap.claimTxid !== phase.txid) {
                 swap.claimTxid = phase.txid;
                 this.touch(swap);
             }
             this.setOnchainState(swap, "claimed");
-            await this.bumpOnchainClaim(swap);
+            await this.readClaimConfirmed(swap);
             return "continue";
         }
 
@@ -1681,7 +1737,7 @@ export class RfqSwapManager {
         }
         const amount = Number(utxo.amount);
         if (!Number.isSafeInteger(amount) || amount < swap.expectedAmount) {
-            if (!swap.claimTxid) {
+            if (!claimMayBeOut(swap)) {
                 this.block(
                     swap,
                     `fill holds ${amount} sats, below the agreed ${swap.expectedAmount} — refusing to publish the preimage`,
@@ -1727,12 +1783,27 @@ export class RfqSwapManager {
             this.dirty.delete(swap.rfqId);
         }
 
+        // Saved before a covenant claim leaves, or a lost response forgets that `P` may be out.
+        const beforeSubmit = async () => {
+            const prior = swap.claimSubmittedAt;
+            swap.funding = { txid: fundingTxid, vout, amount };
+            swap.claimSubmittedAt ??= this.config.now();
+            this.touch(swap);
+            if (!(await this.save(swap))) {
+                // Nothing was submitted, and a marker left behind would skip the fee gate on the
+                // next attempt. The rollback stays dirty, so it is saved before that attempt, over
+                // a marker the failed save may already have written.
+                if (prior === undefined) delete swap.claimSubmittedAt;
+                else swap.claimSubmittedAt = prior;
+                this.touch(swap);
+                throw new Error("could not record the claim submission; not submitting");
+            }
+            this.dirty.delete(swap.rfqId);
+        };
+        const options = { ...(bump ? { bump } : {}), beforeSubmit };
+        const wasSubmitted = claimMayBeOut(swap);
         try {
-            const { txid, feeRateSatVb } = await callbacks.claimOnchain(
-                swap,
-                utxo,
-                bump ? { bump } : undefined,
-            );
+            const { txid, feeRateSatVb } = await callbacks.claimOnchain(swap, utxo, options);
             swap.funding = { txid: fundingTxid, vout, amount };
             swap.claimTxid = txid;
             swap.claimBroadcastAt = this.config.now();
@@ -1742,25 +1813,18 @@ export class RfqSwapManager {
             this.setOnchainState(swap, "claimed");
             this.emitAction(swap, "claimOnchain");
         } catch (error) {
+            if (
+                !wasSubmitted &&
+                swap.claimSubmittedAt !== undefined &&
+                (error instanceof SendDeadlineExceededError ||
+                    error instanceof OnchainCosignNotSubmittedError)
+            ) {
+                delete swap.claimSubmittedAt;
+                this.touch(swap);
+            }
             this.emitFailed(swap, error);
         }
         return "handled";
-    }
-
-    /** Replace a claim that is not confirming, before median-time-past opens the solver's
-     * refund leaf. Needs `getTxStatus`: blind, it would replace claims that already landed. */
-    private async bumpOnchainClaim(swap: OnchainSendSwap): Promise<void> {
-        if ((await this.readClaimConfirmed(swap)) !== false) return;
-        const funding = swap.funding;
-        if (!funding || funding.amount === undefined || !Number.isSafeInteger(funding.amount))
-            return;
-        if (this.config.now() - (swap.claimBroadcastAt ?? 0) < ONCHAIN_CLAIM_BUMP_SECONDS) return;
-        // Depth is meaningless for an output the replaced claim already spent.
-        await this.pushOnchainClaim(
-            swap,
-            { ...funding, amount: BigInt(funding.amount), confirmations: 0 },
-            true,
-        );
     }
 
     private async driveArkadeRefund(swap: RfqSwap): Promise<void> {

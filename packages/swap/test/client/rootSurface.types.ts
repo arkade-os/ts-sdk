@@ -83,9 +83,9 @@ export { assertFundable as protocolAssertFundable } from "../../src/protocol";
  * the barrel does, so root re-exports would have split one migration into two
  * while leaving 200 v1 names on the v2 surface.
  */
-export { requestLightningSend } from "../../src/protocol";
+export { httpTransport } from "../../src/protocol";
 // @ts-expect-error — P lives on `/protocol` and nowhere else.
-export { requestLightningSend as rootRequestLightningSend } from "../../src";
+export { httpTransport as rootHttpTransport } from "../../src";
 
 /**
  * The curated boundary, at the type level.

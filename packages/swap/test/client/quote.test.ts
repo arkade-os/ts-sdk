@@ -8,8 +8,7 @@
  * is a tamper on that agreement.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { base64, hex } from "@scure/base";
-import { claimPacketShape } from "../../src/claimPacket";
+import { hex } from "@scure/base";
 import { createSwapClient } from "../../src/client/client";
 import { InMemoryAssetSwapRepository, type AssetSwapRepository } from "../../src/repository";
 import {
@@ -25,13 +24,13 @@ import { MissingCorridorDep } from "../../src/client/errors";
 import { DEFAULT_MAX_REFUND_WINDOW_SECONDS } from "../../src/client/policy";
 import type { QuoteInput } from "../../src/client/quote";
 import {
+    BITCOIN_PAYOUT_ADDRESS,
     EMULATOR_PUBKEY_HEX,
     PAYMENT_HASH,
     SOLVER_DISCOVERY_KEY,
     SOLVER_PUBKEY,
     USD_ASSET_ID,
     clockAt,
-    compressed,
     feedServing,
     hdWallet,
     invoiceFor,
@@ -45,14 +44,11 @@ import {
     spotCard,
     type SolverAnswer,
     type SolverTransport,
+    stubFeeEstimate,
 } from "./fixtures";
-
-const gate = vi.hoisted(() => ({ binds: false }));
-vi.mock("../../src/claimAmountGate", () => ({ bindsClaimAmount: () => gate.binds }));
 
 const NOW = 1_700_000_000;
 const CLOCK = clockAt(NOW);
-const BCRT1 = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
 
 const setup = async (
     over: {
@@ -85,6 +81,7 @@ const setup = async (
 const sendInput = (): QuoteInput => ({ to: invoiceFor(PAYMENT_HASH, CLOCK) });
 
 beforeEach(() => {
+    stubFeeEstimate();
     vi.useFakeTimers();
     vi.setSystemTime(NOW * 1000);
 });
@@ -187,108 +184,44 @@ describe("quote() on lightning -> arkade", () => {
         expect(quote.expiresAt).toBeLessThan(CLOCK.validUntil);
     });
 
-    describe("the claim packet", () => {
-        it("is omitted when no covclaimd deployment key is configured", async () => {
-            const { client, transport } = await setup();
-            await client.quote(receive());
-
-            const { profile } = transport.sent[0] as { profile: Record<string, unknown> };
-            expect(Object.keys(profile)).not.toContain("claim_packet");
+    it.each(["give", "take"] as const)("refuses a %s-pinned asset receive", async (amountOn) => {
+        const { client } = await setup({
+            snapshot: [
+                {
+                    ...lightningCard,
+                    pair: "USD/lightning:BTC",
+                    base_asset: {
+                        id: USD_ASSET_ID,
+                        name: "US Dollar",
+                        ticker: "USD",
+                        decimals: 2,
+                    },
+                },
+            ],
         });
-
-        const withCovclaimd = { lightning: { covclaimd: { pubkey: compressed(7) } } };
-        const packetOf = (transport: SolverTransport): Uint8Array =>
-            base64.decode(
-                (transport.sent[0] as { profile: Record<string, unknown> }).profile
-                    .claim_packet as string,
-            );
-
-        it("sends a stampable, unbound packet on either side while packets bind no amount", async () => {
-            for (const [amountOn, amount] of [
-                ["give", 5_000n],
-                ["take", 4_950n],
-            ] as const) {
-                const { client, transport } = await setup({ corridors: withCovclaimd });
-                await client.quote({ via: "lightning", amount, amountOn });
-
-                const packet = packetOf(transport);
-                const shape = claimPacketShape(base64.encode(packet));
-                expect(shape.kind, amountOn).toBe("packet");
-                if (shape.kind !== "packet") return;
-                expect(shape.needsArkadeScript).toBe(true);
-                expect(shape.covclaimdPubkey).toEqual(hex.decode(compressed(7)));
-                expect(hex.encode(packet.subarray(-11)), amountOn).not.toMatch(/^040008/);
-            }
-        });
-    });
-
-    describe("the claim packet, once it binds the amount", () => {
-        beforeEach(() => {
-            gate.binds = true;
-        });
-        afterEach(() => {
-            gate.binds = false;
-        });
-
-        const withCovclaimd = { lightning: { covclaimd: { pubkey: compressed(7) } } };
-        const packetOf = (transport: SolverTransport): Uint8Array =>
-            base64.decode(
-                (transport.sent[0] as { profile: Record<string, unknown> }).profile
-                    .claim_packet as string,
-            );
-
-        it("sends a stampable packet bound to an exact-out take", async () => {
-            const { client, transport } = await setup({ corridors: withCovclaimd });
-            await client.quote({ via: "lightning", amount: 4_950n, amountOn: "take" });
-
-            const packet = packetOf(transport);
-            const shape = claimPacketShape(base64.encode(packet));
-            expect(shape.kind).toBe("packet");
-            if (shape.kind !== "packet") return;
-            expect(shape.needsArkadeScript).toBe(true);
-            expect(shape.covclaimdPubkey).toEqual(hex.decode(compressed(7)));
-            expect(hex.encode(packet.subarray(-11))).toBe("040008" + "0000000000001356");
-        });
-
-        it("is omitted for an exact-in receive, even with covclaimd configured", async () => {
-            const { client, transport } = await setup({ corridors: withCovclaimd });
-            await client.quote(receive());
-
-            const { profile } = transport.sent[0] as { profile: Record<string, unknown> };
-            expect(Object.keys(profile)).not.toContain("claim_packet");
-        });
-
-        it("is omitted for a non-BTC take, whose pin is not in sats", async () => {
-            const usdCard = {
-                ...lightningCard,
-                pair: "USD/lightning:BTC",
-                base_asset: { id: USD_ASSET_ID, name: "US Dollar", ticker: "USD", decimals: 2 },
-            };
-            for (const amountOn of ["give", "take"] as const) {
-                const { client, transport } = await setup({
-                    snapshot: [usdCard],
-                    corridors: withCovclaimd,
-                });
-                await expect(
-                    client.quote({ via: "lightning", take: "USD", amount: 1_234n, amountOn }),
-                ).rejects.toBeInstanceOf(QuoteVerificationFailed);
-                const { profile } = transport.sent[0] as { profile: Record<string, unknown> };
-                expect(Object.keys(profile)).not.toContain("claim_packet");
-            }
-        });
+        await expect(
+            client.quote({ via: "lightning", take: "USD", amount: 1_234n, amountOn }),
+        ).rejects.toBeInstanceOf(QuoteVerificationFailed);
     });
 });
 
 describe("quote() on arkade -> onchain", () => {
-    const send = (): QuoteInput => ({ to: BCRT1, amount: 100_000n, amountOn: "give" });
+    const send = (): QuoteInput => ({
+        to: BITCOIN_PAYOUT_ADDRESS,
+        amount: 100_000n,
+        amountOn: "give",
+    });
 
     it("quotes both contracts and reports the covenant's refund deadline", async () => {
         const { client } = await setup();
         const quote = await client.quote(send());
 
         expect(quote.give).toEqual({ asset: "arkade:regtest/slip44:1", amount: 100_000n });
-        expect(quote.take).toEqual({ asset: "bitcoin:regtest/slip44:1", amount: 99_000n });
-        expect(quote.route.take.instrument).toEqual({ kind: "address", address: BCRT1 });
+        expect(quote.take).toEqual({ asset: "bitcoin:regtest/slip44:1", amount: 98_631n });
+        expect(quote.route.take.instrument).toEqual({
+            kind: "address",
+            address: BITCOIN_PAYOUT_ADDRESS,
+        });
         expect(quote.refundLocktime).toBe(CLOCK.refundLocktime);
         const preparation = client.preparationOf(quote.id);
         expect(preparation).toMatchObject({
@@ -364,7 +297,7 @@ describe("a dependency overridden to nothing", () => {
     it("refuses the route that touches it, before anything is disclosed", async () => {
         const { client, transport } = await withoutChainSource();
         const error = await client
-            .quote({ to: BCRT1, amount: 100_000n, amountOn: "give" })
+            .quote({ to: BITCOIN_PAYOUT_ADDRESS, amount: 100_000n, amountOn: "give" })
             .catch((e) => e);
         expect(error).toBeInstanceOf(MissingCorridorDep);
         expect(error.corridor).toBe("onchain");
@@ -456,6 +389,17 @@ describe("verification, one failure per check", () => {
         const error = await client.quote(sendInput()).catch((e) => e);
         expect(error).toBeInstanceOf(QuoteVerificationFailed);
         expect(error.check).toBe("invoice");
+    });
+
+    it("refuses a send quote that gives less than the invoice", async () => {
+        const { client } = await setup({
+            answer: (payload) =>
+                lightningSendAnswer(payload, CLOCK, { quote: { from_amount: 4_999 } }),
+        });
+        const error = await client.quote(sendInput()).catch((e) => e);
+        expect(error).toBeInstanceOf(QuoteVerificationFailed);
+        expect(error.check).toBe("invoice");
+        expect(error.actual).toMatch(/negative spread/);
     });
 
     it("refuses a hold invoice on another payment hash", async () => {
@@ -550,7 +494,7 @@ describe("verification, one failure per check", () => {
             answer: (payload) => onchainSendAnswer(payload, long),
         });
         const error = await client
-            .quote({ to: BCRT1, amount: 100_000n, amountOn: "give" })
+            .quote({ to: BITCOIN_PAYOUT_ADDRESS, amount: 100_000n, amountOn: "give" })
             .catch((e) => e);
         expect(error).toBeInstanceOf(QuoteVerificationFailed);
         expect(error.check).toBe("refund_window");
@@ -563,7 +507,7 @@ describe("verification, one failure per check", () => {
                 onchainSendAnswer(payload, CLOCK, { refundWithoutReceiverDelay: 0xffff * 512 }),
         });
         const error = await client
-            .quote({ to: BCRT1, amount: 100_000n, amountOn: "give" })
+            .quote({ to: BITCOIN_PAYOUT_ADDRESS, amount: 100_000n, amountOn: "give" })
             .catch((e) => e);
         expect(error).toBeInstanceOf(QuoteVerificationFailed);
         expect(error.check).toBe("refund_window");
@@ -596,7 +540,7 @@ describe("the amount encoding, both ways", () => {
                 }),
         });
         const error = await client
-            .quote({ to: BCRT1, amount: 100_000n, amountOn: "give" })
+            .quote({ to: BITCOIN_PAYOUT_ADDRESS, amount: 100_000n, amountOn: "give" })
             .catch((e) => e);
         expect(error).toBeInstanceOf(AmountEncodingUnsupported);
         expect(error.field).toBe("from_amount");
@@ -612,9 +556,13 @@ describe("the amount encoding, both ways", () => {
                     },
                 }),
         });
-        const quote = await client.quote({ to: BCRT1, amount: 100_000n, amountOn: "give" });
+        const quote = await client.quote({
+            to: BITCOIN_PAYOUT_ADDRESS,
+            amount: 100_000n,
+            amountOn: "give",
+        });
         expect(quote.give.amount).toBe(100_000n);
-        expect(quote.take.amount).toBe(99_000n);
+        expect(quote.take.amount).toBe(98_631n);
     });
 
     it("refuses a second pinned amount before any round trip", async () => {

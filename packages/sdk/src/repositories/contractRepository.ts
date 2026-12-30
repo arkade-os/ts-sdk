@@ -1,5 +1,13 @@
 import { Contract, ContractScope, ContractState, ContractWatchState } from "../contracts/types";
-import { collectPages, type PageRequest, type PageResult } from "./page";
+import { scopeOf } from "../contracts/scope";
+import { watchStateOf } from "../contracts/types";
+import {
+    assertPageRequest,
+    collectPages,
+    pageResult,
+    type PageRequest,
+    type PageResult,
+} from "./page";
 
 /**
  * Filter options for querying contracts.
@@ -61,6 +69,32 @@ export function contractFilterMatchesNothing(filter?: ContractFilter): boolean {
     return [filter?.script, filter?.state, filter?.type, filter?.watch, filter?.scope].some(
         (value) => Array.isArray(value) && value.length === 0,
     );
+}
+
+/** `getContractsPage` over rows already in memory; for a custom `ContractRepository`. */
+export function pageContracts(
+    rows: Contract[],
+    filter: ContractFilter | undefined,
+    page: PageRequest,
+): PageResult<Contract> {
+    assertPageRequest(page);
+    const matches = <T>(value: T, criterion?: T | T[]) =>
+        criterion === undefined ||
+        (Array.isArray(criterion) ? criterion.includes(value) : value === criterion);
+    const selected = rows
+        .filter((contract) => page.after === undefined || contract.script > page.after)
+        .filter(
+            (contract) =>
+                !filter ||
+                (matches(contract.script, filter.script) &&
+                    matches(contract.state, filter.state) &&
+                    matches(contract.type, filter.type) &&
+                    matches(watchStateOf(contract), filter.watch) &&
+                    matches(scopeOf(contract), filter.scope)),
+        )
+        .sort((a, b) => (a.script < b.script ? -1 : a.script > b.script ? 1 : 0))
+        .slice(0, page.limit + 1);
+    return pageResult(selected, page.limit, (contract) => contract.script);
 }
 
 export const collectContracts = (

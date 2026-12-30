@@ -12,6 +12,8 @@ import {
     SendDeadlineExceededError,
     type ExtendedVirtualCoin,
     type SendParams,
+    ESPLORA_URL,
+    EsploraProvider,
 } from "../src";
 import { normalizeVtxo } from "../src/wallet/vtxo";
 import { jsonResponse } from "./helpers/response";
@@ -22,6 +24,7 @@ import {
     testWalletBinding,
     walletRequestOf,
 } from "./helpers/walletRequest";
+import { ownAddress } from "./helpers/ownAddress";
 
 const { mockFetch } = vi.hoisted(() => ({ mockFetch: vi.fn() }));
 vi.mock("../src/utils/fetch", async (original) => ({
@@ -49,6 +52,7 @@ async function makeWallet() {
             "ce66c68f8875c0c98a502c666303dc183a21600130013c06f9d1edf60207abf2",
         ),
         arkProvider: new RestOperatorProvider("http://localhost:7070"),
+        onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         indexerProvider: new RestIndexerProvider("http://localhost:7070"),
         storage: {
             walletRepository: new InMemoryWalletRepository(),
@@ -85,7 +89,7 @@ function coin(
 }
 function params(wallet: Wallet, inputExpiryFloor: unknown, selectedVtxos?: ExtendedVirtualCoin[]) {
     return {
-        recipients: [{ address: wallet.arkAddress.encode(), amount: 2000 }],
+        recipients: [{ address: ownAddress(wallet), amount: 2000 }],
         inputExpiryFloor,
         ...(selectedVtxos ? { selectedVtxos } : {}),
     } as SendParams;

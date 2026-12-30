@@ -13,7 +13,6 @@ import {
     UnannotatableInputError,
     ProviderUnavailableError,
     ReadonlyWallet,
-    VHTLCContractHandler,
     Wallet,
     type OperatorProvider,
     type Contract,
@@ -22,7 +21,7 @@ import {
     type IndexerProvider,
     type OnchainProvider,
 } from "../src";
-import type { ArkadeInfo } from "../src/providers/ark";
+import type { OperatorInfo } from "../src/providers/ark";
 import { InMemoryBatchRegistrationRepository } from "../src/repositories/inMemory/intentRepository";
 import { scopedWalletRequest, testWalletBinding } from "./helpers/walletRequest";
 import {
@@ -49,7 +48,7 @@ const RECOVERY_SCRIPT = "5120000000000000000000000000000000000000000000000000000
 const RECOVERY_COMMITMENT = "d4".repeat(32);
 const ASSET_ID = "aa".repeat(32);
 
-const arkInfo = (): ArkadeInfo => ({
+const arkInfo = (): OperatorInfo => ({
     boardingExitDelay: 144n,
     checkpointTapscript:
         "5ab27520e35799157be4b37565bb5afe4d04e6a0fa0a4b6a4f4e48b0d904685d253cdbdbac",
@@ -254,25 +253,6 @@ describe("ContractHandler.isGenericallySpendable", () => {
         expect(BoardingContractHandler.isGenericallySpendable?.(row)).toBe(true);
     });
 
-    /**
-     * This assertion used to read `true`, pinned as "today's behaviour
-     * verbatim" and deferred on the grounds that narrowing it would stop
-     * in-flight swaps from being selected.
-     *
-     * That premise did not hold. The `vhtlc` handler had no `deriveTapscripts`
-     * and no VHTLC script defines `forfeit()`, so `deriveContractTapscripts`
-     * threw for every `vhtlc` row, `annotatableIn` dropped its VTXOs, and they
-     * never reached this gate — there was no selection to preserve. The
-     * handler now derives its annotation leaf, so those VTXOs DO arrive here,
-     * and a VHTLC is escrow rather than wallet-owned money: it must not be
-     * credited to `available`, nor swept by an unprompted renewal.
-     */
-    it("answers false for vhtlc — escrow, not wallet-owned money", () => {
-        const row = contract("s", "vhtlc");
-        expect(VHTLCContractHandler.isGenericallySpendable?.(row)).toBe(false);
-        expect(isContractGenericallySpendable(row)).toBe(false);
-    });
-
     it("makes arkade opt-in, never opt-out", () => {
         const answer = (metadata?: Record<string, unknown>) =>
             ArkadeContractHandler.isGenericallySpendable?.(contract("s", "arkade", metadata));
@@ -360,7 +340,7 @@ describe("getSpendableVtxos", () => {
         );
     });
 
-    it("can exclude retained contracts from a funding read without changing default reads", async () => {
+    it("can exclude retained contracts from a funding read, and default reads return their coins without syncing them", async () => {
         const indexer = onlineIndexer([vtxo(MARKED_SCRIPT, 10_000)]);
         const getVtxos = vi.spyOn(indexer, "getVtxos");
         const { wallet, contractRepository, defaultScript } = await seededWallet({
@@ -394,9 +374,32 @@ describe("getSpendableVtxos", () => {
         expect(scriptsOf(await wallet.getSpendableVtxos())).toEqual(
             [defaultScript, MARKED_SCRIPT].sort(),
         );
-        expect(getVtxos.mock.calls.flatMap(([options]) => options?.scripts ?? [])).toContain(
-            MARKED_SCRIPT,
-        );
+        // The retained row's stored coins are returned, but only background monitoring and an
+        // explicit `script`/`watch` filter refresh it.
+        const unfiltered = getVtxos.mock.calls.flatMap(([options]) => options?.scripts ?? []);
+        expect(unfiltered).toContain(ESCROW_SCRIPT);
+        expect(unfiltered).not.toContain(MARKED_SCRIPT);
+    });
+
+    it("still syncs a retained, generically spendable contract on the spend path", async () => {
+        // Coin selection must see a refund address's coin as the indexer has it.
+        const indexer = onlineIndexer([vtxo(MARKED_SCRIPT, 10_000)]);
+        const getVtxos = vi.spyOn(indexer, "getVtxos");
+        const { wallet, contractRepository, defaultScript } = await seededWallet({
+            indexerProvider: indexer,
+        });
+        const [marked] = await collectContracts(contractRepository, { script: MARKED_SCRIPT });
+        await contractRepository.saveContract({ ...marked, watch: "retained" });
+
+        getVtxos.mockClear();
+        const selected = await wallet.getSpendableVtxos({ genericallySpendableOnly: true });
+
+        expect(scriptsOf(selected)).toEqual([defaultScript, MARKED_SCRIPT].sort());
+        // Not `queried` alone: the wallet's own boot sync also queries, for the watched rows.
+        const scoped = getVtxos.mock.calls
+            .map(([options]) => options?.scripts ?? [])
+            .find((scripts) => scripts.includes(MARKED_SCRIPT));
+        expect(scoped?.sort()).toEqual([defaultScript, MARKED_SCRIPT].sort());
     });
 
     it("drops gated contracts while getVtxos keeps them", async () => {
@@ -507,6 +510,11 @@ describe("getSpendableVtxos", () => {
         // Its already-persisted funds stay owned and reported — only the
         // refresh of them is skipped.
         expect(scriptsOf(await wallet.getVtxos())).toContain(UNKNOWN_SCRIPT);
+        const manager = await wallet.getContractManager();
+        expect(manager.getSyncState().mode).toBe("online");
+        expect((await manager.getUnsupportedContracts()).map((c) => c.script)).toEqual([
+            UNKNOWN_SCRIPT,
+        ]);
     });
 
     it("takes exactly one contract snapshot per call", async () => {
@@ -846,6 +854,7 @@ describe("gated reads stay ungated (D1b/D1d)", () => {
             getSpendableVtxos,
             _addPendingSpends: vi.fn(),
             _removePendingSpends: vi.fn(),
+            _assertNotInFlight: vi.fn(),
             _settlingOutpoints: new Set<string>(),
             getAddress: vi.fn().mockResolvedValue(TEST_DEFAULT_ARK_ADDRESS),
             makeRegisterIntentSignature: registerInputs,
@@ -854,6 +863,7 @@ describe("gated reads stay ungated (D1b/D1d)", () => {
                 message: { type: "delete", expire_at: 0 },
             }),
             logUngatedInputs: vi.fn().mockResolvedValue(undefined),
+            editCollabExitRecovery: vi.fn().mockResolvedValue(undefined),
             // Gated, but still annotatable — the pre-submission check must let
             // the deliberate recovery spend through.
             getContractManager: vi.fn().mockResolvedValue({
@@ -925,11 +935,11 @@ describe("gateExclusion", () => {
     const GATED_SCRIPT = "51200000000000000000000000000000000000000000000000000000000000000006";
 
     it("names the ordinary refusal for a type this build has a handler for", () => {
-        // vhtlc-v2 is a real registered handler (see handlers/index.ts) that
-        // simply declines: the gate is working as designed here.
-        const exclusion = gateExclusion(new Map([[GATED_SCRIPT, "vhtlc-v2"]]));
+        // arkade is a real registered handler that declines unless the row opts
+        // in: the gate is working as designed here.
+        const exclusion = gateExclusion(new Map([[GATED_SCRIPT, "arkade"]]));
         expect(exclusion({ txid: "a", vout: 0, script: GATED_SCRIPT })).toBe(
-            `at ${GATED_SCRIPT} (contract type 'vhtlc-v2') is not generically spendable`,
+            `at ${GATED_SCRIPT} (contract type 'arkade') is not generically spendable`,
         );
     });
 
@@ -941,7 +951,7 @@ describe("gateExclusion", () => {
     });
 
     it("returns undefined for a vtxo the gate does not cover", () => {
-        const exclusion = gateExclusion(new Map([[GATED_SCRIPT, "vhtlc-v2"]]));
+        const exclusion = gateExclusion(new Map([[GATED_SCRIPT, "arkade"]]));
         expect(exclusion({ txid: "a", vout: 0, script: "not-gated" })).toBeUndefined();
         expect(exclusion({ txid: "a", vout: 0 })).toBeUndefined();
     });
@@ -1021,74 +1031,19 @@ describe("logUngatedInputs", () => {
     });
 });
 
-describe("getSpendableVtxos reports the exited coins it dropped", () => {
+describe("getSpendableVtxos narrates only coins that will come back", () => {
+    const DEPRECATED_KEY = "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+    const EXPIRED_SCRIPT = "51200000000000000000000000000000000000000000000000000000000000000004";
     const UNROLLED_TXID = "e7".repeat(32);
 
-    /** The seeded wallet plus one exited coin of its own. */
-    const withExitedCoin = async (over?: { isSpent?: boolean }) => {
-        const seeded = await seededWallet();
-        await seeded.walletRepository.saveVtxos(await seeded.wallet.getAddress(), [
-            createMockExtendedVtxo({
-                txid: UNROLLED_TXID,
-                vout: 0,
-                value: 12_000,
-                script: seeded.defaultScript,
-                isSpent: over?.isSpent ?? false,
-                isUnrolled: true,
-            }),
-        ]);
-        return seeded;
-    };
+    const spendabilityLines = async (wallet: ReadonlyWallet, filter?: GetVtxosFilter) =>
+        (
+            await captureDebug(async () => {
+                await wallet.getSpendableVtxos(filter);
+            })
+        ).filter((line) => line.includes("[spendability]"));
 
-    const linesFor = async (filter?: GetVtxosFilter) => {
-        const { wallet } = await withExitedCoin();
-        return captureDebug(async () => {
-            await wallet.getSpendableVtxos(filter);
-        });
-    };
-
-    it("names the outpoint and the remedy that reaches it", async () => {
-        const lines = await linesFor();
-        const line = lines.find((l) => l.includes(UNROLLED_TXID));
-        expect(line).toContain(`${UNROLLED_TXID}:0`);
-        expect(line).toContain("unilaterally exited");
-        expect(line).toContain("Unroll.completeUnroll");
-    });
-
-    it("stays quiet when the caller asked for unrolled coins", async () => {
-        // Nothing was excluded, so describing it as excluded would be wrong.
-        const lines = await linesFor({ withRecoverable: true, withUnrolled: true });
-        expect(lines.join("\n")).not.toContain(UNROLLED_TXID);
-    });
-
-    it("stays quiet about a completed unroll", async () => {
-        // The exit output is already spent: `completeUnroll` does not reach it
-        // either, so the line would name a remedy that throws.
-        const { wallet } = await withExitedCoin({ isSpent: true });
-        const lines = await captureDebug(async () => {
-            await wallet.getSpendableVtxos();
-        });
-        expect(lines.join("\n")).not.toContain(UNROLLED_TXID);
-    });
-
-    it("says nothing on the reads that are not spending", async () => {
-        // The other placement the design rejects: logging inside
-        // `filterSnapshotVtxos` would make `getVtxos` — a raw reporting read
-        // where an exited coin is out of scope, not excluded — and `getBalance`,
-        // which asks for them on purpose, both report one as excluded.
-        const { wallet } = await withExitedCoin();
-        const lines = await captureDebug(async () => {
-            await wallet.getVtxos();
-            await wallet.getVtxos({ withUnrolled: true });
-            await wallet.getBalance();
-        });
-        expect(lines.join("\n")).not.toContain(UNROLLED_TXID);
-    });
-
-    it("does not report a terminally-spent coin under a gated contract as gated", async () => {
-        // The regression the separate call exists to prevent: reporting the raw
-        // snapshot through the gate exclusion would emit a `gated` line for every
-        // spent coin under an escrow contract, none of which was ever a candidate.
+    it("emits nothing for gated coins, live or spent", async () => {
         const spentEscrowTxid = "e8".repeat(32);
         const { wallet, walletRepository } = await seededWallet();
         await walletRepository.saveVtxos(contract(ESCROW_SCRIPT, "arkade").address, [
@@ -1101,14 +1056,63 @@ describe("getSpendableVtxos reports the exited coins it dropped", () => {
             }),
         ]);
 
-        const lines = await captureDebug(async () => {
-            await wallet.getSpendableVtxos();
+        expect(await spendabilityLines(wallet)).toEqual([]);
+    });
+
+    it("emits nothing for an unrolled coin", async () => {
+        const seeded = await seededWallet();
+        await seeded.walletRepository.saveVtxos(await seeded.wallet.getAddress(), [
+            createMockExtendedVtxo({
+                txid: UNROLLED_TXID,
+                vout: 0,
+                value: 12_000,
+                script: seeded.defaultScript,
+                isUnrolled: true,
+            }),
+        ]);
+
+        expect(await spendabilityLines(seeded.wallet)).toEqual([]);
+    });
+
+    it("emits only the intent-lock line next to a gated coin", async () => {
+        const intents = new InMemoryBatchRegistrationRepository();
+        const { wallet, defaultScript } = await seededWallet({ intents });
+        const lockedTxid = defaultScript.slice(-2).repeat(32);
+        await intents.saveBatchRegistration({
+            proofTxId: "i",
+            createdAt: 1,
+            updatedAt: 1,
+            registerProof: "",
+            registerProofMessage: "",
+            deleteProof: "",
+            deleteProofMessage: "",
+            partialForfeits: [],
+            state: "batch_in_progress",
+            proofInputs: [{ txid: lockedTxid, vout: 0 }],
         });
 
-        // The live escrow coin is still reported — the gate line is not gone,
-        // just not extended to coins that are already spent.
-        expect(lines.join("\n")).toContain("is not generically spendable");
-        expect(lines.join("\n")).not.toContain(spentEscrowTxid);
+        const lines = await spendabilityLines(wallet);
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toContain(`${lockedTxid}:0`);
+        expect(lines[0]).toContain("in-flight settlement intent");
+    });
+
+    it("still reports a coin pending recovery", async () => {
+        const { wallet, contractRepository, walletRepository } = await seededWallet();
+        const expired = {
+            ...contract(EXPIRED_SCRIPT, "default"),
+            params: { ...createDefaultContractParams(), serverPubKey: DEPRECATED_KEY },
+        };
+        await contractRepository.saveContract(expired);
+        await walletRepository.saveVtxos(expired.address, [vtxo(EXPIRED_SCRIPT, 10_000)]);
+        wallet.refreshDeprecatedSigners({
+            deprecatedSigners: [{ pubkey: DEPRECATED_KEY, cutoffDate: 1n }],
+        });
+
+        const lines = await spendabilityLines(wallet);
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toContain(EXPIRED_SCRIPT.slice(-2).repeat(32));
+        expect(lines[0]).toContain("rotation cutoff");
     });
 });
 

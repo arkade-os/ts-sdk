@@ -2,8 +2,8 @@
 //
 // The Spilman Taproot Script is a contract that allows two parties to create a unidirectional payment channel.
 
-// Alice updates the channel state by signing virtual transactions without submitting them to the Arkade Server.
-// Bob can close the channel at any time by signing the last virtual tx and submitting it to the Arkade Server.
+// Alice updates the channel state by signing virtual transactions without submitting them to the operator.
+// Bob can close the channel at any time by signing the last virtual tx and submitting it to the operator.
 //
 // Usage:
 // node examples/spilman.js

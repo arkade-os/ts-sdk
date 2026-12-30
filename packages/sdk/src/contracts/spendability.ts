@@ -94,8 +94,9 @@ export function outpointReasons(reasons: ReadonlyMap<string, string>): VtxoExclu
 }
 
 /**
- * Report VTXOs an exclusion dropped, the only field-diagnosable signal for a coin missing from a
- * spend. Debug level, one line per VTXO per reason.
+ * Report VTXOs an exclusion dropped, a field-diagnosable signal for a coin missing from a spend.
+ * Debug level, one line per VTXO per reason. Periodic scans pass only temporary or actionable
+ * exclusions, so a repeated poll doesn't repeat a constant answer.
  */
 export function logExcludedVtxos(
     source: string,

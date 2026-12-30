@@ -88,7 +88,7 @@ async function setup(hd: boolean) {
         });
     const signers = new Set([
         DEPRECATED_SIGNER,
-        toXOnlySignerHex(hex.encode(wallet.arkServerPublicKey)),
+        toXOnlySignerHex(hex.encode(wallet.operatorPubkey)),
     ]);
     // Populate through the same real fetch used by deprecated-signer migration.
     await wallet.getBoardingUtxosForSigners(signers);
@@ -128,7 +128,7 @@ async function setup(hd: boolean) {
                     id: "boarding-refresh",
                     tag: DEFAULT_MESSAGE_TAG,
                     type: path,
-                    payload: { arkServerUrl: "http://localhost:7070" },
+                    payload: {},
                 },
                 walletRequestBinding,
             ),

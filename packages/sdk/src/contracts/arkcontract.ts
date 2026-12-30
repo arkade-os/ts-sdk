@@ -13,13 +13,13 @@ const ARKCONTRACT_PREFIX = "arkcontract";
  * @example
  * ```typescript
  * const contract: Contract = {
- *   type: "vhtlc",
- *   params: { sender: "ab12...", receiver: "cd34...", ... },
+ *   type: "default",
+ *   params: { pubKey: "ab12...", serverPubKey: "cd34...", ... },
  *   // ...
  * };
  *
  * const encoded = encodeArkContract(contract);
- * // "arkcontract=vhtlc&sender=ab12...&receiver=cd34...&..."
+ * // "arkcontract=default&pubKey=ab12...&serverPubKey=cd34...&..."
  * ```
  */
 export function encodeArkContract(contract: Contract): string {
@@ -40,7 +40,7 @@ export function encodeArkContract(contract: Contract): string {
  * `contractFromArkContract` / `contractFromArkContractWithAddress`, which validate via handlers.
  */
 export interface ParsedArkContract {
-    /** Contract type (e.g., "vhtlc", "default") */
+    /** Contract type (e.g., "default", "arkade") */
     type: string;
 
     /** All other key-value pairs from the string */
@@ -54,8 +54,8 @@ export interface ParsedArkContract {
  *
  * @example
  * ```typescript
- * const parsed = decodeArkContract("arkcontract=vhtlc&sender=ab12...");
- * // { type: "vhtlc", data: { sender: "ab12...", ... } }
+ * const parsed = decodeArkContract("arkcontract=default&pubKey=ab12...");
+ * // { type: "default", data: { pubKey: "ab12...", ... } }
  * ```
  */
 export function decodeArkContract(encoded: string): ParsedArkContract {
@@ -84,7 +84,7 @@ export function decodeArkContract(encoded: string): ParsedArkContract {
  * @example
  * ```typescript
  * const contract = contractFromArkContract(
- *   "arkcontract=vhtlc&sender=ab12...",
+ *   "arkcontract=default&pubKey=ab12...",
  *   {
  *     label: "Lightning Receive",
  *   }

@@ -7,11 +7,14 @@ import {
     RestArkProvider,
     SingleKey,
     Wallet,
+    ESPLORA_URL,
+    EsploraProvider,
 } from "../src";
 import { saveVtxosForContract } from "../src/contracts/vtxoOwnership";
 import { VtxoManager } from "../src/wallet/vtxo-manager";
 import { createMockExtendedVtxo } from "./contracts/helpers";
 import { jsonResponse } from "./helpers/response";
+import { ownAddress } from "./helpers/ownAddress";
 
 const { mockFetch } = vi.hoisted(() => ({ mockFetch: vi.fn() }));
 vi.mock("../src/utils/fetch", async (importActual) => ({
@@ -57,6 +60,7 @@ async function bootWallet() {
     const wallet = await Wallet.create({
         identity,
         arkProvider: new RestArkProvider("http://localhost:7070"),
+        onchainProvider: new EsploraProvider(ESPLORA_URL.mutinynet),
         storage: { walletRepository, contractRepository: new InMemoryContractRepository() },
         settlementConfig: false,
     });
@@ -142,6 +146,9 @@ describe("a wallet without an Executor, on Arkade's operator", () => {
             vi.spyOn(wallet, "getSpendableVtxos").mockResolvedValue([expiring] as never);
             await new VtxoManager(wallet, {}).renewVtxos();
             expect(settle).toHaveBeenCalledOnce();
+
+            // the address it shows is the own one, from one repository read
+            expect(await wallet.getAddress()).toBe(ownAddress(wallet));
 
             expect(operatorInfo).not.toHaveBeenCalled();
             expect(xOnlyPublicKey).not.toHaveBeenCalled();

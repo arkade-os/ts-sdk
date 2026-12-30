@@ -6,9 +6,16 @@
  * built in a component body, and a missing dep for an unused corridor is not a construction error.
  */
 import { hex } from "@scure/base";
-import { captureSendDeadline, toXOnly, type IWallet } from "@arkade-os/sdk";
+import {
+    captureSendDeadline,
+    toXOnly,
+    type ExtendedVirtualCoin,
+    type IWallet,
+} from "@arkade-os/sdk";
 import { collectSwapRecords, type AssetSwapRepository } from "../repository";
+import { l1ScriptForAddress, ONCHAIN_DUST_SATS, taprootProgram } from "../onchainHtlc";
 import { resolveReceivePkScript } from "../offer";
+import { l1NetworkFromArk } from "../rfq";
 import type { SwapOperator } from "../refund";
 import { walletOperator } from "../refund";
 import { corridorSet, type CorridorSet } from "./corridors/registry";
@@ -123,6 +130,11 @@ export interface SwapClientConfig {
 export interface AcceptOptions {
     /** Final funding submission deadline, Unix seconds, capped by the quote expiry. */
     readonly validUntil?: number;
+    /** Spend exactly these VTXOs. An interrupted acceptance requires the same outpoints. */
+    readonly selectedVtxos?: readonly ExtendedVirtualCoin[];
+    /** Maximum unavoidable BTC change paid as an offchain fee, in sats. Zero forbids it.
+     * Repeat the same limit when resuming an interrupted acceptance. */
+    readonly maxChangeFee?: number;
     /** `false` funds an offer with no packet. Default on: a seed-only restore finds an unfilled
      * deposit by it. Kept on the record, so a resumed funding chooses the same. */
     readonly attachOfferPacket?: boolean;
@@ -235,11 +247,12 @@ export interface SwapClient {
     quote(input: QuoteInput, options?: { readonly solverId?: string }): Promise<Quote>;
     /**
      * Make the quote durable, then move the value: record and secrets are at rest before anything
-     * irreversible. Idempotent by quote id — never a second invoice or a second funding. Returns
+     * irreversible. Idempotent by quote id — never a second invoice or a second funding: a stored
+     * record without a funding txid is answered as it stands until its deposit is found. Returns
      * once durable: an invoice shown while its claim secret is only in memory buys an unclaimable
      * lockup.
      *
-     * @throws {QuoteExpired} past `quote.expiresAt`; the client never re-quotes.
+     * @throws {QuoteExpired} creating a record past `quote.expiresAt`; the client never re-quotes.
      * @throws {InsufficientFunds} before the persist, on funding routes only.
      * @throws {AcceptConflict} when a record for this quote id contradicts it.
      * @throws {MissingCorridorDep} when the client was given no repository.
@@ -294,7 +307,9 @@ const mintQuoteId = (): QuoteId => hex.encode(crypto.getRandomValues(new Uint8Ar
 export const createSwapClient = (config: SwapClientConfig): SwapClient => {
     const { wallet } = config;
     const operator = config.operator ?? walletOperator(wallet);
-    const feed: FeedFetch = feedFetch(config.fetchImpl ?? fetch);
+    const fetchImpl = config.fetchImpl ?? fetch;
+    const feed: FeedFetch = feedFetch(fetchImpl);
+    const nostrFeed = feedFetch((input, init) => fetchImpl(input, { ...init, redirect: "error" }));
     const preparations = new Map<QuoteId, QuotePreparation>();
     const activeQuotes = new Set<() => Promise<void>>();
     const activeAuctions = new Set<AbortController>();
@@ -306,6 +321,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
             route: ResolvedRoute;
             offers: Map<OpenRfqOffer, MarketCandidate>;
             receiveAddress?: string;
+            onchainClaimFee?: bigint;
         }
     >();
     const health =
@@ -403,6 +419,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
         market: MarketCandidate,
         assetPayment?: ReturnType<typeof captureAssetPayment>,
         auction?: AuctionProvenance,
+        onchainClaimFee?: bigint,
     ): Promise<Quote> => {
         const { base, corridors } = await resolved();
         corridors.get(resolvedRoute.legs.give.corridor);
@@ -428,13 +445,26 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
         // `marketBackendOf`.
         if (market.backend === "feed") {
             if (assetPayment !== undefined)
-                throw new Error("assetPayment needs a negotiated BTC-to-asset market");
+                throw new Error("assetPayment requires a negotiated quote");
+            const operatorDust = async (): Promise<bigint> => {
+                const { dust } = await liveOperatorInfo(wallet);
+                if (
+                    typeof dust !== "bigint" ||
+                    dust <= 0n ||
+                    dust > BigInt(Number.MAX_SAFE_INTEGER)
+                )
+                    throw new Error(
+                        `the Arkade operator reports dust ${String(dust)}, which cannot carry an asset deposit`,
+                    );
+                return dust;
+            };
             const { quote, preparation } = await quoteFromFeed({
                 quoteId,
                 candidate: market,
                 market: marketRef,
                 legs: resolvedRoute.legs,
                 endpoints: { give: resolvedRoute.give, take: resolvedRoute.take },
+                operatorDust,
                 ...(resolvedRoute.amount === undefined ? {} : { amount: resolvedRoute.amount }),
                 feed,
                 ...(config.policy === undefined ? {} : { policy: config.policy }),
@@ -485,8 +515,9 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                 info,
                 corridors,
                 transport,
-                feed,
+                feed: market.card.sourceType === "transport" ? nostrFeed : feed,
                 ...(config.policy === undefined ? {} : { policy: config.policy }),
+                ...(onchainClaimFee === undefined ? {} : { onchainClaimFee }),
                 now,
             });
             ensureLive("quote");
@@ -553,6 +584,13 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                 };
             }
             const routed = await withSnapshot(captured, snapshot);
+            const payout = routed.take.instrument;
+            if (routed.pair === "arkade->onchain" && payout?.kind === "address") {
+                taprootProgram(
+                    l1ScriptForAddress(payout.address, l1NetworkFromArk(base.networkName)),
+                    "payout_pk_script (payout_not_taproot)",
+                );
+            }
             if (
                 routed.pair !== "arkade->arkade" &&
                 (!isBtcAsset(routed.give.asset) || !isBtcAsset(routed.take.asset))
@@ -564,12 +602,11 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
             if (receiveAddress !== undefined) {
                 if (
                     routed.pair !== "arkade->arkade" ||
-                    !isBtcAsset(routed.give.asset) ||
                     isBtcAsset(routed.take.asset) ||
                     routed.amount?.on !== "take"
                 )
                     throw new UnsupportedRoute(
-                        "open RFQ asset payments require an exact BTC-to-asset route",
+                        "open RFQ asset payments require an exact Arkade asset payout",
                     );
                 const info = await liveOperatorInfo(wallet, { requireLive: true });
                 if (info.network !== base.networkName)
@@ -580,7 +617,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                     receiveAddress,
                     new Uint8Array(),
                     base.network.hrp,
-                    toXOnly(hex.decode(info.signerPubkey), "ark signer key"),
+                    toXOnly(hex.decode(info.signerPubkey), "operator signer key"),
                 );
             }
             const canonicalInput = Object.freeze({
@@ -590,10 +627,11 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
             });
             if (routed.amount === undefined) throw new Error("open RFQ needs a positive amount");
             // Bids price what the directed quote will ask; offers report the recipient's net.
-            const { quoted, claimFee = 0n } = solverFacingAmount(
+            const { quoted, claimFee } = await solverFacingAmount(
                 routed.pair,
                 routed.amount,
                 corridors,
+                config.policy,
             );
             const windowMs = options.windowMs ?? config.policy?.rfq?.windowMs ?? 3_000;
             if (!Number.isSafeInteger(windowMs) || windowMs < 1 || windowMs > 30_000)
@@ -637,6 +675,9 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                             request.amount
                     )
                         continue;
+                    // The directed quote refuses a payout under dust once the claim budget is out.
+                    if (claimFee !== undefined && bid.toAmount - claimFee < ONCHAIN_DUST_SATS)
+                        continue;
                     let checked: ReturnType<typeof openBidCandidates>;
                     try {
                         checked = openBidCandidates(bid, routed, base.networkName, config.policy);
@@ -679,7 +720,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                             market: candidate.card,
                             signedCard: checked.signedCard,
                             fromAmount: bid.fromAmount,
-                            toAmount: bid.toAmount - claimFee,
+                            toAmount: bid.toAmount - (claimFee ?? 0n),
                             expiresAt: bid.validUntil,
                         });
                     if (cached === undefined) owned.set(bid.id, { offer, candidate });
@@ -747,6 +788,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                     route: routed,
                     offers: new Map(offers.map((offer) => [offer, owned.get(offer.id)!.candidate])),
                     ...(receiveAddress === undefined ? {} : { receiveAddress }),
+                    ...(claimFee === undefined ? {} : { onchainClaimFee: claimFee }),
                 });
                 if (auctions.size > 16) auctions.delete(auctions.keys().next().value!);
                 return auction;
@@ -819,6 +861,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                         losers: auction.bids.filter((other) => other !== bid).map(ranked),
                         closedAt: auction.closedAt,
                     },
+                    session.onchainClaimFee,
                 );
                 ensureLive("quoteBid");
                 checkExpiry();
@@ -973,11 +1016,24 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
             if (issued !== undefined && issued !== quote)
                 throw new Error("auction quote must be the original issued quote");
             const requestedDeadline = captureSendDeadline(options?.validUntil);
+            const attachOfferPacket = options?.attachOfferPacket;
+            const maxChangeFee = options?.maxChangeFee;
+            const selectedVtxos = options?.selectedVtxos;
             const validUntil =
                 issued === undefined
                     ? requestedDeadline
                     : Math.min(issued.expiresAt, requestedDeadline ?? issued.expiresAt);
             ensureLive("accept");
+            const funding =
+                selectedVtxos === undefined && maxChangeFee === undefined
+                    ? undefined
+                    : {
+                          selectedVtxos:
+                              selectedVtxos === undefined
+                                  ? undefined
+                                  : structuredClone([...selectedVtxos]),
+                          maxChangeFee,
+                      };
             const { corridors } = await resolved();
             const drive = driving();
             // before the persist: the restore indexes stored records, and resuming one the drive
@@ -987,7 +1043,8 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
             return acceptQuote({
                 quote,
                 ...(validUntil === undefined ? {} : { validUntil }),
-                ...(options?.attachOfferPacket === false ? { attachOfferPacket: false } : {}),
+                ...(attachOfferPacket === false ? { attachOfferPacket: false } : {}),
+                ...(funding === undefined ? {} : { funding }),
                 ...(preparation === undefined ? {} : { preparation }),
                 wallet,
                 repository: config.repository,

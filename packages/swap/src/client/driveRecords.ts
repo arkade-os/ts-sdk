@@ -62,6 +62,7 @@ export const splitRecords = (
 export const rfqRecordOf = (record: CorridorSwapRecord): RfqSwapRecord => ({
     kind: record.kind,
     lockupAddress: record.lockupAddress,
+    ...(record.contractVersion === undefined ? {} : { contractVersion: record.contractVersion }),
     profile: record.profile,
     ...(record.fundingTxid === undefined ? {} : { fundingTxid: record.fundingTxid }),
     rfqId: record.rfqId,
@@ -457,6 +458,7 @@ export const restoredCorridorRecord = (
         state: v1.state,
         kind: v1.kind,
         rfqId: v1.rfqId,
+        ...(v1.contractVersion === undefined ? {} : { contractVersion: v1.contractVersion }),
         lockupAddress: v1.lockupAddress,
         lockupPkScript: hex.encode(ArkAddress.decode(v1.lockupAddress).pkScript),
         lock: { hash },
@@ -476,8 +478,8 @@ export const restoredCorridorRecord = (
  * takes it as an input so unit tests can double it.
  */
 export const walletLockupIndexer = (wallet: IWallet): LockupSpendIndexer => {
-    let reader: Promise<Awaited<ReturnType<IWallet["getArkadeReader"]>>> | undefined;
-    const reading = () => (reader ??= wallet.getArkadeReader());
+    let reader: Promise<Awaited<ReturnType<IWallet["getOutputIndexer"]>>> | undefined;
+    const reading = () => (reader ??= wallet.getOutputIndexer());
     return {
         getVtxos: async (opts) => {
             if (!opts) {

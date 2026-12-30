@@ -3,13 +3,14 @@
  * `relayTransport` in `rfq.ts` are not what deployed solvers listen on. The kind, NIP-44 framing
  * and payloads are public at https://docs.arkadeos.com/intents/reference/rfq.
  *
- * A separate entry point (`@arkade-os/swap/nostr`) so `nostr-tools`, an OPTIONAL peer dependency,
- * stays out of HTTP-only consumers' module graphs. Importing it without `nostr-tools` installed
- * fails loudly at resolution, by design. A dynamic `import()` in the factory was rejected: it
- * would make construction async, and the subscription is opened eagerly.
+ * A separate entry point (`@arkade-os/swap/nostr`) that the client imports dynamically, so
+ * `nostr-tools` is evaluated only once Nostr is used. A dynamic `import()` in the factory was
+ * rejected: it would make construction async, and the subscription is opened eagerly.
  */
 import {
+    nostrCardTransport,
     SOLVER_CARD_KIND,
+    type Network,
     type TransportCard,
     type TransportCardFetcher,
 } from "@arkade-os/solver-discovery";
@@ -258,17 +259,17 @@ export interface NostrCardFetcherOptions {
     timeoutMs?: number;
 }
 
-/**
- * Reads listed solvers' {@link SOLVER_CARD_KIND} cards: one REQ over the union of their relays,
- * closed on EOSE or `timeoutMs`, keeping each author's latest event. It authenticates delivery
- * (the event signature) only; the discovery client validates the card itself.
- */
 /** NIP-01 replaceable order: the later `created_at`, a same-second tie to the lower id. */
 const isNewer = (event: Event, held: Event | undefined): boolean =>
     !held ||
     event.created_at > held.created_at ||
     (event.created_at === held.created_at && event.id < held.id);
 
+/**
+ * Reads listed solvers' {@link SOLVER_CARD_KIND} cards: one REQ over the union of their relays,
+ * closed on EOSE or `timeoutMs`, keeping each author's latest event. It authenticates delivery
+ * (the event signature) only; the discovery client validates the card itself.
+ */
 export const nostrCardFetcher = (options: NostrCardFetcherOptions = {}): TransportCardFetcher => {
     assertTimerMs("timeoutMs", options.timeoutMs);
     if (options.timeoutMs === 0) throw new Error("timeoutMs must be positive");
@@ -347,6 +348,28 @@ export const nostrCardFetcher = (options: NostrCardFetcherOptions = {}): Transpo
         },
     };
 };
+
+/** Reads open cards through the discovery adapter using the swap client's shared relay pool. */
+export const nostrDiscoveryFetcher =
+    (options: NostrCardFetcherOptions = {}) =>
+    async (
+        network: Network,
+        relays: readonly string[],
+        signal?: AbortSignal,
+    ): Promise<TransportCard[]> => {
+        signal?.throwIfAborted();
+        const transport = nostrCardTransport({
+            relays,
+            timeoutMs: options.timeoutMs,
+            pool: options.pool ?? sharedNostrPool(),
+        });
+        const { cards } = await transport.discover({
+            network,
+            now: Math.floor(Date.now() / 1000),
+            signal,
+        });
+        return [...cards];
+    };
 
 export { collectOpenRfqBids, type CollectOpenRfqOptions } from "./openRfqTransport";
 export {

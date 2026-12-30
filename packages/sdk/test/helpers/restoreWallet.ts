@@ -6,6 +6,7 @@ import {
     InMemoryWalletRepository,
     InMemoryContractRepository,
     RestOperatorProvider,
+    type SeedIdentity,
 } from "../../src";
 import type { IndexerProvider } from "../../src/providers/indexer";
 import type { OnchainProvider } from "../../src/providers/onchain";
@@ -220,7 +221,8 @@ export function makeMockIndexer(usedScripts: Set<string>): MockIndexer {
 /**
  * Mock onchain provider. `fundedOnchain` is the set of on-chain (P2TR)
  * addresses the provider reports as holding an unspent coin — the single
- * signal the boarding discovery probe (`OnchainProvider.getCoins`) reads.
+ * signal the boarding discovery probe (`OnchainProvider.getCoins`) reads; it also has a transaction
+ * in `getTransactions`, which the Executor's probe reads.
  * Empty by default (no boarding funds), so existing restore tests are
  * unaffected.
  */
@@ -240,8 +242,9 @@ export function makeMockOnchain(fundedOnchain: Set<string> = new Set()): Onchain
         async getTxOutspends() {
             return [];
         },
-        async getTransactions() {
-            return [];
+        async getTransactions(address: string) {
+            // a funded address has history, which the Executor boarding probe reads
+            return fundedOnchain.has(address) ? [{ txid: uniqueTxid(address) }] : [];
         },
         async getTxStatus() {
             return { confirmed: false };
@@ -336,15 +339,19 @@ export async function makeHdWalletForTest(
          * consumer holding imported keys would use.
          */
         wrapInKeyring?: boolean;
+        /** Replaces the test mnemonic, e.g. with an aezeed identity carrying a birthday. */
+        identity?: SeedIdentity;
         executorProvider?: ExecutorProvider;
     },
 ): Promise<HdRestoreWalletHandle> {
     const indexer = makeMockIndexer(usedScripts);
     const walletRepository = new InMemoryWalletRepository();
     const contractRepository = new InMemoryContractRepository();
-    const identity = MnemonicIdentity.fromMnemonic(TEST_MNEMONIC, {
-        isMainnet: false,
-    });
+    const identity =
+        opts?.identity ??
+        MnemonicIdentity.fromMnemonic(TEST_MNEMONIC, {
+            isMainnet: false,
+        });
     const wallet = await Wallet.create({
         identity,
         walletMode: opts?.wrapInKeyring

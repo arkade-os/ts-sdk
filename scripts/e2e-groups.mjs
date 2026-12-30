@@ -8,6 +8,7 @@
 // the groups exist because each gets its own fresh stack.
 //
 //   node scripts/e2e-groups.mjs           # "<group>\t<file> <file> ..." per line
+//   node scripts/e2e-groups.mjs sdk-executor   # the same, for one sdk-* stack
 //   node scripts/e2e-groups.mjs --check   # assert every e2e file is in exactly one group
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -63,6 +64,7 @@ if (process.argv.includes("--check")) {
     }
     console.log(`e2e group guard: ${onDisk.length} files across ${groups.length} groups.`);
 } else {
-    // sdk-* groups need their own stack: `scripts/regtest.sh <pkg> cycle` runs them
-    for (const g of groups.filter((g) => g.pkg === "sdk")) console.log(`${g.name}\t${g.files.join(" ")}`);
+    // sdk-* groups need their own stack: `scripts/regtest.sh <pkg> cycle` asks for them by package
+    const pkg = process.argv[2] ?? "sdk";
+    for (const g of groups.filter((g) => g.pkg === pkg)) console.log(`${g.name}\t${g.files.join(" ")}`);
 }

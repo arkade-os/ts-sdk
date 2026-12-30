@@ -13,8 +13,8 @@ export interface OffchainBalance {
     /** Plain sats generic spending can move (less one dust carrier if assets are available). */
     available: number;
     /**
-     * VTXOs under a contract {@link BalanceCapabilities.isGenericallySpendable} refuses (VHTLC
-     * lockup, unmarked `arkade` program, unregistered handler type). In `settled`/`preconfirmed`
+     * VTXOs under a contract {@link BalanceCapabilities.isGenericallySpendable} refuses (an
+     * unmarked `arkade` program, an unregistered handler type). In `settled`/`preconfirmed`
      * and `total`, never in `available`. Takes precedence over {@link pendingSettlement}: the gate is
      * durable while an intent lock clears on its own.
      */

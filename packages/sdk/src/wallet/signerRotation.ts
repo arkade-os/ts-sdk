@@ -61,7 +61,7 @@ export function toXOnlySignerHex(pubkeyHex: string): string {
 export function signerSetFromInfo(info: OperatorInfo): SignerSet {
     const active = toXOnlySignerHex(info.signerPubkey);
     const deprecated = new Map<string, bigint>();
-    for (const signer of info.deprecatedSigners) {
+    for (const signer of info.deprecatedSigners ?? []) {
         if (!signer.pubkey) continue;
         deprecated.set(toXOnlySignerHex(signer.pubkey), signer.cutoffDate);
     }
@@ -117,4 +117,38 @@ export function classifyContractSigner(
 /** Whether a `settle()` migration intent should be built for VTXOs under this signer status. */
 export function isCooperativelyMigratable(status: SignerStatus): boolean {
     return status === "MIGRATABLE" || status === "DUE_NOW";
+}
+
+// Absorbs up to 30 days of clock skew at minting, or of a backdated cutoff.
+const BIRTHDAY_MARGIN_SECONDS = 30 * 86_400;
+
+/** A wallet birthday in Unix seconds. @throws for an invalid Date. */
+export function birthdaySeconds(birthday: Date): number {
+    const ms = birthday.getTime();
+    if (!Number.isFinite(ms)) throw new Error("birthday must be a valid Date");
+    return Math.floor(ms / 1000);
+}
+
+/** Whether `retiredAt` (Unix seconds) is before the birthday; false for a missing, invalid or future one. */
+export function retiredBeforeBirth(retiredAt: number, birthday: Date | undefined): boolean {
+    const birth = (birthday?.getTime() ?? Number.NaN) / 1000;
+    if (!(birth <= Date.now() / 1000)) return false;
+    return retiredAt < birth;
+}
+
+/**
+ * True when a deprecated signer retired before the wallet's birthday, so discovery can skip it:
+ * its advertised cutoff passed over 30 days before, or `pinnedRetiredAt` (no margin) is earlier.
+ * Fails open (false) without a date, and for a birthday that is missing, invalid or in the future.
+ * A birthday from a fast clock fails open only until then: after it, a signer the wallet used can
+ * be skipped.
+ */
+export function signerRetiredBefore(
+    cutoffDate: bigint,
+    birthday: Date | undefined,
+    pinnedRetiredAt?: number,
+): boolean {
+    if (pinnedRetiredAt !== undefined && retiredBeforeBirth(pinnedRetiredAt, birthday)) return true;
+    const cutoff = Number(cutoffDate);
+    return cutoff > 0 && retiredBeforeBirth(cutoff + BIRTHDAY_MARGIN_SECONDS, birthday);
 }

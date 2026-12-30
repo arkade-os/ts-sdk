@@ -3,7 +3,6 @@ import { hex } from "@scure/base";
 import {
     arkade,
     Arkade,
-    BITCOIN_EMULATOR_PUBKEY,
     ContractManager,
     CSVMultisigTapscript,
     DEFAULT_ARKADE_EMULATOR_URL,
@@ -13,7 +12,7 @@ import {
     RestOperatorProvider,
     RestEmulatorProvider,
     RestIndexerProvider,
-    EsploraProvider,
+    ElectrumOnchainProvider,
     Wallet,
     type OperatorInfo,
     type ContractEvent,
@@ -21,6 +20,7 @@ import {
     type IContractManager,
 } from "../src";
 import { ReadonlySingleKey, SingleKey } from "../src/identity/singleKey";
+import { defaultOnchainProvider } from "../src/providers/electrum";
 import {
     createMockIndexerProvider,
     createMockVtxo,
@@ -119,40 +119,85 @@ it("Arkade.connect checks the checkpoint key against an advertised forfeit key",
     );
 });
 
-describe("resolveArkadeService", () => {
-    it("network arm: default server, mainnet esplora and the default emulator", async () => {
+describe("resolveOperator", () => {
+    it("keeps resolveArkadeService as a deprecated alias", () => {
+        expect(arkade.resolveArkadeService).toBe(arkade.resolveOperator);
+    });
+
+    it("network arm: default server, mainnet Electrum and the default emulator", async () => {
         const getInfo = vi
             .spyOn(RestOperatorProvider.prototype, "getInfo")
             .mockResolvedValue(info());
-        const r = await arkade.resolveArkadeService({ network: "bitcoin" });
+        const r = await arkade.resolveOperator({ network: "bitcoin" });
 
         expect(getInfo).toHaveBeenCalledTimes(1);
         expect((r.arkProvider as RestOperatorProvider).serverUrl).toBe("https://arkade.computer");
         expect((r.indexerProvider as RestIndexerProvider).serverUrl).toBe(
             "https://arkade.computer",
         );
-        expect(r.onchainProvider).toBeInstanceOf(EsploraProvider);
+        expect(r.onchainProvider).toBe(defaultOnchainProvider("bitcoin"));
         expect(r.emulator).toBeInstanceOf(RestEmulatorProvider);
         expect((r.emulator as RestEmulatorProvider).serverUrl).toBe(DEFAULT_ARKADE_EMULATOR_URL);
         expect(r.info.network).toBe("bitcoin");
     });
 
+    it.each([
+        ["mutinynet", "https://mutinynet.arkade.sh", "https://emulator.mutinynet.arkade.sh"],
+        ["signet", "https://signet.arkade.sh", undefined],
+    ] as const)(
+        "network arm on %s: its hosted operator, and its emulator where it has one",
+        async (network, operatorUrl, emulatorUrl) => {
+            vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info(network));
+            const r = await arkade.resolveOperator({ network });
+
+            expect((r.arkProvider as RestOperatorProvider).serverUrl).toBe(operatorUrl);
+            expect((r.indexerProvider as RestIndexerProvider).serverUrl).toBe(operatorUrl);
+            expect((r.emulator as RestEmulatorProvider | undefined)?.serverUrl).toBe(emulatorUrl);
+            expect(arkade.resolveOperatorUrl({ network })).toBe(operatorUrl);
+        },
+    );
+
+    it("network arm without a hosted operator throws before asking any operator", async () => {
+        const getInfo = vi
+            .spyOn(RestOperatorProvider.prototype, "getInfo")
+            .mockResolvedValue(info());
+        await expect(arkade.resolveOperator({ network: "regtest" } as never)).rejects.toThrow(
+            "No hosted operator for network 'regtest'",
+        );
+        expect(getInfo).not.toHaveBeenCalled();
+    });
+
     it("network arm throws when the server reports another network", async () => {
         vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info("mutinynet"));
-        await expect(arkade.resolveArkadeService({ network: "bitcoin" })).rejects.toThrow(
+        await expect(arkade.resolveOperator({ network: "bitcoin" })).rejects.toThrow(
             /network mismatch.*'bitcoin'.*'mutinynet'/,
         );
     });
 
+    it("throws for an operator on a network with no default onchain provider", async () => {
+        vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info("testnet4"));
+        await expect(
+            arkade.resolveOperator({ operatorUrl: "http://localhost:7070" }),
+        ).rejects.toThrow(
+            "No default onchain provider for network 'testnet4': pass one explicitly",
+        );
+    });
+
+    it("resolves a testnet operator to plain fields, reading Esplora", async () => {
+        vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info("testnet"));
+        const r = await arkade.resolveOperator({ operatorUrl: "http://localhost:7070" });
+        expect({ ...r }.onchainProvider).toBe(defaultOnchainProvider("testnet"));
+    });
+
     it("server arm yields an emulator only with emulatorUrl", async () => {
         vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info("regtest"));
-        const bare = await arkade.resolveArkadeService({ operatorUrl: "http://localhost:7070" });
+        const bare = await arkade.resolveOperator({ operatorUrl: "http://localhost:7070" });
         expect(bare.emulator).toBeUndefined();
         expect((bare.indexerProvider as RestIndexerProvider).serverUrl).toBe(
             "http://localhost:7070",
         );
 
-        const withEmu = await arkade.resolveArkadeService({
+        const withEmu = await arkade.resolveOperator({
             operatorUrl: "http://localhost:7070",
             emulatorUrl: "http://localhost:7073",
         });
@@ -162,7 +207,7 @@ describe("resolveArkadeService", () => {
     it("reuses a passed arkProvider and info (no second getInfo)", async () => {
         const getInfo = vi.fn(async () => info());
         const arkProvider = { getInfo } as any;
-        const r = await arkade.resolveArkadeService(
+        const r = await arkade.resolveOperator(
             { network: "bitcoin" },
             { arkProvider, info: info() },
         );
@@ -176,12 +221,49 @@ describe("Arkade.connect with service", () => {
         expect(Arkade).toBe(arkade.Arkade);
     });
 
-    it("network arm resolves the emulator and the pinned mainnet key", async () => {
+    it("network arm resolves the emulator, and new contracts use the operator's key", async () => {
         vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info());
         const ark = await arkade.Arkade.connect({ service: { network: "bitcoin" } });
         expect((ark.emulator as RestEmulatorProvider).serverUrl).toBe(DEFAULT_ARKADE_EMULATOR_URL);
-        expect(hex.encode(ark.emulatorKey!)).toBe(BITCOIN_EMULATOR_PUBKEY);
+        expect(hex.encode(ark.emulatorKey)).toBe(info().signerPubkey);
         expect(ark.contractManager).toBeUndefined();
+    });
+
+    it("lets the operator cosign contracts on any key it advertises, not an override's", async () => {
+        const deprecated = "02" + "22".repeat(32);
+        vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue({
+            ...info(),
+            deprecatedSigners: [{ pubkey: deprecated, cutoffDate: 0n }],
+        });
+        const ark = await arkade.Arkade.connect({ service: { network: "bitcoin" } });
+        expect(ark.isOperatorKey(ark.emulatorKey)).toBe(true);
+        expect(ark.isOperatorKey(hex.decode(deprecated))).toBe(true);
+
+        const own = await arkade.Arkade.connect({
+            service: { network: "bitcoin" },
+            emulatorPubkey: "02" + TEST_PUB_KEY_HEX,
+        });
+        expect(own.isOperatorKey(own.emulatorKey)).toBe(false);
+    });
+
+    it("takes the caller's onchain provider over the default", async () => {
+        vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(info("testnet"));
+        const onchain = { getRawTransaction: vi.fn(), broadcastTransaction: vi.fn() };
+        const ark = await arkade.Arkade.connect({
+            service: { operatorUrl: "http://localhost:7070" },
+            onchain,
+        });
+        expect(ark.onchain).toBe(onchain);
+    });
+
+    it("keeps an explicit emulatorPubkey without an emulator provider", async () => {
+        const override = "02" + TEST_PUB_KEY_HEX;
+        const ark = await arkade.Arkade.connect({
+            arkade: { getInfo: async () => info("regtest") },
+            emulatorPubkey: override,
+        });
+        expect(ark.emulator).toBeUndefined();
+        expect(hex.encode(ark.emulatorKey!)).toBe(override);
     });
 
     it("storage builds and owns a manager, which dispose() stops", async () => {
@@ -203,7 +285,7 @@ describe("Arkade.connect with service", () => {
         expect(cfg.chainTip).toBeTypeOf("function");
 
         const tip = vi
-            .spyOn(EsploraProvider.prototype, "getChainTip")
+            .spyOn(ElectrumOnchainProvider.prototype, "getChainTip")
             .mockResolvedValue({ height: 900_000, time: 1_700_000_000, hash: "00" });
         await expect(cfg.chainTip!()).resolves.toEqual({ height: 900_000, time: 1_700_000_000 });
         expect(tip).toHaveBeenCalledTimes(1);
@@ -442,7 +524,24 @@ describe("Wallet.create spellings", () => {
         expect(getInfo).toHaveBeenCalledTimes(1);
         expect(setup.arkProvider.serverUrl).toBe("http://localhost:7070");
         expect(setup.indexerProvider.serverUrl).toBe("http://localhost:7070");
-        expect(setup.onchainProvider).toBeInstanceOf(EsploraProvider);
+        expect(setup.onchainProvider).toBe(defaultOnchainProvider("mutinynet"));
+    });
+
+    it("without service or onchainProvider, reads the chain through the shared Electrum default", async () => {
+        vi.spyOn(RestOperatorProvider.prototype, "getInfo").mockResolvedValue(
+            walletInfo() as OperatorInfo,
+        );
+        const setup = await (ReadonlyWallet as any).setupWalletConfig(
+            {
+                identity: ReadonlySingleKey.fromPublicKey(hex.decode("02" + TEST_PUB_KEY_HEX)),
+                storage: {
+                    walletRepository: new InMemoryWalletRepository(),
+                    contractRepository: new InMemoryContractRepository(),
+                },
+            },
+            TEST_PUB_KEY,
+        );
+        expect(setup.onchainProvider).toBe(defaultOnchainProvider("mutinynet"));
     });
 
     it("service with { network } rejects a server on another network", async () => {

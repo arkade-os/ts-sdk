@@ -5,6 +5,7 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import {
     ArkAddress,
     CSVMultisigTapscript,
+    MultisigTapscript,
     Transaction,
     arkade,
     asset,
@@ -38,9 +39,8 @@ import {
     ASSET_SWAP_CONTRACT_VERSIONS,
     ASSET_SWAP_DERIVABLE_VERSIONS,
     ASSET_SWAP_V2,
-    ASSET_SWAP_DIRECTED,
 } from "../src/program";
-import { ASSET_SWAP_DIRECTED_NONCE, assetRfqNonce } from "../src/protocol";
+import { ASSET_SWAP_DIRECTED_NONCE_V2, assetRfqNonce } from "../src/protocol";
 
 const operatorPubkey = hex.decode(
     "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
@@ -60,113 +60,88 @@ const RFQ_ID = "ab".repeat(32);
 
 type Terms = Omit<Offer, "swapPkScript"> & { exitDelay: RelativeTimelock };
 
-const directions: [string, Terms, string][] = [
+const directions: [string, Terms][] = [
     [
         "asset-swap-directed",
         { wantAmount: BigInt(50_000), wantAsset: testAsset, ...keys, exitDelay: EXIT },
-        "512005f7c7cf1dd75781e8a55db2c683f90d8da874bdf6136dc7e46b236977888443",
     ],
     [
         "sats-swap-directed",
         { wantAmount: BigInt(50_000), offerAsset: testAsset, ...keys, exitDelay: EXIT },
-        "5120b7387dd1c058fef6f8cc8bece1444f60a3ce5cbb8e8cf6faa20517ad1a435a0c",
     ],
 ];
+
+/** The removed asset-swap-directed-nonce's scripts, which no tree in this build reproduces. */
+const NONCE_GOLDEN: Record<string, string> = {
+    "asset-swap-directed": "51200e7a3788788224fb43de30dab0370cead26a8b0ba66f48a9298201695116462f",
+    "sats-swap-directed": "5120326d47e757be1ce70df45f1967b0aa2bae49b1182a476f47c4d5329fe00f90aa",
+};
+
+const NONCE_V2_GOLDEN: Record<string, string> = {
+    "asset-swap-directed": "51205ff5ecc6b63d7eecc67cf73b4545b601109c0868231736d3a3c43a990c27d857",
+    "sats-swap-directed": "5120fad34b8fcfce9b6a98da07fa9d65efa87d9392b9f3b8767d0bab1168516fbf2a",
+};
 
 const artifact = (name: string) =>
     JSON.parse(readFileSync(new URL(`../src/contracts/${name}.json`, import.meta.url), "utf8"));
 
-/** The construction proven on regtest: the artifact's constructor args, written out by hand. */
-const handBuilt = (name: string, terms: Terms, taker: Uint8Array) => {
-    const program = withExitClosure(arkade.programFromArtifact(artifact(name)), terms.exitDelay);
-    const id = terms.wantAsset;
-    return new arkade.ArkadeProgramScript(
-        program,
-        {
-            receiver: terms.makerPkScript.subarray(2),
-            amount: terms.wantAmount,
-            ...(id && { assetTxid: id.txid.slice().reverse(), assetGroupIndex: id.groupIndex }),
-            user: terms.makerPublicKey,
-            server: operatorPubkey,
-            exitDelay: terms.exitDelay.value,
-            taker,
-        },
-        {
-            serverKey: operatorPubkey,
-            userKey: terms.makerPublicKey,
-            emulatorKey: terms.emulatorPubkey,
-        },
-    );
-};
-
-const registered = (terms: Terms, taker: Uint8Array | undefined) => {
-    const { programs, args } = ASSET_SWAP_CONTRACTS[ASSET_SWAP_DIRECTED];
-    const id = terms.wantAsset;
-    return new arkade.ArkadeProgramScript(
-        withExitClosure(id ? programs.wantAsset : programs.wantBtc, terms.exitDelay),
-        args({
-            receiver: terms.makerPkScript.subarray(2),
-            amount: terms.wantAmount,
-            ...(id && { asset: { txid: id.txid.slice().reverse(), groupIndex: id.groupIndex } }),
-            user: terms.makerPublicKey,
-            server: operatorPubkey,
-            exitDelay: terms.exitDelay.value,
-            taker,
-        }),
-        {
-            serverKey: operatorPubkey,
-            userKey: terms.makerPublicKey,
-            emulatorKey: terms.emulatorPubkey,
-        },
-    );
-};
-
-describe("the directed contracts (asset-swap-directed)", () => {
-    it.each(directions)("pins %s to the construction regtest proved", (name, terms, golden) => {
-        const proved = hex.encode(handBuilt(name, terms, TAKER).pkScript);
-        expect(hex.encode(registered(terms, TAKER).pkScript)).toBe(proved);
-        expect(hex.encode(offerContract({ ...terms, taker: TAKER }, operatorPubkey).pkScript)).toBe(
-            proved,
+describe("the nonce pair on arkd's single co-signer (asset-swap-directed-nonce-v2)", () => {
+    const nonce = assetRfqNonce(RFQ_ID);
+    const nonceTerms = (terms: Terms, emulatorPubkey = terms.emulatorPubkey) => ({
+        ...terms,
+        emulatorPubkey,
+        taker: TAKER,
+        nonce,
+    });
+    const v2 = (terms: Terms, emulatorPubkey?: Uint8Array) =>
+        offerContract(
+            nonceTerms(terms, emulatorPubkey),
+            operatorPubkey,
+            ASSET_SWAP_DIRECTED_NONCE_V2,
         );
-        expect(proved).toBe(golden);
+
+    it.each(directions)("pins %s to the artifact's single-key read", (name, terms) => {
+        const id = terms.wantAsset;
+        const read = arkade.programFromArtifact(artifact(`${name}-nonce`), {
+            singleOperatorKey: true,
+        });
+        const proved = new arkade.ArkadeProgramScript(
+            withExitClosure(read, terms.exitDelay),
+            {
+                receiver: terms.makerPkScript.subarray(2),
+                amount: terms.wantAmount,
+                ...(id && { assetTxid: id.txid.slice().reverse(), assetGroupIndex: id.groupIndex }),
+                user: terms.makerPublicKey,
+                server: operatorPubkey,
+                exitDelay: terms.exitDelay.value,
+                taker: TAKER,
+                nonce,
+            },
+            { serverKey: operatorPubkey, userKey: terms.makerPublicKey },
+        );
+        expect(hex.encode(v2(terms).pkScript)).toBe(hex.encode(proved.pkScript));
+        expect(hex.encode(proved.pkScript)).toBe(NONCE_V2_GOLDEN[name]);
     });
 
-    it.each(directions)("compiles %s on arkadec 0.1.0-rc.1, exit appended third", (name, terms) => {
-        const compiled = artifact(name);
-        expect(compiled.compiler).toMatchObject({ name: "arkadec", version: "0.1.0-rc.1" });
+    it.each(directions)("compiles %s on arkadec 0.1.1, exit appended third", (name, terms) => {
+        const compiled = artifact(`${name}-nonce`);
+        expect(compiled.compiler).toMatchObject({ name: "arkadec", version: "0.1.1" });
         expect(compiled.functions.map((fn: { name: string }) => fn.name)).toEqual([
             "fulfill",
             "cancel",
         ]);
-        expect(registered(terms, TAKER).compiled.map((fn) => fn.name)).toEqual([
-            "fulfill",
-            "cancel",
-            "exit",
-        ]);
-    });
-
-    it.each(directions)("needs the taker to fulfill %s, and only the user back out", (_, terms) => {
-        const script = registered(terms, TAKER);
-        const signers = (name: string) =>
-            script.functionByName(name)?.signerKeys.map((key) => hex.encode(key));
-        const [user, server] = [terms.makerPublicKey, operatorPubkey].map((k) => hex.encode(k));
-        expect(signers("fulfill")).toEqual([hex.encode(TAKER), server]);
-        expect(signers("cancel")).toEqual([user, server]);
-        expect(signers("exit")).toEqual([user]);
-        expect(script.functionByName("fulfill")?.def.tapscript.signatures).toEqual([
-            { name: "takerSig", type: "signature" },
-        ]);
+        expect(v2(terms).compiled.map((fn) => fn.name)).toEqual(["fulfill", "cancel", "exit"]);
     });
 
     it.each(directions)("derives a different %s address for another taker", (_, terms) => {
-        expect(hex.encode(registered(terms, OTHER_TAKER).pkScript)).not.toBe(
-            hex.encode(registered(terms, TAKER).pkScript),
-        );
+        const other = { ...nonceTerms(terms), taker: OTHER_TAKER };
+        expect(
+            offerContract(other, operatorPubkey, ASSET_SWAP_DIRECTED_NONCE_V2).pkScript,
+        ).not.toEqual(v2(terms).pkScript);
     });
 
-    it("refuses the directed tree without a taker, and v2 with one", () => {
+    it("refuses nonce-v2 without a taker, and v2 with one", () => {
         const [, terms] = directions[0];
-        expect(() => registered(terms, undefined)).toThrow(/asset-swap-directed needs a taker/);
         const inputs = {
             receiver: terms.makerPkScript.subarray(2),
             amount: terms.wantAmount,
@@ -175,18 +150,86 @@ describe("the directed contracts (asset-swap-directed)", () => {
             taker: TAKER,
         };
         expect(() => ASSET_SWAP_CONTRACTS[ASSET_SWAP_V2].args(inputs)).toThrow(/binds no taker/);
+        expect(() =>
+            ASSET_SWAP_CONTRACTS[ASSET_SWAP_DIRECTED_NONCE_V2].args({
+                ...inputs,
+                taker: undefined,
+                nonce,
+            }),
+        ).toThrow(`${ASSET_SWAP_DIRECTED_NONCE_V2} needs a taker key`);
     });
 
-    it("advertises both directed covenants and still derives v2", () => {
+    it("advertises only the single-key nonce covenant and still derives v2", () => {
         expect(ASSET_SWAP_DERIVABLE_VERSIONS).toEqual([
-            ASSET_SWAP_DIRECTED_NONCE,
-            ASSET_SWAP_DIRECTED,
+            ASSET_SWAP_DIRECTED_NONCE_V2,
             ASSET_SWAP_V2,
         ]);
-        expect(ASSET_SWAP_CONTRACT_VERSIONS).toEqual([
-            ASSET_SWAP_DIRECTED_NONCE,
-            ASSET_SWAP_DIRECTED,
+        expect(ASSET_SWAP_CONTRACT_VERSIONS).toEqual([ASSET_SWAP_DIRECTED_NONCE_V2]);
+    });
+
+    it.each(directions)("co-signs %s's fulfill with the tweaked operator key alone", (_, terms) => {
+        const programs = ASSET_SWAP_CONTRACTS[ASSET_SWAP_DIRECTED_NONCE_V2].programs;
+        const program = terms.wantAsset ? programs.wantAsset : programs.wantBtc;
+        expect(program.functions.fulfill.tapscript.signers).toEqual([
+            "$taker",
+            { tweak: "$operatorKey", fn: "fulfill" },
         ]);
+        expect(program.functions.fulfill.tapscript.emulator).toBeNull();
+        expect(program.functions.cancel.tapscript.signers).toEqual(["$user", "$operatorKey"]);
+
+        const script = v2(terms);
+        const fulfill = script.functionByName("fulfill")!;
+        expect(MultisigTapscript.decode(fulfill.leafScript).params.pubkeys).toEqual([
+            TAKER,
+            arkade.computeArkadeScriptPublicKey(operatorPubkey, fulfill.arkadeScript!),
+        ]);
+    });
+
+    it.each(directions)("keeps %s's address whatever the co-signer key", (name, terms) => {
+        expect(hex.encode(v2(terms, operatorPubkey).pkScript)).toBe(NONCE_V2_GOLDEN[name]);
+        // the production default: the co-signer is the operator's own key
+        const asOperator = nonceTerms(terms, operatorPubkey);
+        const packet = encodeOffer({ ...asOperator, swapPkScript: v2(terms).pkScript });
+        expect(bindingFromOffer(decodeOffer(packet), operatorPubkey).version).toBe(
+            ASSET_SWAP_DIRECTED_NONCE_V2,
+        );
+    });
+
+    it.each(directions)("reads %s's version back off its packet and its record", (name, terms) => {
+        const offer: Offer = {
+            ...nonceTerms(terms),
+            swapPkScript: hex.decode(NONCE_V2_GOLDEN[name]),
+        };
+        const fromPacket = bindingFromOffer(decodeOffer(encodeOffer(offer)), operatorPubkey);
+        expect(fromPacket.version).toBe(ASSET_SWAP_DIRECTED_NONCE_V2);
+        const stored = JSON.parse(JSON.stringify(recordOfferBinding(fromPacket)));
+        expect(offerBindingOf(stored)).toEqual(fromPacket);
+        expect(hex.encode(offerFromBinding(offerBindingOf(stored)).swapPkScript)).toBe(
+            NONCE_V2_GOLDEN[name],
+        );
+        expect(() => offerBindingOf({ ...stored, nonce: undefined })).toThrow();
+        expect(() => offerBindingOf({ ...stored, nonce: "00" })).toThrow();
+        expect(hex.encode(encodeOffer(offer))).not.toContain(RFQ_ID);
+    });
+
+    it.each(directions)("binds no %s packet under the removed nonce covenant", (name, terms) => {
+        const old: Offer = { ...nonceTerms(terms), swapPkScript: hex.decode(NONCE_GOLDEN[name]) };
+        expect(() => bindingFromOffer(decodeOffer(encodeOffer(old)), operatorPubkey)).toThrow(
+            OfferCovenantMismatchError,
+        );
+    });
+
+    it.each(directions)("reads %s past an emulator key that is no curve point", (name, terms) => {
+        const offer: Offer = {
+            ...nonceTerms(terms, new Uint8Array(32)),
+            swapPkScript: hex.decode(NONCE_V2_GOLDEN[name]),
+        };
+        const binding = bindingFromOffer(decodeOffer(encodeOffer(offer)), operatorPubkey);
+        expect(binding.version).toBe(ASSET_SWAP_DIRECTED_NONCE_V2);
+        const stored = JSON.parse(JSON.stringify(recordOfferBinding(binding)));
+        expect(hex.encode(offerFromBinding(offerBindingOf(stored)).swapPkScript)).toBe(
+            NONCE_V2_GOLDEN[name],
+        );
     });
 });
 
@@ -197,33 +240,6 @@ describe("a directed deposit bound to an RFQ nonce", () => {
         );
         expect(assetRfqNonce(RFQ_ID.toUpperCase())).toEqual(assetRfqNonce(RFQ_ID));
         expect(() => assetRfqNonce("ab".repeat(31))).toThrow();
-    });
-
-    it.each(directions)("binds %s without changing the cancel or exit leaf", (_, terms) => {
-        const directed = { ...terms, taker: TAKER };
-        const old = offerContract(directed, operatorPubkey);
-        const offer = { ...directed, nonce: assetRfqNonce(RFQ_ID) };
-        const compiled = offerContract(offer, operatorPubkey, ASSET_SWAP_DIRECTED_NONCE);
-        expect(compiled.pkScript).not.toEqual(old.pkScript);
-        expect(compiled.functionByName("fulfill")?.signerKeys).toEqual(
-            old.functionByName("fulfill")?.signerKeys,
-        );
-        for (const path of ["cancel", "exit"]) {
-            expect(compiled.functionByName(path)?.leafScript).toEqual(
-                old.functionByName(path)?.leafScript,
-            );
-        }
-        const packet = encodeOffer({ ...offer, swapPkScript: compiled.pkScript });
-        const fromPacket = bindingFromOffer(decodeOffer(packet), operatorPubkey);
-        expect(fromPacket.version).toBe(ASSET_SWAP_DIRECTED_NONCE);
-        const stored = JSON.parse(JSON.stringify(recordOfferBinding(fromPacket)));
-        expect(offerBindingOf(stored)).toEqual(fromPacket);
-        expect(hex.encode(packet)).not.toContain(RFQ_ID);
-        expect(
-            offerContract(offerFromBinding(offerBindingOf(stored)), operatorPubkey).pkScript,
-        ).toEqual(compiled.pkScript);
-        expect(() => offerBindingOf({ ...stored, nonce: undefined })).toThrow();
-        expect(() => offerBindingOf({ ...stored, nonce: "00" })).toThrow();
     });
 });
 
@@ -238,8 +254,8 @@ const u64 = (value: bigint, prefix: number[] = []): Uint8Array => {
 };
 
 describe("the taker record (0x04)", () => {
-    const [, terms] = directions[0];
-    const swapPkScript = offerContract({ ...terms, taker: TAKER }, operatorPubkey).pkScript;
+    const [name, terms] = directions[0];
+    const swapPkScript = hex.decode(NONCE_V2_GOLDEN[name]);
     const payload = (taker: Uint8Array) =>
         Uint8Array.from([
             ...rec(0x01, swapPkScript),
@@ -275,35 +291,48 @@ describe("the taker record (0x04)", () => {
 });
 
 describe("which tree an offer compiles", () => {
-    const [, terms] = directions[0];
+    const [name, terms] = directions[0];
     const v2Script = offerContract(terms, operatorPubkey).pkScript;
-    const directedScript = offerContract({ ...terms, taker: TAKER }, operatorPubkey).pkScript;
+    const nonceV2Script = hex.decode(NONCE_V2_GOLDEN[name]);
     const versionOf = (offer: Parameters<typeof swapProgramBinding>[0]) =>
         swapProgramBinding(offer, operatorPubkey).version;
 
-    it("never compiles the directed tree without a taker", () => {
+    it("never compiles a directed tree without a taker", () => {
         expect(versionOf(terms)).toBe(ASSET_SWAP_V2);
-        expect(versionOf({ ...terms, swapPkScript: directedScript })).toBe(ASSET_SWAP_V2);
+        expect(versionOf({ ...terms, swapPkScript: nonceV2Script })).toBe(ASSET_SWAP_V2);
     });
 
-    it("never compiles v2 with a taker", () => {
-        expect(versionOf({ ...terms, taker: TAKER })).toBe(ASSET_SWAP_DIRECTED);
-        expect(versionOf({ ...terms, taker: TAKER, swapPkScript: directedScript })).toBe(
-            ASSET_SWAP_DIRECTED,
-        );
-        expect(versionOf({ ...terms, taker: TAKER, swapPkScript: v2Script })).toBe(
-            ASSET_SWAP_DIRECTED,
-        );
-    });
-
-    it("refuses a taker on an explicit v2, and the directed tree without one", () => {
+    it("names the removed asset-swap-directed for a taker with no nonce", () => {
         const directed = { ...terms, taker: TAKER };
+        for (const offer of [directed, { ...directed, swapPkScript: v2Script }]) {
+            expect(() => versionOf(offer)).toThrow(/removed asset-swap-directed/);
+        }
         expect(() => offerContract(directed, operatorPubkey, ASSET_SWAP_V2)).toThrow(
             /binds no taker/,
         );
-        expect(() => offerContract(terms, operatorPubkey, ASSET_SWAP_DIRECTED)).toThrow(
-            /needs a taker/,
+        expect(() => offerContract(terms, operatorPubkey, "asset-swap-directed" as never)).toThrow(
+            "unknown contract version asset-swap-directed",
         );
+    });
+
+    it("binds every nonce-carrying offer as nonce-v2, whatever its script", () => {
+        const nonced = { ...terms, taker: TAKER, nonce: assetRfqNonce(RFQ_ID) };
+        for (const swapPkScript of [undefined, nonceV2Script, hex.decode(NONCE_GOLDEN[name])]) {
+            expect(versionOf({ ...nonced, swapPkScript })).toBe(ASSET_SWAP_DIRECTED_NONCE_V2);
+        }
+        expect(
+            swapProgramBinding(
+                { ...nonced, swapPkScript: v2Script },
+                operatorPubkey,
+                ASSET_SWAP_DIRECTED_NONCE_V2,
+            ).version,
+        ).toBe(ASSET_SWAP_DIRECTED_NONCE_V2);
+        expect(() => offerContract(nonced, operatorPubkey, ASSET_SWAP_V2)).toThrow(
+            /binds no nonce/,
+        );
+        expect(() =>
+            offerContract({ ...terms, taker: TAKER }, operatorPubkey, ASSET_SWAP_DIRECTED_NONCE_V2),
+        ).toThrow(/asset-swap-directed-nonce-v2 needs a nonce/);
     });
 });
 
@@ -338,10 +367,16 @@ describe("the offer binding", () => {
         );
     });
 
-    it.each(directions)("binds a directed %s offer with its taker", (_, terms, golden) => {
-        const offer: Offer = { ...terms, taker: TAKER, swapPkScript: hex.decode(golden) };
+    it.each(directions)("binds a directed %s offer with its taker", (name, terms) => {
+        const golden = NONCE_V2_GOLDEN[name];
+        const offer: Offer = {
+            ...terms,
+            taker: TAKER,
+            nonce: assetRfqNonce(RFQ_ID),
+            swapPkScript: hex.decode(golden),
+        };
         const binding = bindingFromOffer(offer, operatorPubkey);
-        expect(binding.version).toBe(ASSET_SWAP_DIRECTED);
+        expect(binding.version).toBe(ASSET_SWAP_DIRECTED_NONCE_V2);
         expect(hex.encode(binding.taker ?? new Uint8Array())).toBe(hex.encode(TAKER));
         expect(pkScriptOf(binding)).toBe(golden);
         expect(decodeOffer(encodeOffer(offerFromBinding(binding)))).toEqual(offer);
@@ -357,9 +392,14 @@ describe("the offer binding", () => {
 });
 
 describe("a recorded binding", () => {
-    const [, terms, golden] = directions[0];
+    const [name, terms] = directions[0];
     const binding = bindingFromOffer(
-        { ...terms, taker: TAKER, swapPkScript: hex.decode(golden) },
+        {
+            ...terms,
+            taker: TAKER,
+            nonce: assetRfqNonce(RFQ_ID),
+            swapPkScript: hex.decode(NONCE_V2_GOLDEN[name]),
+        },
         operatorPubkey,
     );
 
@@ -368,10 +408,29 @@ describe("a recorded binding", () => {
         expect(offerBindingOf(stored)).toEqual(binding);
     });
 
+    it("accepts the operator key under its deprecated name, serverPublicKey", () => {
+        const { operatorPublicKey, ...rest } = binding;
+        const legacy = { ...rest, serverPublicKey: operatorPublicKey };
+        expect(offerFromBinding(legacy)).toEqual(offerFromBinding(binding));
+        expect(recordOfferBinding(legacy)).toEqual(recordOfferBinding(binding));
+    });
+
+    it("reads serverPublicKey when operatorPublicKey is present but undefined", () => {
+        const { operatorPublicKey, ...rest } = binding;
+        const spread = {
+            ...rest,
+            serverPublicKey: operatorPublicKey,
+            operatorPublicKey: undefined,
+        };
+        expect(offerFromBinding(spread)).toEqual(offerFromBinding(binding));
+    });
+
     it.each([
         ["an unknown version", { version: "asset-swap-v9" }],
         ["the removed asset-swap-v3", { version: "asset-swap-v3" }],
         ["0.1.10's name for the directed covenant", { version: "asset-swap-v4" }],
+        ["the removed asset-swap-directed", { version: "asset-swap-directed" }],
+        ["the removed asset-swap-directed-nonce", { version: "asset-swap-directed-nonce" }],
         ["no version", { version: undefined }],
         ["a negative amount", { amount: "-1" }],
         ["a fractional amount", { amount: "1.5" }],
@@ -382,9 +441,9 @@ describe("a recorded binding", () => {
 });
 
 describe("deriveOffer with a taker", () => {
-    it("derives the directed tree and hands back its binding", async () => {
-        const [, terms, golden] = directions[0];
-        const derived = await deriveOffer({} as IWallet, {
+    const [name, terms] = directions[0];
+    const derive = (over: Partial<Parameters<typeof deriveOffer>[1]> = {}) =>
+        deriveOffer({} as IWallet, {
             wantAmount: terms.wantAmount,
             wantAsset: terms.wantAsset,
             emulatorPubkey: `02${hex.encode(keys.emulatorPubkey)}`,
@@ -395,18 +454,38 @@ describe("deriveOffer with a taker", () => {
             } as never,
             maker: { pkScript: keys.makerPkScript, publicKey: keys.makerPublicKey },
             taker: TAKER,
+            ...over,
         });
-        expect(hex.encode(derived.swapPkScript)).toBe(golden);
-        expect(derived.offerBinding.version).toBe(ASSET_SWAP_DIRECTED);
-        expect(derived.offerBinding).toEqual(
-            bindingFromOffer(decodeOffer(hex.decode(derived.offerHex)), operatorPubkey),
-        );
+
+    it("refuses a taker with no nonce, naming the removed asset-swap-directed", async () => {
+        await expect(derive()).rejects.toThrow(/removed asset-swap-directed/);
     });
+
+    it.each([ASSET_SWAP_DIRECTED_NONCE_V2, undefined] as const)(
+        "derives the nonce-v2 tree for contract version %s, and hands back its binding",
+        async (contractVersion) => {
+            const derived = await derive({
+                nonce: assetRfqNonce(RFQ_ID),
+                ...(contractVersion && { contractVersion }),
+            });
+            expect(hex.encode(derived.swapPkScript)).toBe(NONCE_V2_GOLDEN[name]);
+            expect(derived.offerBinding.version).toBe(ASSET_SWAP_DIRECTED_NONCE_V2);
+            expect(derived.offerBinding).toEqual(
+                bindingFromOffer(decodeOffer(hex.decode(derived.offerHex)), operatorPubkey),
+            );
+        },
+    );
 });
 
 describe("a record that carries a binding in place of offerHex", () => {
-    const [, terms, golden] = directions[0];
-    const offer: Offer = { ...terms, taker: TAKER, swapPkScript: hex.decode(golden) };
+    const [name, terms] = directions[0];
+    const golden = NONCE_V2_GOLDEN[name];
+    const offer: Offer = {
+        ...terms,
+        taker: TAKER,
+        nonce: assetRfqNonce(RFQ_ID),
+        swapPkScript: hex.decode(golden),
+    };
     const txid = "a".repeat(64);
     const shapes: [string, { offerHex?: string; binding?: RecordedOfferBinding }][] = [
         ["offerHex", { offerHex: hex.encode(encodeOffer(offer)) }],
@@ -459,16 +538,16 @@ describe("a cancel built from the binding", () => {
             getAddress: async () =>
                 new ArkAddress(operatorPubkey, keys.makerPkScript.subarray(2), "tark").encode(),
             getContractManager: async () => undefined,
-            getArkadeInfo: async () => ({
+            getOperatorInfo: async () => ({
                 signerPubkey: `02${hex.encode(operatorPubkey)}`,
                 checkpointTapscript: hex.encode(CHECKPOINT),
                 network: "regtest",
             }),
-            getArkadeReader: async () => ({
+            getOutputIndexer: async () => ({
                 getVtxos: async () => ({ vtxos: [{ txid: fundingTxid, vout: 0, value: 10_000 }] }),
                 getVirtualTxs: async () => ({ txs: [] }),
             }),
-            getArkadeBroadcaster: async () => ({
+            getSubmitProvider: async () => ({
                 submitTx: async (arkTx: string) => {
                     submitted.push(arkTx);
                     throw new Error("captured");
@@ -477,34 +556,36 @@ describe("a cancel built from the binding", () => {
             }),
         }) as unknown as IWallet;
 
-    it.each([
-        ...directions.map(([name, terms]) => [name, terms, ASSET_SWAP_DIRECTED] as const),
-        ["nonce-bound asset", directions[0][1], ASSET_SWAP_DIRECTED_NONCE] as const,
-    ])("spends a %s deposit exactly as its offerHex does", async (_, terms, version) => {
-        const directed = {
-            ...terms,
-            taker: TAKER,
-            ...(version === ASSET_SWAP_DIRECTED_NONCE && { nonce: assetRfqNonce(RFQ_ID) }),
-        };
-        const swapPkScript = offerContract(directed, operatorPubkey, version).pkScript;
-        const offer: Offer = { ...directed, swapPkScript };
-        const submitted: string[] = [];
-        const wallet = offlineWallet(submitted);
-        const fromHex = await prepareOfferCancel(wallet, hex.encode(encodeOffer(offer)), {
-            fundingTxid,
-        });
-        await expect(fromHex.send()).rejects.toThrow("captured");
-        const fromBinding = await prepareOfferCancel(
-            wallet,
-            bindingFromOffer(offer, operatorPubkey),
-            { fundingTxid },
-        );
-        await expect(fromBinding.send()).rejects.toThrow("captured");
-        expect(submitted).toHaveLength(2);
-        expect(Transaction.fromPSBT(base64.decode(submitted[0])).getInput(0).tapScriptSig).toBe(
-            undefined,
-        );
-        expect(submitted[1]).toBe(submitted[0]);
-        expect(fromBinding.offer).toEqual(fromHex.offer);
-    });
+    it.each(directions)(
+        "spends a nonce-v2 %s deposit exactly as its offerHex does",
+        async (name, terms) => {
+            const offer: Offer = {
+                ...terms,
+                taker: TAKER,
+                nonce: assetRfqNonce(RFQ_ID),
+                swapPkScript: hex.decode(NONCE_V2_GOLDEN[name]),
+            };
+            expect(bindingFromOffer(offer, operatorPubkey).version).toBe(
+                ASSET_SWAP_DIRECTED_NONCE_V2,
+            );
+            const submitted: string[] = [];
+            const wallet = offlineWallet(submitted);
+            const fromHex = await prepareOfferCancel(wallet, hex.encode(encodeOffer(offer)), {
+                fundingTxid,
+            });
+            await expect(fromHex.send()).rejects.toThrow("captured");
+            const fromBinding = await prepareOfferCancel(
+                wallet,
+                bindingFromOffer(offer, operatorPubkey),
+                { fundingTxid },
+            );
+            await expect(fromBinding.send()).rejects.toThrow("captured");
+            expect(submitted).toHaveLength(2);
+            expect(Transaction.fromPSBT(base64.decode(submitted[0])).getInput(0).tapScriptSig).toBe(
+                undefined,
+            );
+            expect(submitted[1]).toBe(submitted[0]);
+            expect(fromBinding.offer).toEqual(fromHex.offer);
+        },
+    );
 });

@@ -14,6 +14,7 @@ import {
 import { P2A } from "./anchor";
 import { CSVMultisigTapscript } from "../script/tapscript";
 import {
+    OperatorKeyTweak,
     ConditionWitness,
     getArkPsbtFields,
     setArkPsbtField,
@@ -31,6 +32,8 @@ export { assertAllowedSighashTypes };
 export type ArkTxInput = {
     // the script used to spend the virtual output
     tapLeafScript: TapLeafScript;
+    // Set on the virtual transaction's input only: the operator reads none on a checkpoint.
+    operatorKeyTweaks?: Uint8Array[];
 } & EncodedVtxoScript &
     Pick<VirtualCoin, "txid" | "vout" | "value">;
 
@@ -83,6 +86,11 @@ export function buildOffchainTx(
         checkpoints.map((c) => c.input),
         outputs,
     );
+
+    for (const [i, input] of inputs.entries()) {
+        if (input.operatorKeyTweaks?.length)
+            setArkPsbtField(arkTx, i, OperatorKeyTweak, input.operatorKeyTweaks);
+    }
 
     return {
         arkTx,
@@ -369,8 +377,15 @@ export function verifyTapscriptSignatures(
             }
         }
 
-        // Extract sighash type from signature
-        // Schnorr signatures are 64 bytes, with optional 1-byte sighash appended
+        // BIP-341: 64 bytes for SIGHASH_DEFAULT, or 65 ending in any other sighash type.
+        if (
+            signature.length !== 64 &&
+            (signature.length !== 65 || signature[64] === SigHash.DEFAULT)
+        ) {
+            throw new Error(
+                `Input ${inputIndex}: signature from ${pubKeyHex} is not a BIP-341 signature encoding (${signature.length} bytes)`,
+            );
+        }
         const sighashType = signature.length === 65 ? signature[64] : SigHash.DEFAULT;
         const sig = signature.subarray(0, 64);
 
@@ -633,7 +648,7 @@ export function assertSubmittedArkTxid(
  * reports a bad response rather than preventing one.
  */
 export interface VerifyServerSignatures {
-    /** The Ark server's key; x-only or compressed, both accepted. */
+    /** The operator's key; x-only or compressed, both accepted. */
     serverPubkey: Uint8Array;
     /** Retired signer keys the server still advertises: a leaf built before a
      * rotation names one of these, and it is the leaf that decides. */
@@ -840,7 +855,7 @@ export function assertArkTxSignedOverCheckpoints(
 }
 
 /**
- * Submit a pre-built offchain transaction to the Ark server and finalize it.
+ * Submit a pre-built offchain transaction to the operator and finalize it.
  *
  * Owns the submit → checkpoint-sign → finalize sequence shared by every Ark
  * spend path (the wallet send/migration path and the single-key ArkadeCash
@@ -936,7 +951,7 @@ export async function submitOffchainTx(
         const finalArkTx = Transaction.fromPSBT(base64.decode(response.finalArkTx));
         const serverPubkeys = new Set(
             [verify.serverPubkey, ...(verify.deprecatedServerPubkeys ?? [])].map((key) =>
-                hex.encode(toXOnly(key, "server key")),
+                hex.encode(toXOnly(key, "operator signer key")),
             ),
         );
         for (let i = 0; i < offchainTx.arkTx.inputsLength; i++) {
@@ -1114,7 +1129,7 @@ export async function submitViaEmulator(
  * over a PSBT that no longer matches once the field is present — which the
  * server rejects as `INVALID_SIGNATURE`. Decorate per spend, never wallet-wide.
  *
- * For any condition-leaf spend (VHTLC claims on both swap directions); the
+ * For any condition-leaf spend (HTLC claims on both swap directions); the
  * generic signature keeps the decorated identity's own type, so the result is
  * still whatever was passed in.
  */

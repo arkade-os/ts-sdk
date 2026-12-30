@@ -1,15 +1,24 @@
 import { hex } from "@scure/base";
-import { ScriptNum } from "@scure/btc-signer";
+import { Address, OutScript, ScriptNum } from "@scure/btc-signer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RestExecutorProvider } from "../src/providers/executor";
 import { ExecutorRequestError } from "../src/providers/executor";
-import { DEFAULT_TEMPLATE_IDS as ids } from "../src/script/executor/executorTemplate";
 import {
+    COLLAB_EXIT_TEMPLATE_ID,
+    DEFAULT_TEMPLATE_IDS,
+} from "../src/script/executor/executorTemplate";
+import {
+    collabExitMark,
+    collabExitOutcome,
     delegatedContracts,
+    COLLAB_EXIT_RECOVERY_KEY,
+    COLLAB_EXIT_SUPPORT_TTL_MS,
     ExecutorManagerImpl,
+    type CollabExitRecoveryMark,
     watchExecutorContracts,
 } from "../src/wallet/executor";
 import { ExecutorContractHandler } from "../src/contracts/handlers/executor";
+import { ArkadeContractHandler } from "../src/contracts/handlers/arkade";
 import { WALLET_RECEIVE_SOURCE } from "../src/contracts/metadata";
 import { rateGate } from "../src/providers/rateGate";
 import { ContractManager, InMemoryContractRepository, InMemoryWalletRepository } from "../src";
@@ -17,6 +26,7 @@ import { ArkAddress } from "../src/script/address";
 import { REGTEST_EMULATOR_PUBKEY, networks } from "../src/networks";
 import { createMockIndexerProvider, createMockVtxo } from "./contracts/helpers";
 import vectors from "./fixtures/executor/vectors.json";
+import { defaultTemplateOf, EMULATOR_TEMPLATE_IDS as ids } from "./helpers/executorStub";
 
 const { mockFetch } = vi.hoisted(() => ({ mockFetch: vi.fn() }));
 
@@ -35,7 +45,7 @@ describe("RestExecutorProvider", () => {
         const info = makeInfo();
         respond({
             ...info,
-            cosignerPubkey: info.cosignerPubkey,
+            batchCosignerPubkey: info.batchCosignerPubkey,
             renewalWindow: 1024,
             arkadeScript: "00",
         });
@@ -45,10 +55,82 @@ describe("RestExecutorProvider", () => {
         expect(mockFetch).toHaveBeenCalledWith("https://executor.test/v1/info");
     });
 
+    it("reads info without an emulator key, as an Executor that runs no emulator answers", async () => {
+        const { emulatorPubkey: _, ...info } = makeInfo();
+        const provider = new RestExecutorProvider("https://executor.test");
+        for (const body of [info, { ...info, emulatorPubkey: "" }]) {
+            respond(body);
+            await expect(provider.getInfo()).resolves.toEqual(info);
+        }
+    });
+
+    it("forwards the signal when fetching executor info", async () => {
+        const info = makeInfo();
+        const { signal } = new AbortController();
+        respond(info);
+
+        await expect(
+            new RestExecutorProvider("https://executor.test").getInfo({ signal }),
+        ).resolves.toEqual(info);
+        expect(mockFetch).toHaveBeenCalledExactlyOnceWith("https://executor.test/v1/info", {
+            signal,
+        });
+    });
+
+    it("rejects promptly on abort and skips a queued info request when its slot opens", async () => {
+        const controller = new AbortController();
+        const reason = new Error("cancelled");
+        let resume!: () => void;
+        const slot = new Promise<void>((resolve) => {
+            resume = resolve;
+        });
+        let queued: Promise<Response> | undefined;
+        const gate = vi.spyOn(rateGate, "runHttp").mockImplementation((_, run) => {
+            queued = slot.then(run);
+            return queued;
+        });
+        try {
+            const provider = new RestExecutorProvider("https://executor.test");
+            const reading = provider.getInfo({ signal: controller.signal });
+            controller.abort(reason);
+            await expect(reading).rejects.toBe(reason);
+            await expect(provider.getInfo({ signal: controller.signal })).rejects.toBe(reason);
+            expect(gate).toHaveBeenCalledTimes(1);
+            resume();
+            await expect(queued).rejects.toBe(reason);
+            expect(mockFetch).not.toHaveBeenCalled();
+        } finally {
+            resume();
+            gate.mockRestore();
+        }
+    });
+
+    it("rejects an in-flight info request with the abort reason before the transport fails", async () => {
+        const controller = new AbortController();
+        const reason = new Error("cancelled");
+        let failFetch!: (error: Error) => void;
+        const pending = new Promise<Response>((_, reject) => {
+            failFetch = reject;
+        });
+        const started = new Promise<AbortSignal>((resolve) => {
+            mockFetch.mockImplementationOnce((_, init) => {
+                resolve(init.signal);
+                return pending;
+            });
+        });
+
+        const provider = new RestExecutorProvider("https://executor.test");
+        const reading = provider.getInfo({ signal: controller.signal });
+        expect(await started).toBe(controller.signal);
+        controller.abort(reason);
+        await expect(reading).rejects.toBe(reason);
+        failFetch(new Error("late transport failure"));
+    });
+
     it("rejects info with a non-compressed key", async () => {
-        respond({ ...makeInfo(), cosignerPubkey: hex.encode(ownerKey) });
+        respond({ ...makeInfo(), batchCosignerPubkey: hex.encode(ownerKey) });
         await expect(new RestExecutorProvider("https://executor.test").getInfo()).rejects.toThrow(
-            "cosignerPubkey is not compressed",
+            "batchCosignerPubkey is not compressed",
         );
     });
 
@@ -57,7 +139,9 @@ describe("RestExecutorProvider", () => {
         await expect(
             new RestExecutorProvider("https://executor.test").listTemplates(),
         ).resolves.toEqual([template]);
-        expect(mockFetch).toHaveBeenCalledWith("https://executor.test/v1/templates");
+        expect(mockFetch).toHaveBeenCalledWith("https://executor.test/v1/templates", {
+            signal: undefined,
+        });
     });
 
     it("posts templateId and variables and unwraps the delegation", async () => {
@@ -243,6 +327,207 @@ describe("RestExecutorProvider", () => {
         report.mockRestore();
         rateGate.reset();
     });
+
+    it("reports rate-limited artifact and template uploads to the shared gate", async () => {
+        const report = vi.spyOn(rateGate, "reportRateLimited");
+        const provider = new RestExecutorProvider("https://executor.test");
+        for (const [call, path] of [
+            [() => provider.registerArtifact("{}"), "/v1/artifact"],
+            [() => provider.registerTemplate("{}"), "/v1/template"],
+        ] as const) {
+            mockFetch.mockResolvedValueOnce({
+                ok: false,
+                status: 429,
+                headers: { get: () => "3" },
+                text: () => Promise.resolve("slow down"),
+            });
+            await expect(call()).rejects.toMatchObject({ status: 429 });
+            expect(report).toHaveBeenLastCalledWith(`https://executor.test${path}`, "3");
+        }
+        report.mockRestore();
+        rateGate.reset();
+    });
+
+    it("does not pause the Executor for a registration refused by a full store", async () => {
+        const report = vi.spyOn(rateGate, "reportRateLimited");
+        const provider = new RestExecutorProvider("https://executor.test");
+        for (const call of [
+            () => provider.registerDelegation("tpl-1", {}),
+            () => provider.registerArtifact("{}"),
+            () => provider.registerTemplate("{}"),
+        ]) {
+            mockFetch.mockResolvedValueOnce({
+                ok: false,
+                status: 429,
+                headers: { get: () => null },
+                text: () => Promise.resolve('{"code":8,"message":"cap reached","details":[]}'),
+            });
+            await expect(call()).rejects.toMatchObject({ status: 429 });
+        }
+        expect(report).not.toHaveBeenCalled();
+        report.mockRestore();
+        rateGate.reset();
+    });
+
+    it("still reports a 429 whose body cannot be read", async () => {
+        const report = vi.spyOn(rateGate, "reportRateLimited");
+        const lost = new Error("body stream lost");
+        mockFetch.mockResolvedValueOnce({
+            ok: false,
+            status: 429,
+            headers: { get: () => "3" },
+            text: () => Promise.reject(lost),
+        });
+        await expect(
+            new RestExecutorProvider("https://executor.test").registerTemplate("{}"),
+        ).rejects.toBe(lost);
+        expect(report).toHaveBeenCalledWith("https://executor.test/v1/template", "3");
+        report.mockRestore();
+        rateGate.reset();
+    });
+
+    it("surfaces an upload refused on the public port as status 403", async () => {
+        const provider = new RestExecutorProvider("https://executor.test");
+        for (const call of [
+            () => provider.registerArtifact("{}"),
+            () => provider.registerTemplate("{}"),
+        ]) {
+            mockFetch.mockResolvedValueOnce({
+                ok: false,
+                status: 403,
+                text: () => Promise.resolve('{"code":7,"message":"served on the admin port only"}'),
+            });
+            await expect(call()).rejects.toMatchObject({ status: 403 });
+        }
+    });
+
+    it("reads the sealing key when the Executor has one, refusing one not compressed", async () => {
+        const provider = new RestExecutorProvider("https://executor.test");
+        const sealingPubkey = hex.encode(compressedKey);
+        respond({ ...makeInfo(), sealingPubkey });
+        await expect(provider.getInfo()).resolves.toEqual({ ...makeInfo(), sealingPubkey });
+        for (const body of [makeInfo(), { ...makeInfo(), sealingPubkey: "" }]) {
+            respond(body);
+            expect(await provider.getInfo()).not.toHaveProperty("sealingPubkey");
+        }
+        for (const [key, error] of [
+            [hex.encode(ownerKey), "sealingPubkey is not compressed"],
+            ["zz", "sealingPubkey is not hex"],
+            [5, "missing sealingPubkey"],
+        ] as const) {
+            respond({ ...makeInfo(), sealingPubkey: key });
+            await expect(provider.getInfo()).rejects.toThrow(error);
+        }
+    });
+
+    it("registers an artifact, sending an object as its JSON and a string unchanged", async () => {
+        const provider = new RestExecutorProvider("https://executor.test");
+        const document = { name: "Renew", functions: [] };
+        for (const sent of [document, JSON.stringify(document)]) {
+            respond({ artifact: { ...artifact, createdAt: "1700000000" } });
+            await expect(provider.registerArtifact(sent)).resolves.toEqual({
+                ...artifact,
+                createdAt: 1700000000,
+            });
+            expect(mockFetch).toHaveBeenLastCalledWith("https://executor.test/v1/artifact", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ document: JSON.stringify(document) }),
+            });
+        }
+    });
+
+    it("registers a template, reading omitted lists as empty", async () => {
+        const provider = new RestExecutorProvider("https://executor.test");
+        const signal = new AbortController().signal;
+        respond({ template: { ...templateDetails, createdAt: "1700000000" } });
+        await expect(provider.registerTemplate({ version: 1 }, { signal })).resolves.toEqual({
+            ...templateDetails,
+            createdAt: 1700000000,
+        });
+        expect(mockFetch).toHaveBeenLastCalledWith("https://executor.test/v1/template", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ document: '{"version":1}' }),
+            signal,
+        });
+        const { artifactIds: _, params: __, ...bare } = templateDetails;
+        respond({ template: bare });
+        await expect(provider.registerTemplate("{}")).resolves.toEqual({
+            ...bare,
+            artifactIds: [],
+            params: [],
+        });
+    });
+
+    it("gets an artifact and a template by id", async () => {
+        const provider = new RestExecutorProvider("https://executor.test");
+        const signal = new AbortController().signal;
+        respond({ artifact });
+        await expect(provider.getArtifact("art-1", { signal })).resolves.toEqual(artifact);
+        expect(mockFetch).toHaveBeenLastCalledWith("https://executor.test/v1/artifact/art-1", {
+            signal,
+        });
+        respond({ template: templateDetails });
+        await expect(provider.getTemplate("a/b")).resolves.toEqual(templateDetails);
+        expect(mockFetch).toHaveBeenLastCalledWith("https://executor.test/v1/template/a%2Fb", {
+            signal: undefined,
+        });
+    });
+
+    it("reports the Executor's NOT_FOUND for artifacts and templates, not a proxy's 404", async () => {
+        const provider = new RestExecutorProvider("https://executor.test");
+        for (const call of [
+            () => provider.registerArtifact("{}"),
+            () => provider.getArtifact("art-1"),
+            // a template naming an artifact the Executor does not hold
+            () => provider.registerTemplate("{}"),
+            () => provider.getTemplate("tpl-1"),
+        ]) {
+            respond({ code: 5, message: "artifact not found", details: [] }, 404);
+            await expect(call()).rejects.toMatchObject({ status: 404 });
+            respond("<html>404</html>", 404);
+            await expect(call()).rejects.toMatchObject({ status: undefined });
+        }
+    });
+
+    it("rejects a malformed artifact or template", async () => {
+        const provider = new RestExecutorProvider("https://executor.test");
+        const getTemplate = () => provider.getTemplate("tpl-1");
+        for (const [call, body, error] of [
+            [() => provider.registerArtifact("{}"), {}, "Invalid executor artifact"],
+            [() => provider.getArtifact("art-1"), { artifact: { id: "a" } }, "missing document"],
+            [
+                () => provider.getArtifact("art-1"),
+                { artifact: { ...artifact, createdAt: "soon" } },
+                "createdAt is not an integer",
+            ],
+            [() => provider.registerTemplate("{}"), { template: {} }, "template: missing id"],
+            [getTemplate, { template: { ...templateDetails, type: "" } }, "missing type"],
+            [getTemplate, { template: { ...templateDetails, artifactIds: [7] } }, "not strings"],
+            [
+                getTemplate,
+                { template: { ...templateDetails, params: {} } },
+                "params is not an array",
+            ],
+            [
+                getTemplate,
+                { template: { ...templateDetails, params: [{ name: "owner" }] } },
+                "template param: missing type",
+            ],
+        ] as const) {
+            respond(body);
+            await expect(call()).rejects.toThrow(error);
+        }
+    });
+});
+
+it("forwards the wallet's info cancellation signal to the executor provider", async () => {
+    const provider = makeProvider();
+    const manager = new ExecutorManagerImpl(provider, wallet);
+    const { signal } = new AbortController();
+    await manager.getInfo({ signal });
+    expect(provider.getInfo).toHaveBeenCalledWith({ signal });
 });
 
 describe("ExecutorManagerImpl.register", () => {
@@ -265,8 +550,8 @@ describe("ExecutorManagerImpl.register", () => {
             templateId: BOARDING_ID,
             variables: vectors.boarding.variables,
             keys: {
-                cosignerPubkey: vectors.cosignerPubkey,
-                serverPubkey: vectors.serverPubkey,
+                batchCosignerPubkey: vectors.batchCosignerPubkey,
+                operatorPubkey: vectors.operatorPubkey,
                 emulatorPubkey: vectors.emulatorPubkey,
             },
             params,
@@ -343,7 +628,7 @@ describe("ExecutorManagerImpl.register", () => {
     it("refuses a watch the service returns as no longer active", async () => {
         const manager = new ExecutorManagerImpl(makeProvider({ status: "expired" }), wallet);
         await expect(manager.registerBoarding(params, trusted)).rejects.toThrow(
-            `Executor watch ${vectors.boarding.address} is expired`,
+            `executor watch ${vectors.boarding.address} is expired`,
         );
         // the row carries what the service said, so the wallet stops advertising the address
         expect(contractManager.updateContract).toHaveBeenCalledWith(vectors.boarding.pkScript, {
@@ -363,7 +648,7 @@ describe("ExecutorManagerImpl.register", () => {
             wallet,
         );
         await expect(manager.registerBoarding(params, trusted)).rejects.toThrow(
-            `Executor derived a different address: expected ${vectors.boarding.address}, got bcrt1pother`,
+            `executor derived a different address: expected ${vectors.boarding.address}, got bcrt1pother`,
         );
         expect(contractManager.createContract).not.toHaveBeenCalled();
         expect(contractManager.updateContract).not.toHaveBeenCalled();
@@ -397,7 +682,7 @@ describe("ExecutorManagerImpl.register", () => {
 
     it("refuses a service whose operator key is not the wallet's", async () => {
         const provider = makeProvider();
-        provider.getInfo.mockResolvedValue({ ...makeInfo(), serverPubkey: vectors.owner });
+        provider.getInfo.mockResolvedValue({ ...makeInfo(), operatorPubkey: vectors.owner });
         const manager = new ExecutorManagerImpl(provider, wallet);
         await expect(manager.registerBoarding(params, trusted)).rejects.toThrow(
             "wallet's operator",
@@ -421,30 +706,66 @@ describe("ExecutorManagerImpl.register", () => {
         await expect(manager.registerBoarding(params, trusted)).resolves.toBeDefined();
     });
 
-    it("refuses an emulator key other than the network's pinned one", async () => {
+    it("refuses an emulator key the Executor does not hold", async () => {
         const provider = makeProvider();
         const manager = new ExecutorManagerImpl(provider, wallet);
-        await expect(manager.registerBoarding(params)).rejects.toThrow(
-            `Executor's emulator key ${vectors.emulatorPubkey} is not the trusted ${REGTEST_EMULATOR_PUBKEY}`,
+        const asked = { emulatorPubkey: REGTEST_EMULATOR_PUBKEY };
+        await expect(manager.registerBoarding(params, asked)).rejects.toThrow(
+            `executor's emulator key ${vectors.emulatorPubkey} is not the trusted ${REGTEST_EMULATOR_PUBKEY}`,
+        );
+        const { emulatorPubkey: _, ...info } = await provider.getInfo();
+        provider.getInfo.mockResolvedValue(info);
+        await expect(manager.registerBoarding(params, asked)).rejects.toThrow(
+            `executor's emulator key (none) is not the trusted ${REGTEST_EMULATOR_PUBKEY}`,
         );
         expect(provider.registerDelegation).not.toHaveBeenCalled();
+    });
+
+    it("registers the template the operator signs alone when no emulator key is asked for", async () => {
+        const { pkScript, templateId } = vectors.operatorOnly.boarding;
+        const address = onchainAddressOf(pkScript);
+        const provider = makeProvider({
+            inputs: [{ ...boardingInput, script: pkScript, address }],
+            templateId,
+        });
+        for (const emulatorPubkey of [vectors.emulatorPubkey, undefined]) {
+            provider.getInfo.mockResolvedValue({ ...(await provider.getInfo()), emulatorPubkey });
+            await expect(
+                new ExecutorManagerImpl(provider, wallet).registerBoarding(params),
+            ).resolves.toMatchObject({
+                address,
+                templateId,
+                keys: {
+                    batchCosignerPubkey: vectors.batchCosignerPubkey,
+                    operatorPubkey: vectors.operatorPubkey,
+                },
+            });
+        }
+        expect(provider.registerDelegation).toHaveBeenLastCalledWith(
+            templateId,
+            vectors.boarding.variables,
+            expect.anything(),
+        );
+        expect(contractManager.createContract.mock.calls.map(([c]) => c.script)).toEqual(
+            Array(2).fill([vectors.operatorOnly.renewal.pkScript, pkScript]).flat(),
+        );
     });
 
     it("registers the key of the displayed rotated boarding address", async () => {
         // the x-only key of 3G, the newest boarding key the wallet rotated to
         const rotated = "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
         const descriptor = `tr(${rotated})`;
-        const server = hex.encode(ArkAddress.decode(vectors.renewal.address).serverPubKey);
+        const operator = hex.encode(ArkAddress.decode(vectors.renewal.address).serverPubKey);
         contractManager.getContracts.mockResolvedValueOnce([
             {
                 type: "boarding",
-                params: { pubKey: "11".repeat(32), serverPubKey: server },
+                params: { pubKey: "11".repeat(32), serverPubKey: operator },
                 metadata: { source: WALLET_RECEIVE_SOURCE, signingDescriptor: "tr(old)" },
                 createdAt: 1,
             },
             {
                 type: "boarding",
-                params: { pubKey: rotated, serverPubKey: server },
+                params: { pubKey: rotated, serverPubKey: operator },
                 metadata: { source: WALLET_RECEIVE_SOURCE, signingDescriptor: descriptor },
                 createdAt: 2,
             },
@@ -454,8 +775,8 @@ describe("ExecutorManagerImpl.register", () => {
                 template: "boarding",
                 owner: hex.decode(`02${rotated}`),
                 ...params,
-                cosignerPubKey: hex.decode(vectors.cosignerPubkey),
-                serverPubKey: hex.decode(vectors.serverPubkey),
+                batchCosignerPubKey: hex.decode(vectors.batchCosignerPubkey),
+                operatorPubKey: hex.decode(vectors.operatorPubkey),
                 emulatorPubKey: hex.decode(vectors.emulatorPubkey),
             }),
         );
@@ -487,7 +808,7 @@ describe("ExecutorManagerImpl.register", () => {
         });
         const manager = new ExecutorManagerImpl(provider, wallet);
         await expect(manager.registerBoarding(params, trusted)).rejects.toThrow(
-            "Executor runs on bitcoin, the wallet's operator on regtest",
+            "executor runs on bitcoin, the wallet's operator on regtest",
         );
         expect(provider.registerDelegation).not.toHaveBeenCalled();
     });
@@ -517,14 +838,14 @@ describe("ExecutorManagerImpl.registerRenewal", () => {
      * `fail` lists the owners and template ids it refuses, read at call time.
      */
     function derivingProvider({ fail = [] }: { fail?: string[] } = {}) {
-        const server = hex.decode(vectors.serverPubkey).subarray(1);
+        const operatorXOnly = hex.decode(vectors.operatorPubkey).subarray(1);
         const num = (variables: Record<string, string>, name: string) =>
             Number(ScriptNum().decode(hex.decode(variables[name])));
         return {
             getInfo: vi.fn().mockResolvedValue({
                 ...makeInfo(),
-                cosignerPubkey: vectors.cosignerPubkey,
-                serverPubkey: vectors.serverPubkey,
+                batchCosignerPubkey: vectors.batchCosignerPubkey,
+                operatorPubkey: vectors.operatorPubkey,
                 emulatorPubkey: vectors.emulatorPubkey,
             }),
             registerDelegation: vi.fn(
@@ -532,7 +853,7 @@ describe("ExecutorManagerImpl.registerRenewal", () => {
                     if (fail.includes(variables.owner) || fail.includes(templateId)) {
                         throw new Error("Executor unavailable");
                     }
-                    const template = templateId === ids.boarding ? "boarding" : "renewal";
+                    const { template, emulator } = defaultTemplateOf(templateId);
                     const script = ExecutorContractHandler.createScript(
                         ExecutorContractHandler.serializeParams({
                             template,
@@ -543,9 +864,11 @@ describe("ExecutorManagerImpl.registerRenewal", () => {
                             ...(template === "boarding"
                                 ? { boardingExitDelay: num(variables, "boarding_exit_delay") }
                                 : {}),
-                            cosignerPubKey: hex.decode(vectors.cosignerPubkey),
-                            serverPubKey: hex.decode(vectors.serverPubkey),
-                            emulatorPubKey: hex.decode(vectors.emulatorPubkey),
+                            batchCosignerPubKey: hex.decode(vectors.batchCosignerPubkey),
+                            operatorPubKey: hex.decode(vectors.operatorPubkey),
+                            ...(emulator
+                                ? { emulatorPubKey: hex.decode(vectors.emulatorPubkey) }
+                                : {}),
                         }),
                     );
                     return {
@@ -565,7 +888,7 @@ describe("ExecutorManagerImpl.registerRenewal", () => {
                                       name: "renew",
                                       onchain: false,
                                       script: hex.encode(script.pkScript),
-                                      address: script.address("tark", server).encode(),
+                                      address: script.address("tark", operatorXOnly).encode(),
                                   },
                         ],
                     };
@@ -595,6 +918,7 @@ describe("ExecutorManagerImpl.registerRenewal", () => {
                 getAddress: async () => vectors.renewal.address,
                 getContractManager: async () => manager,
                 getOperatorInfo: vi.fn(async () => ({
+                    version: "v0.9.27",
                     network: "regtest",
                     unilateralExitDelay: 512n,
                     boardingExitDelay: 1024n,
@@ -617,8 +941,8 @@ describe("ExecutorManagerImpl.registerRenewal", () => {
         await watchExecutorContracts(
             wallet,
             {
-                cosignerPubkey: vectors.cosignerPubkey,
-                serverPubkey: vectors.serverPubkey,
+                batchCosignerPubkey: vectors.batchCosignerPubkey,
+                operatorPubkey: vectors.operatorPubkey,
                 emulatorPubkey: vectors.emulatorPubkey,
                 ...held.keys,
             },
@@ -662,9 +986,9 @@ describe("ExecutorManagerImpl.registerRenewal", () => {
         return { ...ctx, executor };
     }
 
-    it("accepts an offchain input addressed as the v0 Ark address of (hrp, server key, tap key)", async () => {
+    it("accepts an offchain input addressed as the v0 address of (hrp, operator pubkey, tap key)", async () => {
         // the Executor's addressOf encodes offchain inputs as a version-0 Ark address
-        const server = hex.decode(vectors.serverPubkey).subarray(1);
+        const operatorXOnly = hex.decode(vectors.operatorPubkey).subarray(1);
         const script = ExecutorContractHandler.createScript(
             ExecutorContractHandler.serializeParams({
                 template: "renewal",
@@ -672,12 +996,12 @@ describe("ExecutorManagerImpl.registerRenewal", () => {
                 exitDelay: params.exitDelay,
                 renewalWindow: params.renewalWindow,
                 maxFee: params.maxFee,
-                cosignerPubKey: hex.decode(vectors.cosignerPubkey),
-                serverPubKey: hex.decode(vectors.serverPubkey),
+                batchCosignerPubKey: hex.decode(vectors.batchCosignerPubkey),
+                operatorPubKey: hex.decode(vectors.operatorPubkey),
                 emulatorPubKey: hex.decode(vectors.emulatorPubkey),
             }),
         );
-        const address = new ArkAddress(server, script.tweakedPublicKey, "tark").encode();
+        const address = new ArkAddress(operatorXOnly, script.tweakedPublicKey, "tark").encode();
         expect(address).toBe(vectors.renewal.address);
         await expect(
             new ExecutorManagerImpl(
@@ -719,7 +1043,7 @@ describe("ExecutorManagerImpl.registerRenewal", () => {
             wallet,
         );
         await expect(manager.registerRenewal(params, trusted)).rejects.toThrow(
-            `Executor derived a different address: expected ${vectors.renewal.address}, got tark1pother`,
+            `executor derived a different address: expected ${vectors.renewal.address}, got tark1pother`,
         );
         expect(contractManager.createContract).not.toHaveBeenCalled();
         expect(contractManager.updateContract).not.toHaveBeenCalled();
@@ -745,13 +1069,44 @@ describe("ExecutorManagerImpl.registerRenewal", () => {
         expect(boarding.delegation).toBeUndefined();
     });
 
+    it("registers the contracts the operator signs alone beside stored ones that name an emulator", async () => {
+        const { provider, executor } = await renewingWallet();
+
+        const boarding = await executor.registerBoarding(params);
+        await executor.registerRenewal(params);
+
+        expect(provider.registerDelegation.mock.calls.map(([id]) => id)).toEqual([
+            DEFAULT_TEMPLATE_IDS.boarding,
+            DEFAULT_TEMPLATE_IDS.renewal,
+        ]);
+        expect(boarding.address).toBe(onchainAddressOf(vectors.operatorOnly.boarding.pkScript));
+        await executor.registerBoarding(params);
+        await executor.registerRenewal(params);
+        expect(provider.registerDelegation).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps the receive twin on the contract the operator signs alone beside a held emulator watch", async () => {
+        const { wallet: managed, manager, provider } = await managedWallet();
+        const executor = new ExecutorManagerImpl(provider, managed);
+        await executor.registerBoarding(params, trusted);
+        await executor.registerRenewal(params);
+
+        const live = (
+            await delegatedContracts(identity, (f) => manager.getContracts(f), "renewal")
+        ).filter((w) => w.live);
+        expect(live.map((w) => w.contract.script)).toEqual([
+            vectors.operatorOnly.renewal.pkScript,
+            vectors.renewal.pkScript,
+        ]);
+    });
+
     it("asks the Executor about a restored watch, which carries no status", async () => {
         const { wallet: managed, provider } = await managedWallet();
         await watchExecutorContracts(
             managed,
             {
-                cosignerPubkey: vectors.cosignerPubkey,
-                serverPubkey: vectors.serverPubkey,
+                batchCosignerPubkey: vectors.batchCosignerPubkey,
+                operatorPubkey: vectors.operatorPubkey,
                 emulatorPubkey: vectors.emulatorPubkey,
             },
             params,
@@ -803,8 +1158,8 @@ describe("ExecutorManagerImpl.registerRenewal", () => {
             await watchExecutorContracts(
                 managed,
                 {
-                    cosignerPubkey: vectors.cosignerPubkey,
-                    serverPubkey: vectors.serverPubkey,
+                    batchCosignerPubkey: vectors.batchCosignerPubkey,
+                    operatorPubkey: vectors.operatorPubkey,
                     emulatorPubkey: vectors.emulatorPubkey,
                 },
                 params,
@@ -873,7 +1228,7 @@ describe("ExecutorManagerImpl.registerRenewal", () => {
         const { wallet: managed, manager, provider } = await managedWallet();
         // its coins sit in a contract the Executor's current emulator key does not derive
         await holdBoardingWatch(managed, `tr(${heldKeys[0]})`, {
-            keys: { emulatorPubkey: vectors.cosignerPubkey },
+            keys: { emulatorPubkey: vectors.batchCosignerPubkey },
         });
         await holdBoardingWatch(managed, `tr(${heldKeys[1]})`);
         const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -912,6 +1267,50 @@ describe("ExecutorManagerImpl.registerRenewal", () => {
         expect(provider.registerDelegation.mock.calls.map(([, v]) => v.owner)).toEqual([
             vectors.owner,
             `02${heldKeys[1]}`,
+        ]);
+    });
+
+    it("refuses a window below 180s before asking the Executor to register, and accepts 180s", async () => {
+        for (const renewalWindow of [0, 179]) {
+            const { wallet: managed, provider } = await managedWallet();
+            const executor = new ExecutorManagerImpl(provider, managed);
+            for (const register of [executor.registerBoarding, executor.registerRenewal]) {
+                await expect(
+                    register.call(executor, { ...params, renewalWindow }, trusted),
+                ).rejects.toThrow(`renewalWindow ${renewalWindow}s must be at least 180s`);
+            }
+            expect(provider.registerDelegation).not.toHaveBeenCalled();
+        }
+        const { wallet: managed, provider } = await managedWallet();
+        const executor = new ExecutorManagerImpl(provider, managed);
+        const floor = { ...params, renewalWindow: 180 };
+        await expect(executor.registerBoarding(floor, trusted)).resolves.toBeDefined();
+        await expect(executor.registerRenewal(floor, trusted)).resolves.toBeDefined();
+    });
+
+    it("skips a boarding watch whose window is below 180s, warning with its key", async () => {
+        const { wallet: managed, manager, provider } = await managedWallet();
+        // registered by a release that took any window
+        await holdBoardingWatch(managed, `tr(${heldKeys[0]})`, {
+            params: { ...params, renewalWindow: 179 },
+        });
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+        await new ExecutorManagerImpl(provider, managed).registerRenewal(params, trusted);
+
+        expect(warn).toHaveBeenCalledWith(
+            expect.stringContaining(
+                `${heldKeys[0]}: its watch's renewalWindow 179s must be at least`,
+            ),
+        );
+        warn.mockRestore();
+        // no live renewal watch (its sibling row is "local"), so the wallet renews that key's coins itself
+        expect(provider.registerDelegation.mock.calls.map(([, v]) => v.owner)).toEqual([
+            vectors.owner,
+        ]);
+        expect(await rowsOf(manager, "renewal")).toEqual([
+            `${OWNER}/500/active`,
+            `${HELD[0]}/500/local`,
         ]);
     });
 
@@ -1007,7 +1406,7 @@ describe("ExecutorManagerImpl.registerRenewal", () => {
 
         const pending = new ExecutorManagerImpl(provider, managed).registerRenewal(params, trusted);
         await expect(pending).rejects.toThrow(
-            `Executor renewal registration failed for the keys ${heldKeys[0]}`,
+            `executor renewal registration failed for the keys ${heldKeys[0]}`,
         );
         // the second key was still tried and registered; same-timestamp rows have no stable order
         const owners = provider.registerDelegation.mock.calls.map(([, v]) => v.owner);
@@ -1144,7 +1543,7 @@ describe("ExecutorManagerImpl.registerRenewal", () => {
         it("does not revive a watch under another emulator key than the Executor's", async () => {
             const { wallet: managed, manager, provider } = await managedWallet();
             await holdBoardingWatch(managed, `tr(${heldKeys[0]})`, {
-                keys: { emulatorPubkey: vectors.cosignerPubkey },
+                keys: { emulatorPubkey: vectors.batchCosignerPubkey },
             });
             answer(provider, { boarding: "expired" });
             const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -1160,7 +1559,7 @@ describe("ExecutorManagerImpl.registerRenewal", () => {
             const { wallet: managed, provider } = await managedWallet();
             // as after a signer rotation: the row commits to the previous operator's key
             await holdBoardingWatch(managed, `tr(${heldKeys[0]})`, {
-                keys: { serverPubkey: vectors.cosignerPubkey },
+                keys: { operatorPubkey: vectors.batchCosignerPubkey },
             });
             answer(provider, { boarding: "expired" });
 
@@ -1208,13 +1607,13 @@ describe("ExecutorManagerImpl.registerRenewal", () => {
 
 describe("ExecutorManagerImpl.defaultTemplates", () => {
     const listed = (...names: ("renewal" | "boarding")[]) =>
-        names.map((n) => ({ id: ids[n], status: "active" }));
+        names.map((n) => ({ id: DEFAULT_TEMPLATE_IDS[n], status: "active" }));
 
     it("returns the default ids when the service lists them active", async () => {
         const provider = makeProvider();
         provider.listTemplates.mockResolvedValue(listed("boarding", "renewal"));
         await expect(new ExecutorManagerImpl(provider, wallet).defaultTemplates()).resolves.toEqual(
-            { renewal: ids.renewal, boarding: ids.boarding },
+            DEFAULT_TEMPLATE_IDS,
         );
     });
 
@@ -1222,8 +1621,62 @@ describe("ExecutorManagerImpl.defaultTemplates", () => {
         const provider = makeProvider();
         provider.listTemplates.mockResolvedValue(listed("boarding"));
         await expect(new ExecutorManagerImpl(provider, wallet).defaultTemplates()).rejects.toThrow(
-            `renewal ${ids.renewal}`,
+            `renewal ${DEFAULT_TEMPLATE_IDS.renewal}`,
         );
+    });
+});
+
+describe("ExecutorManagerImpl.supportsCollabExit", () => {
+    it("asks again after a no, and not after a yes", async () => {
+        const provider = makeProvider();
+        const listed = (status: string) => [{ id: COLLAB_EXIT_TEMPLATE_ID, status }];
+        provider.listTemplates
+            .mockResolvedValueOnce(listed("disabled"))
+            .mockResolvedValue(listed("active"));
+        const manager = new ExecutorManagerImpl(provider, wallet);
+        expect(await manager.supportsCollabExit()).toBe(false);
+        expect(await manager.supportsCollabExit()).toBe(true);
+        expect(await manager.supportsCollabExit()).toBe(true);
+        expect(provider.listTemplates).toHaveBeenCalledTimes(2);
+        expect(provider.listTemplates).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) });
+    });
+
+    it("asks again once a yes is older than the TTL", async () => {
+        vi.useFakeTimers();
+        try {
+            const provider = makeProvider();
+            provider.listTemplates.mockResolvedValue([
+                { id: COLLAB_EXIT_TEMPLATE_ID, status: "active" },
+            ]);
+            const manager = new ExecutorManagerImpl(provider, wallet);
+            expect(await manager.supportsCollabExit()).toBe(true);
+            vi.advanceTimersByTime(COLLAB_EXIT_SUPPORT_TTL_MS - 1);
+            expect(await manager.supportsCollabExit()).toBe(true);
+            expect(provider.listTemplates).toHaveBeenCalledTimes(1);
+            vi.advanceTimersByTime(1);
+            expect(await manager.supportsCollabExit()).toBe(true);
+            expect(provider.listTemplates).toHaveBeenCalledTimes(2);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("forgets a yes when a registration fails, so the next call asks again", async () => {
+        const provider = makeProvider({ inputs: [] });
+        provider.listTemplates.mockResolvedValue([
+            { id: COLLAB_EXIT_TEMPLATE_ID, status: "active" },
+        ]);
+        provider.registerDelegation.mockRejectedValueOnce(new Error("executor down"));
+        const manager = new ExecutorManagerImpl(provider, wallet);
+        expect(await manager.supportsCollabExit()).toBe(true);
+        await expect(
+            manager.registerCollabExit("bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080", {
+                maxFee: 1000,
+            }),
+        ).rejects.toThrow("executor down");
+        provider.listTemplates.mockRejectedValueOnce(new Error("executor down"));
+        await expect(manager.supportsCollabExit()).rejects.toThrow("executor down");
+        expect(provider.listTemplates).toHaveBeenCalledTimes(2);
     });
 });
 
@@ -1241,16 +1694,16 @@ describe("watchExecutorContracts", () => {
             contractRepository: new InMemoryContractRepository(),
             walletRepository: new InMemoryWalletRepository(),
         });
-        const serverXOnly = hex.decode(vectors.serverPubkey).subarray(1);
+        const operatorXOnly = hex.decode(vectors.operatorPubkey).subarray(1);
         const restored = {
             identity,
             getAddress: async () =>
-                new ArkAddress(serverXOnly, new Uint8Array(32).fill(1), "tark").encode(),
+                new ArkAddress(operatorXOnly, new Uint8Array(32).fill(1), "tark").encode(),
             getContractManager: async () => manager,
         } as unknown as Parameters<typeof watchExecutorContracts>[0];
         const keys = {
-            cosignerPubkey: vectors.cosignerPubkey,
-            serverPubkey: vectors.serverPubkey,
+            batchCosignerPubkey: vectors.batchCosignerPubkey,
+            operatorPubkey: vectors.operatorPubkey,
             emulatorPubkey: vectors.emulatorPubkey,
         };
 
@@ -1280,6 +1733,213 @@ describe("watchExecutorContracts", () => {
     });
 });
 
+describe("ExecutorManagerImpl.registerCollabExit", () => {
+    const destination = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
+    const pkScript = "5120647ad92253fd1010d064557238c82898ba2dbe9bf47e02c39dfb58b369cdc578";
+    const address = new ArkAddress(
+        hex.decode(vectors.operatorPubkey).subarray(1),
+        hex.decode(pkScript).subarray(2),
+        "tark",
+    ).encode();
+    const variables = {
+        owner: vectors.owner,
+        exit_delay: "010040",
+        dest_version: "",
+        dest_program: "751e76e8199196d454941c45d1b3a323f1433bd6",
+        dest_script: "0014751e76e8199196d454941c45d1b3a323f1433bd6",
+        max_fee: "e803",
+    };
+    const input = { name: "funds", onchain: false, script: pkScript, address };
+
+    beforeEach(() => contractManager.createContract.mockClear());
+
+    it("registers the address the executor derives and persists it as an arkade contract", async () => {
+        const provider = makeProvider({ inputs: [input] });
+        const registration = await new ExecutorManagerImpl(provider, wallet).registerCollabExit(
+            destination,
+            { maxFee: 1000 },
+        );
+        expect(registration).toMatchObject({ address, templateId: COLLAB_EXIT_TEMPLATE_ID });
+        expect(provider.registerDelegation).toHaveBeenCalledWith(
+            COLLAB_EXIT_TEMPLATE_ID,
+            variables,
+            { signal: expect.any(AbortSignal) },
+        );
+        expect(contractManager.createContract).toHaveBeenCalledWith(
+            expect.objectContaining({ type: "arkade", script: pkScript, address }),
+        );
+        const [[row]] = contractManager.createContract.mock.calls as unknown as [
+            [{ params: Record<string, string> }],
+        ];
+        expect(hex.encode(ArkadeContractHandler.createScript(row.params).pkScript)).toBe(pkScript);
+    });
+
+    it("persists nothing when the executor derives another address", async () => {
+        const provider = makeProvider({ inputs: [{ ...input, address: "tark1qother" }] });
+        await expect(
+            new ExecutorManagerImpl(provider, wallet).registerCollabExit(destination, {
+                maxFee: 1000,
+            }),
+        ).rejects.toThrow("executor derived a different address");
+        expect(contractManager.createContract).not.toHaveBeenCalled();
+    });
+
+    it("persists nothing when the executor's delegation is not active", async () => {
+        const provider = makeProvider({ inputs: [input], status: "cancelled" });
+        await expect(
+            new ExecutorManagerImpl(provider, wallet).registerCollabExit(destination, {
+                maxFee: 1000,
+            }),
+        ).rejects.toThrow("is cancelled");
+        expect(contractManager.createContract).not.toHaveBeenCalled();
+    });
+
+    it("refuses a destination on another network before asking the executor", async () => {
+        const provider = makeProvider({ inputs: [input] });
+        await expect(
+            new ExecutorManagerImpl(provider, wallet).registerCollabExit(
+                "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
+                { maxFee: 1000 },
+            ),
+        ).rejects.toThrow();
+        expect(provider.registerDelegation).not.toHaveBeenCalled();
+    });
+});
+
+describe("collabExitOutcome", () => {
+    const coin = { txid: "ff".repeat(32), vout: 1 };
+    const outpoint = `${coin.txid}:${coin.vout}`;
+    const marked = (marks: Record<string, CollabExitRecoveryMark>) => ({
+        metadata: { [COLLAB_EXIT_RECOVERY_KEY]: marks },
+    });
+
+    it.each([
+        ["an unspent coin", {}, {}, { status: "pending" }],
+        [
+            "a coin spent offchain",
+            { arkTxId: "txBACK" },
+            {},
+            { status: "returned", txid: "txBACK" },
+        ],
+        [
+            "a coin spent offchain, whatever the row records",
+            { arkTxId: "txBACK" },
+            marked({ [outpoint]: "txOTHER" }),
+            { status: "returned", txid: "txBACK" },
+        ],
+        [
+            "a coin the wallet recovered in the batch it recorded",
+            { settledBy: "txBATCH" },
+            marked({ [outpoint]: "txBATCH" }),
+            { status: "returned", txid: "txBATCH" },
+        ],
+        [
+            "a batch spend of a coin the row does not list",
+            { settledBy: "txBATCH" },
+            {},
+            { status: "exited", txid: "txBATCH" },
+        ],
+        [
+            "a batch spend where the row lists only other coins",
+            { settledBy: "txBATCH" },
+            marked({ "aa:0": "txBATCH" }),
+            { status: "exited", txid: "txBATCH" },
+        ],
+        [
+            "a batch spend of a coin the row lists under another txid",
+            { settledBy: "txBATCH" },
+            marked({ [outpoint]: "txOTHER" }),
+            { status: "pending" },
+        ],
+        [
+            "a batch spend of a coin the row lists before its recovery ended",
+            { settledBy: "txBATCH" },
+            marked({ [outpoint]: { attempt: "proof" } }),
+            { status: "pending" },
+        ],
+    ])("reads %s", (_, spent, contract, expected) => {
+        expect(collabExitOutcome({ ...coin, ...spent }, contract)).toEqual(expected);
+    });
+});
+
+describe("collabExitMark", () => {
+    it("does not list an attempt over a recorded commitment", () => {
+        expect(collabExitMark.begin("attempt", "proof")("txBATCH")).toBe("txBATCH");
+    });
+});
+
+describe("ExecutorManagerImpl.collabExitStatus", () => {
+    const pkScript = "5120647ad92253fd1010d064557238c82898ba2dbe9bf47e02c39dfb58b369cdc578";
+    const address = new ArkAddress(
+        hex.decode(vectors.operatorPubkey).subarray(1),
+        hex.decode(pkScript).subarray(2),
+        "tark",
+    ).encode();
+    const row = (metadata: Record<string, unknown>, vtxos: object[]) => ({
+        contract: { script: pkScript, metadata },
+        vtxos,
+    });
+    const exit = { collabExitDestination: "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080" };
+    const coin = (txid: string, extra: object = {}) => ({
+        txid,
+        vout: 0,
+        script: pkScript,
+        ...extra,
+    });
+    // a status that ends before its second read leaves that row queued
+    afterEach(() => void contractManager.getContracts.mockReset());
+
+    /** `marks` is the record on the row as read after the coins. */
+    const statusOf = (
+        rows: ReturnType<typeof row>[],
+        fundingTxid: string,
+        marks?: Record<string, CollabExitRecoveryMark>,
+    ) => {
+        contractManager.getStoredContractsWithVtxos.mockResolvedValueOnce(rows);
+        contractManager.getContracts.mockResolvedValueOnce(
+            rows.map(({ contract }) => ({
+                ...contract,
+                metadata: { ...contract.metadata, [COLLAB_EXIT_RECOVERY_KEY]: marks },
+            })),
+        );
+        return new ExecutorManagerImpl({} as never, wallet).collabExitStatus(address, fundingTxid);
+    };
+
+    it("reads the coin the payment funded from the stored row", async () => {
+        const rows = [row(exit, [coin("aa"), coin("bb", { settledBy: "txBATCH" })])];
+        expect(await statusOf(rows, "bb")).toEqual({ status: "exited", txid: "txBATCH" });
+        expect(contractManager.getStoredContractsWithVtxos).toHaveBeenLastCalledWith({
+            script: pkScript,
+        });
+    });
+
+    it.each([
+        ["a recorded batch", "txBATCH", { status: "returned", txid: "txBATCH" }],
+        ["a settle still in progress", { attempt: "proof" }, { status: "pending" }],
+    ])("takes the record from a row read after the coins: %s", async (_, mark, expected) => {
+        // the first read has the coin spent and the row not yet marked
+        const rows = [row(exit, [coin("bb", { settledBy: "txBATCH" })])];
+        expect(await statusOf(rows, "bb", { "bb:0": mark })).toEqual(expected);
+        expect(contractManager.getContracts).toHaveBeenLastCalledWith({ script: pkScript });
+    });
+
+    it("does not settle one payment with another's exit, though they share the contract", async () => {
+        const rows = [row(exit, [coin("aa"), coin("bb", { settledBy: "txBATCH" })])];
+        expect(await statusOf(rows, "aa")).toEqual({ status: "pending" });
+    });
+
+    it("says pending for a coin that is not synced yet", async () => {
+        expect(await statusOf([row(exit, [])], "aa")).toEqual({ status: "pending" });
+    });
+
+    it("throws for an address that is not a collab-exit contract of the wallet", async () => {
+        await expect(statusOf([], "aa")).rejects.toThrow("no collab exit contract");
+        await expect(statusOf([row({}, [coin("aa")])], "aa")).rejects.toThrow(
+            "no collab exit contract",
+        );
+    });
+});
+
 // the variables of the vectors: 512 s and 1024 s in BIP 68, a day, 500 sats
 const params = {
     exitDelay: 0x400001,
@@ -1297,13 +1957,21 @@ function makeInfo() {
     return {
         version: "test",
         network: "regtest",
-        cosignerPubkey: hex.encode(compressedKey),
-        serverPubkey: hex.encode(compressedKey),
+        batchCosignerPubkey: hex.encode(compressedKey),
+        operatorPubkey: hex.encode(compressedKey),
         emulatorPubkey: hex.encode(compressedKey),
     };
 }
 
 const template = { id: "tpl-1", status: "active" };
+const artifact = { id: "art-1", document: '{"name":"Renew"}' };
+const templateDetails = {
+    ...template,
+    document: '{"version":1}',
+    artifactIds: ["art-1"],
+    params: [{ name: "owner", type: "pubkey" }],
+    type: "virtual",
+};
 
 const respond = (body: unknown, status = 200) =>
     mockFetch.mockResolvedValueOnce({
@@ -1314,6 +1982,8 @@ const respond = (body: unknown, status = 200) =>
     });
 
 const BOARDING_ID = ids.boarding;
+const onchainAddressOf = (pkScript: string) =>
+    Address(networks.regtest).encode(OutScript.decode(hex.decode(pkScript)));
 const identity = {
     compressedPublicKey: async () => hex.decode(vectors.owner),
     xOnlyPublicKey: async () => hex.decode(vectors.owner).subarray(1),
@@ -1327,6 +1997,7 @@ const contractManager = {
         createdAt: 0,
     })),
     updateContract: vi.fn(),
+    getStoredContractsWithVtxos: vi.fn(async (): Promise<unknown[]> => []),
 };
 const wallet = {
     identity,
@@ -1335,6 +2006,7 @@ const wallet = {
     getContractManager: async () => contractManager,
     // the vectors' delays: 512 s and 1024 s
     getOperatorInfo: vi.fn(async () => ({
+        version: "v0.9.27",
         network: "regtest",
         unilateralExitDelay: 512n,
         boardingExitDelay: 1024n,
@@ -1352,8 +2024,8 @@ function makeProvider(overrides: Record<string, unknown> = {}) {
     return {
         getInfo: vi.fn().mockResolvedValue({
             ...makeInfo(),
-            cosignerPubkey: vectors.cosignerPubkey,
-            serverPubkey: vectors.serverPubkey,
+            batchCosignerPubkey: vectors.batchCosignerPubkey,
+            operatorPubkey: vectors.operatorPubkey,
             emulatorPubkey: vectors.emulatorPubkey,
         }),
         registerDelegation: vi.fn().mockResolvedValue({

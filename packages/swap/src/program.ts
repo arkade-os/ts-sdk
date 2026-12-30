@@ -3,28 +3,16 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { hex } from "@scure/base";
 
 import assetSwapDirectedNonceArtifact from "./contracts/asset-swap-directed-nonce.json";
-import assetSwapDirectedArtifact from "./contracts/asset-swap-directed.json";
 import satsSwapDirectedNonceArtifact from "./contracts/sats-swap-directed-nonce.json";
-import satsSwapDirectedArtifact from "./contracts/sats-swap-directed.json";
 import wantAssetProgramV1 from "./legacy/swap-want-asset.program.v1.json";
 import wantBtcProgramV1 from "./legacy/swap-want-btc.program.v1.json";
-import {
-    ASSET_SWAP_BASELINE,
-    ASSET_SWAP_V2,
-    ASSET_SWAP_DIRECTED,
-    ASSET_SWAP_DIRECTED_NONCE,
-} from "./rfq-contract";
+import { ASSET_SWAP_BASELINE, ASSET_SWAP_V2, ASSET_SWAP_DIRECTED_NONCE_V2 } from "./rfq-contract";
 
-export {
-    ASSET_SWAP_BASELINE,
-    ASSET_SWAP_V2,
-    ASSET_SWAP_DIRECTED,
-    ASSET_SWAP_DIRECTED_NONCE,
-} from "./rfq-contract";
+export { ASSET_SWAP_BASELINE, ASSET_SWAP_V2, ASSET_SWAP_DIRECTED_NONCE_V2 } from "./rfq-contract";
 
 // json imports widen "type": "pubkey" to string; the parsers validate at runtime
-type Artifact = Parameters<typeof arkade.parseArtifact>[0];
-type ContractArtifact = Parameters<typeof arkade.programFromArtifact>[0];
+type ProgramJson = Parameters<typeof arkade.parseProgram>[0];
+type CompilerArtifact = Parameters<typeof arkade.programFromArtifact>[0];
 
 /** The `asset-swap-v2` programs a fresh offer compiles. Exit is appended later; it is in neither.
  *
@@ -32,20 +20,22 @@ type ContractArtifact = Parameters<typeof arkade.programFromArtifact>[0];
  */
 export const swapPrograms: Record<
     "wantAsset" | "wantBtc",
-    ReturnType<typeof arkade.parseArtifact>
+    ReturnType<typeof arkade.parseProgram>
 > = {
-    wantAsset: arkade.parseArtifact(wantAssetProgramV1 as Artifact),
-    wantBtc: arkade.parseArtifact(wantBtcProgramV1 as Artifact),
+    wantAsset: arkade.parseProgram(wantAssetProgramV1 as ProgramJson),
+    wantBtc: arkade.parseProgram(wantBtcProgramV1 as ProgramJson),
 };
 
-const directedSwapPrograms: typeof swapPrograms = {
-    wantAsset: arkade.programFromArtifact(assetSwapDirectedArtifact as ContractArtifact),
-    wantBtc: arkade.programFromArtifact(satsSwapDirectedArtifact as ContractArtifact),
-};
-
-const nonceSwapPrograms: typeof swapPrograms = {
-    wantAsset: arkade.programFromArtifact(assetSwapDirectedNonceArtifact as ContractArtifact),
-    wantBtc: arkade.programFromArtifact(satsSwapDirectedNonceArtifact as ContractArtifact),
+const singleKey = { singleOperatorKey: true };
+const nonceV2SwapPrograms: typeof swapPrograms = {
+    wantAsset: arkade.programFromArtifact(
+        assetSwapDirectedNonceArtifact as CompilerArtifact,
+        singleKey,
+    ),
+    wantBtc: arkade.programFromArtifact(
+        satsSwapDirectedNonceArtifact as CompilerArtifact,
+        singleKey,
+    ),
 };
 
 const assetRfqNonceDomain = new TextEncoder().encode("arkade/asset-rfq-nonce/v1");
@@ -56,10 +46,7 @@ export const assetRfqNonce = (rfqId: string): Uint8Array => {
     return sha256.create().update(assetRfqNonceDomain).update(hex.decode(rfqId)).digest();
 };
 
-export type AssetSwapContractVersion =
-    | typeof ASSET_SWAP_V2
-    | typeof ASSET_SWAP_DIRECTED
-    | typeof ASSET_SWAP_DIRECTED_NONCE;
+export type AssetSwapContractVersion = typeof ASSET_SWAP_V2 | typeof ASSET_SWAP_DIRECTED_NONCE_V2;
 
 /** What a version's constructor args are built from; asset fields are in internal byte order. */
 export interface AssetSwapArgInputs {
@@ -85,8 +72,8 @@ const sharedArgs = ({ user, server, exitDelay }: AssetSwapArgInputs) => ({
     ...(exitDelay && { exitDelay }),
 });
 
-const directedArgs = (inputs: AssetSwapArgInputs) => {
-    if (inputs.taker === undefined) throw new Error(`${ASSET_SWAP_DIRECTED} needs a taker key`);
+const directedArgs = (inputs: AssetSwapArgInputs, version: string) => {
+    if (inputs.taker === undefined) throw new Error(`${version} needs a taker key`);
     return {
         receiver: inputs.receiver,
         amount: inputs.amount,
@@ -97,6 +84,11 @@ const directedArgs = (inputs: AssetSwapArgInputs) => {
         ...sharedArgs(inputs),
         taker: inputs.taker,
     };
+};
+
+const nonceArgs = (version: string) => (inputs: AssetSwapArgInputs) => {
+    if (inputs.nonce === undefined) throw new Error(`${version} needs a nonce`);
+    return { ...directedArgs(inputs, version), nonce: inputs.nonce };
 };
 
 export const ASSET_SWAP_CONTRACTS: Readonly<Record<AssetSwapContractVersion, AssetSwapContract>> = {
@@ -116,24 +108,17 @@ export const ASSET_SWAP_CONTRACTS: Readonly<Record<AssetSwapContractVersion, Ass
             };
         },
     },
-    [ASSET_SWAP_DIRECTED]: {
-        programs: directedSwapPrograms,
-        args: directedArgs,
-    },
-    [ASSET_SWAP_DIRECTED_NONCE]: {
-        programs: nonceSwapPrograms,
-        args: (inputs) => {
-            if (inputs.nonce === undefined)
-                throw new Error(`${ASSET_SWAP_DIRECTED_NONCE} needs a nonce`);
-            return { ...directedArgs(inputs), nonce: inputs.nonce };
-        },
+    [ASSET_SWAP_DIRECTED_NONCE_V2]: {
+        programs: nonceV2SwapPrograms,
+        args: nonceArgs(ASSET_SWAP_DIRECTED_NONCE_V2),
     },
 };
 
-export const ASSET_SWAP_CONTRACT_VERSIONS = [
-    ASSET_SWAP_DIRECTED_NONCE,
-    ASSET_SWAP_DIRECTED,
-] as const;
+/** What an RFQ asset swap advertises. */
+export const ASSET_SWAP_CONTRACT_VERSIONS = [ASSET_SWAP_DIRECTED_NONCE_V2] as const;
+
+/** Whether `version`'s `fulfill` binds the RFQ nonce. */
+export const bindsNonce = (version: string): boolean => version === ASSET_SWAP_DIRECTED_NONCE_V2;
 
 /** Every version this build derives: the registry's keys, not a preference. */
 export const ASSET_SWAP_DERIVABLE_VERSIONS = [

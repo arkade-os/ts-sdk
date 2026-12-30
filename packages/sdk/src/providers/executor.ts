@@ -8,11 +8,34 @@ export type { ExecutorContractKeys };
 export interface ExecutorInfo extends ExecutorContractKeys {
     version: string;
     network: string;
+    /** Seals template secrets for this executor; absent when it has no sealing key. */
+    sealingPubkey?: string;
 }
 
 export interface ExecutorTemplate {
     id: string;
     status: string;
+}
+
+export interface ExecutorTemplateParam {
+    name: string;
+    type: string;
+}
+
+/** A template with its document, as `getTemplate` and `registerTemplate` return it. */
+export interface ExecutorTemplateDetails extends ExecutorTemplate {
+    document: string;
+    artifactIds: string[];
+    params: ExecutorTemplateParam[];
+    /** proof, virtual or onchain. */
+    type: string;
+    createdAt?: number;
+}
+
+export interface ExecutorArtifact {
+    id: string;
+    document: string;
+    createdAt?: number;
 }
 
 export interface ExecutorDelegationInput {
@@ -63,8 +86,8 @@ export class ExecutorRequestError extends Error {
 }
 
 export interface ExecutorProvider {
-    getInfo(): Promise<ExecutorInfo>;
-    listTemplates(): Promise<ExecutorTemplate[]>;
+    getInfo(options?: { signal?: AbortSignal }): Promise<ExecutorInfo>;
+    listTemplates(options?: { signal?: AbortSignal }): Promise<ExecutorTemplate[]>;
     registerDelegation(
         templateId: string,
         variables: Record<string, string>,
@@ -74,9 +97,25 @@ export interface ExecutorProvider {
         address: string,
         options?: { signal?: AbortSignal },
     ): Promise<ExecutorDelegationDetails>;
+    // Optional, so a provider serving delegated boarding alone still conforms.
+    /**
+     * `document` is the JSON text, or an object to send as its JSON. Executor v0.0.5 takes uploads
+     * on its admin port; its public port answers 403 unless run with `EXECUTOR_PUBLIC_REGISTRY=true`.
+     */
+    registerArtifact?(
+        document: string | object,
+        options?: { signal?: AbortSignal },
+    ): Promise<ExecutorArtifact>;
+    getArtifact?(id: string, options?: { signal?: AbortSignal }): Promise<ExecutorArtifact>;
+    /** Needs the template's artifacts registered first; `document` and 403 as in `registerArtifact`. */
+    registerTemplate?(
+        document: string | object,
+        options?: { signal?: AbortSignal },
+    ): Promise<ExecutorTemplateDetails>;
+    getTemplate?(id: string, options?: { signal?: AbortSignal }): Promise<ExecutorTemplateDetails>;
 }
 
-/** REST provider for the Executor, the service that renews and boards a wallet's coins. */
+/** REST provider for an executor, a service that renews and boards a wallet's coins. */
 export class RestExecutorProvider implements ExecutorProvider {
     constructor(public url: string) {}
 
@@ -84,27 +123,46 @@ export class RestExecutorProvider implements ExecutorProvider {
         return `${this.url.replace(/\/+$/, "")}${path}`;
     }
 
-    async getInfo(): Promise<ExecutorInfo> {
+    async getInfo({ signal }: { signal?: AbortSignal } = {}): Promise<ExecutorInfo> {
         const url = this.endpoint("/v1/info");
-        const response = await rateGate.runHttp(url, () => baseFetch(url));
-        if (!response.ok) {
-            throw await failure(response, "get Executor info");
-        }
+        const read = async () => {
+            const response = await rateGate.runHttp(url, () => {
+                if (signal?.aborted) throw signal.reason;
+                return signal ? baseFetch(url, { signal }) : baseFetch(url);
+            });
+            if (!response.ok) {
+                throw await failure(response, "get executor info");
+            }
+            return parseExecutorInfo(await response.json());
+        };
+        if (!signal) return read();
+        if (signal.aborted) throw signal.reason;
 
-        return parseExecutorInfo(await response.json());
+        let onAbort!: () => void;
+        const aborted = new Promise<never>((_, reject) => {
+            onAbort = () => reject(signal.reason);
+            signal.addEventListener("abort", onAbort, { once: true });
+        });
+        try {
+            return await Promise.race([read(), aborted]);
+        } finally {
+            signal.removeEventListener("abort", onAbort);
+        }
     }
 
-    async listTemplates(): Promise<ExecutorTemplate[]> {
+    async listTemplates(options?: { signal?: AbortSignal }): Promise<ExecutorTemplate[]> {
         const url = this.endpoint("/v1/templates");
-        const response = await rateGate.runHttp(url, () => baseFetch(url));
+        const response = await rateGate.runHttp(url, () =>
+            baseFetch(url, { signal: options?.signal }),
+        );
         if (!response.ok) {
-            throw await failure(response, "list Executor templates");
+            throw await failure(response, "list executor templates");
         }
         const data: unknown = await response.json();
         // The protobuf JSON gateway omits empty repeated fields.
         const templates = isObject(data) ? (data.templates ?? []) : undefined;
         if (!Array.isArray(templates)) {
-            throw new Error("Invalid Executor templates response");
+            throw new Error("Invalid executor templates response");
         }
         return templates.map(parseTemplate);
     }
@@ -125,11 +183,12 @@ export class RestExecutorProvider implements ExecutorProvider {
             body: JSON.stringify(body),
             signal: options.signal,
         });
-        if (response.status === 429) {
-            rateGate.reportRateLimited(url, response.headers?.get("retry-after"));
-        }
         if (!response.ok) {
-            throw await failure(response, "register delegation");
+            throw await failure(
+                response,
+                "register delegation",
+                await postErrorBody(url, response),
+            );
         }
         const data: unknown = await response.json();
         return parseDelegation(isObject(data) ? data.delegation : undefined);
@@ -139,43 +198,147 @@ export class RestExecutorProvider implements ExecutorProvider {
         address: string,
         options: { signal?: AbortSignal } = {},
     ): Promise<ExecutorDelegationDetails> {
-        const url = this.endpoint(`/v1/delegation?address=${encodeURIComponent(address)}`);
-        const response = await rateGate.runHttp(url, () =>
-            baseFetch(url, { signal: options.signal }),
+        const data = await this.getJson(
+            `/v1/delegation?address=${encodeURIComponent(address)}`,
+            "get executor delegation",
+            options.signal,
         );
-        if (!response.ok) {
-            const body = await response.text();
-            // Only the Executor's own NOT_FOUND says the watch is gone, not a proxy's 404 page.
-            throw new ExecutorRequestError(
-                `Failed to get Executor delegation (${response.status}): ${body}`,
-                response.status === 404 && !isGrpcNotFound(body) ? undefined : response.status,
-            );
-        }
-        const data: unknown = await response.json();
         if (!isObject(data)) {
-            throw new Error("Invalid Executor delegation response");
+            throw new Error("Invalid executor delegation response");
         }
         return {
             delegation: parseDelegation(data.delegation),
             coins: optionalArray(data.coins, "coins").map(parseCoin),
         };
     }
+
+    async registerArtifact(
+        document: string | object,
+        options: { signal?: AbortSignal } = {},
+    ): Promise<ExecutorArtifact> {
+        const data = await this.postJson(
+            "/v1/artifact",
+            { document: documentText(document) },
+            "register executor artifact",
+            options.signal,
+        );
+        return parseArtifact(isObject(data) ? data.artifact : undefined);
+    }
+
+    async getArtifact(
+        id: string,
+        options: { signal?: AbortSignal } = {},
+    ): Promise<ExecutorArtifact> {
+        const data = await this.getJson(
+            `/v1/artifact/${encodeURIComponent(id)}`,
+            "get executor artifact",
+            options.signal,
+        );
+        return parseArtifact(isObject(data) ? data.artifact : undefined);
+    }
+
+    async registerTemplate(
+        document: string | object,
+        options: { signal?: AbortSignal } = {},
+    ): Promise<ExecutorTemplateDetails> {
+        const data = await this.postJson(
+            "/v1/template",
+            { document: documentText(document) },
+            "register executor template",
+            options.signal,
+        );
+        return parseTemplateDetails(isObject(data) ? data.template : undefined);
+    }
+
+    async getTemplate(
+        id: string,
+        options: { signal?: AbortSignal } = {},
+    ): Promise<ExecutorTemplateDetails> {
+        const data = await this.getJson(
+            `/v1/template/${encodeURIComponent(id)}`,
+            "get executor template",
+            options.signal,
+        );
+        return parseTemplateDetails(isObject(data) ? data.template : undefined);
+    }
+
+    private async postJson(
+        path: string,
+        body: unknown,
+        what: string,
+        signal?: AbortSignal,
+    ): Promise<unknown> {
+        const url = this.endpoint(path);
+        const response = await baseFetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+            signal,
+        });
+        if (!response.ok) {
+            throw await notFoundFailure(response, what, await postErrorBody(url, response));
+        }
+        return response.json();
+    }
+
+    private async getJson(path: string, what: string, signal?: AbortSignal): Promise<unknown> {
+        const url = this.endpoint(path);
+        const response = await rateGate.runHttp(url, () => baseFetch(url, { signal }));
+        if (!response.ok) {
+            throw await notFoundFailure(response, what);
+        }
+        return response.json();
+    }
 }
 
-async function failure(response: Response, what: string): Promise<ExecutorRequestError> {
+/** Only the executor's own NOT_FOUND says it lacks the record, not a proxy's 404 page. */
+async function notFoundFailure(
+    response: Response,
+    what: string,
+    text?: string,
+): Promise<ExecutorRequestError> {
+    const body = text ?? (await response.text());
     return new ExecutorRequestError(
-        `Failed to ${what} (${response.status}): ${await response.text()}`,
+        `Failed to ${what} (${response.status}): ${body}`,
+        response.status === 404 && grpcCode(body) !== 5 ? undefined : response.status,
+    );
+}
+
+async function failure(
+    response: Response,
+    what: string,
+    text?: string,
+): Promise<ExecutorRequestError> {
+    return new ExecutorRequestError(
+        `Failed to ${what} (${response.status}): ${text ?? (await response.text())}`,
         response.status,
     );
 }
 
-/** The gateway's gRPC status body for NOT_FOUND, whatever its message. */
-function isGrpcNotFound(body: string): boolean {
+/** A 429 is a rate limit unless it is the executor's RESOURCE_EXHAUSTED: a store at its cap. */
+async function postErrorBody(url: string, response: Response): Promise<string> {
+    let body: string | undefined;
+    try {
+        body = await response.text();
+        return body;
+    } finally {
+        if (response.status === 429 && (body === undefined || grpcCode(body) !== 8)) {
+            rateGate.reportRateLimited(url, response.headers?.get("retry-after"));
+        }
+    }
+}
+
+function documentText(document: string | object): string {
+    return typeof document === "string" ? document : JSON.stringify(document);
+}
+
+/** The gRPC status code of a gateway error body, whatever its message. */
+function grpcCode(body: string): unknown {
     try {
         const parsed: unknown = JSON.parse(body);
-        return isObject(parsed) && parsed.code === 5;
+        return isObject(parsed) ? parsed.code : undefined;
     } catch {
-        return false;
+        return undefined;
     }
 }
 
@@ -183,10 +346,10 @@ function isObject(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null;
 }
 
-function requiredString(object: Record<string, unknown>, key: string): string {
+function requiredString(object: Record<string, unknown>, key: string, what = "info"): string {
     const value = object[key];
     if (typeof value !== "string" || value.length === 0) {
-        throw new Error(`Invalid Executor info: missing ${key}`);
+        throw new Error(`Invalid executor ${what}: missing ${key}`);
     }
     return value;
 }
@@ -199,23 +362,23 @@ function parseInt64(value: unknown, label: string): number {
     if (typeof value === "number" || (typeof value === "string" && value.length > 0)) {
         const parsed = Number(value);
         if (!Number.isSafeInteger(parsed)) {
-            throw new Error(`Invalid Executor response: ${label} is not an integer`);
+            throw new Error(`Invalid executor response: ${label} is not an integer`);
         }
         return parsed;
     }
-    throw new Error(`Invalid Executor response: missing ${label}`);
+    throw new Error(`Invalid executor response: missing ${label}`);
 }
 
 function parseAmount(value: unknown, label: string): number {
     const amount = parseInt64(value, label);
-    if (amount < 0) throw new Error(`Invalid Executor response: ${label} is negative`);
+    if (amount < 0) throw new Error(`Invalid executor response: ${label} is negative`);
     return amount;
 }
 
 function parseVariables(value: unknown): Record<string, string> {
     if (value === undefined) return {};
     if (!isObject(value) || Object.values(value).some((v) => typeof v !== "string")) {
-        throw new Error("Invalid Executor delegation: variables are not strings");
+        throw new Error("Invalid executor delegation: variables are not strings");
     }
     return value as Record<string, string>;
 }
@@ -228,25 +391,25 @@ function parseOptionalInt64(value: unknown, label: string): number | undefined {
 function optionalArray(value: unknown, label: string): unknown[] {
     if (value === undefined) return [];
     if (!Array.isArray(value)) {
-        throw new Error(`Invalid Executor response: ${label} is not an array`);
+        throw new Error(`Invalid executor response: ${label} is not an array`);
     }
     return value;
 }
 
 function oneOf<T extends string>(value: unknown, allowed: readonly T[], label: string): T {
     if (!allowed.includes(value as T)) {
-        throw new Error(`Invalid Executor delegation: unknown ${label} ${String(value)}`);
+        throw new Error(`Invalid executor delegation: unknown ${label} ${String(value)}`);
     }
     return value as T;
 }
 
 function parseDelegation(value: unknown): ExecutorDelegation {
     if (!isObject(value)) {
-        throw new Error("Invalid Executor delegation");
+        throw new Error("Invalid executor delegation");
     }
     const templateId = value.templateId;
     if (typeof templateId !== "string" || templateId.length === 0) {
-        throw new Error("Invalid Executor delegation: missing templateId");
+        throw new Error("Invalid executor delegation: missing templateId");
     }
     return {
         id: parseInt64(value.id, "id"),
@@ -260,12 +423,12 @@ function parseDelegation(value: unknown): ExecutorDelegation {
 
 function parseInput(value: unknown): ExecutorDelegationInput {
     if (!isObject(value)) {
-        throw new Error("Invalid Executor delegation input");
+        throw new Error("Invalid executor delegation input");
     }
     const field = (key: string): string => {
         const v = value[key];
         if (typeof v !== "string" || v.length === 0) {
-            throw new Error(`Invalid Executor delegation input: missing ${key}`);
+            throw new Error(`Invalid executor delegation input: missing ${key}`);
         }
         return v;
     };
@@ -294,23 +457,61 @@ function parseCoin(value: unknown): DelegatedOutput {
 
 function parseTemplate(value: unknown): ExecutorTemplate {
     if (!isObject(value) || typeof value.id !== "string" || value.id.length === 0) {
-        throw new Error("Invalid Executor template: missing id");
+        throw new Error("Invalid executor template: missing id");
     }
     return { id: value.id, status: typeof value.status === "string" ? value.status : "" };
 }
 
+function parseTemplateDetails(value: unknown): ExecutorTemplateDetails {
+    if (!isObject(value)) throw new Error("Invalid executor template");
+    const artifactIds = optionalArray(value.artifactIds, "artifactIds");
+    if (artifactIds.some((id) => typeof id !== "string" || id.length === 0)) {
+        throw new Error("Invalid executor template: artifactIds are not strings");
+    }
+    return {
+        id: requiredString(value, "id", "template"),
+        status: requiredString(value, "status", "template"),
+        document: requiredString(value, "document", "template"),
+        artifactIds: artifactIds as string[],
+        params: optionalArray(value.params, "params").map((param) => {
+            if (!isObject(param)) throw new Error("Invalid executor template param");
+            return {
+                name: requiredString(param, "name", "template param"),
+                type: requiredString(param, "type", "template param"),
+            };
+        }),
+        type: requiredString(value, "type", "template"),
+        createdAt: parseOptionalInt64(value.createdAt, "createdAt"),
+    };
+}
+
+function parseArtifact(value: unknown): ExecutorArtifact {
+    if (!isObject(value)) throw new Error("Invalid executor artifact");
+    return {
+        id: requiredString(value, "id", "artifact"),
+        document: requiredString(value, "document", "artifact"),
+        createdAt: parseOptionalInt64(value.createdAt, "createdAt"),
+    };
+}
+
 function parseExecutorInfo(value: unknown): ExecutorInfo {
-    if (!isObject(value)) throw new Error("Invalid Executor info");
+    if (!isObject(value)) throw new Error("Invalid executor info");
     const info: ExecutorInfo = {
         version: requiredString(value, "version"),
         network: requiredString(value, "network"),
-        cosignerPubkey: requiredString(value, "cosignerPubkey"),
-        serverPubkey: requiredString(value, "serverPubkey"),
-        emulatorPubkey: requiredString(value, "emulatorPubkey"),
+        batchCosignerPubkey: requiredString(value, "batchCosignerPubkey"),
+        operatorPubkey: requiredString(value, "operatorPubkey"),
     };
-    decodeCompressed(info.cosignerPubkey, "cosignerPubkey");
-    decodeCompressed(info.serverPubkey, "serverPubkey");
-    decodeCompressed(info.emulatorPubkey, "emulatorPubkey");
+    decodeCompressed(info.batchCosignerPubkey, "batchCosignerPubkey");
+    decodeCompressed(info.operatorPubkey, "operatorPubkey");
+    if (value.emulatorPubkey !== undefined && value.emulatorPubkey !== "") {
+        info.emulatorPubkey = requiredString(value, "emulatorPubkey");
+        decodeCompressed(info.emulatorPubkey, "emulatorPubkey");
+    }
+    if (value.sealingPubkey !== undefined && value.sealingPubkey !== "") {
+        info.sealingPubkey = requiredString(value, "sealingPubkey");
+        decodeCompressed(info.sealingPubkey, "sealingPubkey");
+    }
     return info;
 }
 
@@ -319,9 +520,9 @@ function decodeCompressed(value: string, label: string): void {
     try {
         bytes = hex.decode(value);
     } catch {
-        throw new Error(`Invalid Executor info: ${label} is not hex`);
+        throw new Error(`Invalid executor info: ${label} is not hex`);
     }
     if (bytes.length !== 33 || (bytes[0] !== 0x02 && bytes[0] !== 0x03)) {
-        throw new Error(`Invalid Executor info: ${label} is not compressed`);
+        throw new Error(`Invalid executor info: ${label} is not compressed`);
     }
 }
