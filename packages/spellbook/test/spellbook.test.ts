@@ -3,7 +3,7 @@ import { compile as compileSource } from "@arkade-os/compiler";
 import { compile } from "@arkade-os/sdk/compiler";
 import { describe, expect, it } from "vitest";
 import priceFloor from "./fixtures/price-floor.ark";
-import { DIA, OCR2, Renewable } from "../src";
+import { DIA, OCR2, Renewable, Vault, VaultControl } from "../src";
 
 const arkFiles = (dir: string) =>
     readdirSync(new URL(`../${dir}/`, import.meta.url), { recursive: true })
@@ -36,10 +36,12 @@ describe("spellbook", () => {
             arkFiles(dir).map((f) => `@arkade-os/spellbook/${dir}/${f}`),
         );
         expect(Object.keys(DIA.files).sort()).toEqual(onDisk.sort());
-        expect([DIA.path, OCR2.path, Renewable.path]).toEqual([
+        expect([DIA.path, OCR2.path, Renewable.path, VaultControl.path, Vault.path]).toEqual([
             "@arkade-os/spellbook/lib/oracles/dia.ark",
             "@arkade-os/spellbook/lib/oracles/ocr2.ark",
             "@arkade-os/spellbook/lib/lifecycle/renewable.ark",
+            "@arkade-os/spellbook/lib/vaults/vault_control.ark",
+            "@arkade-os/spellbook/lib/vaults/vault.ark",
         ]);
     });
 

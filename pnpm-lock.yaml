@@ -187,6 +187,9 @@ importers:
       '@arkade-os/compiler':
         specifier: 0.3.1
         version: 0.3.1
+      '@arkade-os/compiler-0.2.0':
+        specifier: npm:@arkade-os/compiler@0.2.0
+        version: '@arkade-os/compiler@0.2.0'
       '@arkade-os/sdk':
         specifier: workspace:*
         version: link:../sdk
@@ -235,6 +238,10 @@ packages:
 
   '@arkade-os/compiler@0.1.0':
     resolution: {integrity: sha512-GNiltjTqAvIGclUSGbgIvb+OkpDY5c7hrml5WvhSH5oJv7zrytTVqvDmplOp+nrWpMpnl9rfQs2j/sAI902J3g==}
+    engines: {node: '>=22.12.0'}
+
+  '@arkade-os/compiler@0.2.0':
+    resolution: {integrity: sha512-gWvGNC6KLWYQ4KWXX7gFD1E9jFqUt/GLrLfC4C4sonAskOBeLAEGF5yMOZ7kuXL2jZiOP0Op8WNlaB9ZWLB7rg==}
     engines: {node: '>=22.12.0'}
 
   '@arkade-os/compiler@0.3.1':
@@ -3716,6 +3723,8 @@ packages:
 snapshots:
 
   '@arkade-os/compiler@0.1.0': {}
+
+  '@arkade-os/compiler@0.2.0': {}
 
   '@arkade-os/compiler@0.3.1': {}
 
