@@ -184,11 +184,9 @@ The built-in claim pays one destination. Routes that require a separate memo out
 transfer or an additional payment need a different transaction. Check the operator's boarding
 delay against the wallet's refund window before offering this route.
 
-Quotes bind a claim fee budget in sats. The payment rail uses the quote's `onchainClaimFee`
-to report `meta.claimFeeSats` and `meta.htlcAmountSats`. If the quote omits that budget,
-both fields are absent. Treat missing values as unknown.
-With a fixed receive amount, the
-client asks the solver to lock the payout plus that budget. The default claim uses the full
+Quotes bind a claim fee budget in sats. See [`onchainSwapRail`](https://github.com/arkade-os/ts-sdk/blob/4d48015c0f290d4c01cfd62dfe91370607814b94/packages/swap/src/payment/onchainSwap.ts#L44-L50)
+for optional fee and lockup metadata. With a fixed receive amount, the client asks the solver
+to lock the payout plus that budget. The default claim uses the full
 budget as miner fee and arkd co-signs it once the fill is claimable. The budget is priced from
 `corridors.onchain.claimFeeRateSatVb`, or from the L1 source's live estimate plus 50% where that
 is higher. The headroom covers fees that rise between quote and claim, and is paid whether or not
