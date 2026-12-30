@@ -1,6 +1,6 @@
 # Swap contracts
 
-`unified-htlc.ark` is the swap HTLC for new lockups: `receiverScript` and `senderScript` commit to a full `ScriptPubKey`, `nonInteractive*` leaves come first, `unilateral*` leaves come last, and an Arkade asset packet must be one non-fresh group with zero supply delta. `unified_claim.json` and `unified_onchain_claim.json` are the matching Executor claim templates. The Taproot-only `unified-htlc-v1` artifact stays in `@arkade-os/sdk`. Recompile with `@arkade-os/compiler` 0.3.1:
+`unified-htlc.ark` is the swap HTLC for new lockups: `receiverScript` and `senderScript` commit to a full `ScriptPubKey`, `nonInteractive*` leaves come first, `unilateral*` leaves come last, and a non-interactive claim or refund that carries an Arkade asset packet must use one non-fresh group with zero supply delta. Collaborative and unilateral leaves do not run that check. `unified_claim.json` and `unified_onchain_claim.json` are the matching Executor claim templates. The Taproot-only `unified-htlc-v1` artifact stays in `@arkade-os/sdk`. Recompile with `@arkade-os/compiler` 0.3.1:
 
 ```sh
 arkadec --deny warnings unified-htlc.ark -o unified-htlc.json
