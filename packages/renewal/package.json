@@ -1,0 +1,60 @@
+{
+    "name": "@arkade-os/renewal",
+    "version": "0.1.0",
+    "type": "module",
+    "description": "Renew a contract's coin through an Executor and follow it from batch to batch.",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/arkade-os/ts-sdk.git",
+        "directory": "packages/renewal"
+    },
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+        ".": {
+            "import": {
+                "types": "./dist/index.d.ts",
+                "default": "./dist/index.js"
+            },
+            "require": {
+                "types": "./dist/index.d.cts",
+                "default": "./dist/index.cjs"
+            }
+        }
+    },
+    "files": [
+        "dist"
+    ],
+    "sideEffects": false,
+    "scripts": {
+        "build": "tsup src/index.ts --format esm,cjs --dts --clean",
+        "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+        "format": "biome format --write src test",
+        "lint": "biome format src test",
+        "prepack": "pnpm run build",
+        "test": "vitest run",
+        "test:unit": "vitest run"
+    },
+    "engines": {
+        "node": ">=22.13.0"
+    },
+    "keywords": [
+        "arkade",
+        "executor",
+        "renewal",
+        "bitcoin"
+    ],
+    "author": "Ark Labs",
+    "license": "MIT",
+    "publishConfig": {
+        "access": "public",
+        "registry": "https://registry.npmjs.org/"
+    },
+    "packageManager": "pnpm@10.25.0",
+    "dependencies": {
+        "@noble/hashes": "2.4.0"
+    },
+    "devDependencies": {
+        "@arkade-os/sdk": "workspace:*"
+    }
+}
