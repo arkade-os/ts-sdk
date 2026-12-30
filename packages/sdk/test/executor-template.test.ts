@@ -62,6 +62,21 @@ it("exports a copy of the boarding artifact, not the one the templates compile",
     }
 });
 
+it("loads the boarding artifact without structuredClone", async () => {
+    vi.stubGlobal("structuredClone", undefined);
+    vi.resetModules();
+    try {
+        const { DELEGATED_BOARDING_ARTIFACT: artifact } = await import(
+            "../src/script/executor/executorTemplate"
+        );
+        expect(artifact).toEqual(delegatedBoarding);
+        expect(artifact).not.toBe(delegatedBoarding);
+    } finally {
+        vi.unstubAllGlobals();
+        vi.resetModules();
+    }
+});
+
 const preimage = secret(9);
 const lockup = {
     rail: "arkade",

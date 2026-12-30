@@ -18,6 +18,20 @@ style and have not been backfilled.
 
 ### Breaking Changes
 
+- **`@arkade-os/snap`: the snap reads the operator itself, and its sign prompt lists every
+  output.** `arkade_getAddress` used the `signerPubkey` and `unilateralExitDelay` that the
+  calling page passed, so a hostile page could get an address bound to a server key of its
+  choosing. The snap ignores both now. It takes `{ network, operatorUrl? }` and reads the key
+  and delay from the operator's `/v1/info`, refusing an operator that reports another network.
+  `bitcoin` uses `https://arkade.computer` and `mutinynet` `https://mutinynet.arkade.sh` by
+  default; any other operator must use https (or loopback http), and the user approves it once
+  per site and operator key. `arkade_signPsbt` needs the same `network`/`operatorUrl`, and its
+  prompt now shows each output's amount and destination, marks change, checkpoints, the fee
+  anchor and OP_RETURN data, and totals what leaves the wallet. Only a checkpoint built from an
+  input at the snap's own address counts as staying in the wallet; one built from any other
+  input counts as leaving. The snap uses its cached operator info only when the operator
+  cannot be reached. Release as `snap minor` (0.2.0).
+
 - **Legacy swap contracts are removed. `@arkade-os/sdk` 0.5.21 and `@arkade-os/swap` 0.1.23 are the last releases that drive them.** New swaps already lock up in `unified-htlc-v1` (Lightning and Bitcoin) or `asset-swap-directed-nonce-v2` (directed asset swaps). A wallet that holds an older swap still opens, and nothing rewrites its records or contract rows. A live one lists as `needs_recovery` with `blockedReason` `LEGACY_SWAP_CONTRACT`, `recover()` refuses it with `"legacy-contract"`, and `cancel()` throws `NotCancellable` on a legacy offer; a finished one stays in history. Settle or refund such swaps before upgrading, or run the script on the never-merged recovery branch ([#1358](https://github.com/arkade-os/ts-sdk/pull/1358)). `LEGACY_SWAP_CONTRACT` is on the root and `/advanced`, and `isCurrentContractVersion` on `/advanced`.
 
 - **`@arkade-os/sdk` drops VHTLC v1 and v2.** `VHTLC`, `VHTLCContractHandler`, `VHTLCV2ContractHandler`, `VHTLCContractParams` and `VHTLCV2ContractParams` are removed with the `vhtlc` and `vhtlc-v2` handlers. A stored row whose type has no registered handler now loads as unsupported: `getUnsupportedContracts()` lists it, sync skips it without degrading `getSyncState()`, its coins are never spent or exited, and a handler registered later picks it up. A legacy VHTLC coin can no longer be exited unilaterally through this SDK.
@@ -181,6 +195,9 @@ style and have not been backfilled.
 - **`@arkade-os/solver-discovery` ships the registry reducer as a `solver-registry` bin.** Run from a registry root, `solver-registry --check` validates the `solvers/<network>/*.json` cards and `solver-registry --out=<dir>` also writes one index per network, so a registry no longer carries its own reducer script. Each card must pass `cardErrors`, the card schema's URL rules (`format: "uri"` on relays and price feeds, and a case-sensitive `^https?://` on price feeds), the filename and duplicate-name checks, and its signature. A network fails instead of publishing an index that `validateIndex` refuses, or a derived v0 `pair` that `index.schema.json` refuses. The card and index JSON Schemas move into the package's `schema/` directory.
 
 ### Bug Fixes
+
+- **SDK imports work in environments without `structuredClone`.** The bundled boarding artifact is
+  JSON, so its independent copy no longer needs `structuredClone` during module initialization.
 
 - **`send` and `settle` refuse an input another operation is already spending, with `concurrentSpending` off too.** They checked the wallet's in-memory reservations only with it on. Otherwise they relied on the wallet lock, which an asset operation takes only after it has reserved its inputs, so a `send({ selectedVtxos })` or `settle({ inputs })` naming one of them still went to the operator. They now throw `VtxoReservedError`. A collab-exit recovery waiting for its batch reserves its coin the same way. The `concurrentSpending` documentation says so.
 - **A collab-exit coin is sent back with `settlementConfig: false` too.** The wallet looked for a coin the Executor had not exited at startup and on the `VtxoManager` poll, which does not run with that setting, so such a wallet took nothing back while it ran. The reclaim now has its own timer: a pass at startup and one every 10 minutes, for every wallet with an Executor, run by one context per origin. A coin still in a watched contract an hour after funding is back 60 to 70 minutes after the payment with the wallet open; one already that old when the wallet starts is sent back then. A coin held by `reserveVtxos` when the pass reaches it is now skipped.
@@ -589,6 +606,48 @@ style and have not been backfilled.
   `ARK_REALM_SCHEMA_VERSION` (6). Existing rows need no migration.
 
 ### Features
+
+- **The web packages move into this repository.** `@arkade-os/wallet-providers`,
+  `@arkade-os/sats-connect`, `@arkade-os/sats-connect-react` and `@arkade-os/snap`
+  are ported from `arkade-os/packages` and release from here. They take the SDK as
+  a peer range or `workspace:^`, so an SDK release does not bump them.
+  `@arkade-os/sats-connect` now builds its wallet from `RestOperatorProvider`,
+  `RestIndexerProvider` and `EsploraProvider` and pays with `send`, which raises its
+  SDK peer floor to 0.5.4. `sendBitcoin` refuses an amount that is not a positive whole
+  number of sats. `sendBitcoinAdvanced` is gone: it built and submitted the transaction
+  by hand, outside the SDK's coin holds, pending-transaction record and recipient
+  operator check. Use `sendBitcoin`, or the SDK's `send({ recipients })` for several
+  outputs. `reset()` disposes the SDK wallet, and so does a second `connect()` for the
+  wallet it replaces. A `reset()` or `updateConfig()` during the connect prompt makes that
+  `connect()` reject instead of publishing a wallet. `SatsConnectIdentity` signs a batch
+  one transaction at a time through its `satsConnectRequest` unless constructed with
+  `batchSigning`; `ArkadeWallet` sets that only for the default transport with no
+  `providerId`. `@arkade-os/checkout` stays
+  in `arkade-os/packages`: its server needs durable swap storage, and no mainnet
+  solver serves Lightning yet.
+
+- **`@arkade-os/sats-connect-react`: Lightning goes through `@arkade-os/swap`.**
+  `payLightningInvoice` and `createLightningInvoice` use the swap client's `pay` and
+  `receive({ via: "lightning" })` over an IndexedDB swap store, replacing
+  `@arkade-os/boltz-swap`, which this repository no longer ships; the peer
+  dependencies trade it for `@arkade-os/swap` and `nostr-tools`. Lightning needs a
+  solver listed for the wallet's network in the solver registry: mutinynet lists one,
+  mainnet none yet. A received invoice asks the payer for the amount plus the
+  solver's fee, `createLightningInvoice`'s `description` and `NetworkConfig.boltzUrl`
+  are ignored, and the payment is claimed while the provider stays mounted; a later
+  connect resumes the claim before the refund time. A swap store that cannot open sets
+  `error`, and a claim that ends after a disconnect no longer reports into the next session.
+  The balance takes every figure from one SDK reading, so boarding funds count once and
+  `settled`, `preconfirmed` and `recoverable` keep the SDK's meaning. History shows
+  outgoing transactions as sends, keeps the SDK's millisecond timestamps and puts
+  boarding and exit rows onchain. A send, a paid invoice or an onboarding resolves with
+  its result even if the balance refresh after it fails. A paid invoice resolves with an
+  empty preimage when the swap record cannot be read back. A disconnect, a network switch
+  or an unmount cancels a connect still in progress, even one started in the same tick,
+  and ends a pending payment, including one still being funded, as "stopped following"
+  rather than failed; the swap stays stored. History read for a connection that has since
+  been replaced is dropped. A declined auto-connect is not retried until the provider
+  mounts again.
 
 - **Non-interactive boarding through the Executor.** `executorProvider` on
   `Wallet.create` and `ReadonlyWallet.create` (`executorUrl` on the service

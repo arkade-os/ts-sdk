@@ -72,8 +72,8 @@ const EXECUTOR_ARTIFACTS: Record<string, CompilerArtifact> = {
 };
 
 /** The raw artifact behind {@link DELEGATED_BOARDING_PROGRAM}, including its `codeHash`. */
-export const DELEGATED_BOARDING_ARTIFACT: Readonly<CompilerArtifact> = structuredClone(
-    delegatedBoarding as CompilerArtifact,
+export const DELEGATED_BOARDING_ARTIFACT: Readonly<CompilerArtifact> = JSON.parse(
+    JSON.stringify(delegatedBoarding),
 );
 
 /** A boarding program whose `board()` leaf arkd can sign without an owner signature. */
