@@ -171,11 +171,12 @@ that trusts it with, and for the claim template it must have registered.
 `corridors.onchain.executor` does the same for a withdrawal's Bitcoin HTLC, after the lockup is
 funded. The Executor claims after one confirmation, so only a quote asking for one is delegated.
 
-Bitcoin withdrawals support P2WPKH, P2WSH, P2TR, P2SH and P2PKH. The client requests
-`unified-htlc-v2` for non-Taproot destinations and by default with an onchain Executor.
-Other Taproot withdrawals use v1 by default. V1 delegation may pay more than the minimum
-when the Executor spends less than the fee budget. V2 delegation needs the active
-`htlc_onchain_v2` template. If delegation is unavailable, keep the client online to claim.
+Bitcoin withdrawals support P2WPKH, P2WSH, P2TR, P2SH and P2PKH. See
+[`RfqAuctionPolicy.onchainHtlcVersion`](https://github.com/arkade-os/ts-sdk/blob/4d48015c0f290d4c01cfd62dfe91370607814b94/packages/swap/src/client/policy.ts#L25-L26)
+for the version defaults. V1 delegation may pay more than the minimum when the Executor
+spends less than the fee budget. For v2, the Executor administrator must register the
+artifact and then the `htlc_onchain_v2` template before accepting delegations. If delegation
+is unavailable, keep the client online to claim.
 
 For a bridge deposit, set `policy.rfq.onchainHtlcVersion` to `"unified-htlc-v2"` even for
 Taproot and request the exact deposit in sats with `amountOn: "take"`. Use a fresh address
