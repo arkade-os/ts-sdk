@@ -172,20 +172,25 @@ that trusts it with, and for the claim template it must have registered.
 funded. The Executor claims after one confirmation, so only a quote asking for one is delegated.
 
 Bitcoin withdrawals support P2WPKH, P2WSH, P2TR, P2SH and P2PKH. See
-[`RfqAuctionPolicy.onchainHtlcVersion`](https://github.com/arkade-os/ts-sdk/blob/4d48015c0f290d4c01cfd62dfe91370607814b94/packages/swap/src/client/policy.ts#L25-L26)
+[`RfqAuctionPolicy.onchainHtlcVersion`](https://github.com/arkade-os/ts-sdk/blob/1202a0d01181912885a9fc1953ffed367799b2be/packages/swap/src/client/policy.ts#L25-L27)
 for the version defaults. V1 delegation may pay more than the minimum when the Executor
-spends less than the fee budget. For v2, the Executor administrator must register the
-artifact and then the `htlc_onchain_v2` template before accepting delegations. If delegation
-is unavailable, keep the client online to claim.
+spends less than the fee budget. For v2, the Executor administrator must
+[register the artifact and the `htlc_onchain_v2` template](https://github.com/arkade-os/executor/blob/5e67b1f93350f799c74d284ee103b247a36f33ef/README.md#register-an-exact-bitcoin-claim)
+during deployment, before accepting delegations. If delegation is unavailable, keep the
+client online to claim.
 
-For a bridge deposit, set `policy.rfq.onchainHtlcVersion` to `"unified-htlc-v2"` even for
-Taproot and request the exact deposit in sats with `amountOn: "take"`. Use a fresh address
+If every attempted solver refuses the contract version, `router.route()` can quote an exit.
+Check `railId` and `minAmount` before sending. A collaborative exit can pay less than `amount`.
+
+For an exact bridge deposit, call `client.quote()` directly or select the `onchain-swap`
+option from `router.options()`. Set `policy.rfq.onchainHtlcVersion` to `"unified-htlc-v2"`
+even for Taproot and request the deposit in sats with `amountOn: "take"`. Use a fresh address
 on the correct network and a quote that allows enough time for funding, confirmation and claim.
 The built-in claim pays one destination. Routes that require a separate memo output, an asset
 transfer or an additional payment need a different transaction. Check the operator's boarding
 delay against the wallet's refund window before offering this route.
 
-Quotes bind a claim fee budget in sats. See [`onchainSwapRail`](https://github.com/arkade-os/ts-sdk/blob/4d48015c0f290d4c01cfd62dfe91370607814b94/packages/swap/src/payment/onchainSwap.ts#L44-L50)
+Quotes bind a claim fee budget in sats. See [`onchainSwapRail`](https://github.com/arkade-os/ts-sdk/blob/1202a0d01181912885a9fc1953ffed367799b2be/packages/swap/src/payment/onchainSwap.ts#L53-L60)
 for optional fee and lockup metadata. With a fixed receive amount, the client asks the solver
 to lock the payout plus that budget. The default claim uses the full
 budget as miner fee and arkd co-signs it once the fill is claimable. The budget is priced from
