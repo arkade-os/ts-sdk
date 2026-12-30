@@ -72,6 +72,9 @@ jobs:
     name: Integration (${{ matrix.package }} / ${{ matrix.group }})
     runs-on: ubuntu-latest
     needs: check
+    env:
+      NBXPLORER_PORT: "0"
+      POSTGRES_PORT: "0"
     strategy:
       fail-fast: false
       matrix:

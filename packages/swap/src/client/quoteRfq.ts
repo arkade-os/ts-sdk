@@ -1051,6 +1051,7 @@ const quoteOnchainSend = async (
             // Off the derivation, not the wire: it settles which locktime this covenant used.
             refundLocktime: derived.refundLocktime,
             fee: { amount: reportedFee, asset: input.endpoints.give.asset },
+            onchainClaimFee: claimFee,
         },
         preparation: {
             backend: "rfq",

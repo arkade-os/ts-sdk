@@ -193,6 +193,8 @@ export interface Quote {
      * receives that carrier under the asset.
      */
     readonly fee: { readonly amount: bigint; readonly asset: AssetId };
+    /** Onchain sends: the budget for the Bitcoin claim, already inside `fee`. */
+    readonly onchainClaimFee?: bigint;
 }
 
 /**

@@ -49,9 +49,9 @@ const INVOICE_SATS = 990;
 
 /**
  * The onchain card's window, and the three sizes around it. Its floor is well
- * clear of `ONCHAIN_DUST_SATS` plus the claim fee the rail grosses up by, so
- * `UNDER_FLOOR_SATS` is refused by the CARD rather than by the rail's own dust
- * check — otherwise that case would pass for the wrong reason.
+ * clear of `ONCHAIN_DUST_SATS`, so `UNDER_FLOOR_SATS` is refused by the CARD
+ * rather than by the rail's own dust check — otherwise that case would pass for
+ * the wrong reason.
  */
 const MIN_ONCHAIN_SATS = 5_000;
 const MAX_ONCHAIN_SATS = 50_000;
@@ -261,8 +261,8 @@ describe("a rail that refuses (regtest)", () => {
         const client = clientOn();
         const router = createSwapPaymentRouter(wallet, client, { claimFeeRateSatVb: 2 });
 
-        // Clear of the rail's own dust check even after the claim-fee gross-up,
-        // so it is the CARD refusing this size and not the rail.
+        // Clear of the rail's own dust check, so it is the CARD refusing this
+        // size and not the rail.
         const resolution = await client.resolve({
             to: BCRT1,
             amount: BigInt(UNDER_FLOOR_SATS),

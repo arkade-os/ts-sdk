@@ -42,9 +42,7 @@ const BCRT1_P2WPKH = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
 const INVOICE = invoiceFor(PAYMENT_HASH, CLOCK);
 const ARK_ADDRESS = new ArkAddress(OPERATOR_PUBKEY, key(21), NETWORK.hrp).encode();
 
-/** 1 sat/vB, so the claim estimate is the vsize itself. */
 const CLAIM_RATE = 1;
-const CLAIM_FEE = claimFeeSats({ claimFeeRateSatVb: CLAIM_RATE });
 
 const ARKADE_BTC = "arkade:regtest/slip44:1" as const;
 const BOLT11_BTC = "bolt11:regtest/slip44:1" as const;
@@ -221,47 +219,49 @@ describe("the quote a rail hands the router", () => {
         expect(client.inputs().at(-1)).toEqual({ to: INVOICE });
     });
 
-    it("grosses the onchain swap up by the claim fee, and reports it inside fee", async () => {
-        // The trader claims the solver's L1 HTLC itself and the claim's fee
-        // comes out of that output, so a rail quoting the spread alone would
-        // beat the collaborative exit on a fee it does not charge.
-        const target = 98_848n;
-        const client = double({ quoted: quoteFor(100_000n, target + CLAIM_FEE, BITCOIN_BTC) });
-        const rail = onchainSwapRail(client, { claimFeeRateSatVb: CLAIM_RATE });
-        const quote = await rail.quote({ raw: BCRT1, amount: Number(target) }, ctx);
-
-        expect(client.inputs().at(-1)).toEqual({
-            to: BCRT1,
-            amount: target + CLAIM_FEE,
-            amountOn: "take",
+    it("asks for the exact payout and reports the client's claim budget", async () => {
+        const payout = 98_848n;
+        const budget = 369n;
+        const client = double({
+            quoted: {
+                ...quoteFor(100_000n, payout, BITCOIN_BTC),
+                onchainClaimFee: budget,
+            },
         });
-        expect(quote.amount).toBe(Number(target));
-        expect(quote.fee).toBe(Number(1_152n));
-        expect(quote.total).toBe(100_000);
-        expect(quote.total).toBe(quote.amount + quote.fee);
-        expect(quote.meta?.claimFeeSats).toBe(Number(CLAIM_FEE));
-        expect(quote.meta?.htlcAmountSats).toBe(Number(target + CLAIM_FEE));
-    });
-
-    it("refuses a payout the claim could not build, before a lockup exists", async () => {
-        // 200 sat asked for is 200 sat left after the gross-up, under the L1 dust limit.
-        const target = 200n;
-        const client = double({ quoted: quoteFor(1_000n, target + CLAIM_FEE, BITCOIN_BTC) });
         const rail = onchainSwapRail(client, { claimFeeRateSatVb: CLAIM_RATE });
-        await expect(rail.quote({ raw: BCRT1, amount: Number(target) }, ctx)).rejects.toThrow(
-            /leaves 200 sat after the 152 sat claim fee, under the 330 sat dust limit/,
-        );
+        const quote = await rail.quote({ raw: BCRT1, amount: Number(payout) }, ctx);
+
+        expect(client.inputs().at(-1)).toEqual({ to: BCRT1, amount: payout, amountOn: "take" });
+        expect(quote.amount).toBe(Number(payout));
+        expect(quote.fee).toBe(1_152);
+        expect(quote.total).toBe(100_000);
+        expect(quote.meta?.claimFeeSats).toBe(Number(budget));
+        expect(quote.meta?.htlcAmountSats).toBe(Number(payout + budget));
     });
 
-    it("names the cause when a take leg does not even cover the claim", async () => {
-        // The degenerate end of the same check. `receiverExact`'s invariant
-        // holds here — the claim-fee terms cancel — so without the guard this
-        // reaches `satsOf` and surfaces as a complaint about a safe-integer
-        // window, which says nothing about a solver under-delivering.
+    it("omits the claim metadata when the quote carries no budget", async () => {
+        const client = double({ quoted: quoteFor(100_000n, 90_000n, BITCOIN_BTC) });
+        const rail = onchainSwapRail(client, { claimFeeRateSatVb: CLAIM_RATE });
+        const quote = await rail.quote({ raw: BCRT1, amount: 90_000 }, ctx);
+
+        expect(quote.meta).not.toHaveProperty("claimFeeSats");
+        expect(quote.meta).not.toHaveProperty("htlcAmountSats");
+    });
+
+    it("refuses a payout the claim could not build, before asking the client", async () => {
+        const client = double();
+        const rail = onchainSwapRail(client, { claimFeeRateSatVb: CLAIM_RATE });
+        await expect(rail.quote({ raw: BCRT1, amount: 200 }, ctx)).rejects.toThrow(
+            /payout of 200 sat is under the 330 sat dust limit/,
+        );
+        expect(client.inputs()).toEqual([]);
+    });
+
+    it("refuses a quote whose payout differs from the requested amount", async () => {
         const client = double({ quoted: quoteFor(1_000n, 100n, BITCOIN_BTC) });
         const rail = onchainSwapRail(client, { claimFeeRateSatVb: CLAIM_RATE });
         await expect(rail.quote({ raw: BCRT1, amount: 10_000 }, ctx)).rejects.toThrow(
-            /take leg of 100 sat leaves -52 sat after the 152 sat claim fee/,
+            /quoted a payout of 100 sat, not the 10000 sat requested/,
         );
     });
 

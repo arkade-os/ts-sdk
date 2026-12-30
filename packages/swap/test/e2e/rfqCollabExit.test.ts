@@ -734,6 +734,19 @@ describe("an operator that charges for the exit (regtest)", () => {
 });
 
 describe("an executor that never exits the coin (regtest)", () => {
+    const waitForFundedExit = async (wallet: Wallet) => {
+        let coins: NormalizedExtendedVirtualCoin[] = [];
+        await waitFor("the exit coin and spendable change", async () => {
+            coins = await exitCoins(wallet);
+            return (
+                coins.length === 1 &&
+                (await wallet.getBalance()).available === FAUCET_SATS - EXIT_SATS
+            );
+        });
+        expect(coins[0].value).toBe(EXIT_SATS);
+        return coins[0];
+    };
+
     it("gives it back after an hour to the wallet reopened on its storage, and to nobody else", async () => {
         const identity = SingleKey.fromRandomBytes();
         const storage = newStorage();
@@ -749,9 +762,7 @@ describe("an executor that never exits the coin (regtest)", () => {
         const handle = await quote.send();
         const result = await funded(handle);
         const fundedAt = Date.now();
-        await waitFor("the contract's coin", async () => (await exitCoins(wallet)).length === 1);
-        // Held by the contract: not the wallet's to spend, and still listed.
-        expect((await wallet.getBalance()).available).toBe(FAUCET_SATS - EXIT_SATS);
+        await waitForFundedExit(wallet);
 
         // Not before the hour: the executor may still be about to exit it.
         await pollAt(wallet, fundedAt + RECLAIM_AFTER_MS - 5 * 60_000);
@@ -799,9 +810,7 @@ describe("an executor that never exits the coin (regtest)", () => {
         const { address } = await manager.registerCollabExit(destination, { maxFee: 500 });
         expect(await executorUp()).toBe(false);
         await wallet.send({ address, amount: EXIT_SATS });
-        await waitFor("the contract's coin", async () => (await exitCoins(wallet)).length === 1);
-        const [coin] = await exitCoins(wallet);
-        expect((await wallet.getBalance()).available).toBe(FAUCET_SATS - EXIT_SATS);
+        const coin = await waitForFundedExit(wallet);
 
         // The coin is live, not expired: a batch takes both.
         const txid = await (await wallet.getVtxoManager()).recoverCollabExitCoin(coin, (params) =>
