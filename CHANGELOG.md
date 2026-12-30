@@ -68,6 +68,8 @@ style and have not been backfilled.
 
 ### Features
 
+- **Payment rails can decline a quote.** A rail that discovers it cannot serve a payment while quoting can throw `RailUnavailableError`. `PaymentRouter.route()` then tries the next eligible rail in priority order. Other errors still propagate. Selecting a specific option and sending a payment never trigger fallback.
+
 - **Bitcoin withdrawals can pay P2WPKH, P2WSH, P2TR, P2SH and P2PKH addresses.** `UnifiedHTLC` accepts a Bitcoin `payoutPkScript`. The v2 covenant binds both the script and the exact net amount. Use `UnifiedHTLC.programFor(options)` with `UnifiedHTLC.args(options)` to reconstruct either version. `@arkade-os/swap` can request v2 explicitly through `policy.rfq.onchainHtlcVersion`. Delegation requires an active `UNIFIED_ONCHAIN_CLAIM_V2_TEMPLATE_ID`. Existing v1 records keep their original derivation.
 
 - **`@arkade-os/spellbook` ships `Renewable`**, the abstract contract a contract extends with `is Renewable(renewal_window)` to get the delegated `renew` path and its operator-only leaf, compiling to the same `codeHash` as the path written by hand. `renew` is final, so an extender cannot drop its covenant; it adds its own checks, such as carrying packet state, by overriding `checkRenewal()`.

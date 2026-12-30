@@ -7,6 +7,11 @@ import type {
     RouteQuote,
 } from "./types";
 
+/** A rail can decline at quote time, before committing funds, so the router can try another rail. */
+export class RailUnavailableError extends Error {
+    override readonly name = "RailUnavailableError";
+}
+
 /** Thrown by `route()` when several options survive and `tieBreak` is
  *  `"require-choice"` — the app must disambiguate via `options()`. */
 export class AmbiguousRouteError extends Error {
@@ -22,7 +27,7 @@ export class AmbiguousRouteError extends Error {
  * It operates on a {@link PaymentRequest} (raw target + optional amount) —
  * rails self-extract their target via the shared helpers, and `available()`
  * gates on the amount. `options()` returns every matching+available rail ranked
- * by preferences; `route()` is the "take the top" convenience.
+ * by preferences. {@link PaymentRouter.route} requests quotes in that order.
  */
 export class PaymentRouter {
     private readonly rails = new Map<string, PaymentRail>();
@@ -79,18 +84,24 @@ export class PaymentRouter {
         }));
     }
 
-    /** Top-ranked option's quote. Throws when nothing routes, or
-     *  {@link AmbiguousRouteError} when `tieBreak` is `"require-choice"` and
-     *  more than one option survives. */
+    /** Try the next ranked quote only on {@link RailUnavailableError}. If all decline, throw
+     *  the last refusal. With `tieBreak: "require-choice"`, multiple options still throw
+     *  {@link AmbiguousRouteError} before any quote. */
     async route(req: PaymentRequest, prefs?: RouterPreferences): Promise<RouteQuote> {
         const options = await this.options(req, prefs);
-        if (options.length === 0) {
-            throw new Error(`no rail for: ${req.raw}`);
-        }
         const tieBreak = { ...this.ctx.prefs, ...prefs }.tieBreak ?? "first";
         if (tieBreak === "require-choice" && options.length > 1) {
             throw new AmbiguousRouteError(options.map((o) => o.railId));
         }
-        return options[0].quote();
+        let lastRefusal: RailUnavailableError | undefined;
+        for (const option of options) {
+            try {
+                return await option.quote();
+            } catch (error) {
+                if (!(error instanceof RailUnavailableError)) throw error;
+                lastRefusal = error;
+            }
+        }
+        throw lastRefusal ?? new Error(`no rail for: ${req.raw}`);
     }
 }
