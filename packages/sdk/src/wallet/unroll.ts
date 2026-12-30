@@ -1,4 +1,4 @@
-import { hex } from "@scure/base";
+import { base64, hex } from "@scure/base";
 import { SigHash, TaprootControlBlock } from "@scure/btc-signer";
 import { TransactionInputUpdate } from "@scure/btc-signer/psbt.js";
 import { sequenceToTimelock } from "../utils/timelock";
@@ -13,7 +13,8 @@ import { Wallet } from "./wallet";
 import { Transaction } from "../utils/transaction";
 import { DUST_AMOUNT } from "./utils";
 import { providerFeeRate } from "./onchain";
-import { chainTxTypeToChainedExit } from "./exit/chain";
+import { chainTxTypeToChainedExit, topoSortByDeps } from "./exit/chain";
+import { txInputTxids } from "./exit/repositorySource";
 import { finalizeVirtualTx } from "./exit/finalizeVirtualTx";
 import { resolveUnilateralPath } from "./exit/path";
 import { exitObserverFor, notifyExitObserved, type OnExitObserved } from "./exitObserver";
@@ -183,43 +184,24 @@ export namespace Unroll {
          * @returns The next step to be executed + the function to execute it
          */
         async next(): Promise<Step & { do: () => Promise<void> }> {
-            let nextTxToBroadcast: ChainTx | undefined;
-
-            const chain = this.toUnroll.chain;
-
-            // Iterate through the chain from the end (root) to the beginning (leaf)
-            for (let i = chain.length - 1; i >= 0; i--) {
-                const chainTx = chain[i];
-
-                // Skip commitment transactions as they are always onchain
+            const pending: { chainTx: ChainTx; inMempool: boolean }[] = [];
+            for (const chainTx of this.toUnroll.chain) {
                 if (
                     chainTx.type === ChainTxType.COMMITMENT ||
                     chainTx.type === ChainTxType.UNSPECIFIED
                 ) {
                     continue;
                 }
-
                 try {
-                    // Check if the transaction is confirmed onchain
                     const txInfo = await this.explorer.getTxStatus(chainTx.txid);
-
-                    // If found but not confirmed, it means the tx is in the mempool
-                    // An unilateral exit is running, we must wait for it to be confirmed
-                    if (!txInfo.confirmed) {
-                        return {
-                            type: StepType.WAIT,
-                            txid: chainTx.txid,
-                            do: doWait(this.explorer, chainTx.txid),
-                        };
-                    }
-                } catch (e) {
-                    // If the tx is not found, it's offchain, let's break
-                    nextTxToBroadcast = chainTx;
-                    break;
+                    if (txInfo.confirmed) continue;
+                    pending.push({ chainTx, inMempool: true });
+                } catch {
+                    pending.push({ chainTx, inMempool: false });
                 }
             }
 
-            if (!nextTxToBroadcast) {
+            if (pending.length === 0) {
                 return {
                     type: StepType.DONE,
                     vtxoTxid: this.toUnroll.txid,
@@ -233,17 +215,33 @@ export namespace Unroll {
                 };
             }
 
-            // Get the virtual transaction data (repo-first when configured).
-            const virtualTxBase64 = await this.resolveVirtualTxBase64(nextTxToBroadcast);
+            const decoded = await Promise.all(
+                pending.map(async (item) => {
+                    const psbt = await this.resolveVirtualTxBase64(item.chainTx);
+                    if (!psbt) throw new Error(`Tx ${item.chainTx.txid} not found`);
+                    return {
+                        ...item,
+                        psbt,
+                        inputs: txInputTxids(Transaction.fromPSBT(base64.decode(psbt))),
+                    };
+                }),
+            );
+            const [next] = topoSortByDeps(
+                decoded,
+                (item) => item.chainTx.txid,
+                (item) => item.inputs,
+            );
+            if (!next) throw new Error("inconsistent vtxo chain");
 
-            if (!virtualTxBase64) {
-                throw new Error(`Tx ${nextTxToBroadcast.txid} not found`);
+            if (next.inMempool) {
+                return {
+                    type: StepType.WAIT,
+                    txid: next.chainTx.txid,
+                    do: doWait(this.explorer, next.chainTx.txid),
+                };
             }
 
-            // Repo-first virtual tx (master) finalized via the shared helper
-            // (extracted for reuse by the exit-package prepare flow).
-            const tx = finalizeVirtualTx(nextTxToBroadcast.type, virtualTxBase64);
-
+            const tx = finalizeVirtualTx(next.chainTx.type, next.psbt);
             const pkg = await this.bumper.bumpP2A(tx);
             return {
                 type: StepType.UNROLL,
