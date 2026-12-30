@@ -232,6 +232,9 @@ import { ExecutorContractHandler, executorKeysOf } from "../contracts/handlers/e
 import { scopeOf } from "../contracts/scope";
 import {
     COLLAB_EXIT_DESTINATION_KEY,
+    COLLAB_EXIT_WATCH_GRACE_MS,
+    collabExitRegisteredAt,
+    watchCollabExit,
     COLLAB_EXIT_RECOVERY_KEY,
     delegatedContracts,
     type DelegatedContractWatch,
@@ -286,6 +289,7 @@ import {
     GetContractsFilter,
     isContractVtxoEvent,
     isRecoveryOnlyContract,
+    watchStateOf,
 } from "../contracts/types";
 import {
     OnchainCosignPreflightError,
@@ -3584,34 +3588,17 @@ export class Wallet
 
     /**
      * @internal One pass of the reclaim loop: sends back offchain each live coin a collab-exit
-     * contract holds an hour after funding, unless {@link reserveVtxos} holds it. Never throws.
+     * contract holds an hour after funding, unless {@link reserveVtxos} holds it, then stops
+     * watching the exits that are over. Never throws.
      */
     reclaimCollabExits(): Promise<void> {
         if (!this._executorManager || this._executorStopping) return Promise.resolve();
         this._collabExitPass ??= runWithCrossInstanceLock(
             COLLAB_EXIT_RECLAIM_LOCK_NAME,
             async () => {
-                const coins = await this.overdueCollabExitCoins();
-                if (coins.length === 0) return;
-                const now = await resolveTimeHeight(this.onchainProvider);
-                const address = await this.getAddress();
-                for (const vtxo of coins.filter((v) => canSpendOffchain(v, now))) {
-                    if (this._executorStopping) return;
-                    // Naming a coin skips the hold check of the send: a reservation made since the
-                    // read above has to be seen here.
-                    if (this.isHeld(vtxo)) continue;
-                    try {
-                        await this.send({
-                            recipients: [{ address, amount: vtxo.value }],
-                            selectedVtxos: [vtxo],
-                        });
-                    } catch (e) {
-                        console.warn(
-                            `Failed to send back the collab exit coin ${vtxo.txid}:${vtxo.vout}`,
-                            e,
-                        );
-                    }
-                }
+                await this.sendBackCollabExitCoins();
+                if (this._executorStopping) return;
+                await this.retireFinishedCollabExits();
             },
         )
             .catch((e) =>
@@ -3695,17 +3682,88 @@ export class Wallet
         });
     }
 
+    private async sendBackCollabExitCoins(): Promise<void> {
+        const coins = await this.overdueCollabExitCoins();
+        if (coins.length === 0) return;
+        const now = await resolveTimeHeight(this.onchainProvider);
+        const address = await this.getAddress();
+        for (const vtxo of coins.filter((v) => canSpendOffchain(v, now))) {
+            if (this._executorStopping) return;
+            // Naming a coin skips the hold check of the send: a reservation made since the
+            // read above has to be seen here.
+            if (this.isHeld(vtxo)) continue;
+            try {
+                await this.send({
+                    recipients: [{ address, amount: vtxo.value }],
+                    selectedVtxos: [vtxo],
+                });
+            } catch (e) {
+                console.warn(
+                    `Failed to send back the collab exit coin ${vtxo.txid}:${vtxo.vout}`,
+                    e,
+                );
+            }
+        }
+    }
+
+    /** The collab-exit rows still watched: a retired one holds no unspent coin. */
+    private async watchedCollabExits(manager: IContractManager): Promise<Contract[]> {
+        return (await manager.getContracts({ type: "arkade", watch: ["watched"] })).filter(
+            (c) => typeof c.metadata?.[COLLAB_EXIT_DESTINATION_KEY] === "string",
+        );
+    }
+
+    /**
+     * Stop watching the exits that are over: registered {@link COLLAB_EXIT_WATCH_GRACE_MS} ago and,
+     * after a fresh sync, with no unspent coin (an expired, swept or unrolled one is unspent). The
+     * row and its coins stay, for history and `collabExitStatus`.
+     */
+    private async retireFinishedCollabExits(): Promise<void> {
+        const manager = await this.getContractManager();
+        const settled = () => Date.now() - COLLAB_EXIT_WATCH_GRACE_MS;
+        const old = (await this.watchedCollabExits(manager)).filter(
+            (c) => collabExitRegisteredAt(c) <= settled(),
+        );
+        if (old.length === 0) return;
+        let rows;
+        try {
+            // One call for every row, not one sync each through `setContractWatchState`
+            rows = await manager.getContractsWithVtxos(
+                { script: old.map((c) => c.script) },
+                undefined,
+                { requireSynced: true },
+            );
+        } catch (e) {
+            console.warn("Failed to sync the collab exits before retiring them", e);
+            return;
+        }
+        for (const { contract, vtxos } of rows) {
+            if (this._executorStopping) return;
+            if (vtxos.some((v) => !isVtxoSpent(v))) continue;
+            try {
+                await withCollabExitRows(async () => {
+                    // Read again under the lock: a registration since the sync owns the row now.
+                    const [row] = await manager.getContracts({ script: contract.script });
+                    if (!row || watchStateOf(row) !== "watched") return;
+                    if (collabExitRegisteredAt(row) > settled()) return;
+                    await manager.setContractWatchState(row.script, "retained");
+                    // Its last sync stores what it finds and retires all the same. Read the
+                    // repository: a manager read starts a sync that `dispose` does not wait for.
+                    const coins = await getVtxosForContract(this.walletRepository, row);
+                    if (coins.some((v) => !isVtxoSpent(v))) {
+                        await manager.setContractWatchState(row.script, "watched");
+                    }
+                });
+            } catch (e) {
+                console.warn(`Failed to stop watching the collab exit ${contract.script}`, e);
+            }
+        }
+    }
+
     /** The unheld coins the watched collab-exit rows still hold an hour after funding. */
     private async overdueCollabExitCoins(): Promise<NormalizedExtendedVirtualCoin[]> {
-        const contracts = await (await this.getContractManager()).getContracts({
-            type: "arkade",
-            watch: ["watched"],
-        });
-        const scripts = new Set(
-            contracts
-                .filter((c) => typeof c.metadata?.[COLLAB_EXIT_DESTINATION_KEY] === "string")
-                .map((c) => c.script),
-        );
+        const exits = await this.watchedCollabExits(await this.getContractManager());
+        const scripts = new Set(exits.map((c) => c.script));
         if (scripts.size === 0) return [];
         const overdue = Date.now() - COLLAB_EXIT_RECLAIM_AFTER_MS;
         return (await this.getStoredVtxos({ withRecoverable: true })).filter(
@@ -7979,6 +8037,9 @@ export class Wallet
 
         const sentAmount = recipients.reduce((sum, r) => sum + r.amount, 0);
 
+        // Here, not at registration: the wait for the lock may have outlasted the grace.
+        if (this._executorManager) await this.watchPaidCollabExits(recipients);
+
         return this._submitOffchainSpend(
             selectedCoins,
             outputs,
@@ -7996,6 +8057,21 @@ export class Wallet
             !selectedVtxos,
             { validUntil },
         );
+    }
+
+    /** Watch again each collab exit among `recipients`, before it is funded. */
+    private async watchPaidCollabExits(recipients: readonly Recipient[]): Promise<void> {
+        const manager = await this.getContractManager();
+        const script = recipients.map((r) => hex.encode(ArkAddress.decode(r.address).pkScript));
+        const paid = (await manager.getContracts({ script })).filter(
+            (c) => typeof c.metadata?.[COLLAB_EXIT_DESTINATION_KEY] === "string",
+        );
+        for (const { script } of paid) {
+            await withCollabExitRows(async () => {
+                const [row] = await manager.getContracts({ script });
+                if (row) await watchCollabExit(manager, row);
+            });
+        }
     }
 
     /**
