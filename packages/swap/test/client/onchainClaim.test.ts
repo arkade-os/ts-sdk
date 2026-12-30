@@ -9,7 +9,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import {
     SingleKey,
     Transaction,
-    UNIFIED_ONCHAIN_CLAIM_LEGACY_TEMPLATE_ID as UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
+    UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
     type ExecutorProvider,
     type IWallet,
 } from "@arkade-os/sdk";

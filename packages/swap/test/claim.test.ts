@@ -14,7 +14,7 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { ripemd160 } from "@noble/hashes/legacy.js";
 import {
-    UnifiedHTLCLegacy as UnifiedHTLC,
+    UnifiedHTLC,
     OperatorKeyTweak,
     CSVMultisigTapscript,
     ConditionWitness,

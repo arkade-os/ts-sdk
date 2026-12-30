@@ -2,33 +2,21 @@ import { hex } from "@scure/base";
 import { concatBytes, equalBytes, hash160 } from "@scure/btc-signer/utils.js";
 import { seal } from "../../arkade/template/ecies";
 import type { ExecutorDelegation, ExecutorInfo } from "../../providers/executor";
-import { UnifiedHTLC, UnifiedHTLCLegacy } from "../contracts/unifiedHtlc";
+import { UnifiedHTLC } from "../contracts/unifiedHtlc";
 import {
     encodeVariables,
     instantiate,
     type Template,
-    UNIFIED_CLAIM_LEGACY_TEMPLATE_ID,
     UNIFIED_CLAIM_TEMPLATE_ID,
-    UNIFIED_ONCHAIN_CLAIM_LEGACY_TEMPLATE_ID,
     UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
     type Value,
 } from "./executorTemplate";
 import unifiedClaim from "./unified_claim.json";
-import unifiedClaimLegacy from "./unified_claim_legacy.json";
 import unifiedOnchainClaim from "./unified_onchain_claim.json";
-import unifiedOnchainClaimLegacy from "./unified_onchain_claim_legacy.json";
 
 const CLAIM_TEMPLATES = {
     arkade: { id: UNIFIED_CLAIM_TEMPLATE_ID, doc: unifiedClaim as Template },
     bitcoin: { id: UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID, doc: unifiedOnchainClaim as Template },
-} as const;
-
-const LEGACY_CLAIM_TEMPLATES = {
-    arkade: { id: UNIFIED_CLAIM_LEGACY_TEMPLATE_ID, doc: unifiedClaimLegacy as Template },
-    bitcoin: {
-        id: UNIFIED_ONCHAIN_CLAIM_LEGACY_TEMPLATE_ID,
-        doc: unifiedOnchainClaimLegacy as Template,
-    },
 } as const;
 
 /** This Executor is not claiming the lockup, which leaves it to the receiver to claim. */
@@ -63,84 +51,6 @@ export function unifiedClaimDelegation(
     preimage: Uint8Array,
     executor: ExecutorInfo,
 ): { templateId: string; variables: Record<string, string>; script: string } {
-    const sealingPubkey = checkCommon(lockup, preimage, executor);
-    const template = CLAIM_TEMPLATES[lockup.rail];
-    try {
-        const args = UnifiedHTLC.args(lockup);
-        const compressed = (key: Uint8Array) => concatBytes(Uint8Array.of(2), key);
-        const variables: Record<string, Value> = {
-            sender: compressed(lockup.sender),
-            receiver: compressed(lockup.receiver),
-            preimage,
-            refund_locktime: args.refundLocktime,
-            claim_delay: args.claimDelay,
-            joint_refund_delay: args.jointRefundDelay,
-            solo_refund_delay: args.soloRefundDelay,
-            receiver_version: args["receiverScript.version"],
-            receiver_program: args["receiverScript.program"],
-            ...(lockup.rail === "bitcoin" ? { receiver_script: lockup.receiverScript } : {}),
-            sender_version: args["senderScript.version"],
-            sender_program: args["senderScript.program"],
-            min_claim_sat: args.minClaimSat,
-            claim_fee_cap_sat: args.claimFeeCapSat,
-            asset_txid: args["asset.txid"],
-            asset_gidx: args["asset.gidx"],
-            min_asset_amount: args.minAssetAmount,
-        };
-        return buildDelegation(template, variables, preimage, sealingPubkey, executor, () =>
-            UnifiedHTLC.script(lockup),
-        );
-    } catch (error) {
-        if (error instanceof UnifiedClaimDelegationError) throw error;
-        return refuse((error as Error).message, error);
-    }
-}
-
-/**
- * Executor delegation for {@link UnifiedHTLCLegacy}, matching the `0.1.0` Taproot-only templates.
- *
- * @deprecated Use {@link unifiedClaimDelegation} with {@link UnifiedHTLC}.
- */
-export function unifiedClaimLegacyDelegation(
-    lockup: UnifiedHTLCLegacy.Options,
-    preimage: Uint8Array,
-    executor: ExecutorInfo,
-): { templateId: string; variables: Record<string, string>; script: string } {
-    const sealingPubkey = checkCommon(lockup, preimage, executor);
-    const template = LEGACY_CLAIM_TEMPLATES[lockup.rail];
-    try {
-        const args = UnifiedHTLCLegacy.args(lockup);
-        const compressed = (key: Uint8Array) => concatBytes(Uint8Array.of(2), key);
-        const variables: Record<string, Value> = {
-            sender: compressed(lockup.sender),
-            receiver: compressed(lockup.receiver),
-            preimage,
-            refund_locktime: args.refundLocktime,
-            claim_delay: args.claimDelay,
-            joint_refund_delay: args.jointRefundDelay,
-            solo_refund_delay: args.soloRefundDelay,
-            receiver_program: lockup.receiverScript,
-            sender_program: lockup.senderScript,
-            min_claim_sat: args.minClaimSat,
-            claim_fee_cap_sat: args.claimFeeCapSat,
-            asset_txid: args["asset.txid"],
-            asset_gidx: args["asset.gidx"],
-            min_asset_amount: args.minAssetAmount,
-        };
-        return buildDelegation(template, variables, preimage, sealingPubkey, executor, () =>
-            UnifiedHTLCLegacy.script(lockup),
-        );
-    } catch (error) {
-        if (error instanceof UnifiedClaimDelegationError) throw error;
-        return refuse((error as Error).message, error);
-    }
-}
-
-function checkCommon(
-    lockup: Pick<UnifiedHTLC.Options, "preimageHash" | "operatorKey" | "rail" | "asset">,
-    preimage: Uint8Array,
-    executor: ExecutorInfo,
-): string {
     const { sealingPubkey } = executor;
     if (sealingPubkey === undefined) return refuse("the Executor has no sealing key");
     if (!equalBytes(hash160(preimage), lockup.preimageHash)) {
@@ -149,37 +59,52 @@ function checkCommon(
     if (executor.operatorPubkey.slice(2).toLowerCase() !== hex.encode(lockup.operatorKey)) {
         return refuse("the Executor runs on another operator key than the lockup's");
     }
+    // the onchain template leaves alone a coin that carries an asset
     if (lockup.rail === "bitcoin" && lockup.asset !== undefined) {
         return refuse("the Executor claims no asset on the Bitcoin rail");
     }
-    return sealingPubkey;
-}
-
-function buildDelegation(
-    template: { id: string; doc: Template },
-    variables: Record<string, Value>,
-    preimage: Uint8Array,
-    sealingPubkey: string,
-    executor: ExecutorInfo,
-    expectedScript: () => ReturnType<typeof UnifiedHTLC.script>,
-) {
-    const { doc } = template;
-    const derived = instantiate(doc, doc.inputs[0].contract, variables, {
-        operatorPubkey: executor.operatorPubkey,
-        batchCosignerPubkey: executor.batchCosignerPubkey,
-    });
-    const script = expectedScript();
-    if (!equalBytes(derived.pkScript, script.pkScript)) {
-        return refuse("the bundled template derives another script than the lockup's");
+    const template = CLAIM_TEMPLATES[lockup.rail];
+    try {
+        const args = UnifiedHTLC.args(lockup);
+        const compressed = (key: Uint8Array) => concatBytes(Uint8Array.of(2), key);
+        const variables: Record<string, Value> = {
+            sender: compressed(lockup.sender),
+            receiver: compressed(lockup.receiver),
+            preimage,
+            refund_locktime: Number(args.refundLocktime),
+            claim_delay: Number(args.claimDelay),
+            joint_refund_delay: Number(args.jointRefundDelay),
+            solo_refund_delay: Number(args.soloRefundDelay),
+            receiver_program: lockup.receiverScript,
+            sender_program: lockup.senderScript,
+            min_claim_sat: Number(args.minClaimSat),
+            claim_fee_cap_sat: Number(args.claimFeeCapSat),
+            asset_txid: args["asset.txid"] as Uint8Array,
+            asset_gidx: Number(args["asset.gidx"]),
+            min_asset_amount: Number(args.minAssetAmount),
+        };
+        const { doc } = template;
+        // Without an emulator key, whatever the Executor runs: the template names the operator's.
+        const derived = instantiate(doc, doc.inputs[0].contract, variables, {
+            operatorPubkey: executor.operatorPubkey,
+            batchCosignerPubkey: executor.batchCosignerPubkey,
+        });
+        const script = UnifiedHTLC.script(lockup);
+        if (!equalBytes(derived.pkScript, script.pkScript)) {
+            return refuse("the bundled template derives another script than the lockup's");
+        }
+        return {
+            templateId: template.id,
+            variables: encodeVariables({
+                ...variables,
+                preimage: seal(hex.decode(sealingPubkey), preimage, template.id),
+            }),
+            script: hex.encode(script.pkScript),
+        };
+    } catch (error) {
+        if (error instanceof UnifiedClaimDelegationError) throw error;
+        return refuse((error as Error).message, error);
     }
-    return {
-        templateId: template.id,
-        variables: encodeVariables({
-            ...variables,
-            preimage: seal(hex.decode(sealingPubkey), preimage, template.id),
-        }),
-        script: hex.encode(script.pkScript),
-    };
 }
 
 /**

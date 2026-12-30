@@ -11,7 +11,7 @@
 import { describe, expect, it } from "vitest";
 import { hex } from "@scure/base";
 import { schnorr } from "@noble/curves/secp256k1.js";
-import { ArkadeContractHandler, UnifiedHTLCLegacy as UnifiedHTLC, arkade } from "@arkade-os/sdk";
+import { ArkadeContractHandler, UnifiedHTLC, arkade } from "@arkade-os/sdk";
 import { ripemd160 } from "@noble/hashes/legacy.js";
 import { UNIFIED_HTLC_V1 } from "../src/rfq-contract";
 import { covenantOnchainHtlc } from "../src/unifiedOnchainHtlc";

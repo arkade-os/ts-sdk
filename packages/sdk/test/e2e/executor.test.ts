@@ -17,9 +17,7 @@ import {
     sealTemplateSecret,
     SingleKey,
     Transaction,
-    UNIFIED_CLAIM_LEGACY_TEMPLATE_ID,
     UNIFIED_CLAIM_TEMPLATE_ID,
-    UNIFIED_ONCHAIN_CLAIM_LEGACY_TEMPLATE_ID,
     UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
     UnifiedClaimDelegationError,
     unifiedClaimDelegation,
@@ -31,9 +29,6 @@ import {
     watchExecutorContracts,
     type ExecutorWatchRegistration,
 } from "../../src";
-import unifiedHtlc from "../../src/script/contracts/unified-htlc.json";
-import unifiedClaim from "../../src/script/executor/unified_claim.json";
-import unifiedOnchainClaim from "../../src/script/executor/unified_onchain_claim.json";
 import { ArkAddress } from "../../src/script/address";
 import { networks } from "../../src/networks";
 import { ESPLORA_API_URL, faucetOnchain, mineBlocks, waitFor } from "./utils";
@@ -42,7 +37,6 @@ import { ownAddress } from "../helpers/ownAddress";
 // The Executor of the sdk-executor stack (arkade-regtest `executor` profile), which seeds and
 // trusts its default templates at startup.
 const EXECUTOR_URL = process.env.EXECUTOR_URL ?? "http://localhost:7280";
-const EXECUTOR_ADMIN_URL = process.env.EXECUTOR_ADMIN_URL ?? "http://localhost:7281";
 const ESPLORA_URL = process.env.ESPLORA_URL ?? ESPLORA_API_URL;
 const options = { renewalWindow: 256, maxFee: 100 };
 // the renewal delegation's own window: the daemon's opens 256 s before the wallet's fallback
@@ -478,8 +472,8 @@ describe.skipIf(!reachable).sequential("Executor unified claim", () => {
         const receiver = await createWallet(receiverKey);
         const { unilateralExitDelay } = await sender.getOperatorInfo({ requireLive: true });
         const seconds = (value: bigint) => ({ type: "seconds" as const, value });
-        const scriptOf = async (wallet: Wallet) =>
-            ArkAddress.decode(await wallet.getAddress()).pkScript;
+        const programOf = async (wallet: Wallet) =>
+            ArkAddress.decode(await wallet.getAddress()).vtxoTaprootKey;
         const lockup = {
             rail: "arkade" as const,
             sender: await senderKey.xOnlyPublicKey(),
@@ -490,8 +484,8 @@ describe.skipIf(!reachable).sequential("Executor unified claim", () => {
             claimDelay: seconds(unilateralExitDelay),
             jointRefundDelay: seconds(unilateralExitDelay),
             soloRefundDelay: seconds(unilateralExitDelay + 512n),
-            senderScript: await scriptOf(sender),
-            receiverScript: await scriptOf(receiver),
+            senderScript: await programOf(sender),
+            receiverScript: await programOf(receiver),
             minClaimSat: BigInt(AMOUNT),
             claimFeeCapSat: 0n,
         };
@@ -499,14 +493,8 @@ describe.skipIf(!reachable).sequential("Executor unified claim", () => {
     };
 
     beforeAll(async () => {
-        // Legacy templates are seeded at startup; canonical UnifiedHTLC templates register via admin.
-        const admin = new RestExecutorProvider(EXECUTOR_ADMIN_URL);
-        await admin.registerArtifact(unifiedHtlc);
-        expect((await admin.registerTemplate(unifiedClaim)).id).toBe(UNIFIED_CLAIM_TEMPLATE_ID);
+        // the Executor seeds the template at startup, under the id the SDK pins
         const templates = await daemon.listTemplates();
-        expect(templates.find((t) => t.id === UNIFIED_CLAIM_LEGACY_TEMPLATE_ID)?.status).toBe(
-            "active",
-        );
         expect(templates.find((t) => t.id === UNIFIED_CLAIM_TEMPLATE_ID)?.status).toBe("active");
         info = await daemon.getInfo();
 
@@ -579,29 +567,16 @@ describe.skipIf(!reachable).sequential("Executor unified onchain claim", () => {
     const esplora = async (path: string) => (await fetch(`${ESPLORA_URL}${path}`)).json();
     const seconds = (value: bigint) => ({ type: "seconds" as const, value });
 
-    it("claims a funded HTLC to a P2WPKH destination, revealing the preimage", {
+    it("claims a funded HTLC to the receiver's program, revealing the preimage", {
         timeout: 180_000,
     }, async () => {
-        const admin = new RestExecutorProvider(EXECUTOR_ADMIN_URL);
-        await admin.registerArtifact(unifiedHtlc);
-        expect((await admin.registerTemplate(unifiedOnchainClaim)).id).toBe(
-            UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
-        );
         const templates = await daemon.listTemplates();
-        expect(
-            templates.find((t) => t.id === UNIFIED_ONCHAIN_CLAIM_LEGACY_TEMPLATE_ID)?.status,
-        ).toBe("active");
         expect(templates.find((t) => t.id === UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID)?.status).toBe(
             "active",
         );
         const info = await daemon.getInfo();
         const preimage = crypto.getRandomValues(new Uint8Array(32));
-        const receiverScript = hex.decode(
-            "0014" + hex.encode(crypto.getRandomValues(new Uint8Array(20))),
-        );
-        const senderScript = hex.decode(
-            "76a914" + hex.encode(crypto.getRandomValues(new Uint8Array(20))) + "88ac",
-        );
+        const receiverScript = await SingleKey.fromRandomBytes().xOnlyPublicKey();
         const lockup = {
             rail: "bitcoin" as const,
             sender: await SingleKey.fromRandomBytes().xOnlyPublicKey(),
@@ -613,7 +588,7 @@ describe.skipIf(!reachable).sequential("Executor unified onchain claim", () => {
             jointRefundDelay: seconds(1024n),
             soloRefundDelay: seconds(1024n),
             minExitDelay: seconds(1024n),
-            senderScript,
+            senderScript: await SingleKey.fromRandomBytes().xOnlyPublicKey(),
             receiverScript,
             minClaimSat: BigInt(AMOUNT - FEE_CAP),
             claimFeeCapSat: BigInt(FEE_CAP),
@@ -655,7 +630,7 @@ describe.skipIf(!reachable).sequential("Executor unified onchain claim", () => {
         );
         if (!tx) throw new Error("unreachable");
         expect(tx.vin[0].witness).toContain(hex.encode(preimage));
-        const payout = tx.vout.find((o) => o.scriptpubkey === hex.encode(receiverScript));
+        const payout = tx.vout.find((o) => o.scriptpubkey === `5120${hex.encode(receiverScript)}`);
         expect(payout?.value).toBeGreaterThanOrEqual(AMOUNT - FEE_CAP);
     });
 });

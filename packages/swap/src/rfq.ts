@@ -29,7 +29,7 @@ import { isAmount } from "@arkade-os/solver-discovery";
 import { ripemd160 } from "@noble/hashes/legacy.js";
 import {
     ArkAddress,
-    UnifiedHTLCLegacy as UnifiedHTLC,
+    UnifiedHTLC,
     assertTimerMs,
     asset,
     networkFromOperatorInfo,

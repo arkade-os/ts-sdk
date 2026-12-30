@@ -6,14 +6,14 @@
  */
 import {
     ExecutorRequestError,
-    UNIFIED_CLAIM_LEGACY_TEMPLATE_ID as UNIFIED_CLAIM_TEMPLATE_ID,
-    UNIFIED_ONCHAIN_CLAIM_LEGACY_TEMPLATE_ID as UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
+    UNIFIED_CLAIM_TEMPLATE_ID,
+    UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
     UnifiedClaimDelegationError,
     assertClaimDelegation,
-    unifiedClaimLegacyDelegation as unifiedClaimDelegation,
+    unifiedClaimDelegation,
     type ExecutorInfo,
     type ExecutorProvider,
-    type UnifiedHTLCLegacy as UnifiedHTLC,
+    type UnifiedHTLC,
 } from "@arkade-os/sdk";
 import type { AssetSwapRepository } from "../repository";
 import type { CorridorSwapRecord } from "./record";

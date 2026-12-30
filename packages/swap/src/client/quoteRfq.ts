@@ -15,7 +15,7 @@ import {
     provisionClaimSecret,
     provisionRefundKey,
     toXOnly,
-    type UnifiedHTLCLegacy as UnifiedHTLC,
+    type UnifiedHTLC,
     type OperatorInfo,
     type IWallet,
     type ProvisionedClaimSecret,

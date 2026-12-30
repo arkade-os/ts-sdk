@@ -9,10 +9,8 @@
         "claim_delay": "int",
         "joint_refund_delay": "int",
         "solo_refund_delay": "int",
-        "receiver_version": "int",
-        "receiver_program": "bytes",
-        "sender_version": "int",
-        "sender_program": "bytes",
+        "receiver_program": "bytes32",
+        "sender_program": "bytes32",
         "min_claim_sat": "int",
         "claim_fee_cap_sat": "int",
         "asset_txid": "bytes32",
@@ -24,7 +22,7 @@
             "name": "htlc",
             "contract": {
                 "definition": {
-                    "artifact": "93ecb10d6348d22faf884c316a7f5ec0d3ceff0245ad6e142bf62453714b05d7"
+                    "artifact": "f132858ec8e3307b3eee8adef29a18ad32f38aac24df32012187bc1308685762"
                 },
                 "arguments": {
                     "sender": "<sender>",
@@ -34,10 +32,8 @@
                     "claimDelay": "<claim_delay>",
                     "jointRefundDelay": "<joint_refund_delay>",
                     "soloRefundDelay": "<solo_refund_delay>",
-                    "receiverScript.version": "<receiver_version>",
-                    "receiverScript.program": "<receiver_program>",
-                    "senderScript.version": "<sender_version>",
-                    "senderScript.program": "<sender_program>",
+                    "receiverScript": "<receiver_program>",
+                    "senderScript": "<sender_program>",
                     "minClaimSat": "<min_claim_sat>",
                     "claimFeeCapSat": "<claim_fee_cap_sat>",
                     "asset.txid": "<asset_txid>",
@@ -57,7 +53,7 @@
             "name": "payout",
             "index": 0,
             "value": { "from": "htlc" },
-            "locking": "5120$(<receiver_version> OP_1 OP_NUMEQUALVERIFY OP_PUSHCURRENTINPUTINDEX OP_INSPECTINPUTVALUE <min_claim_sat> OP_GREATERTHANOREQUAL OP_VERIFY OP_PUSHCURRENTINPUTINDEX OP_INSPECTINASSETCOUNT OP_2 OP_LESSTHAN OP_VERIFY OP_PUSHCURRENTINPUTINDEX <asset_txid> <asset_gidx> OP_INSPECTINASSETLOOKUP OP_DROP <min_asset_amount> OP_GREATERTHANOREQUAL OP_VERIFY <receiver_program>)",
+            "locking": "5120$(OP_PUSHCURRENTINPUTINDEX OP_INSPECTINPUTVALUE <min_claim_sat> OP_GREATERTHANOREQUAL OP_VERIFY OP_PUSHCURRENTINPUTINDEX <asset_txid> <asset_gidx> OP_INSPECTINASSETLOOKUP OP_DROP <min_asset_amount> OP_GREATERTHANOREQUAL OP_VERIFY <receiver_program>)",
             "assets": [{ "from": "htlc" }]
         }
     ],

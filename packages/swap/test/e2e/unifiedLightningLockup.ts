@@ -1,4 +1,4 @@
-import { UnifiedHTLCLegacy as UnifiedHTLC } from "@arkade-os/sdk";
+import { UnifiedHTLC } from "@arkade-os/sdk";
 import { ripemd160 } from "@noble/hashes/legacy.js";
 import { hex } from "@scure/base";
 import {

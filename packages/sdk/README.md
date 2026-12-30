@@ -778,12 +778,10 @@ const delegation = await provider.registerDelegation(claim.templateId, claim.var
 assertClaimDelegation(delegation, claim.script, claim.templateId)
 ```
 
-- `UNIFIED_CLAIM_TEMPLATE_ID` (Arkade rail) and `UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID` (Bitcoin rail,
-  claiming after one confirmation for at most `claimFeeCapSat`) name the canonical `UnifiedHTLC`
-  claim templates: check `listTemplates()` for `"active"` before delegating. The startup templates
-  of executor 0.0.7–0.0.9 target the `0.1.0` Taproot-only contract and remain exported as the
-  deprecated `UNIFIED_CLAIM_LEGACY_TEMPLATE_ID`, `UNIFIED_ONCHAIN_CLAIM_LEGACY_TEMPLATE_ID`, and
-  `unifiedClaimLegacyDelegation`.
+- The claim template, `UNIFIED_CLAIM_TEMPLATE_ID`, is the executor's default `htlc`, registered
+  at startup since executor 0.0.7: `listTemplates()` shows the id as `active`. An older executor
+  does not list it. A Bitcoin-rail lockup uses `UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID`, its default
+  `htlc_onchain`, which claims after one confirmation for at most `claimFeeCapSat`.
 - The executor can open the preimage as soon as the delegation is registered. One colluding with
   the solver could settle the invoice without the lockup being funded, the same trust covclaimd
   had. It also learns the amount, the payout program and the timing.
