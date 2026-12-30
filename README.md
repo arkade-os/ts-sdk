@@ -10,6 +10,7 @@ TypeScript packages for the Arkade Bitcoin wallet ecosystem: onchain and offchai
 | [`@arkade-os/swap`](packages/swap/) | Client-side Arkade Intents asset swaps: state a route, get an outcome — pay, receive, exchange |
 | [`@arkade-os/solver-discovery`](packages/solver-discovery/) | Solver-card discovery from registries, pinned cards, and Nostr |
 | [`@arkade-os/vm`](packages/vm/) | The Arkade script VM compiled to WebAssembly |
+| [`@arkade-os/template-engine`](packages/template-engine/) | The Executor's template engine compiled to WebAssembly (not published yet) |
 | [`@arkade-os/spellbook`](packages/spellbook/) | Reusable Arkade Language spells to import into your own contracts |
 
 The [`regtest/`](regtest/) directory is a shared regtest environment, vendored as the
@@ -19,7 +20,7 @@ The [`regtest/`](regtest/) directory is a shared regtest environment, vendored a
 
 - Node.js >= 24.22.1 < 27 (LTS; see `.nvmrc`)
 - pnpm >= 10.25.0 < 11
-- Go >= 1.21, to build `@arkade-os/vm` (it fetches the version `packages/vm/go/go.mod` names)
+- Go >= 1.21, to build `@arkade-os/vm` and `@arkade-os/template-engine` (each fetches the version its `go/go.mod` names)
 
 ```bash
 corepack enable

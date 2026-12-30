@@ -1,0 +1,42 @@
+{
+    "name": "@arkade-os/template-engine",
+    "version": "0.1.0",
+    "description": "The Arkade Executor's template engine compiled to WebAssembly.",
+    "private": true,
+    "license": "MIT",
+    "type": "module",
+    "sideEffects": false,
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "types": "./dist/index.d.ts",
+    "main": "./dist/index.js",
+    "files": ["dist", "README.md"],
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/arkade-os/ts-sdk.git",
+        "directory": "packages/template-engine"
+    },
+    "bugs": {
+        "url": "https://github.com/arkade-os/ts-sdk/issues"
+    },
+    "homepage": "https://github.com/arkade-os/ts-sdk/tree/master/packages/template-engine#readme",
+    "engines": {
+        "node": ">=22.3"
+    },
+    "scripts": {
+        "build": "node build.mjs && tsc -p tsconfig.json",
+        "format": "biome format --write src test.mjs build.mjs tsconfig.json",
+        "lint": "biome format src test.mjs build.mjs tsconfig.json",
+        "test": "pnpm run test:unit",
+        "typecheck": "tsc -p tsconfig.json --noEmit",
+        "test:unit": "pnpm run build && node --test test.mjs",
+        "prepack": "pnpm run build"
+    },
+    "devDependencies": {
+        "typescript": "5.9.2"
+    }
+}
