@@ -1,0 +1,91 @@
+pragma arkade ^0.3.0;
+
+contract UnifiedHTLC(
+  pubkey sender,
+  pubkey receiver,
+  bytes20 preimageHash,
+  int refundLocktime,
+  int claimDelay,
+  int jointRefundDelay,
+  int soloRefundDelay,
+  ScriptPubKey receiverScript,
+  ScriptPubKey senderScript,
+  int minClaimSat,
+  int claimFeeCapSat,
+  AssetId asset,
+  int minAssetAmount
+) {
+  private function pay(ScriptPubKey script, int minSat, int feeCapSat, int minAsset) {
+    int i = this.activeInputIndex;
+    if (tx.proof.has("type")) {
+      require(tx.proof.field("type") == "register");
+      require(!tx.proof.has("onchain_output_indexes.0"));
+      // Input 0 of a registration proof is its message input, so the first spent input is 1.
+      require(i == 1);
+      i = 0;
+    }
+    require(tx.outputs[i].script == script);
+    require(tx.outputs[i].value >= max(minSat, tx.input.current.value - feeCapSat));
+    require(this.tunnel(i, {script: false, value: false, assets: true}));
+    if (minAsset > 0) {
+      require(tx.outputs[i].assets.lookup(asset) >= minAsset);
+    }
+    if (tx.packet.has(0)) {
+      require(tx.assetGroups.length == 1);
+      require(!tx.assetGroups[0].isFresh);
+      require(tx.assetGroups[0].delta == 0);
+    }
+  }
+
+  private function payReceiver() {
+    pay(receiverScript, minClaimSat, claimFeeCapSat, minAssetAmount);
+  }
+
+  private function paySender() {
+    pay(senderScript, 0, 0, 0);
+  }
+
+  function nonInteractiveClaim(bytes32 preimage, signature operatorSig) tapscript {
+    require(hash160(preimage) == preimageHash);
+    require(checkSig(operatorSig, tweak(operator, payReceiver)));
+  }
+
+  function nonInteractiveRefund(signature receiverSig, signature operatorSig) tapscript {
+    require(checkMultisig([receiver, tweak(operator, paySender)], [receiverSig, operatorSig]));
+  }
+
+  function nonInteractiveRefundWithoutReceiver(signature operatorSig) tapscript {
+    require(after(refundLocktime));
+    require(checkSig(operatorSig, tweak(operator, paySender)));
+  }
+
+  function claim(bytes32 preimage, signature receiverSig, signature operatorSig) tapscript {
+    require(hash160(preimage) == preimageHash);
+    require(checkMultisig([receiver, operator], [receiverSig, operatorSig]));
+  }
+
+  function refund(signature senderSig, signature receiverSig, signature operatorSig) tapscript {
+    require(checkMultisig([sender, receiver, operator], [senderSig, receiverSig, operatorSig]));
+  }
+
+  function refundWithoutReceiver(signature senderSig, signature operatorSig) tapscript {
+    require(after(refundLocktime));
+    require(checkMultisig([sender, operator], [senderSig, operatorSig]));
+  }
+
+  function unilateralClaim(bytes32 preimage, signature receiverSig) tapscript {
+    require(hash160(preimage) == preimageHash);
+    require(older(claimDelay));
+    require(checkSig(receiverSig, receiver));
+  }
+
+  function unilateralRefund(signature senderSig, signature receiverSig) tapscript {
+    require(older(jointRefundDelay));
+    require(checkMultisig([sender, receiver], [senderSig, receiverSig]));
+  }
+
+  function unilateralRefundWithoutReceiver(signature senderSig) tapscript {
+    require(older(soloRefundDelay));
+    require(checkSig(senderSig, sender));
+  }
+}
