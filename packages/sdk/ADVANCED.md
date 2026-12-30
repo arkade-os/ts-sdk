@@ -90,7 +90,7 @@ flowchart LR
   refund --> sender["Pinned sender program<br/>at least the full input value"]
 ```
 
-For Bitcoin, see [`payoutPkScript`](src/script/contracts/unifiedHtlc.ts#L36-L41) for version selection and [`UnifiedHTLC.programFor`](src/script/contracts/unifiedHtlc.ts#L52-L57) for the v2 funding rule. When reconstructing a lockup, pass the same options to `UnifiedHTLC.programFor` and `UnifiedHTLC.args`.
+For Bitcoin, see [`payoutPkScript`](src/script/contracts/unifiedHtlc.ts#L36-L41) for version selection and [`UnifiedHTLC.programFor`](src/script/contracts/unifiedHtlc.ts#L52-L57) for the v2 funding rule. To [reconstruct a v2 lockup](test/unified-htlc.test.ts#L58-L77), set `receiverScript` to [`UnifiedHTLC.payoutProgram(payoutPkScript)`](src/script/contracts/unifiedHtlc.ts#L77-L79). Pass the same options to `UnifiedHTLC.programFor` and `UnifiedHTLC.args`.
 
 ### Concurrent Spending & Coin Reservations
 

@@ -245,6 +245,7 @@ interface FakeVtxo {
 /** An unspent lockup output, exactly as the indexer shapes one. */
 const unspent = (): FakeVtxo[] => [{ ...LOCKUP_OUTPOINT, spentBy: "" }];
 const spentBy = (txid: string): FakeVtxo[] => [{ ...LOCKUP_OUTPOINT, spentBy: txid }];
+const lockupTaken = () => fakeIndexer({ vtxos: spentBy(CLAIM_SPEND.txid), txs: [CLAIM_SPEND] });
 /** Unilaterally exited, and still unspent — the shape `readLockupFate` reads
  * as `exited` ahead of everything else. */
 const exited = (count = 1): FakeVtxo[] =>
@@ -1185,16 +1186,22 @@ describe("RfqSwapManager — the onchain-send L1 half", () => {
         expect(swap.state).toBe("claimed");
     });
 
-    it.each([UNIFIED_HTLC_V1, UNIFIED_HTLC_V2] as const)(
-        "fails once when asked to watch %s with no ChainSource",
-        async (version) => {
+    it.each([
+        [UNIFIED_HTLC_V1, "unspent"],
+        [UNIFIED_HTLC_V2, "unspent"],
+        [UNIFIED_HTLC_V2, "claimed"],
+    ] as const)(
+        "fails once watching %s with the Arkade lockup %s and no ChainSource",
+        async (version, lockup) => {
             const s = spies();
             const swap = onchainSwap({ htlc: htlcOf(version) });
             const failures: string[] = [];
             const completed: RfqSwap[] = [];
+            const indexer =
+                lockup === "claimed" ? lockupTaken() : fakeIndexer({ vtxos: unspent() });
             const m = new RfqSwapManager(
                 {
-                    indexer: fakeIndexer({ vtxos: unspent() }),
+                    indexer,
                     // A covenant-less fixture models "the request path wrote the
                     // row before funding", so the registration attempt finds it.
                     contracts: fakeContracts({
@@ -1217,6 +1224,7 @@ describe("RfqSwapManager — the onchain-send L1 half", () => {
             expect(swap.state).toBe("failed");
             expect(failures).toHaveLength(1);
             expect(failures[0]).toMatch(/ChainSource/);
+            if (lockup === "claimed") expect(indexer.txLookups).toEqual([[CLAIM_SPEND.txid]]);
             expect(await m.hasSwap(RFQ_ID)).toBe(false);
             // and NOT through onSwapCompleted: a listener by that name firing on a
             // failure is a trap this manager avoids
@@ -1263,8 +1271,6 @@ describe("RfqSwapManager — the onchain-send L1 half", () => {
  * the claim with its own refund once median-time-past opens its leaf — taking both sides
  * from a trader whose wallet already said "settled". */
 describe("RfqSwapManager — an onchain-send payout that has not confirmed", () => {
-    const lockupTaken = () => fakeIndexer({ vtxos: spentBy(CLAIM_SPEND.txid), txs: [CLAIM_SPEND] });
-
     const ourClaim = () => l1Spend(FILL, [new Uint8Array(64), PREIMAGE], PAYOUT);
 
     // A txid omits the witness, so the same fee would give the refund our claim's txid.
