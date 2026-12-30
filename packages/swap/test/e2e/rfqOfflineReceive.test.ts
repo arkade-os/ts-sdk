@@ -13,12 +13,12 @@ import {
     RestExecutorProvider,
     RestOperatorProvider,
     SingleKey,
-    UNIFIED_CLAIM_TEMPLATE_ID,
+    UNIFIED_CLAIM_LEGACY_TEMPLATE_ID as UNIFIED_CLAIM_TEMPLATE_ID,
     Wallet,
 } from "@arkade-os/sdk";
 import { indexMarketFromCard, type DiscoveredMarket } from "@arkade-os/solver-discovery";
-import unifiedHtlc from "../../../sdk/src/script/contracts/unified-htlc.json";
-import unifiedClaim from "../../../sdk/src/script/executor/unified_claim.json";
+import unifiedHtlc from "../../../sdk/src/script/contracts/unified-htlc-legacy.json";
+import unifiedClaim from "../../../sdk/src/script/executor/unified_claim_legacy.json";
 import {
     createSwapClient,
     InMemoryAssetSwapRepository,

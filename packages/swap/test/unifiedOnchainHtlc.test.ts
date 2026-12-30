@@ -3,7 +3,7 @@ import {
     CSVMultisigTapscript,
     SingleKey,
     Transaction,
-    UnifiedHTLC,
+    UnifiedHTLCLegacy as UnifiedHTLC,
     type IWallet,
     type OperatorInfo,
 } from "@arkade-os/sdk";

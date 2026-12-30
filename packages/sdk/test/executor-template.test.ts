@@ -1,18 +1,24 @@
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
 import { hex } from "@scure/base";
-import { hash160 } from "@scure/btc-signer/utils.js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { hash160, sha256 } from "@scure/btc-signer/utils.js";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
     arkade,
+    asset as assetExt,
     assertClaimDelegation,
     DELEGATED_BOARDING_ARTIFACT,
     DELEGATED_BOARDING_PROGRAM,
     networks,
+    Transaction,
+    UNIFIED_CLAIM_LEGACY_TEMPLATE_ID,
     UNIFIED_CLAIM_TEMPLATE_ID,
+    UNIFIED_ONCHAIN_CLAIM_LEGACY_TEMPLATE_ID,
     UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
     UnifiedClaimDelegationError,
     unifiedClaimDelegation,
+    unifiedClaimLegacyDelegation,
     UnifiedHTLC,
+    UnifiedHTLCLegacy,
     type ExecutorDelegation,
     type ExecutorInfo,
 } from "../src";
@@ -29,6 +35,7 @@ import unifiedOnchainClaim from "../src/script/executor/unified_onchain_claim.js
 const secret = (byte: number) => new Uint8Array(32).fill(byte);
 const compressed = (byte: number) => secp256k1.getPublicKey(secret(byte), true);
 const xOnly = (byte: number) => schnorr.getPublicKey(secret(byte));
+const p2tr = (byte: number) => Uint8Array.of(0x51, 0x20, ...xOnly(byte));
 const seconds = (value: bigint) => ({ type: "seconds" as const, value });
 
 it("derives the pinned operator-signed boarding address without an emulator key", () => {
@@ -73,28 +80,36 @@ const lockup = {
     claimDelay: seconds(1024n),
     jointRefundDelay: seconds(1024n),
     soloRefundDelay: seconds(2048n),
-    senderScript: xOnly(4),
-    receiverScript: xOnly(5),
+    senderScript: p2tr(4),
+    receiverScript: p2tr(5),
     minClaimSat: 102_000n,
     claimFeeCapSat: 0n,
 } satisfies UnifiedHTLC.Options;
+
+const legacyLockup = {
+    ...lockup,
+    senderScript: xOnly(4),
+    receiverScript: xOnly(5),
+} satisfies UnifiedHTLCLegacy.Options;
 
 const args = UnifiedHTLC.args(lockup);
 const variables = {
     sender: compressed(1),
     receiver: compressed(2),
     preimage,
-    refund_locktime: Number(args.refundLocktime),
-    claim_delay: Number(args.claimDelay),
-    joint_refund_delay: Number(args.jointRefundDelay),
-    solo_refund_delay: Number(args.soloRefundDelay),
-    receiver_program: lockup.receiverScript,
-    sender_program: lockup.senderScript,
-    min_claim_sat: Number(args.minClaimSat),
-    claim_fee_cap_sat: Number(args.claimFeeCapSat),
+    refund_locktime: args.refundLocktime,
+    claim_delay: args.claimDelay,
+    joint_refund_delay: args.jointRefundDelay,
+    solo_refund_delay: args.soloRefundDelay,
+    receiver_version: args["receiverScript.version"],
+    receiver_program: args["receiverScript.program"],
+    sender_version: args["senderScript.version"],
+    sender_program: args["senderScript.program"],
+    min_claim_sat: args.minClaimSat,
+    claim_fee_cap_sat: args.claimFeeCapSat,
     asset_txid: new Uint8Array(32),
     asset_gidx: 0,
-    min_asset_amount: 0,
+    min_asset_amount: 0n,
 };
 const keys = {
     operatorPubkey: hex.encode(compressed(3)),
@@ -115,7 +130,6 @@ const build = (
     );
 };
 
-// the Bitcoin leg of an Arkade-to-Bitcoin swap, as `covenantOnchainHtlc` builds it
 const onchainLockup = {
     ...lockup,
     rail: "bitcoin",
@@ -142,18 +156,167 @@ describe("unified claim template", () => {
         const onchainArgs = UnifiedHTLC.args(onchainLockup);
         const values = {
             ...variables,
-            claim_delay: Number(onchainArgs.claimDelay),
-            solo_refund_delay: Number(onchainArgs.soloRefundDelay),
-            min_claim_sat: Number(onchainArgs.minClaimSat),
-            claim_fee_cap_sat: Number(onchainArgs.claimFeeCapSat),
+            receiver_script: onchainLockup.receiverScript,
+            claim_delay: onchainArgs.claimDelay,
+            solo_refund_delay: onchainArgs.soloRefundDelay,
+            min_claim_sat: onchainArgs.minClaimSat,
+            claim_fee_cap_sat: onchainArgs.claimFeeCapSat,
         };
         expect(instantiate(onchain, onchain.inputs[0].contract, values, keys).pkScript).toEqual(
             UnifiedHTLC.script(onchainLockup).pkScript,
         );
     });
 
-    it("is not a template every wallet requires, though an Executor default", () => {
+    it("is not a template every wallet requires", () => {
         expect(Object.values(DEFAULT_TEMPLATE_IDS)).not.toContain(UNIFIED_CLAIM_TEMPLATE_ID);
+    });
+
+    describe("locking guard execution (@arkade-os/vm)", () => {
+        let executeVm: (req: {
+            script: string;
+            tx: string;
+            inputIndex: number;
+            prevouts: { amount: bigint; script: string }[];
+            assetPacket?: string;
+        }) => Promise<{ stack: string[]; error?: string; valid: boolean }>;
+
+        beforeAll(async () => {
+            const vmUrl = new URL("../../vm/dist/index.js", import.meta.url).href;
+            executeVm = ((await import(vmUrl)) as { execute: typeof executeVm }).execute;
+        });
+
+        const compileExpr = (locking: string, bind: Record<string, arkade.ArkadeParamValue>) => {
+            const expr = /\$\((.+)\)/.exec(locking)![1];
+            const tokens = expr.split(/\s+/).map((tok) => {
+                const v = /^<(\w+)>$/.exec(tok);
+                if (v) return `$${v[1]}`;
+                const num = /^OP_(\d+)$/.exec(tok);
+                if (num) return Number(num[1]);
+                return tok.replace(/^OP_/, "");
+            });
+            return hex.encode(arkade.resolveAsm(tokens, bind));
+        };
+
+        it("accepts single-asset carrier VTXOs and rejects 2-asset tagalong griefing or short amounts", async () => {
+            const assetA = assetExt.AssetId.create("11".repeat(32), 0);
+            const assetB = assetExt.AssetId.create("22".repeat(32), 0);
+            const largeAmt = 1_000_000_000_000_000_123n;
+            const bind = {
+                ...variables,
+                min_claim_sat: 0n,
+                asset_txid: Uint8Array.from(assetA.txid).reverse(),
+                asset_gidx: 0,
+                min_asset_amount: largeAmt,
+            };
+            const script = compileExpr(doc.outputs[0].locking as string, bind);
+            const tx = new Transaction({ version: 2 });
+            tx.addInput({ txid: secret(1), index: 0 });
+            const rawTx = hex.encode(tx.toBytes(true, false));
+            const prevouts = [{ amount: 330n, script: hex.encode(p2tr(9)) }];
+
+            const okPacket = hex.encode(
+                assetExt.Packet.create([
+                    assetExt.AssetGroup.create(
+                        assetA,
+                        null,
+                        [assetExt.AssetInput.create(0, largeAmt)],
+                        [assetExt.AssetOutput.create(0, largeAmt)],
+                        [],
+                    ),
+                ]).serialize(),
+            );
+            const ok = await executeVm({
+                script,
+                tx: rawTx,
+                inputIndex: 0,
+                prevouts,
+                assetPacket: okPacket,
+            });
+            expect(ok.error).toBeUndefined();
+            expect(ok.stack).toEqual([hex.encode(variables.receiver_program as Uint8Array)]);
+
+            // Tagalong 2nd asset rejected locally by Executor guard (OP_INSPECTINASSETCOUNT < 2).
+            const tagalongPacket = hex.encode(
+                assetExt.Packet.create([
+                    assetExt.AssetGroup.create(
+                        assetA,
+                        null,
+                        [assetExt.AssetInput.create(0, largeAmt)],
+                        [assetExt.AssetOutput.create(0, largeAmt)],
+                        [],
+                    ),
+                    assetExt.AssetGroup.create(
+                        assetB,
+                        null,
+                        [assetExt.AssetInput.create(0, 1n)],
+                        [assetExt.AssetOutput.create(0, 1n)],
+                        [],
+                    ),
+                ]).serialize(),
+            );
+            const griefed = await executeVm({
+                script,
+                tx: rawTx,
+                inputIndex: 0,
+                prevouts,
+                assetPacket: tagalongPacket,
+            });
+            expect(griefed.error).toBeDefined();
+
+            // 1 unit short on asset rejected.
+            const shortPacket = hex.encode(
+                assetExt.Packet.create([
+                    assetExt.AssetGroup.create(
+                        assetA,
+                        null,
+                        [assetExt.AssetInput.create(0, largeAmt - 1n)],
+                        [assetExt.AssetOutput.create(0, largeAmt - 1n)],
+                        [],
+                    ),
+                ]).serialize(),
+            );
+            const short = await executeVm({
+                script,
+                tx: rawTx,
+                inputIndex: 0,
+                prevouts,
+                assetPacket: shortPacket,
+            });
+            expect(short.error).toBeDefined();
+        });
+
+        it("evaluates the onchain template locking script for non-Taproot destinations", async () => {
+            const onchain = unifiedOnchainClaim as Template;
+            const receiverScript = hex.decode("76a914" + "ab".repeat(20) + "88ac");
+            const bind = {
+                ...variables,
+                receiver_script: receiverScript,
+                min_claim_sat: 99_000n,
+                claim_fee_cap_sat: 1_000n,
+                min_asset_amount: 0n,
+            };
+            const script = compileExpr(onchain.outputs[0].locking as string, bind);
+            const tx = new Transaction({ version: 2 });
+            tx.addInput({ txid: secret(2), index: 0 });
+            const rawTx = hex.encode(tx.toBytes(true, false));
+
+            const ok = await executeVm({
+                script,
+                tx: rawTx,
+                inputIndex: 0,
+                prevouts: [{ amount: 100_000n, script: hex.encode(p2tr(9)) }],
+            });
+            expect(ok.error).toBeUndefined();
+            expect(ok.stack).toEqual([hex.encode(receiverScript)]);
+
+            const under = await executeVm({
+                script,
+                tx: rawTx,
+                inputIndex: 0,
+                prevouts: [{ amount: 99_999n, script: hex.encode(p2tr(9)) }],
+            });
+            expect(under.error).toBeDefined();
+        });
     });
 });
 
@@ -169,15 +332,14 @@ const executor: ExecutorInfo = {
 describe("unifiedClaimDelegation", () => {
     afterEach(() => vi.restoreAllMocks());
 
-    it("builds the golden delegation for a fixed seal", () => {
-        // the seal's entropy: a 32-byte ephemeral key, then the nonce
+    it("preserves the golden legacy delegation for a fixed seal", () => {
         vi.spyOn(crypto, "getRandomValues").mockImplementation((array) => {
             const bytes = array as Uint8Array;
             bytes.fill(bytes.length === 32 ? 0x33 : 0x44);
             return array;
         });
-        expect(unifiedClaimDelegation(lockup, preimage, executor)).toEqual({
-            templateId: UNIFIED_CLAIM_TEMPLATE_ID,
+        expect(unifiedClaimLegacyDelegation(legacyLockup, preimage, executor)).toEqual({
+            templateId: UNIFIED_CLAIM_LEGACY_TEMPLATE_ID,
             variables: {
                 sender: "021b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
                 receiver: "024d4b6cd1361032ca9bd2aeb9d900aa4d45d9ead80ac9423374c451a7254d0766",
@@ -200,13 +362,70 @@ describe("unifiedClaimDelegation", () => {
             },
             script: "5120da807bf409b41523332f4266a84684d31c9f1dbfa73c027e0f7f68b3321c445b",
         });
+        const onchainLegacy = unifiedClaimLegacyDelegation(
+            {
+                ...legacyLockup,
+                rail: "bitcoin",
+                claimDelay: seconds(2048n),
+                soloRefundDelay: seconds(1024n),
+                minExitDelay: seconds(1024n),
+                minClaimSat: 99_000n,
+                claimFeeCapSat: 1_000n,
+            },
+            preimage,
+            executor,
+        );
+        expect(onchainLegacy.templateId).toBe(UNIFIED_ONCHAIN_CLAIM_LEGACY_TEMPLATE_ID);
     });
 
-    it("seals the preimage to the Executor, under the claim template alone", () => {
-        const { variables } = unifiedClaimDelegation(lockup, preimage, executor);
-        const sealed = hex.decode(variables.preimage);
-        expect(open(secret(8), sealed, UNIFIED_CLAIM_TEMPLATE_ID)).toEqual(preimage);
-        expect(() => open(secret(8), sealed, DEFAULT_TEMPLATE_IDS.renewal)).toThrow(
+    it("seals canonical Arkade BTC and high-precision uint64 asset lockups", () => {
+        const btcClaim = unifiedClaimDelegation(lockup, preimage, executor);
+        expect(btcClaim.templateId).toBe(UNIFIED_CLAIM_TEMPLATE_ID);
+        expect(btcClaim.script).toBe(hex.encode(UnifiedHTLC.script(lockup).pkScript));
+        expect(
+            open(secret(8), hex.decode(btcClaim.variables.preimage), UNIFIED_CLAIM_TEMPLATE_ID),
+        ).toEqual(preimage);
+        expect(() =>
+            open(secret(8), hex.decode(btcClaim.variables.preimage), DEFAULT_TEMPLATE_IDS.renewal),
+        ).toThrow(/^ecies: decrypt:/);
+
+        // 18-decimal asset amount above Number.MAX_SAFE_INTEGER with minClaimSat = 0n.
+        const largeAssetAmount = 1_000_000_000_000_000_123n;
+        const assetTerms = {
+            ...lockup,
+            minClaimSat: 0n,
+            asset: { txid: secret(11), groupIndex: 3, amount: largeAssetAmount },
+        } satisfies UnifiedHTLC.Options;
+        const assetClaim = unifiedClaimDelegation(assetTerms, preimage, executor);
+        expect(assetClaim.script).toBe(hex.encode(UnifiedHTLC.script(assetTerms).pkScript));
+        expect(assetClaim.variables.min_claim_sat).toBe("");
+        expect(assetClaim.variables.min_asset_amount).toBe("7b0064a7b3b6e00d");
+    });
+
+    it.each([
+        ["P2TR", "5120" + hex.encode(xOnly(5)), "01"],
+        ["P2WPKH", "0014" + "12".repeat(20), ""],
+        ["P2WSH", "0020" + "ab".repeat(32), ""],
+        ["P2SH", "a914" + "12".repeat(20) + "87", "81"],
+        ["P2PKH", "76a914" + "12".repeat(20) + "88ac", "81"],
+    ])("seals a Bitcoin-rail claim to %s with a non-Taproot sender refund", (_, scriptHex, ver) => {
+        const receiverScript = hex.decode(scriptHex);
+        const senderScript = hex.decode("0014" + "cd".repeat(20));
+        const terms = { ...onchainLockup, receiverScript, senderScript };
+        const delegation = unifiedClaimDelegation(terms, preimage, executor);
+        expect(delegation.templateId).toBe(UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID);
+        expect(delegation.script).toBe(hex.encode(UnifiedHTLC.script(terms).pkScript));
+        const expectedProgram = ver === "81" ? sha256(receiverScript) : receiverScript.slice(2);
+        expect(delegation.variables).toMatchObject({
+            receiver_version: ver,
+            receiver_program: hex.encode(expectedProgram),
+            receiver_script: scriptHex,
+            sender_version: "",
+            sender_program: "cd".repeat(20),
+        });
+        const sealed = hex.decode(delegation.variables.preimage);
+        expect(open(secret(8), sealed, UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID)).toEqual(preimage);
+        expect(() => open(secret(8), sealed, UNIFIED_CLAIM_TEMPLATE_ID)).toThrow(
             /^ecies: decrypt:/,
         );
     });
@@ -224,9 +443,14 @@ describe("unifiedClaimDelegation", () => {
             error: "another operator key",
         },
         {
-            name: "an asset lockup",
-            lockup: { ...lockup, asset: { txid: secret(11), groupIndex: 0, amount: 1n } },
-            error: "asset lockups wait",
+            name: "a zero-amount asset lockup",
+            lockup: { ...lockup, asset: { txid: secret(11), groupIndex: 0, amount: 0n } },
+            error: "positive uint64",
+        },
+        {
+            name: "a Bitcoin asset lockup",
+            lockup: { ...onchainLockup, asset: { txid: secret(11), groupIndex: 0, amount: 1n } },
+            error: "no asset on the Bitcoin rail",
         },
     ])("refuses $name", (refused) => {
         const build = () =>
@@ -237,21 +461,6 @@ describe("unifiedClaimDelegation", () => {
             );
         expect(build).toThrow(UnifiedClaimDelegationError);
         expect(build).toThrow(refused.error);
-    });
-
-    it("claims a Bitcoin-rail lockup with the onchain template, sealed to it alone", () => {
-        const delegation = unifiedClaimDelegation(onchainLockup, preimage, executor);
-        expect(delegation.templateId).toBe(UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID);
-        expect(delegation.script).toBe(hex.encode(UnifiedHTLC.script(onchainLockup).pkScript));
-        const sealed = hex.decode(delegation.variables.preimage);
-        expect(open(secret(8), sealed, UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID)).toEqual(preimage);
-        expect(() => open(secret(8), sealed, UNIFIED_CLAIM_TEMPLATE_ID)).toThrow(
-            /^ecies: decrypt:/,
-        );
-        const asset = { txid: secret(11), groupIndex: 0, amount: 1n };
-        expect(() =>
-            unifiedClaimDelegation({ ...onchainLockup, asset }, preimage, executor),
-        ).toThrow("no asset on the Bitcoin rail");
     });
 
     it("reads the Executor's operator key in either case", () => {
@@ -267,17 +476,12 @@ describe("unifiedClaimDelegation", () => {
             templateId = UNIFIED_CLAIM_TEMPLATE_ID,
         ) => ({ id: 1, status, templateId, inputs: [{ script: watched }] }) as ExecutorDelegation;
         expect(() => assertClaimDelegation(watching(script), script)).not.toThrow();
-        expect(() => assertClaimDelegation(watching(`5120${"00".repeat(32)}`), script)).toThrow(
-            UnifiedClaimDelegationError,
-        );
-        expect(() => assertClaimDelegation(watching(script, "expired"), script)).toThrow(
-            "delegation 1 is expired",
-        );
+        expect(() => assertClaimDelegation(watching(script, "ended"), script)).toThrow("is ended");
         expect(() =>
             assertClaimDelegation(watching(script, "active", DEFAULT_TEMPLATE_IDS.renewal), script),
         ).toThrow("not the claim");
+        expect(() => assertClaimDelegation(watching("5120"), script)).toThrow("watches 5120");
         const onchain = watching(script, "active", UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID);
-        expect(() => assertClaimDelegation(onchain, script)).toThrow("not the claim");
         expect(() =>
             assertClaimDelegation(onchain, script, UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID),
         ).not.toThrow();

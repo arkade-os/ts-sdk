@@ -1,7 +1,7 @@
 import {
     SendDeadlineExceededError,
     Transaction,
-    UnifiedHTLC,
+    UnifiedHTLCLegacy as UnifiedHTLC,
     arkade,
     networkFromOperatorInfo,
     toXOnly,

@@ -8,7 +8,7 @@ import { hex } from "@scure/base";
 import {
     ArkAddress,
     ArkadeContractHandler,
-    UnifiedHTLC,
+    UnifiedHTLCLegacy as UnifiedHTLC,
     arkade,
     type IContractManager,
     type ArkTxInput,

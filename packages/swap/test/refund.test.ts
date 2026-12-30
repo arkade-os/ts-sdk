@@ -13,7 +13,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { ripemd160 } from "@noble/hashes/legacy.js";
 import { TaprootControlBlock } from "@scure/btc-signer";
 import {
-    UnifiedHTLC,
+    UnifiedHTLCLegacy as UnifiedHTLC,
     OperatorKeyTweak,
     CSVMultisigTapscript,
     ConditionWitness,

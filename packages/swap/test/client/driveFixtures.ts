@@ -19,7 +19,7 @@ import {
     ConditionWitness,
     Extension,
     Transaction,
-    UnifiedHTLC,
+    UnifiedHTLCLegacy as UnifiedHTLC,
     UnknownPacket,
     arkade,
     asset,

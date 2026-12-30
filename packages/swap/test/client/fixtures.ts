@@ -23,7 +23,7 @@ import {
     HDDescriptorProvider,
     InMemoryWalletRepository,
     MnemonicIdentity,
-    UnifiedHTLC,
+    UnifiedHTLCLegacy as UnifiedHTLC,
     asset,
     getNetwork,
     type IWallet,

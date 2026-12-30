@@ -4,6 +4,7 @@ import { hash160 } from "@scure/btc-signer/utils.js";
 import { type CompilerArtifact, programFromArtifact } from "../../arkade/artifact";
 import { ArkadeProgramScript, type Program } from "../../arkade/program";
 import unifiedHtlc from "../contracts/unified-htlc.json";
+import unifiedHtlcLegacy from "../contracts/unified-htlc-legacy.json";
 import boardDocument from "./board.json";
 import collabExitDocument from "./collab_exit.json";
 import delegatedCollabExit from "./delegated_collab_exit.json";
@@ -65,8 +66,10 @@ const EXECUTOR_ARTIFACTS: Record<string, CompilerArtifact> = {
     "3dd58f7fe029c502d792ee0676af2641821e29e387e3e46838bd0fbe02c71d9d": delegatedBoarding,
     faa3249b8a28e999963994e4020e832285351eb7ce3b4821bcb3b4498f5b8ef3: emulatorDelegatedVtxo,
     e3c0fa053fbb529a252a1025e3453a41f01949f4e49d50de7dfe5d3510470ed3: emulatorDelegatedBoarding,
-    f132858ec8e3307b3eee8adef29a18ad32f38aac24df32012187bc1308685762:
+    "93ecb10d6348d22faf884c316a7f5ec0d3ceff0245ad6e142bf62453714b05d7":
         unifiedHtlc as CompilerArtifact,
+    f132858ec8e3307b3eee8adef29a18ad32f38aac24df32012187bc1308685762:
+        unifiedHtlcLegacy as CompilerArtifact,
     "9e1bb105692f6c8e531d3689bfdc0f4dfa42e961a98a8da934c43f2b1957631d":
         delegatedCollabExit as CompilerArtifact,
 };
@@ -93,18 +96,33 @@ const EMULATOR_TEMPLATE_IDS: Readonly<Record<ExecutorDefault, string>> = {
 };
 
 /**
- * The id of `unified_claim.json`, the service's default `htlc.json`: it claims a unified HTLC on
- * the Arkade rail with a sealed preimage. An Executor registers it at startup, yet it is not one
- * of {@link DEFAULT_TEMPLATE_IDS}: a wallet does not require it. Sealed values are bound to this
- * id.
+ * The id of `unified_claim.json`: it claims a {@link UnifiedHTLC} on the Arkade rail (BTC or
+ * single-group asset) with a sealed preimage. Sealed values are bound to this id.
  */
 export const UNIFIED_CLAIM_TEMPLATE_ID =
+    "29650e20f3371269ac8ab1731155200cd899b9c4aa79c65ccd1310256141dce9";
+
+/**
+ * The id of `unified_onchain_claim.json`: the Bitcoin-rail {@link UnifiedHTLC} claim to any
+ * supported destination `scriptPubKey`, after one confirmation and for at most `claim_fee_cap_sat`.
+ */
+export const UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID =
+    "87050f6cc3eff2a5a11a2c9b2f94e22e9acd64a5130e0153d35b5b324b211a1e";
+
+/**
+ * The id of `unified_claim_legacy.json`, the Executor's `0.1.0` Taproot-only Arkade claim template.
+ *
+ * @deprecated Use {@link UNIFIED_CLAIM_TEMPLATE_ID}.
+ */
+export const UNIFIED_CLAIM_LEGACY_TEMPLATE_ID =
     "6cfd3cfb725903edc3621a72783edff76ed5c14cf4a16ebef068d9f15c278258";
 
-/** The id of `unified_onchain_claim.json`, the service's `htlc_onchain.json`: the Bitcoin-rail
- * claim, after one confirmation and for at most `claim_fee_cap_sat`. Registered at startup like
- * {@link UNIFIED_CLAIM_TEMPLATE_ID}. */
-export const UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID =
+/**
+ * The id of `unified_onchain_claim_legacy.json`, the Executor's `0.1.0` Taproot-only Bitcoin claim template.
+ *
+ * @deprecated Use {@link UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID}.
+ */
+export const UNIFIED_ONCHAIN_CLAIM_LEGACY_TEMPLATE_ID =
     "d968cfdd04fd19572669ba502e4b597953cbcbb5c0790cf1077a32fc13708101";
 
 /** The id of `collab_exit.json`, registered at startup like {@link UNIFIED_CLAIM_TEMPLATE_ID}. */
@@ -165,7 +183,7 @@ export type Template = {
     inputs: { type?: string; contract: Construction }[];
     outputs: { name: string; locking: string | { contract?: Construction } }[];
 };
-export type Value = number | Uint8Array;
+export type Value = number | bigint | Uint8Array;
 
 /** The variables of a default template for owner. */
 function variablesOf(
@@ -201,7 +219,9 @@ export function encodeVariables(variables: Record<string, Value>): Record<string
     return Object.fromEntries(
         Object.entries(variables).map(([name, v]) => [
             name,
-            hex.encode(typeof v === "number" ? ScriptNum().encode(BigInt(v)) : v),
+            hex.encode(
+                typeof v === "number" || typeof v === "bigint" ? ScriptNum().encode(BigInt(v)) : v,
+            ),
         ]),
     );
 }

@@ -7,8 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hex } from "@scure/base";
 import {
     ExecutorRequestError,
-    UNIFIED_CLAIM_TEMPLATE_ID,
-    UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
+    UNIFIED_CLAIM_LEGACY_TEMPLATE_ID as UNIFIED_CLAIM_TEMPLATE_ID,
+    UNIFIED_ONCHAIN_CLAIM_LEGACY_TEMPLATE_ID as UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
     type ExecutorDelegation,
     type ExecutorInfo,
     type ExecutorProvider,

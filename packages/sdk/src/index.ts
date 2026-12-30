@@ -85,7 +85,7 @@ import type {
     HDWalletCapable,
 } from "./wallet/hdWalletCapable";
 import { ArkAddress } from "./script/address";
-import { UnifiedHTLC } from "./script/contracts/unifiedHtlc";
+import { UnifiedHTLC, UnifiedHTLCLegacy } from "./script/contracts/unifiedHtlc";
 import { DefaultVtxo } from "./script/default";
 import { DelegateVtxo } from "./script/delegate";
 import { MessageHandler, RequestEnvelope, ResponseEnvelope, MessageBus } from "./worker/messageBus";
@@ -840,6 +840,7 @@ export {
     DelegateVtxo,
     VtxoScript,
     UnifiedHTLC,
+    UnifiedHTLCLegacy,
     assembleBtcdTaprootTree,
     scriptFromTapLeafScript,
     // Enums
@@ -1373,11 +1374,14 @@ export {
     COLLAB_EXIT_TEMPLATE_ID,
     DELEGATED_BOARDING_ARTIFACT,
     DELEGATED_BOARDING_PROGRAM,
+    UNIFIED_CLAIM_LEGACY_TEMPLATE_ID,
     UNIFIED_CLAIM_TEMPLATE_ID,
+    UNIFIED_ONCHAIN_CLAIM_LEGACY_TEMPLATE_ID,
     UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
 } from "./script/executor/executorTemplate";
 export {
     assertClaimDelegation,
     UnifiedClaimDelegationError,
     unifiedClaimDelegation,
+    unifiedClaimLegacyDelegation,
 } from "./script/executor/unifiedClaim";
