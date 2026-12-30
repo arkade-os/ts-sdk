@@ -4,11 +4,9 @@
  * drops this rail at `available()` and a collaborative exit wins with no error. The id is what
  * an app's `priority` array names, so it must stay `"onchain-swap"`.
  *
- * **The claim fee.** The trader claims the solver's L1 HTLC itself and the fee comes out of the
- * output (`payout = utxo.amount - fee`), which the swap quote knows nothing about. So the rail
- * grosses the take leg up by the estimated claim fee and reports it inside `fee`; quoting the
- * spread alone would understate the cost and win rankings it should lose. A payout under
- * {@link ONCHAIN_DUST_SATS} is refused before a lockup exists, not after one is funded.
+ * **The claim fee.** The L1 claim pays its miner fee out of the HTLC output. The client budgets
+ * for it, so the rail asks for the exact payout: adding an estimate here would pay it to the
+ * recipient on top.
  */
 import type { PaymentRail, RouteQuote } from "@arkade-os/sdk";
 import {
@@ -30,18 +28,16 @@ import {
 
 export const ONCHAIN_SWAP_RAIL = "onchain-swap";
 
+/** Inputs of {@link claimFeeSats}. `onchainSwapRail` only validates the rate: the client's
+ * `corridors.onchain` sets the fee it pays. */
 export interface OnchainSwapRailDeps {
-    /**
-     * Sat/vB the trader's L1 claim will be built at — the rate the corridor's own `claim` dep
-     * uses. Required: without it the rail either quotes a fee it does not charge or short-pays
-     * the recipient.
-     */
+    /** Sat/vB. */
     readonly claimFeeRateSatVb: number;
-    /** vsize the claim is priced at. Defaults to {@link ONCHAIN_CLAIM_VSIZE}. */
     readonly claimVsize?: number;
 }
 
-/** What the trader's L1 claim will cost, rounded up as the builder rounds it. */
+/** A claim's fee, rounded up as the builder rounds it. `claimVsize` defaults to
+ * {@link ONCHAIN_CLAIM_VSIZE}. */
 export const claimFeeSats = (deps: OnchainSwapRailDeps): bigint =>
     BigInt(Math.ceil((deps.claimVsize ?? ONCHAIN_CLAIM_VSIZE) * deps.claimFeeRateSatVb));
 
@@ -49,6 +45,7 @@ export const claimFeeSats = (deps: OnchainSwapRailDeps): bigint =>
  * Register alongside core's rails, ranked ahead of `collab-exit` and `onchain`:
  * `["ark", "lightning", "onchain-swap", "collab-exit", "onchain"]`. See
  * {@link createSwapPaymentRouter}.
+ * Without `onchainClaimFee`, quotes omit `meta.claimFeeSats` and `meta.htlcAmountSats`.
  */
 export function onchainSwapRail(client: SwapRailClient, deps: OnchainSwapRailDeps): PaymentRail {
     if (!Number.isFinite(deps.claimFeeRateSatVb) || deps.claimFeeRateSatVb <= 0) {
@@ -56,12 +53,9 @@ export function onchainSwapRail(client: SwapRailClient, deps: OnchainSwapRailDep
             `${ONCHAIN_SWAP_RAIL}: claimFeeRateSatVb must be positive, got ${deps.claimFeeRateSatVb}`,
         );
     }
-    const claimFee = claimFeeSats(deps);
-
-    /** The solver's obligation: what the recipient gets, plus what the claim costs. */
     const inputFor = (address: string, amount: number): QuoteInput => ({
         to: address,
-        amount: BigInt(amount) + claimFee,
+        amount: BigInt(amount),
         amountOn: "take",
     });
 
@@ -92,31 +86,39 @@ export function onchainSwapRail(client: SwapRailClient, deps: OnchainSwapRailDep
             }
             assertNoAssets(ONCHAIN_SWAP_RAIL, req);
             const amount = resolveSendAmount(ONCHAIN_SWAP_RAIL, req.raw, req.amount);
-            const quote = await client.quote(inputFor(address, amount));
-            const payout = quote.take.amount - claimFee;
-            // The claim's dust floor, checked before anything is funded. Also catches a
-            // negative payout.
-            if (payout < ONCHAIN_DUST_SATS) {
+            // Refused before the client is asked, so nothing is disclosed.
+            if (BigInt(amount) < ONCHAIN_DUST_SATS) {
                 throw new Error(
-                    `${ONCHAIN_SWAP_RAIL}: the solver's take leg of ${quote.take.amount} sat ` +
-                        `leaves ${payout} sat after the ${claimFee} sat claim fee, under the ` +
-                        `${ONCHAIN_DUST_SATS} sat dust limit the claim is built against`,
+                    `${ONCHAIN_SWAP_RAIL}: a payout of ${amount} sat is under the ` +
+                        `${ONCHAIN_DUST_SATS} sat dust limit`,
+                );
+            }
+            const quote = await client.quote(inputFor(address, amount));
+            // The built-in client guarantees this; a custom `SwapRailClient` may not.
+            if (quote.take.amount !== BigInt(amount)) {
+                throw new Error(
+                    `${ONCHAIN_SWAP_RAIL}: quoted a payout of ${quote.take.amount} sat, ` +
+                        `not the ${amount} sat requested`,
                 );
             }
             const amounts = receiverExact(ONCHAIN_SWAP_RAIL, {
-                amount: payout,
-                // The solver's spread plus the claim the trader pays out of the payout.
-                fee: quote.fee.amount + claimFee,
+                amount: quote.take.amount,
+                fee: quote.fee.amount,
                 total: quote.give.amount,
             });
+            const claimFee = quote.onchainClaimFee;
             return {
                 railId: ONCHAIN_SWAP_RAIL,
                 ...amounts,
                 meta: {
                     ...quoteMeta(quote),
-                    claimFeeSats: Number(claimFee),
-                    // What the solver locks on L1, before the claim's fee.
-                    htlcAmountSats: Number(quote.take.amount),
+                    ...(claimFee === undefined
+                        ? {}
+                        : {
+                              claimFeeSats: Number(claimFee),
+                              // What the solver locks on L1, before the claim's fee.
+                              htlcAmountSats: Number(quote.take.amount + claimFee),
+                          }),
                 },
                 send: () => swapHandle(ONCHAIN_SWAP_RAIL, client, quote),
             };

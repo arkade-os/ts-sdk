@@ -47,8 +47,8 @@ export const ONCHAIN_SECONDS_PER_BLOCK = 600;
 export const ONCHAIN_DUST_SATS = BigInt(330);
 
 /**
- * vsize the `onchain-swap` rail prices the trader's claim at. Sized for the retired two-leaf HTLC;
- * covenant quotes budget their own claim at `UNIFIED_ONCHAIN_CLAIM_VSIZE`.
+ * Default vsize of the exported `claimFeeSats`. Sized for the retired two-leaf HTLC; covenant
+ * quotes budget their own claim at `UNIFIED_ONCHAIN_CLAIM_VSIZE`.
  */
 export const ONCHAIN_CLAIM_VSIZE = 152;
 

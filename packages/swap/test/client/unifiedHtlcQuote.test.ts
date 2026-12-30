@@ -1,7 +1,8 @@
 import { hex } from "@scure/base";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSwapClient } from "../../src/client/client";
-import type { QuoteInput } from "../../src/client/quote";
+import type { QuoteId, QuoteInput } from "../../src/client/quote";
+import { onchainSwapRail } from "../../src/payment/onchainSwap";
 import { UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
 import { SwapRefusal, expectQuote, unilateralRefundWithoutReceiverDelay } from "../../src/rfq";
 import {
@@ -236,6 +237,24 @@ describe("unified HTLC Bitcoin RFQ negotiation", () => {
             await client[Symbol.asyncDispose]();
         },
     );
+
+    it("adds the claim fee once behind the onchain-swap rail", async () => {
+        const { client, transport } = await clientWith(unifiedHtlcAnswer);
+        const rail = onchainSwapRail(client, { claimFeeRateSatVb: 1 });
+
+        const quote = await rail.quote(
+            { raw: BITCOIN_PAYOUT_ADDRESS, amount: 90_000 },
+            { wallet: {} as never, prefs: {} },
+        );
+
+        expect(transport.sent[0]).toMatchObject({ amount: "90369" });
+        expect(client.preparationOf(quote.meta?.quoteId as QuoteId)).toMatchObject({
+            htlc: { covenant: { minClaimSat: 90_000n } },
+        });
+        expect(quote.amount).toBe(90_000);
+        expect(quote.meta).toMatchObject({ claimFeeSats: 369, htlcAmountSats: 90_369 });
+        await client[Symbol.asyncDispose]();
+    });
 
     it.each([
         ["a live estimate above the configured rate, with headroom", 1, async () => 2.5, 1_384n],
