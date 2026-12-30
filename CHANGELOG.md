@@ -70,6 +70,8 @@ style and have not been backfilled.
 
 ### Features
 
+- **Payment rails can decline a quote.** A rail that discovers it cannot serve a payment while quoting can throw `RailUnavailableError`. `PaymentRouter.route()` then tries the next eligible rail in priority order. Other errors still propagate. Selecting a specific option and sending a payment never trigger fallback.
+
 - **`@arkade-os/spellbook` ships `Renewable`**, the abstract contract a contract extends with `is Renewable(renewal_window)` to get the delegated `renew` path and its operator-only leaf, compiling to the same `codeHash` as the path written by hand. `renew` is final, so an extender cannot drop its covenant; it adds its own checks, such as carrying packet state, by overriding `checkRenewal()`.
 
 - **`@arkade-os/sdk` accepts `@arkade-os/compiler` 0.3.x as its optional peer.** Contracts recompiled with it get new addresses, while the artifacts the SDK ships stay as compiled.
