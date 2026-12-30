@@ -17,10 +17,11 @@ import {
     type PaymentHandle,
 } from "@arkade-os/sdk";
 import { ArkAddress } from "@arkade-os/sdk";
-import { UnsupportedRoute } from "../../src/client/errors";
+import { SwapRefusal, UnsupportedRoute } from "../../src/client/errors";
 import type { Outcome, SwapUpdate, Unsubscribe } from "../../src/client/outcome";
 import type { Quote, QuoteInput, RouteResolution } from "../../src/client/quote";
 import type { Swap } from "../../src/client/record";
+import { SolverRoutesUnavailable } from "../../src/client/solverRouting";
 import { LIGHTNING_RAIL, lightningRail } from "../../src/payment/lightning";
 import { ONCHAIN_SWAP_RAIL, claimFeeSats, onchainSwapRail } from "../../src/payment/onchainSwap";
 import { SWAP_ROUTER_PRIORITY, createSwapPaymentRouter } from "../../src/payment/router";
@@ -292,8 +293,6 @@ const funded = {
 };
 
 describe("ranking against core's rails", () => {
-    // The exits are never quoted here: `options()` only runs `match`/`available`, so a
-    // schedule that charges nothing is enough.
     const router = (client: SwapRailClient, withExecutor = true): PaymentRouter =>
         new PaymentRouter({
             wallet: funded as never,
@@ -313,6 +312,39 @@ describe("ranking against core's rails", () => {
             "onchain",
         ]);
     });
+
+    const unsupported = new SwapRefusal("unsupported_payload", "rfq", {
+        errorCode: "contract_version_unsupported",
+    });
+    const exhausted = (last: Error) =>
+        new SolverRoutesUnavailable([
+            { solverId: "one", error: unsupported },
+            { solverId: "two", error: last },
+        ]);
+    const withdrawal = { raw: BCRT1_P2WPKH, amount: 100_000 };
+
+    it.each([
+        [COLLAB_EXIT_RAIL, true, unsupported],
+        ["onchain", false, exhausted(unsupported)],
+    ] as const)(
+        "quotes %s when every solver refuses the SegWit contract",
+        async (railId, withExecutor, error) => {
+            const client = double({ quote: vi.fn().mockRejectedValue(error), accept: vi.fn() });
+            const quote = await router(client, withExecutor).route(withdrawal);
+            expect(client.quote).toHaveBeenCalledOnce();
+            expect(quote).toMatchObject({ railId, amount: withdrawal.amount });
+            expect(client.accept).not.toHaveBeenCalled();
+            expect(executor.registerCollabExit).not.toHaveBeenCalled();
+        },
+    );
+
+    it.each([new SwapRefusal("unsupported_payload"), exhausted(new Error("invalid quote"))])(
+        "keeps the original quote failure when it is not solely a version refusal: %s",
+        async (error) => {
+            const client = double({ quote: vi.fn().mockRejectedValue(error) });
+            await expect(router(client).route(withdrawal)).rejects.toBe(error);
+        },
+    );
 
     it("self-heals by amount: the swap rail drops and the executor's exit wins", async () => {
         const options = await router(double({ eligible: 0 })).options({

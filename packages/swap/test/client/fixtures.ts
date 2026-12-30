@@ -42,6 +42,7 @@ import {
     LIGHTNING_RECEIVE_PAIR,
     LIGHTNING_SEND_PAIR,
     ONCHAIN_SEND_PAIR,
+    SwapRefusal,
     unilateralClaimDelay,
     unilateralRefundWithoutReceiverDelay,
     type LightningSendContractParams,
@@ -521,6 +522,7 @@ export const onchainSendAnswer = (
     payload: Payload,
     clock: SolverClock,
     over: {
+        serves?: readonly string[];
         quote?: Partial<RfqQuote>;
         profile?: Profile;
         refundWithoutReceiverDelay?: number;
@@ -550,7 +552,14 @@ export const onchainSendAnswer = (
     const script = unifiedArkadeLockup(terms, amount);
     const fee = BigInt(profile.max_network_fee as string);
     const netPayout = quoteAmount(over.quote?.to_amount ?? take, take) - fee;
-    const v2 = (payload.contract_versions as string[] | undefined)?.[0] === UNIFIED_HTLC_V2;
+    const serves = over.serves ?? [UNIFIED_HTLC_V1, UNIFIED_HTLC_V2];
+    const selected = (payload.contract_versions as string[]).find((v) => serves.includes(v));
+    if (!selected) {
+        throw new SwapRefusal("unsupported_payload", payload.rfq_id as string, {
+            errorCode: "contract_version_unsupported",
+        });
+    }
+    const v2 = selected === UNIFIED_HTLC_V2;
     const payoutPkScript = hex.decode(profile.payout_pk_script as string);
     const htlcAddress = UnifiedHTLC.script({
         rail: "bitcoin",
@@ -583,7 +592,7 @@ export const onchainSendAnswer = (
     // `over.quote` with a `from_amount` that covers the gross-up.
     return {
         ...baseQuote(payload, clock),
-        contract_version: v2 ? UNIFIED_HTLC_V2 : UNIFIED_HTLC_V1,
+        contract_version: selected,
         from_amount: give,
         to_amount: take,
         profile: {

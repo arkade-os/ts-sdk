@@ -634,7 +634,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                 routed.amount,
                 corridors,
                 config.policy,
-                destination?.contractVersion,
+                destination?.contractVersions,
             );
             const windowMs = options.windowMs ?? config.policy?.rfq?.windowMs ?? 3_000;
             if (!Number.isSafeInteger(windowMs) || windowMs < 1 || windowMs > 30_000)

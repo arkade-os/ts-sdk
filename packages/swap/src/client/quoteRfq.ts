@@ -831,10 +831,10 @@ export const solverFacingAmount = async (
     pinned: PinnedAmount,
     corridors: CorridorSet,
     policy?: SwapPolicy,
-    version?: UnifiedHtlcVersion,
+    versions?: readonly UnifiedHtlcVersion[],
 ): Promise<{ quoted: PinnedAmount; claimFee?: bigint }> => {
     if (route !== "arkade->onchain") return { quoted: pinned };
-    return onchainQuoteAmounts(pinned, corridors.get("onchain").deps, policy, version);
+    return onchainQuoteAmounts(pinned, corridors.get("onchain").deps, policy, versions);
 };
 
 /** Priced over the live estimate: the covenant fixes the budget at quote time, and the claim, at
@@ -855,7 +855,7 @@ async function onchainQuoteAmounts(
     pinned: PinnedAmount,
     deps: OnchainCorridorDeps,
     policy?: SwapPolicy,
-    version: UnifiedHtlcVersion = UNIFIED_HTLC_V1,
+    versions: readonly UnifiedHtlcVersion[] = [UNIFIED_HTLC_V1],
     auctionClaimFee?: bigint,
 ): Promise<{ quoted: PinnedAmount; claimFee: bigint }> {
     let claimFee = auctionClaimFee ?? policy?.rfq?.onchainHtlcMaxNetworkFeeSat;
@@ -870,7 +870,11 @@ async function onchainQuoteAmounts(
             claimFeeRateSatVb: Math.max(deps.claimFeeRateSatVb, padded),
             claimVsize: Math.max(
                 deps.claimVsize ?? 0,
-                version === UNIFIED_HTLC_V2 ? UNIFIED_V2_CLAIM_VSIZE : UNIFIED_ONCHAIN_CLAIM_VSIZE,
+                ...versions.map((version) =>
+                    version === UNIFIED_HTLC_V2
+                        ? UNIFIED_V2_CLAIM_VSIZE
+                        : UNIFIED_ONCHAIN_CLAIM_VSIZE,
+                ),
             ),
         });
     }
@@ -910,7 +914,7 @@ const quoteOnchainSend = async (
         pinned,
         onchain,
         input.policy,
-        destinationTerms.contractVersion,
+        destinationTerms.contractVersions,
         input.onchainClaimFee,
     );
 
@@ -945,7 +949,7 @@ const quoteOnchainSend = async (
                 }),
                 quoted.value,
             ),
-        destinationTerms.contractVersion,
+        destinationTerms.contractVersions,
     );
     verifyPair(wire.pair, pair);
     const parsed = parseRfqQuote(wire, input.policy);

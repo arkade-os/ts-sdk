@@ -22,7 +22,8 @@ export interface RfqAuctionPolicy {
     /** Override the Bitcoin claim fee budget in sats. Default: priced from the configured L1 claim
      * rate, or from the live estimate plus 50% headroom where that is higher. */
     readonly onchainHtlcMaxNetworkFeeSat?: bigint;
-    /** V2 for delegated and non-Taproot payouts by default. V1 requires Taproot. */
+    /** Pin a single version. Non-Taproot requires v2. Taproot defaults to v1 without an Executor
+     * and offers v2 then v1 with one. Pin v2 for an exact delegated payout. */
     readonly onchainHtlcVersion?: UnifiedHtlcVersion;
 }
 

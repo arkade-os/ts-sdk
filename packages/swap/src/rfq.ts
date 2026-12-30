@@ -780,17 +780,19 @@ async function exchangeVersionedQuote(
 export async function requestUnifiedHtlcQuote(
     transport: RfqTransport,
     makeRequest: (rfqId: string) => Record<string, unknown>,
-    contractVersion: UnifiedHtlcVersion = UNIFIED_HTLC_V1,
+    advertised: readonly UnifiedHtlcVersion[] = [UNIFIED_HTLC_V1],
 ): Promise<{ quote: RfqQuote; rfqId: string; contractVersion: UnifiedHtlcVersion }> {
     const rfqId = newRfqId();
     const quote = await transport.requestQuote({
         ...makeRequest(rfqId),
         rfq_id: rfqId,
-        [RFQ_CONTRACT_VERSIONS_KEY]: [contractVersion],
+        [RFQ_CONTRACT_VERSIONS_KEY]: [...advertised],
     });
-    if (quote[RFQ_CONTRACT_VERSION_KEY] !== contractVersion) {
+    const selected = quote[RFQ_CONTRACT_VERSION_KEY];
+    const contractVersion = advertised.find((version) => version === selected);
+    if (contractVersion === undefined) {
         throw new SolverResponseInvalid(
-            `solver chose contract version ${String(quote[RFQ_CONTRACT_VERSION_KEY])}; expected ${contractVersion}`,
+            `solver chose contract version ${String(selected)}; expected ${advertised.join(" or ")}`,
         );
     }
     return { quote, rfqId, contractVersion };

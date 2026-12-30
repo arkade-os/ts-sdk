@@ -1,10 +1,11 @@
+import { RestExecutorProvider } from "@arkade-os/sdk";
 import { hex } from "@scure/base";
 import { Address, OutScript } from "@scure/btc-signer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSwapClient } from "../../src/client/client";
 import type { QuoteId, QuoteInput } from "../../src/client/quote";
 import { onchainSwapRail } from "../../src/payment/onchainSwap";
-import { UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
+import { UNIFIED_HTLC_V1, UNIFIED_HTLC_V2 } from "../../src/rfq-contract";
 import { SwapRefusal, expectQuote, unilateralRefundWithoutReceiverDelay } from "../../src/rfq";
 import {
     ARK_INFO,
@@ -24,6 +25,7 @@ import {
     lightningCard,
     lightningReceiveAnswer,
     onchainCard,
+    onchainSendAnswer,
     solverFor,
     solverTransport,
     type SolverAnswer,
@@ -49,6 +51,7 @@ const clientWith = async (
         feeRate?: number | null;
         claimVsize?: number;
         version?: "unified-htlc-v1" | "unified-htlc-v2";
+        executor?: boolean;
     } = {},
 ) => {
     const transport = solverTransport(answer);
@@ -65,7 +68,13 @@ const clientWith = async (
             },
         },
         corridors: {
-            onchain: { claimFeeRateSatVb: options.feeRate, claimVsize: options.claimVsize },
+            onchain: {
+                claimFeeRateSatVb: options.feeRate,
+                claimVsize: options.claimVsize,
+                executor: options.executor
+                    ? { provider: new RestExecutorProvider("https://executor.example") }
+                    : undefined,
+            },
         },
     });
     return { client, transport };
@@ -432,9 +441,33 @@ describe("unified HTLC Bitcoin RFQ negotiation", () => {
         await client[Symbol.asyncDispose]();
     });
 
+    it.each([UNIFIED_HTLC_V1, UNIFIED_HTLC_V2])(
+        "accepts a Taproot solver choosing %s with an Executor and a shared fee budget",
+        async (version) => {
+            const { client, transport } = await clientWith(
+                (payload) => onchainSendAnswer(payload, CLOCK, { serves: [version] }),
+                { executor: true },
+            );
+            const quote = await client.quote(ONCHAIN);
+            expect(transport.sent).toHaveLength(1);
+            expect(transport.sent[0]).toMatchObject({
+                contract_versions: [UNIFIED_HTLC_V2, UNIFIED_HTLC_V1],
+                amount: "90369",
+                profile: { max_network_fee: "369" },
+            });
+            expect(client.preparationOf(quote.id)).toMatchObject({
+                contractVersion: version,
+                htlc: { covenant: { claimFeeCapSat: 369n, minClaimSat: 90_000n } },
+            });
+            expect(quote.take.amount).toBe(90_000n);
+            await client[Symbol.asyncDispose]();
+        },
+    );
+
     it("allows exact-fee v2 for a Taproot payout", async () => {
         const { client, transport } = await clientWith(unifiedHtlcAnswer, {
             version: "unified-htlc-v2",
+            executor: true,
             feeRate: 2,
         });
         const quote = await client.quote(ONCHAIN);
@@ -455,10 +488,11 @@ describe("unified HTLC Bitcoin RFQ negotiation", () => {
                 ...(await unifiedHtlcAnswer(payload)),
                 contract_version: UNIFIED_HTLC_V1,
             }),
-            { version },
+            { version, executor: true },
         );
         await expect(client.quote({ ...ONCHAIN, to })).rejects.toThrow(/expected unified-htlc-v2/);
         expect(transport.sent).toHaveLength(1);
+        expect(transport.sent[0]?.contract_versions).toEqual([UNIFIED_HTLC_V2]);
         await client[Symbol.asyncDispose]();
     });
 

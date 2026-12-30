@@ -10,6 +10,7 @@
  */
 import type { PaymentRail, RouteQuote } from "@arkade-os/sdk";
 import {
+    RailUnavailableError,
     assertNoAssets,
     assetsOf,
     btcTarget,
@@ -17,7 +18,10 @@ import {
     tryResolveSendAmount,
 } from "@arkade-os/sdk";
 import { ONCHAIN_CLAIM_VSIZE, payoutDustForAddress } from "../onchainHtlc";
+import { SwapRefusal } from "../rfq";
+import { RFQ_CONTRACT_VERSION_UNSUPPORTED } from "../rfq-contract";
 import type { QuoteInput } from "../client/quote";
+import { SolverRoutesUnavailable } from "../client/solverRouting";
 import {
     quoteMeta,
     railAvailable,
@@ -27,6 +31,11 @@ import {
 } from "./swapRail";
 
 export const ONCHAIN_SWAP_RAIL = "onchain-swap";
+
+const refusedVersion = (error: unknown): boolean =>
+    error instanceof SwapRefusal &&
+    error.reason === "unsupported_payload" &&
+    error.errorCode === RFQ_CONTRACT_VERSION_UNSUPPORTED;
 
 /** Inputs of {@link claimFeeSats}. `onchainSwapRail` only validates the rate: the client's
  * `corridors.onchain` sets the fee it pays. */
@@ -46,6 +55,7 @@ export const claimFeeSats = (deps: OnchainSwapRailDeps): bigint =>
  * `["ark", "lightning", "onchain-swap", "collab-exit", "onchain"]`. See
  * {@link createSwapPaymentRouter}.
  * Without `onchainClaimFee`, quotes omit `meta.claimFeeSats` and `meta.htlcAmountSats`.
+ * If every attempted solver refuses the contract version, the router can quote another rail.
  */
 export function onchainSwapRail(client: SwapRailClient, deps: OnchainSwapRailDeps): PaymentRail {
     if (!Number.isFinite(deps.claimFeeRateSatVb) || deps.claimFeeRateSatVb <= 0) {
@@ -92,7 +102,20 @@ export function onchainSwapRail(client: SwapRailClient, deps: OnchainSwapRailDep
                         `${dust} sat dust limit`,
                 );
             }
-            const quote = await client.quote(inputFor(address, amount));
+            let quote;
+            try {
+                quote = await client.quote(inputFor(address, amount));
+            } catch (error) {
+                const declined =
+                    error instanceof SolverRoutesUnavailable
+                        ? error.attempts.length > 0 &&
+                          error.attempts.every((attempt) => refusedVersion(attempt.error))
+                        : refusedVersion(error);
+                if (!declined) throw error;
+                throw new RailUnavailableError("No solver accepted the Bitcoin HTLC version", {
+                    cause: error,
+                });
+            }
             // The built-in client guarantees this; a custom `SwapRailClient` may not.
             if (quote.take.amount !== BigInt(amount)) {
                 throw new Error(

@@ -36,6 +36,7 @@ import {
     regtestEsplora,
     lightningCard,
     onchainCard,
+    onchainSendAnswer,
     solverFor,
     solverTransport,
     stubFeeEstimate,
@@ -424,18 +425,12 @@ describe("accept() with an Executor on a Bitcoin withdrawal", () => {
         ...TEMPLATES,
         { id: UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID, status: "active" },
     ];
-    const answering = (depth: () => number) => {
-        const answer = solverFor(CLOCK);
-        return async (payload: Record<string, unknown>) => {
-            const quote = await answer(payload);
-            return { ...quote, profile: { ...quote.profile, min_confirmations: depth() } };
-        };
-    };
     const withdrawal = async (
         minConfirmations = 1,
         templates = TEMPLATES_BOTH,
         to = BITCOIN_PAYOUT_ADDRESS,
         onchainHtlcVersion?: "unified-htlc-v1",
+        serves?: readonly string[],
     ) => {
         let depth = minConfirmations;
         const wallet = await acceptWallet();
@@ -448,7 +443,13 @@ describe("accept() with an Executor on a Bitcoin withdrawal", () => {
             discovery: { snapshot: [lightningCard, onchainCard] },
             emulatorPubkey: EMULATOR_PUBKEY_HEX,
             policy: { rfq: { onchainHtlcVersion } },
-            transportFor: () => solverTransport(answering(() => depth)),
+            transportFor: () =>
+                solverTransport((payload) =>
+                    onchainSendAnswer(payload, CLOCK, {
+                        serves,
+                        profile: { min_confirmations: depth },
+                    }),
+                ),
             fetchImpl: feedServing().fetch,
             corridors: {
                 onchain: {
@@ -468,17 +469,19 @@ describe("accept() with an Executor on a Bitcoin withdrawal", () => {
         warn.mock.calls.filter(([message]) => String(message).includes("offline Bitcoin claims"));
 
     it.each([
-        [BITCOIN_PAYOUT_ADDRESS, UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID, "unified-htlc-v1"],
-        [BITCOIN_PAYOUT_ADDRESS, UNIFIED_ONCHAIN_CLAIM_V2_TEMPLATE_ID, undefined],
-        [BOARDING_ADDRESS, UNIFIED_ONCHAIN_CLAIM_V2_TEMPLATE_ID, undefined],
+        [BITCOIN_PAYOUT_ADDRESS, UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID, "unified-htlc-v1", undefined],
+        [BITCOIN_PAYOUT_ADDRESS, UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID, undefined, ["unified-htlc-v1"]],
+        [BITCOIN_PAYOUT_ADDRESS, UNIFIED_ONCHAIN_CLAIM_V2_TEMPLATE_ID, undefined, undefined],
+        [BOARDING_ADDRESS, UNIFIED_ONCHAIN_CLAIM_V2_TEMPLATE_ID, undefined, undefined],
     ] as const)(
-        "registers the claim for %s with its matching template %s",
-        async (to, expected, version) => {
+        "registers the claim for %s with template %s (pin %s, solver %j)",
+        async (to, expected, version, serves) => {
             const { wallet, repository, executor, client, quote } = await withdrawal(
                 1,
                 [{ id: expected, status: "active" }],
                 to,
                 version,
+                serves,
             );
             const preparation = client.preparationOf(quote.id) as {
                 htlc: { pkScript: Uint8Array };

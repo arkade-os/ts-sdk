@@ -126,8 +126,10 @@ export function bitcoinPayout(
     if (contractVersion !== UNIFIED_HTLC_V2 && !(taproot && contractVersion === UNIFIED_HTLC_V1)) {
         throw new Error("Bitcoin payout script does not match the HTLC version");
     }
+    const contractVersions: UnifiedHtlcVersion[] = [contractVersion];
+    if (required === undefined && taproot && hasExecutor) contractVersions.push(UNIFIED_HTLC_V1);
     const dust = script[0] === 0x76 ? 546n : script[0] === 0xa9 ? 540n : ONCHAIN_DUST_SATS;
-    return { program, contractVersion, dust } as const;
+    return { program, contractVersions, dust } as const;
 }
 
 export function payoutDustForAddress(
