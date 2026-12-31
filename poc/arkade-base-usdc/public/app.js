@@ -65,7 +65,10 @@ function render(state) {
     $("q-invoice-sats").textContent = order.invoiceSats;
     $("q-expected").textContent = `${usdc(order.expectedUsdc)} USDC`;
     $("q-min").textContent = `${usdc(order.minUsdc)} USDC`;
-    $("q-fee").textContent = `${order.feeAmount} ${order.feeAsset}`;
+    $("q-fee").textContent =
+        order.feeAsset === "USDC"
+            ? `${usdc(order.feeAmount)} USDC`
+            : `${order.feeAmount} ${order.feeAsset}`;
     $("q-swap-fee").textContent = order.swapFeeSats ? `${order.swapFeeSats} sats` : "unavailable";
     $("q-wallet").textContent = order.walletSpendSats ? `${order.walletSpendSats} sats` : "unavailable";
     $("q-price-exp").textContent = when(order.priceExpiresAt);

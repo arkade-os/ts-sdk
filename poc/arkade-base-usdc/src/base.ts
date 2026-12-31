@@ -1,4 +1,9 @@
-const BASE_RPC = "https://mainnet.base.org";
+const BASE_RPCS = [
+    "https://mainnet.base.org",
+    "https://base-rpc.publicnode.com",
+    "https://base.drpc.org",
+    "https://1rpc.io/base",
+] as const;
 export const BASE_USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 
@@ -11,10 +16,15 @@ interface RpcReceipt {
     }[];
 }
 
-const rpc = async (method: string, params: unknown[]): Promise<unknown> => {
-    const response = await fetch(BASE_RPC, {
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const rpcOnce = async (url: string, method: string, params: unknown[]): Promise<unknown> => {
+    const response = await fetch(url, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+            "content-type": "application/json",
+            "user-agent": "arkade-base-usdc-poc",
+        },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
     });
     if (!response.ok) {
@@ -23,6 +33,23 @@ const rpc = async (method: string, params: unknown[]): Promise<unknown> => {
     const body = (await response.json()) as { result?: unknown; error?: { message?: string } };
     if (body.error) throw new Error(body.error.message ?? `Base RPC ${method} error`);
     return body.result;
+};
+
+const rpc = async (method: string, params: unknown[]): Promise<unknown> => {
+    let lastError: unknown;
+    for (const url of BASE_RPCS) {
+        for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+                return await rpcOnce(url, method, params);
+            } catch (error) {
+                lastError = error;
+                const message = error instanceof Error ? error.message : String(error);
+                if (!message.includes("(429)") && !message.includes("(403)")) break;
+                await sleep(400 * (attempt + 1));
+            }
+        }
+    }
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
 };
 
 const topicAddress = (topic: string): string => `0x${topic.slice(-40)}`.toLowerCase();
@@ -66,7 +93,7 @@ export const findRecentUsdcDelivery = async (
     const latest = (await rpc("eth_blockNumber", [])) as string;
     const latestNum = BigInt(latest);
     const fromBlock =
-        fromBlockHex ?? `0x${(latestNum > 2_000n ? latestNum - 2_000n : 0n).toString(16)}`;
+        fromBlockHex ?? `0x${(latestNum > 300n ? latestNum - 300n : 0n).toString(16)}`;
     const padded = `0x${recipient.toLowerCase().replace(/^0x/, "").padStart(64, "0")}`;
     const logs = (await rpc("eth_getLogs", [
         {

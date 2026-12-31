@@ -181,6 +181,7 @@ class App {
     orders: StoredOrder[] = [];
     address = "";
     paying = false;
+    lastLogScanAt = 0;
     markets: { count: number; lightning: number; error?: string } = { count: 0, lightning: 0 };
 
     current(): StoredOrder | undefined {
@@ -578,21 +579,40 @@ class App {
                     order.baseTxHash = delivered.txHash;
                     order.receivedUsdc = delivered.amount.toString();
                     order.status = "delivered";
+                    order.error = undefined;
                     this.touch(order);
                     return;
                 } catch (error) {
                     order.error = error instanceof Error ? error.message : String(error);
                     this.touch(order);
-                }
-            } else if (order.status === "invoice_paid") {
-                const found = await findRecentUsdcDelivery(order.recipient, minAmount);
-                if (found) {
-                    order.baseTxHash = found.txHash;
-                    order.receivedUsdc = found.amount.toString();
-                    order.status = "delivered";
-                    this.touch(order);
                     return;
                 }
+            }
+
+            if (order.status === "invoice_paid") {
+                const now = Date.now();
+                if (now - this.lastLogScanAt >= 30_000) {
+                    this.lastLogScanAt = now;
+                    try {
+                        const found = await findRecentUsdcDelivery(order.recipient, minAmount);
+                        if (found) {
+                            order.baseTxHash = found.txHash;
+                            order.receivedUsdc = found.amount.toString();
+                            order.status = "delivered";
+                            order.error = undefined;
+                            this.touch(order);
+                            return;
+                        }
+                    } catch (error) {
+                        const message = error instanceof Error ? error.message : String(error);
+                        order.error = message.includes("(429)")
+                            ? `Breez is ${status.providerStatus ?? status.status}; waiting for the Base delivery hash`
+                            : message;
+                        this.touch(order);
+                        return;
+                    }
+                }
+                order.error = `Breez is ${status.providerStatus ?? status.status}; waiting for the Base delivery hash`;
             }
             this.touch(order);
         } catch (error) {
