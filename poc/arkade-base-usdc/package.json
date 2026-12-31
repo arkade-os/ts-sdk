@@ -1,0 +1,16 @@
+{
+    "name": "arkade-base-usdc-poc",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "start": "tsx src/server.ts"
+    },
+    "dependencies": {
+        "@arkade-os/sdk": "workspace:*",
+        "@arkade-os/swap": "workspace:*",
+        "@breeztech/breez-sdk-spark": "0.32.0",
+        "@scure/bip39": "2.4.0",
+        "light-bolt11-decoder": "3.2.0",
+        "tsx": "4.20.6"
+    }
+}

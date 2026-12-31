@@ -1,0 +1,115 @@
+:root {
+    color-scheme: light;
+    --bg: #f4f1ea;
+    --ink: #1c1915;
+    --muted: #5e584e;
+    --card: #fffdf8;
+    --line: #d9d1c3;
+    --accent: #0f6b4c;
+    --warn: #8a3b12;
+}
+
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    font: 16px/1.45 "Iowan Old Style", "Palatino Linotype", Palatino, serif;
+    background: var(--bg);
+    color: var(--ink);
+}
+
+main {
+    max-width: 760px;
+    margin: 0 auto;
+    padding: 32px 20px 64px;
+}
+
+h1,
+h2 {
+    font-weight: 600;
+    letter-spacing: -0.02em;
+}
+
+.lede,
+.note,
+dt {
+    color: var(--muted);
+}
+
+section {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 16px 18px;
+    margin: 16px 0;
+}
+
+dl {
+    margin: 0;
+}
+
+dl > div {
+    display: grid;
+    grid-template-columns: 180px 1fr;
+    gap: 8px;
+    padding: 6px 0;
+    border-bottom: 1px solid var(--line);
+}
+
+dl > div:last-child {
+    border-bottom: 0;
+}
+
+dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.92rem;
+}
+
+label {
+    display: grid;
+    gap: 6px;
+    margin: 12px 0;
+}
+
+input {
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    font: inherit;
+}
+
+button {
+    background: var(--accent);
+    color: white;
+    border: 0;
+    border-radius: 8px;
+    padding: 10px 14px;
+    font: inherit;
+    cursor: pointer;
+}
+
+button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.banner {
+    border-color: #e2c2ae;
+    background: #fff4ec;
+    color: var(--warn);
+}
+
+.hidden {
+    display: none;
+}
+
+@media (max-width: 640px) {
+    dl > div {
+        grid-template-columns: 1fr;
+    }
+}

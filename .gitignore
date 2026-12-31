@@ -26,3 +26,7 @@ CLAUDE.md
 
 # Per-package symlink to the shared regtest submodule (created by scripts/regtest.sh)
 packages/*/regtest
+
+# Local Breez/Arkade PoC secrets and wallet state
+poc/**/.data/
+poc/**/node_modules/

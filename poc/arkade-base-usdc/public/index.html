@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Arkade BTC → Base USDC</title>
+        <link rel="stylesheet" href="/styles.css" />
+    </head>
+    <body>
+        <main>
+            <h1>Arkade BTC → Base USDC</h1>
+            <p class="lede">
+                Receive Arkade BTC, open a Breez Lightning → Base USDC bridge, pay the BOLT11 from
+                this wallet, then verify the USDC transfer on Base.
+            </p>
+
+            <section id="banner" class="banner hidden"></section>
+
+            <section>
+                <h2>Wallet</h2>
+                <dl>
+                    <div>
+                        <dt>Arkade receive address</dt>
+                        <dd id="address">Loading…</dd>
+                    </div>
+                    <div>
+                        <dt>Balance</dt>
+                        <dd id="balance">—</dd>
+                    </div>
+                </dl>
+            </section>
+
+            <section id="key-section" class="hidden">
+                <h2>Breez API key</h2>
+                <p>The key stays on this machine. It is not shown again after saving.</p>
+                <form id="key-form">
+                    <label>
+                        API key
+                        <input id="api-key" type="password" autocomplete="off" required />
+                    </label>
+                    <button type="submit">Save key</button>
+                </form>
+            </section>
+
+            <section>
+                <h2>Bridge</h2>
+                <form id="quote-form">
+                    <label>
+                        Base USDC recipient
+                        <input id="recipient" name="recipient" placeholder="0x…" required />
+                    </label>
+                    <label>
+                        Amount (sats)
+                        <input id="amount" name="amount" inputmode="numeric" value="5000" required />
+                    </label>
+                    <label>
+                        Lightning refund destination
+                        <input
+                            id="refund"
+                            name="refund"
+                            placeholder="name@domain, $cashtag, or amountless lnbc…"
+                            required
+                        />
+                    </label>
+                    <button type="submit">Get quote</button>
+                </form>
+            </section>
+
+            <section id="quote-section" class="hidden">
+                <h2>Quote</h2>
+                <dl>
+                    <div><dt>Input sats</dt><dd id="q-sats"></dd></div>
+                    <div><dt>Invoice sats</dt><dd id="q-invoice-sats"></dd></div>
+                    <div><dt>Expected USDC</dt><dd id="q-expected"></dd></div>
+                    <div><dt>Minimum USDC</dt><dd id="q-min"></dd></div>
+                    <div><dt>Breez fee</dt><dd id="q-fee"></dd></div>
+                    <div><dt>Swap fee</dt><dd id="q-swap-fee"></dd></div>
+                    <div><dt>Wallet spend</dt><dd id="q-wallet"></dd></div>
+                    <div><dt>Price expiry</dt><dd id="q-price-exp"></dd></div>
+                    <div><dt>Invoice expiry</dt><dd id="q-invoice-exp"></dd></div>
+                    <div><dt>Breez order id</dt><dd id="q-bridge"></dd></div>
+                    <div><dt>Payment hash</dt><dd id="q-hash"></dd></div>
+                </dl>
+                <p class="note">
+                    Exact USDC output is not guaranteed. Settlement requires at least the minimum
+                    USDC on Base. A Lightning preimage only proves the invoice was paid.
+                </p>
+                <form id="pay-form">
+                    <label>
+                        Type YES to pay <span id="confirm-sats"></span> sats for at least
+                        <span id="confirm-usdc"></span> USDC
+                        <input id="confirm" autocomplete="off" />
+                    </label>
+                    <button id="pay" type="submit">Pay invoice</button>
+                </form>
+            </section>
+
+            <section>
+                <h2>Status</h2>
+                <dl>
+                    <div><dt>State</dt><dd id="status">idle</dd></div>
+                    <div><dt>Breez order id</dt><dd id="order-id">—</dd></div>
+                    <div><dt>Base transaction</dt><dd id="base-tx">—</dd></div>
+                    <div><dt>Received USDC</dt><dd id="received">—</dd></div>
+                    <div><dt>Detail</dt><dd id="detail">—</dd></div>
+                </dl>
+            </section>
+        </main>
+        <script src="/app.js"></script>
+    </body>
+</html>
