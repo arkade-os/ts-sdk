@@ -34,9 +34,10 @@ import {
 } from "../offer";
 import { ASSET_SWAP_CONTRACT_VERSIONS, assetRfqNonce } from "../program";
 import { BTC_ASSET_ID } from "../store";
-import { l1ScriptForAddress, taprootProgram } from "../onchainHtlc";
+import { UNIFIED_HTLC_V1, UNIFIED_HTLC_V2, type UnifiedHtlcVersion } from "../rfq-contract";
 import {
-    ONCHAIN_DUST_SATS,
+    bitcoinPayout,
+    l1ScriptForAddress,
     type ChainSource,
     type OnchainHtlcParams,
     type OnchainNetwork,
@@ -44,6 +45,7 @@ import {
 import {
     deriveCovenantOnchainSend,
     UNIFIED_ONCHAIN_CLAIM_VSIZE,
+    UNIFIED_V2_CLAIM_VSIZE,
     verifyCovenantClaimFee,
     verifyCovenantOnchainWindow,
     type CovenantOnchainHtlc,
@@ -829,9 +831,10 @@ export const solverFacingAmount = async (
     pinned: PinnedAmount,
     corridors: CorridorSet,
     policy?: SwapPolicy,
+    versions?: readonly UnifiedHtlcVersion[],
 ): Promise<{ quoted: PinnedAmount; claimFee?: bigint }> => {
     if (route !== "arkade->onchain") return { quoted: pinned };
-    return onchainQuoteAmounts(pinned, corridors.get("onchain").deps, policy);
+    return onchainQuoteAmounts(pinned, corridors.get("onchain").deps, policy, versions);
 };
 
 /** Priced over the live estimate: the covenant fixes the budget at quote time, and the claim, at
@@ -852,6 +855,7 @@ async function onchainQuoteAmounts(
     pinned: PinnedAmount,
     deps: OnchainCorridorDeps,
     policy?: SwapPolicy,
+    versions: readonly UnifiedHtlcVersion[] = [UNIFIED_HTLC_V1],
     auctionClaimFee?: bigint,
 ): Promise<{ quoted: PinnedAmount; claimFee: bigint }> {
     let claimFee = auctionClaimFee ?? policy?.rfq?.onchainHtlcMaxNetworkFeeSat;
@@ -864,7 +868,14 @@ async function onchainQuoteAmounts(
         const padded = (await liveClaimRate(deps.chain)) * CLAIM_BUDGET_HEADROOM;
         claimFee = claimFeeSats({
             claimFeeRateSatVb: Math.max(deps.claimFeeRateSatVb, padded),
-            claimVsize: Math.max(deps.claimVsize ?? 0, UNIFIED_ONCHAIN_CLAIM_VSIZE),
+            claimVsize: Math.max(
+                deps.claimVsize ?? 0,
+                ...versions.map((version) =>
+                    version === UNIFIED_HTLC_V2
+                        ? UNIFIED_V2_CLAIM_VSIZE
+                        : UNIFIED_ONCHAIN_CLAIM_VSIZE,
+                ),
+            ),
         });
     }
     if (
@@ -893,12 +904,17 @@ const quoteOnchainSend = async (
     const payoutPkScript = l1ScriptForAddress(destination.address, l1Network);
     const pair = rfqPairFor(input.legs.give, input.legs.take);
 
-    taprootProgram(payoutPkScript, "payout_pk_script (payout_not_taproot)");
     const onchain = input.corridors.get("onchain").deps;
+    const destinationTerms = bitcoinPayout(
+        payoutPkScript,
+        input.policy?.rfq?.onchainHtlcVersion,
+        onchain.executor !== undefined,
+    );
     const { quoted, claimFee } = await onchainQuoteAmounts(
         pinned,
         onchain,
         input.policy,
+        destinationTerms.contractVersions,
         input.onchainClaimFee,
     );
 
@@ -917,20 +933,23 @@ const quoteOnchainSend = async (
         quote: wire,
         rfqId,
         contractVersion,
-    } = await requestUnifiedHtlcQuote(input.transport, (rfqId) =>
-        withCanonicalAmount(
-            onchainSendRequest({
-                rfqId,
-                paymentHash,
-                payoutPubkey: payoutKey.pubkey,
-                refundAddress: payoutKey.address,
-                senderPubkey: secrets.pubkey,
-                amount: 0,
-                amountSide: toRfqAmountSide(pinned.on),
-                l1Covenant: { payoutPkScript, maxNetworkFee: claimFee },
-            }),
-            quoted.value,
-        ),
+    } = await requestUnifiedHtlcQuote(
+        input.transport,
+        (rfqId) =>
+            withCanonicalAmount(
+                onchainSendRequest({
+                    rfqId,
+                    paymentHash,
+                    payoutPubkey: payoutKey.pubkey,
+                    refundAddress: payoutKey.address,
+                    senderPubkey: secrets.pubkey,
+                    amount: 0,
+                    amountSide: toRfqAmountSide(pinned.on),
+                    l1Covenant: { payoutPkScript, maxNetworkFee: claimFee },
+                }),
+                quoted.value,
+            ),
+        destinationTerms.contractVersions,
     );
     verifyPair(wire.pair, pair);
     const parsed = parseRfqQuote(wire, input.policy);
@@ -938,10 +957,10 @@ const quoteOnchainSend = async (
     verifyQuotedAmount({ pair, pinned: quoted, give: parsed.give, take: parsed.take });
 
     const payout = parsed.take - claimFee;
-    if (payout < ONCHAIN_DUST_SATS) {
+    if (payout < destinationTerms.dust) {
         throw new Error(
             `arkade -> onchain: the take leg of ${parsed.take} sat leaves ${payout} sat ` +
-                `after the ${claimFee} sat claim fee, under the ${ONCHAIN_DUST_SATS} sat ` +
+                `after the ${claimFee} sat claim fee, under the ${destinationTerms.dust} sat ` +
                 "dust limit the claim is built against — refusing before anything is funded",
         );
     }
@@ -962,12 +981,13 @@ const quoteOnchainSend = async (
                 ...bind,
                 refundPkScript: ArkAddress.decode(payoutKey.address).pkScript,
             },
-            contractVersion,
+            UNIFIED_HTLC_V1,
         );
         const l1 = deriveCovenantOnchainSend({
             ...bind,
             profile: parsed.profile,
             payoutPkScript,
+            contractVersion,
             maxNetworkFee: claimFee,
             serverKey: covenant.operatorPubkey,
             boardingExitDelay: input.info.boardingExitDelay,

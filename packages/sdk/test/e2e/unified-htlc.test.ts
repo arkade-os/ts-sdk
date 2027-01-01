@@ -90,6 +90,50 @@ it("co-signs a covenant claim on both rails with each rail's fee cap", {
     expect(tx.getOutput(0)).toMatchObject({ script: btc.receiverPkScript, amount: AMOUNT - FEE });
 });
 
+it.each([
+    ["P2WPKH", "0014", 20, ""],
+    ["P2WSH", "0020", 32, ""],
+    ["P2TR", "5120", 32, ""],
+    ["P2SH", "a914", 20, "87"],
+    ["P2PKH", "76a914", 20, "88ac"],
+] as const)(
+    "pays an external %s address the exact Bitcoin claim",
+    { timeout: 120_000 },
+    async (_, prefix, size, suffix) => {
+        const recipient = randomP2TR().slice(2, 2 + size);
+        const payoutPkScript = hex.decode(prefix + hex.encode(recipient) + suffix);
+        const { contract, preimage } = await lockup("bitcoin", {
+            payoutPkScript,
+            minClaimSat: AMOUNT - FEE,
+        });
+        const coin = await fundOnchain(contract.vtxoScript.onchainAddress(networks.regtest));
+        const claim = (destination: Uint8Array, fee = FEE) =>
+            contract.functions
+                .nonInteractiveClaim({ tapscript: [preimage] })
+                .from(coin)
+                .to(destination, AMOUNT - fee)
+                .onchainFee(fee)
+                .sendOnchain();
+        if (prefix === "0014") {
+            for (const fee of [FEE - 1n, FEE + 1n]) {
+                await expect(claim(payoutPkScript, fee)).rejects.toMatchObject({
+                    name: "OnchainCosignRejectedError",
+                    arkErrorName: "INVALID_ARK_PSBT",
+                });
+            }
+        }
+        if (prefix === "0020") {
+            await expect(claim(hex.decode("5120" + hex.encode(recipient)))).rejects.toMatchObject({
+                name: "OnchainCosignRejectedError",
+                arkErrorName: "INVALID_ARK_PSBT",
+            });
+        }
+        const tx = await confirmedTransaction(await claim(payoutPkScript));
+        expect(tx.getOutput(0)).toMatchObject({ script: payoutPkScript, amount: AMOUNT - FEE });
+        expect(tx.getInput(0).finalScriptWitness).toContainEqual(preimage);
+    },
+);
+
 it("co-signs a receiver-authorized Arkade refund to the pinned sender", {
     timeout: 120_000,
 }, async () => {
@@ -203,7 +247,7 @@ it("enforces the Arkade timestamp refund against median time past", {
     );
 });
 
-// Skipped while `UnifiedHTLC` refuses `asset` (arkade-os/compiler#322).
+// Both Bitcoin contract versions and the Arkade leg reject asset lockups.
 it.skip("carries Arkade assets across either payout and enforces the minimum on claims", {
     timeout: 180_000,
 }, async () => {
@@ -573,13 +617,16 @@ async function lockup(
         refundLocktime = 2_000_000_000n,
         minClaimSat = AMOUNT - 2n * FEE,
         asset,
-    }: Partial<Pick<UnifiedHTLC.Options, "refundLocktime" | "minClaimSat" | "asset">> = {},
+        payoutPkScript,
+    }: Partial<Pick<UnifiedHTLC.Options, "refundLocktime" | "minClaimSat" | "asset">> & {
+        payoutPkScript?: Uint8Array;
+    } = {},
 ) {
     const preimage = crypto.getRandomValues(new Uint8Array(32));
     const sender = SingleKey.fromRandomBytes();
     const receiver = SingleKey.fromRandomBytes();
     const senderPkScript = randomP2TR();
-    const receiverPkScript = randomP2TR();
+    const receiverPkScript = payoutPkScript ?? randomP2TR();
     const ark = await arkade.Arkade.connect({
         arkade: operator,
         indexer,
@@ -595,7 +642,7 @@ async function lockup(
         preimageHash: hash160(preimage),
         refundLocktime,
         senderScript: senderPkScript.slice(2),
-        receiverScript: receiverPkScript.slice(2),
+        receiverScript: UnifiedHTLC.payoutProgram(receiverPkScript),
         claimDelay: { type: "blocks", value: exitDelay + (bitcoin ? 10n : 0n) },
         jointRefundDelay: { type: "blocks", value: exitDelay },
         soloRefundDelay: { type: "blocks", value: exitDelay + (bitcoin ? 0n : 10n) },
@@ -604,12 +651,13 @@ async function lockup(
         ...(bitcoin
             ? {
                   rail: "bitcoin" as const,
+                  payoutPkScript,
                   claimFeeCapSat: FEE,
                   minExitDelay: { type: "blocks" as const, value: exitDelay },
               }
             : { rail: "arkade" as const, claimFeeCapSat: 0n }),
     };
-    const contract = ark.contract(UnifiedHTLC.program, UnifiedHTLC.args(options));
+    const contract = ark.contract(UnifiedHTLC.programFor(options), UnifiedHTLC.args(options));
     expect(contract.pkScript).toEqual(UnifiedHTLC.script(options).pkScript);
     expect(contract.vtxoScript.compiled).toHaveLength(9);
     return { contract, preimage, sender, receiver, senderPkScript, receiverPkScript };

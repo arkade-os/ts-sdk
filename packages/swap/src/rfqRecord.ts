@@ -18,7 +18,7 @@ import { hex } from "@scure/base";
 import type { LightningReceiveSwap, LightningSendSwap, OnchainSendSwap } from "./swapManager";
 // Not from `swapManager`: the manager persists through this file, so that edge would be a cycle.
 import { isRfqSwapTerminal, type RfqSwapState } from "./rfqSwapState";
-import { UNIFIED_HTLC_V1 } from "./rfq-contract";
+import { UNIFIED_HTLC_V1, UNIFIED_HTLC_V2 } from "./rfq-contract";
 import { rfqCorridorHandlers } from "./rfqCorridor";
 import "./rfqCorridors";
 
@@ -302,7 +302,11 @@ function lockupScript(
  */
 export function rebuildRfqSwap(record: RfqSwapRecord, params: LockupParams): PersistableRfqSwap {
     const stored = normalizeRfqSwapRecord(record);
-    const script = lockupScript(params, stored.lockupAddress, stored.contractVersion);
+    const arkadeVersion =
+        stored.kind === "onchain_send" && stored.contractVersion === UNIFIED_HTLC_V2
+            ? UNIFIED_HTLC_V1
+            : stored.contractVersion;
+    const script = lockupScript(params, stored.lockupAddress, arkadeVersion);
 
     const common = {
         rfqId: stored.rfqId,

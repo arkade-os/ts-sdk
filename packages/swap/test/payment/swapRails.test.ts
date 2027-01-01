@@ -14,13 +14,15 @@ import {
     arkRail,
     collabExitRail,
     onchainRail,
+    type NormalizedExtendedVirtualCoin,
     type PaymentHandle,
 } from "@arkade-os/sdk";
 import { ArkAddress } from "@arkade-os/sdk";
-import { UnsupportedRoute } from "../../src/client/errors";
+import { SwapRefusal, UnsupportedRoute } from "../../src/client/errors";
 import type { Outcome, SwapUpdate, Unsubscribe } from "../../src/client/outcome";
 import type { Quote, QuoteInput, RouteResolution } from "../../src/client/quote";
 import type { Swap } from "../../src/client/record";
+import { SolverRoutesUnavailable } from "../../src/client/solverRouting";
 import { LIGHTNING_RAIL, lightningRail } from "../../src/payment/lightning";
 import { ONCHAIN_SWAP_RAIL, claimFeeSats, onchainSwapRail } from "../../src/payment/onchainSwap";
 import { SWAP_ROUTER_PRIORITY, createSwapPaymentRouter } from "../../src/payment/router";
@@ -41,6 +43,12 @@ const BCRT1 = "bcrt1pmfr3p9j00pfxjh0zmgp99y8zftmd3s5pmedqhyptwy6lm87hf5ssm803es"
 const BCRT1_P2WPKH = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
 const INVOICE = invoiceFor(PAYMENT_HASH, CLOCK);
 const ARK_ADDRESS = new ArkAddress(OPERATOR_PUBKEY, key(21), NETWORK.hrp).encode();
+const selectedCoin = {
+    txid: "cc".repeat(32),
+    vout: 0,
+    value: 150_000,
+    expiresAt: new Date(Date.now() + 2 * 3_600_000),
+} as NormalizedExtendedVirtualCoin;
 
 const CLAIM_RATE = 1;
 
@@ -147,20 +155,35 @@ describe("rail conformance", () => {
         expect(quote).not.toHaveBeenCalled();
     });
 
-    it("drops itself for a destination that is not P2TR, without asking the client", async () => {
+    it("routes a P2WPKH payout through the swap client", async () => {
         const client = double();
-        const resolve = vi.spyOn(client, "resolve");
         const rail = onchainSwapRail(client, { claimFeeRateSatVb: CLAIM_RATE });
         const ctx = { wallet: ctxWallet, prefs: {} };
-        expect(await rail.available?.({ raw: BCRT1_P2WPKH, amount: 10_000 }, ctx)).toBe(false);
-        expect(
-            await rail.available?.(
-                { raw: "tb1qmt3ue2senlg6ddgmr76hwsk0rdvdk4rgeaen7l", amount: 10_000 },
-                ctx,
-            ),
-        ).toBe(false);
-        expect(resolve).not.toHaveBeenCalled();
+        expect(await rail.available?.({ raw: BCRT1_P2WPKH, amount: 10_000 }, ctx)).toBe(true);
+        expect(client.inputs()).toEqual([{ to: BCRT1_P2WPKH, amount: 10_000n, amountOn: "take" }]);
     });
+
+    it.each([
+        ["Taproot", BCRT1],
+        ["SegWit", BCRT1_P2WPKH],
+        ["Lightning", INVOICE],
+    ])(
+        "refuses direct %s quotes with selected inputs before contacting the client",
+        async (_, raw) => {
+            const client = double();
+            const rail =
+                raw === INVOICE
+                    ? lightningRail(client)
+                    : onchainSwapRail(client, { claimFeeRateSatVb: CLAIM_RATE });
+            const ctx = { wallet: ctxWallet, prefs: {} };
+            for (const selectedVtxos of [[], [selectedCoin]]) {
+                const req = { raw, amount: 5_000, selectedVtxos };
+                await expect(rail.quote(req, ctx)).rejects.toThrow(/selectedVtxos/);
+                expect(await rail.available?.(req, ctx)).toBe(false);
+            }
+            expect(client.inputs()).toEqual([]);
+        },
+    );
 
     it("drops itself when no market serves the route, and reports the fault otherwise", async () => {
         const ctx = { wallet: ctxWallet, prefs: {} };
@@ -292,6 +315,7 @@ const executor = {
     collabExitStatus: vi.fn(),
 };
 const funded = {
+    getAddress: async () => ARK_ADDRESS,
     getSpendableVtxos: async () => [
         { value: 200_000_000_000, expiresAt: new Date(Date.now() + 2 * 3_600_000) },
     ],
@@ -299,8 +323,6 @@ const funded = {
 };
 
 describe("ranking against core's rails", () => {
-    // The exits are never quoted here: `options()` only runs `match`/`available`, so a
-    // schedule that charges nothing is enough.
     const router = (client: SwapRailClient, withExecutor = true): PaymentRouter =>
         new PaymentRouter({
             wallet: funded as never,
@@ -320,6 +342,62 @@ describe("ranking against core's rails", () => {
             "onchain",
         ]);
     });
+
+    const unsupported = new SwapRefusal("unsupported_payload", "rfq", {
+        errorCode: "contract_version_unsupported",
+    });
+    const exhausted = (last: Error) =>
+        new SolverRoutesUnavailable([
+            { solverId: "one", error: unsupported },
+            { solverId: "two", error: last },
+        ]);
+    const withdrawal = { raw: BCRT1_P2WPKH, amount: 100_000 };
+
+    it.each([
+        { raw: BCRT1_P2WPKH, selectedVtxos: [selectedCoin], railId: COLLAB_EXIT_RAIL },
+        { raw: BCRT1_P2WPKH, selectedVtxos: [], railId: "onchain" },
+        {
+            raw: `bitcoin:${BCRT1_P2WPKH}?lightning=${INVOICE}`,
+            selectedVtxos: [selectedCoin],
+            railId: COLLAB_EXIT_RAIL,
+        },
+    ])(
+        "keeps explicit coin selection on $railId for $raw",
+        async ({ raw, selectedVtxos, railId }) => {
+            const client = double({ quoted: quoteFor(100_050n, 100_000n, BITCOIN_BTC) });
+            const quote = await router(client).route({
+                raw,
+                amount: withdrawal.amount,
+                selectedVtxos,
+            });
+            expect(quote.railId).toBe(railId);
+            expect(client.inputs()).toEqual([]);
+            expect(executor.registerCollabExit).not.toHaveBeenCalled();
+        },
+    );
+
+    it.each([
+        [COLLAB_EXIT_RAIL, true, unsupported],
+        ["onchain", false, exhausted(unsupported)],
+    ] as const)(
+        "quotes %s when every solver refuses the SegWit contract",
+        async (railId, withExecutor, error) => {
+            const client = double({ quote: vi.fn().mockRejectedValue(error), accept: vi.fn() });
+            const quote = await router(client, withExecutor).route(withdrawal);
+            expect(client.quote).toHaveBeenCalledOnce();
+            expect(quote).toMatchObject({ railId, amount: withdrawal.amount });
+            expect(client.accept).not.toHaveBeenCalled();
+            expect(executor.registerCollabExit).not.toHaveBeenCalled();
+        },
+    );
+
+    it.each([new SwapRefusal("unsupported_payload"), exhausted(new Error("invalid quote"))])(
+        "keeps the original quote failure when it is not solely a version refusal: %s",
+        async (error) => {
+            const client = double({ quote: vi.fn().mockRejectedValue(error) });
+            await expect(router(client).route(withdrawal)).rejects.toBe(error);
+        },
+    );
 
     it("self-heals by amount: the swap rail drops and the executor's exit wins", async () => {
         const options = await router(double({ eligible: 0 })).options({

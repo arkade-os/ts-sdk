@@ -83,14 +83,14 @@ An onchain spend with Arkade Script must go through a function without the opera
 
 ```mermaid
 flowchart LR
-  funder["Funder"] --> lockup["HTLC output"]
+  funder["Funder"] --> lockup["V1 HTLC output"]
   lockup --> claim["Preimage + tweaked operator"]
   lockup --> refund["Receiver + tweaked operator, or tweaked operator after CLTV"]
   claim --> receiver["Pinned receiver program<br/>at least max(minClaimSat, input − claimFeeCapSat)"]
   refund --> sender["Pinned sender program<br/>at least the full input value"]
 ```
 
-The covenant payouts carry the input's assets. The `asset` option, a minimum asset quantity for a claim, is refused until the asset-group rule is settled upstream ([compiler#322](https://github.com/arkade-os/compiler/pull/322)).
+For Bitcoin, see [`payoutPkScript`](src/script/contracts/unifiedHtlc.ts#L36-L41) for version selection and [`UnifiedHTLC.programFor`](src/script/contracts/unifiedHtlc.ts#L52-L57) for the v2 funding rule. To [reconstruct a v2 lockup](test/unified-htlc.test.ts#L58-L77), set `receiverScript` to [`UnifiedHTLC.payoutProgram(payoutPkScript)`](src/script/contracts/unifiedHtlc.ts#L77-L79). Pass the same options to `UnifiedHTLC.programFor` and `UnifiedHTLC.args`.
 
 ### Concurrent Spending & Coin Reservations
 

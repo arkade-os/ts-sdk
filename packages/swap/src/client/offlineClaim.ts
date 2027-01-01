@@ -8,6 +8,7 @@ import {
     ExecutorRequestError,
     UNIFIED_CLAIM_TEMPLATE_ID,
     UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
+    UNIFIED_ONCHAIN_CLAIM_V2_TEMPLATE_ID,
     UnifiedClaimDelegationError,
     assertClaimDelegation,
     unifiedClaimDelegation,
@@ -40,7 +41,7 @@ export interface ExecutorClaim {
 
 /** Answers with the Executor's info when it can take a claim now. */
 export interface ExecutorProbe {
-    (signal: AbortSignal): Promise<ExecutorInfo | undefined>;
+    (signal: AbortSignal, templateId?: string): Promise<ExecutorInfo | undefined>;
     /** Drops a cached success the Executor no longer lives up to, say after a key rotation. */
     forget(): void;
 }
@@ -85,13 +86,13 @@ const within = <T>(signal: AbortSignal, work: Promise<T>): Promise<T> =>
 export const executorProbe = (
     provider: ExecutorProvider,
     warn: OfflineClaimExecutor["warn"],
-    templateId: string = UNIFIED_CLAIM_TEMPLATE_ID,
+    defaultTemplate: string = UNIFIED_CLAIM_TEMPLATE_ID,
 ): ExecutorProbe => {
-    let known: ExecutorInfo | undefined;
-    let failedAt: number | undefined;
-    const probe = async (signal: AbortSignal) => {
-        if (known) return known;
-        if (recently(failedAt)) return undefined;
+    const known = new Map<string, ExecutorInfo>();
+    const failedAt = new Map<string, number>();
+    const probe = async (signal: AbortSignal, templateId = defaultTemplate) => {
+        if (known.has(templateId)) return known.get(templateId);
+        if (recently(failedAt.get(templateId))) return undefined;
         try {
             const [info, templates] = await within(
                 signal,
@@ -102,16 +103,17 @@ export const executorProbe = (
             if (!templates.some((t) => t.id === templateId && t.status === "active")) {
                 throw new Error(`the Executor does not list template ${templateId} as active`);
             }
-            return (known = info);
+            known.set(templateId, info);
+            return info;
         } catch (error) {
-            failedAt = Date.now();
+            failedAt.set(templateId, Date.now());
             warn(error);
             return undefined;
         }
     };
     return Object.assign(probe, {
         forget: () => {
-            known = undefined;
+            known.clear();
         },
     });
 };
@@ -152,7 +154,12 @@ export const sealExecutorClaim = async (
     preimage: Uint8Array,
     signal: AbortSignal,
 ): Promise<ExecutorClaim | undefined> => {
-    const info = await executor.probe(signal);
+    const info = await executor.probe(
+        signal,
+        lockup.rail === "bitcoin" && lockup.payoutPkScript !== undefined
+            ? UNIFIED_ONCHAIN_CLAIM_V2_TEMPLATE_ID
+            : undefined,
+    );
     if (info === undefined) return undefined;
     try {
         const { templateId, variables, script } = unifiedClaimDelegation(lockup, preimage, info);

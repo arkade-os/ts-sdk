@@ -3,14 +3,14 @@ import type { Card, DiscoveredMarket } from "@arkade-os/solver-discovery";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { hex } from "@scure/base";
-import { ArkAddress } from "@arkade-os/sdk";
+import { ArkAddress, RestExecutorProvider } from "@arkade-os/sdk";
 import { createSwapClient } from "../../src/client/client";
 import { InMemoryAssetSwapRepository } from "../../src/repository";
 import { collectOpenRfqBids } from "../../src/openRfqTransport";
 import { btcOn } from "../../src/client/assetId";
 import { QuoteExpired, QuoteVerificationFailed } from "../../src/client/errors";
 import { ASSET_SWAP_DIRECTED_NONCE_V2 } from "../../src/protocol";
-import { UNIFIED_HTLC_V1 } from "../../src/rfq-contract";
+import { UNIFIED_HTLC_V1, UNIFIED_HTLC_V2 } from "../../src/rfq-contract";
 import {
     acceptWallet,
     assetCard,
@@ -808,9 +808,10 @@ describe("open RFQ onchain sends with a fixed take amount", () => {
     };
     // A solver that charges a flat 1_000 sat over whatever take it is asked for.
     const pricing =
-        (spread: number): SolverAnswer =>
+        (spread: number, serves?: readonly string[]): SolverAnswer =>
         (payload) =>
             onchainSendAnswer(payload, clockAt(NOW), {
+                serves,
                 quote: { from_amount: Number(payload.amount) + spread },
             });
     const bidsAtSpread = () =>
@@ -922,12 +923,56 @@ describe("open RFQ onchain sends with a fixed take amount", () => {
         expect(vi.mocked(collectOpenRfqBids)).not.toHaveBeenCalled();
         await client[Symbol.asyncDispose]();
     });
-    it("refuses a non-Taproot Bitcoin payout before broadcasting", async () => {
-        const { client } = await setup({ answer: pricing(1_000) });
-        await expect(
-            client.openRfq({ ...send, to: BOARDING_ADDRESS, amountOn: "take" }, options),
-        ).rejects.toThrow(/payout_not_taproot/);
-        expect(vi.mocked(collectOpenRfqBids)).not.toHaveBeenCalled();
+    it.each([UNIFIED_HTLC_V1, UNIFIED_HTLC_V2])(
+        "keeps the Taproot auction budget when the winner chooses %s with an Executor",
+        async (version) => {
+            const answer = vi.fn(pricing(1_000, [version]));
+            const { client } = await setup({
+                answer,
+                corridors: {
+                    onchain: {
+                        executor: {
+                            provider: new RestExecutorProvider("https://executor.example"),
+                        },
+                    },
+                },
+            });
+            bidsAtSpread();
+            const auction = await client.openRfq({ ...send, amountOn: "take" }, options);
+            const request = vi.mocked(collectOpenRfqBids).mock.calls[0][0];
+            expect(request.amount).toBe(net + 369n);
+            const quote = await client.quoteBid(auction, auction.bids[0]);
+            expect(answer).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    contract_versions: [UNIFIED_HTLC_V2, UNIFIED_HTLC_V1],
+                    amount: String(request.amount),
+                    profile: expect.objectContaining({ max_network_fee: "369" }),
+                }),
+            );
+            expect(client.preparationOf(quote.id)).toMatchObject({ contractVersion: version });
+            expect(quote.take.amount).toBe(net);
+            await client[Symbol.asyncDispose]();
+        },
+    );
+    it("keeps a SegWit payout private until negotiating v2 with the winner", async () => {
+        const answer = vi.fn(pricing(1_000));
+        const { client } = await setup({ answer });
+        bidsAtSpread();
+        const auction = await client.openRfq(
+            { ...send, to: BOARDING_ADDRESS, amountOn: "take" },
+            options,
+        );
+        const request = vi.mocked(collectOpenRfqBids).mock.calls[0][0];
+        expect(request).not.toHaveProperty("profile");
+        expect(request.amount).toBe(net + 365n);
+        expect((await client.quoteBid(auction, auction.bids[0])).take.amount).toBe(net);
+        expect(answer).toHaveBeenCalledWith(
+            expect.objectContaining({
+                contract_versions: [UNIFIED_HTLC_V2],
+                amount: String(request.amount),
+                profile: expect.objectContaining({ max_network_fee: "365" }),
+            }),
+        );
         await client[Symbol.asyncDispose]();
     });
 });

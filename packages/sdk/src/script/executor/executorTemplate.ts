@@ -4,6 +4,7 @@ import { hash160 } from "@scure/btc-signer/utils.js";
 import { type CompilerArtifact, programFromArtifact } from "../../arkade/artifact";
 import { ArkadeProgramScript, type Program } from "../../arkade/program";
 import unifiedHtlc from "../contracts/unified-htlc.json";
+import unifiedHtlcV2 from "../contracts/unified-htlc-v2.json";
 import boardDocument from "./board.json";
 import collabExitDocument from "./collab_exit.json";
 import delegatedCollabExit from "./delegated_collab_exit.json";
@@ -59,7 +60,7 @@ const EMULATOR_TEMPLATES: Record<ExecutorDefault, object> = {
     boarding: emulatorBoardDocument,
 };
 
-/** The artifacts the bundled templates reference, by the id the service computes for them. */
+/** Executor IDs hash the JCS-canonical contract definition without compiler metadata using SHA-256. */
 const EXECUTOR_ARTIFACTS: Record<string, CompilerArtifact> = {
     "99c6dcb6cf489d19d220eeb5c45237ac17d955c2f6c686f2f3d309cabeffce95": delegatedVtxo,
     "3dd58f7fe029c502d792ee0676af2641821e29e387e3e46838bd0fbe02c71d9d": delegatedBoarding,
@@ -67,6 +68,8 @@ const EXECUTOR_ARTIFACTS: Record<string, CompilerArtifact> = {
     e3c0fa053fbb529a252a1025e3453a41f01949f4e49d50de7dfe5d3510470ed3: emulatorDelegatedBoarding,
     f132858ec8e3307b3eee8adef29a18ad32f38aac24df32012187bc1308685762:
         unifiedHtlc as CompilerArtifact,
+    "5c51bd7834e8cf2fa08609646d875ff004a0d1c7ccce14c8a4de6aa6cb50935b":
+        unifiedHtlcV2 as CompilerArtifact,
     "9e1bb105692f6c8e531d3689bfdc0f4dfa42e961a98a8da934c43f2b1957631d":
         delegatedCollabExit as CompilerArtifact,
 };
@@ -106,6 +109,10 @@ export const UNIFIED_CLAIM_TEMPLATE_ID =
  * {@link UNIFIED_CLAIM_TEMPLATE_ID}. */
 export const UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID =
     "d968cfdd04fd19572669ba502e4b597953cbcbb5c0790cf1077a32fc13708101";
+
+/** The Executor's `htlc_onchain_v2` pays `minClaimSat` and spends `claimFeeCapSat` after one confirmation. */
+export const UNIFIED_ONCHAIN_CLAIM_V2_TEMPLATE_ID =
+    "e3fd7b06a1e4e71b75bdb4a04a3a22895d96ec1234fc2921d3228df6bf7cfd01";
 
 /** The id of `collab_exit.json`, registered at startup like {@link UNIFIED_CLAIM_TEMPLATE_ID}. */
 export const COLLAB_EXIT_TEMPLATE_ID =

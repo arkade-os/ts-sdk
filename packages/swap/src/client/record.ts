@@ -22,7 +22,12 @@ import type { Outcome } from "./outcome";
 import type { Artifact, Instrument, Route } from "./route";
 import type { MarketRef, QuoteId, QuoteLeg } from "./quote";
 import { executorClaimOf } from "./offlineClaim";
-import { ASSET_SWAP_DIRECTED_NONCE_V2, ASSET_SWAP_V2, UNIFIED_HTLC_V1 } from "../rfq-contract";
+import {
+    ASSET_SWAP_DIRECTED_NONCE_V2,
+    ASSET_SWAP_V2,
+    UNIFIED_HTLC_V1,
+    UNIFIED_HTLC_V2,
+} from "../rfq-contract";
 
 /** Which family a record belongs to — what the drive's outcome table branches on without a read. */
 export type SwapFamily = "offer" | "rfq";
@@ -274,12 +279,14 @@ const CURRENT_OFFER_VERSIONS: ReadonlySet<string> = new Set([
  * undirected `asset-swap-v2` offer. */
 export const isCurrentContractVersion = (record: {
     readonly family?: SwapFamily;
+    readonly kind?: string;
     readonly contractVersion?: string;
     readonly binding?: { readonly version: string };
 }): boolean =>
     record.family === "offer"
         ? record.binding === undefined || CURRENT_OFFER_VERSIONS.has(record.binding.version)
-        : record.contractVersion === UNIFIED_HTLC_V1;
+        : record.contractVersion === UNIFIED_HTLC_V1 ||
+          (record.kind === "onchain_send" && record.contractVersion === UNIFIED_HTLC_V2);
 
 // ── §D's codec, at the record boundary and nowhere else ──
 

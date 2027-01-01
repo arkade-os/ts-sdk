@@ -1,0 +1,446 @@
+{
+  "formatVersion": 1,
+  "contractName": "UnifiedHTLC",
+  "constructorInputs": [
+    {
+      "name": "sender",
+      "type": "pubkey"
+    },
+    {
+      "name": "receiver",
+      "type": "pubkey"
+    },
+    {
+      "name": "preimageHash",
+      "type": "bytes20"
+    },
+    {
+      "name": "refundLocktime",
+      "type": "int"
+    },
+    {
+      "name": "claimDelay",
+      "type": "int"
+    },
+    {
+      "name": "jointRefundDelay",
+      "type": "int"
+    },
+    {
+      "name": "soloRefundDelay",
+      "type": "int"
+    },
+    {
+      "name": "receiverScript",
+      "type": "ScriptPubKey"
+    },
+    {
+      "name": "senderScript",
+      "type": "bytes32"
+    },
+    {
+      "name": "minClaimSat",
+      "type": "int"
+    },
+    {
+      "name": "claimFeeCapSat",
+      "type": "int"
+    },
+    {
+      "name": "asset",
+      "type": "AssetId"
+    },
+    {
+      "name": "minAssetAmount",
+      "type": "int"
+    }
+  ],
+  "functions": [
+    {
+      "name": "payReceiver",
+      "arkade": {
+        "inputs": [],
+        "asm": [
+          "OP_PUSHCURRENTINPUTINDEX",
+          "0x74797065",
+          "OP_INSPECTINTENTMESSAGE",
+          "OP_DUP",
+          "OP_IF",
+          "OP_VERIFY",
+          "0x7265676973746572",
+          "OP_EQUALVERIFY",
+          "0x6f6e636861696e5f6f75747075745f696e64657865732e30",
+          "OP_INSPECTINTENTMESSAGE",
+          "OP_NOT",
+          "OP_VERIFY",
+          "OP_DROP",
+          "OP_DUP",
+          "OP_1",
+          "OP_NUMEQUALVERIFY",
+          "OP_0",
+          "OP_NIP",
+          "OP_ELSE",
+          "OP_2DROP",
+          "OP_ENDIF",
+          "OP_DUP",
+          "OP_4",
+          "OP_0",
+          "OP_TUNNEL",
+          "OP_VERIFY",
+          "OP_DUP",
+          "OP_INSPECTOUTPUTSCRIPTPUBKEY",
+          "<receiverScript.version>",
+          "OP_NUMEQUALVERIFY",
+          "<receiverScript.program>",
+          "OP_EQUALVERIFY",
+          "<minClaimSat>",
+          "OP_OVER",
+          "OP_INSPECTOUTPUTVALUE",
+          "OP_OVER",
+          "OP_NUMEQUALVERIFY",
+          "<claimFeeCapSat>",
+          "OP_ADD",
+          "OP_PUSHCURRENTINPUTINDEX",
+          "OP_INSPECTINPUTVALUE",
+          "OP_NUMEQUALVERIFY",
+          "<minAssetAmount>",
+          "OP_DUP",
+          "OP_0",
+          "OP_GREATERTHAN",
+          "OP_IF",
+          "OP_SWAP",
+          "<asset.txid>",
+          "<asset.gidx>",
+          "OP_INSPECTOUTASSETLOOKUP",
+          "OP_VERIFY",
+          "OP_SWAP",
+          "OP_GREATERTHANOREQUAL",
+          "OP_VERIFY",
+          "OP_ELSE",
+          "OP_2DROP",
+          "OP_ENDIF",
+          "OP_1"
+        ]
+      },
+      "leaves": [
+        {
+          "name": "nonInteractiveClaim",
+          "witness": [
+            {
+              "name": "preimage",
+              "type": "bytes32",
+              "encoding": "raw-32"
+            },
+            {
+              "name": "operatorSig",
+              "type": "signature",
+              "encoding": "schnorr-64",
+              "injected": true
+            }
+          ],
+          "asm": [
+            "OP_SIZE",
+            "32",
+            "OP_EQUALVERIFY",
+            "OP_HASH160",
+            "<preimageHash>",
+            "OP_EQUAL",
+            "OP_VERIFY",
+            "<OPERATOR_KEY:payReceiver>",
+            "OP_CHECKSIG"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "paySender",
+      "arkade": {
+        "inputs": [],
+        "asm": [
+          "OP_PUSHCURRENTINPUTINDEX",
+          "0x74797065",
+          "OP_INSPECTINTENTMESSAGE",
+          "OP_DUP",
+          "OP_IF",
+          "OP_VERIFY",
+          "0x7265676973746572",
+          "OP_EQUALVERIFY",
+          "0x6f6e636861696e5f6f75747075745f696e64657865732e30",
+          "OP_INSPECTINTENTMESSAGE",
+          "OP_NOT",
+          "OP_VERIFY",
+          "OP_DROP",
+          "OP_DUP",
+          "OP_1",
+          "OP_NUMEQUALVERIFY",
+          "OP_0",
+          "OP_NIP",
+          "OP_ELSE",
+          "OP_2DROP",
+          "OP_ENDIF",
+          "OP_DUP",
+          "OP_INSPECTOUTPUTSCRIPTPUBKEY",
+          "OP_1",
+          "OP_NUMEQUALVERIFY",
+          "<senderScript>",
+          "OP_EQUALVERIFY",
+          "OP_DUP",
+          "OP_INSPECTOUTPUTVALUE",
+          "OP_PUSHCURRENTINPUTINDEX",
+          "OP_INSPECTINPUTVALUE",
+          "OP_GREATERTHANOREQUAL",
+          "OP_VERIFY",
+          "OP_4",
+          "OP_0",
+          "OP_TUNNEL"
+        ]
+      },
+      "leaves": [
+        {
+          "name": "nonInteractiveRefund",
+          "witness": [
+            {
+              "name": "receiverSig",
+              "type": "signature",
+              "encoding": "schnorr-64"
+            },
+            {
+              "name": "operatorSig",
+              "type": "signature",
+              "encoding": "schnorr-64",
+              "injected": true
+            }
+          ],
+          "asm": [
+            "<receiver>",
+            "OP_CHECKSIGVERIFY",
+            "<OPERATOR_KEY:paySender>",
+            "OP_CHECKSIG"
+          ]
+        },
+        {
+          "name": "nonInteractiveRefundWithoutReceiver",
+          "witness": [
+            {
+              "name": "operatorSig",
+              "type": "signature",
+              "encoding": "schnorr-64",
+              "injected": true
+            }
+          ],
+          "asm": [
+            "<refundLocktime>",
+            "OP_CHECKLOCKTIMEVERIFY",
+            "OP_DROP",
+            "<OPERATOR_KEY:paySender>",
+            "OP_CHECKSIG"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "claim",
+      "leaves": [
+        {
+          "name": "claim",
+          "witness": [
+            {
+              "name": "preimage",
+              "type": "bytes32",
+              "encoding": "raw-32"
+            },
+            {
+              "name": "receiverSig",
+              "type": "signature",
+              "encoding": "schnorr-64"
+            },
+            {
+              "name": "operatorSig",
+              "type": "signature",
+              "encoding": "schnorr-64",
+              "injected": true
+            }
+          ],
+          "asm": [
+            "OP_SIZE",
+            "32",
+            "OP_EQUALVERIFY",
+            "OP_HASH160",
+            "<preimageHash>",
+            "OP_EQUAL",
+            "OP_VERIFY",
+            "<receiver>",
+            "OP_CHECKSIGVERIFY",
+            "<OPERATOR_KEY>",
+            "OP_CHECKSIG"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "refund",
+      "leaves": [
+        {
+          "name": "refund",
+          "witness": [
+            {
+              "name": "senderSig",
+              "type": "signature",
+              "encoding": "schnorr-64"
+            },
+            {
+              "name": "receiverSig",
+              "type": "signature",
+              "encoding": "schnorr-64"
+            },
+            {
+              "name": "operatorSig",
+              "type": "signature",
+              "encoding": "schnorr-64",
+              "injected": true
+            }
+          ],
+          "asm": [
+            "<sender>",
+            "OP_CHECKSIGVERIFY",
+            "<receiver>",
+            "OP_CHECKSIGVERIFY",
+            "<OPERATOR_KEY>",
+            "OP_CHECKSIG"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "refundWithoutReceiver",
+      "leaves": [
+        {
+          "name": "refundWithoutReceiver",
+          "witness": [
+            {
+              "name": "senderSig",
+              "type": "signature",
+              "encoding": "schnorr-64"
+            },
+            {
+              "name": "operatorSig",
+              "type": "signature",
+              "encoding": "schnorr-64",
+              "injected": true
+            }
+          ],
+          "asm": [
+            "<refundLocktime>",
+            "OP_CHECKLOCKTIMEVERIFY",
+            "OP_DROP",
+            "<sender>",
+            "OP_CHECKSIGVERIFY",
+            "<OPERATOR_KEY>",
+            "OP_CHECKSIG"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "unilateralClaim",
+      "leaves": [
+        {
+          "name": "unilateralClaim",
+          "witness": [
+            {
+              "name": "preimage",
+              "type": "bytes32",
+              "encoding": "raw-32"
+            },
+            {
+              "name": "receiverSig",
+              "type": "signature",
+              "encoding": "schnorr-64"
+            }
+          ],
+          "asm": [
+            "OP_SIZE",
+            "32",
+            "OP_EQUALVERIFY",
+            "OP_HASH160",
+            "<preimageHash>",
+            "OP_EQUAL",
+            "OP_VERIFY",
+            "<claimDelay>",
+            "OP_CHECKSEQUENCEVERIFY",
+            "OP_DROP",
+            "<receiver>",
+            "OP_CHECKSIG"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "unilateralRefund",
+      "leaves": [
+        {
+          "name": "unilateralRefund",
+          "witness": [
+            {
+              "name": "senderSig",
+              "type": "signature",
+              "encoding": "schnorr-64"
+            },
+            {
+              "name": "receiverSig",
+              "type": "signature",
+              "encoding": "schnorr-64"
+            }
+          ],
+          "asm": [
+            "<jointRefundDelay>",
+            "OP_CHECKSEQUENCEVERIFY",
+            "OP_DROP",
+            "<sender>",
+            "OP_CHECKSIGVERIFY",
+            "<receiver>",
+            "OP_CHECKSIG"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "unilateralRefundWithoutReceiver",
+      "leaves": [
+        {
+          "name": "unilateralRefundWithoutReceiver",
+          "witness": [
+            {
+              "name": "senderSig",
+              "type": "signature",
+              "encoding": "schnorr-64"
+            }
+          ],
+          "asm": [
+            "<soloRefundDelay>",
+            "OP_CHECKSEQUENCEVERIFY",
+            "OP_DROP",
+            "<sender>",
+            "OP_CHECKSIG"
+          ]
+        }
+      ]
+    }
+  ],
+  "codeHash": "sha256:d2bad8c31870ce032df7b6369be97a83b84819515e183cecf159f6a45de9f50b",
+  "source": {
+    "entry": "unified-htlc-v2.ark",
+    "files": {
+      "unified-htlc-v2.ark": "pragma arkade ^0.3.0;\n\ncontract UnifiedHTLC(\n  pubkey sender,\n  pubkey receiver,\n  bytes20 preimageHash,\n  int refundLocktime,\n  int claimDelay,\n  int jointRefundDelay,\n  int soloRefundDelay,\n  ScriptPubKey receiverScript,\n  bytes32 senderScript,\n  int minClaimSat,\n  int claimFeeCapSat,\n  AssetId asset,\n  int minAssetAmount\n) {\n  private function payoutIndex() int {\n    int i = this.activeInputIndex;\n    if (tx.proof.has(\"type\")) {\n      require(tx.proof.field(\"type\") == \"register\");\n      require(!tx.proof.has(\"onchain_output_indexes.0\"));\n      // Input 0 of a registration proof is its message input, so the first spent input is 1.\n      require(i == 1);\n      i = 0;\n    }\n    return i;\n  }\n\n  function payReceiver() {\n    int i = payoutIndex();\n    let paid = tx.outputs[i].script;\n    require(paid == receiverScript);\n    require(tx.input.current.value == minClaimSat + claimFeeCapSat);\n    require(tx.outputs[i].value == minClaimSat);\n    require(this.tunnel(i, {script: false, value: false, assets: true}));\n    if (minAssetAmount > 0) {\n      require(tx.outputs[i].assets.lookup(asset) >= minAssetAmount);\n    }\n  }\n\n  function paySender() {\n    int i = payoutIndex();\n    let paid = tx.outputs[i].script;\n    require(paid.version == 1);\n    require(paid.program == senderScript);\n    require(tx.outputs[i].value >= tx.input.current.value);\n    require(this.tunnel(i, {script: false, value: false, assets: true}));\n  }\n\n  function claim(bytes32 preimage, signature receiverSig, signature operatorSig) tapscript {\n    require(hash160(preimage) == preimageHash);\n    require(checkMultisig([receiver, operator], [receiverSig, operatorSig]));\n  }\n\n  function refund(signature senderSig, signature receiverSig, signature operatorSig) tapscript {\n    require(checkMultisig([sender, receiver, operator], [senderSig, receiverSig, operatorSig]));\n  }\n\n  function refundWithoutReceiver(signature senderSig, signature operatorSig) tapscript {\n    require(after(refundLocktime));\n    require(checkMultisig([sender, operator], [senderSig, operatorSig]));\n  }\n\n  function unilateralClaim(bytes32 preimage, signature receiverSig) tapscript {\n    require(hash160(preimage) == preimageHash);\n    require(older(claimDelay));\n    require(checkSig(receiverSig, receiver));\n  }\n\n  function unilateralRefund(signature senderSig, signature receiverSig) tapscript {\n    require(older(jointRefundDelay));\n    require(checkMultisig([sender, receiver], [senderSig, receiverSig]));\n  }\n\n  function unilateralRefundWithoutReceiver(signature senderSig) tapscript {\n    require(older(soloRefundDelay));\n    require(checkSig(senderSig, sender));\n  }\n\n  function nonInteractiveClaim(bytes32 preimage, signature operatorSig) tapscript {\n    require(hash160(preimage) == preimageHash);\n    require(checkSig(operatorSig, tweak(operator, payReceiver)));\n  }\n\n  function nonInteractiveRefund(signature receiverSig, signature operatorSig) tapscript {\n    require(checkMultisig([receiver, tweak(operator, paySender)], [receiverSig, operatorSig]));\n  }\n\n  function nonInteractiveRefundWithoutReceiver(signature operatorSig) tapscript {\n    require(after(refundLocktime));\n    require(checkSig(operatorSig, tweak(operator, paySender)));\n  }\n}\n"
+    }
+  },
+  "compiler": {
+    "name": "arkadec",
+    "version": "0.3.1",
+    "options": {
+      "optimize": true
+    }
+  },
+  "updatedAt": "2026-12-29T22:06:48.287+00:00",
+  "fingerprint": "sha256:d45c33c6f37d34a351d93e08286a44e2988a677125934adda2989b2e9810d9bb"
+}

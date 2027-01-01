@@ -142,7 +142,7 @@ artifact is an invoice whose claim secret has to be durable before a payer can a
 off it would show a payer an invoice this client could not yet claim; the verb removes the
 ordering from the caller.
 
-New Lightning and Arkade-to-Bitcoin HTLC quotes require `unified-htlc-v1` and an operator
+Lightning quotes require `unified-htlc-v1`. Bitcoin withdrawals negotiate v1 or v2. Both need an operator
 whose signer runs Arkade Script. A solver that doesn't offer the version refuses the quote
 (`contract_version_unsupported`); one that predates contract versions answers with an unversioned
 quote, which the client rejects. Either way nothing is funded. The client claims incoming
@@ -171,13 +171,34 @@ that trusts it with, and for the claim template it must have registered.
 `corridors.onchain.executor` does the same for a withdrawal's Bitcoin HTLC, after the lockup is
 funded. The Executor claims after one confirmation, so only a quote asking for one is delegated.
 
-Arkade-to-Bitcoin withdrawals through the client are currently unavailable: no released solver
-serves unified Bitcoin quotes yet, so they are refused before funding, as above. The rest of
-this section applies once one does.
+The client needs a Bitcoin chain source to verify a v2 payout even when the Executor claims.
+`createSwapClient` uses the network's default provider. Setting `corridors.onchain.chain` to
+`null` disables the route and stops the client from monitoring restored withdrawals.
+If the swap manager reports a missing `ChainSource`, check the Bitcoin transaction before
+sending again. The recipient may already have been paid.
 
-Bitcoin withdrawals require a Taproot destination. Quotes bind a claim fee budget in sats.
-With a fixed receive amount, the
-client asks the solver to lock the payout plus that budget. The default claim uses the full
+Bitcoin withdrawals support P2WPKH, P2WSH, P2TR, P2SH and P2PKH. See
+[`RfqAuctionPolicy.onchainHtlcVersion`](https://github.com/arkade-os/ts-sdk/blob/1202a0d01181912885a9fc1953ffed367799b2be/packages/swap/src/client/policy.ts#L25-L27)
+for the version defaults. V1 delegation may pay more than the minimum when the Executor
+spends less than the fee budget. For v2, the Executor administrator must
+[register the artifact and the `htlc_onchain_v2` template](https://github.com/arkade-os/executor/blob/5e67b1f93350f799c74d284ee103b247a36f33ef/README.md#register-an-exact-bitcoin-claim)
+during deployment, before accepting delegations. If delegation is unavailable, keep the
+client online to claim.
+
+If every attempted solver refuses the contract version, `router.route()` can quote an exit.
+Check `railId` and `minAmount` before sending. A collaborative exit can pay less than `amount`.
+
+For an exact bridge deposit, call `client.quote()` directly or select the `onchain-swap`
+option from `router.options()`. Set `policy.rfq.onchainHtlcVersion` to `"unified-htlc-v2"`
+even for Taproot and request the deposit in sats with `amountOn: "take"`. Use a fresh address
+on the correct network and a quote that allows enough time for funding, confirmation and claim.
+The built-in claim pays one destination. Routes that require a separate memo output, an asset
+transfer or an additional payment need a different transaction. Check the operator's boarding
+delay against the wallet's refund window before offering this route.
+
+Quotes bind a claim fee budget in sats. See [`onchainSwapRail`](https://github.com/arkade-os/ts-sdk/blob/1202a0d01181912885a9fc1953ffed367799b2be/packages/swap/src/payment/onchainSwap.ts#L53-L60)
+for optional fee and lockup metadata. With a fixed receive amount, the client asks the solver
+to lock the payout plus that budget. The default claim uses the full
 budget as miner fee and arkd co-signs it once the fill is claimable. The budget is priced from
 `corridors.onchain.claimFeeRateSatVb`, or from the L1 source's live estimate plus 50% where that
 is higher. The headroom covers fees that rise between quote and claim, and is paid whether or not
@@ -186,6 +207,11 @@ configured and live rates is refused before funding, and the claim itself refuse
 preimage while the budget is below it. `policy.rfq.onchainHtlcMaxNetworkFeeSat` sets the budget
 directly. For manual claim mode, set the rate to `null` and supply an explicit budget.
 A custom `corridors.onchain.claim` builder takes precedence over the built-in claim.
+
+For a manual v2 claim, including a unilateral claim after `claimDelay`, pay exactly
+`minClaimSat` to `payoutPkScript` at the same output index as the input spending the HTLC.
+If the amount, script or index differs, the SDK cannot mark the withdrawal settled even
+after confirmation. Inspect the transaction spending the HTLC and reconcile the payment manually.
 
 ### One call instead of two
 

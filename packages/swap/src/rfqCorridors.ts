@@ -17,7 +17,7 @@ import {
     type CovenantOnchainHtlc,
     type OnchainHtlcTerms,
 } from "./unifiedOnchainHtlc";
-import { UNIFIED_HTLC_V1 } from "./rfq-contract";
+import { UNIFIED_HTLC_V1, UNIFIED_HTLC_V2 } from "./rfq-contract";
 import type { LightningReceiveSwap, OnchainSendSwap, RfqSwap } from "./swapManager";
 
 /**
@@ -188,7 +188,10 @@ const OnchainSendCorridor: RfqCorridorHandler<OnchainSendProfile> = {
 
     hydrate(profile, { contractVersion }) {
         const terms = profile.onchainHtlc;
-        if (terms === undefined || contractVersion !== UNIFIED_HTLC_V1) {
+        if (
+            terms === undefined ||
+            (contractVersion !== UNIFIED_HTLC_V1 && contractVersion !== UNIFIED_HTLC_V2)
+        ) {
             throw new Error("onchain_send record's L1 terms do not match its contract version");
         }
         const { paymentHash } = hydrateHashlock(profile);
@@ -226,6 +229,7 @@ const OnchainSendCorridor: RfqCorridorHandler<OnchainSendProfile> = {
             terms,
             BigInt(profile.expectedAmount),
             profile.network,
+            contractVersion,
         );
         if (profile.payoutPkScript !== terms.payoutPkScript) {
             throw new Error("onchain_send record has inconsistent L1 payout scripts");

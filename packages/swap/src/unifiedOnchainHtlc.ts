@@ -16,7 +16,7 @@ import {
     L1_NETWORKS,
     LOCKTIME_THRESHOLD,
     ONCHAIN_CLAIM_MARGIN_SECONDS,
-    ONCHAIN_DUST_SATS,
+    bitcoinPayout,
     ONCHAIN_ORDER_MARGIN_SECONDS,
     ONCHAIN_SECONDS_PER_BLOCK,
     paymentHashOf,
@@ -27,9 +27,11 @@ import {
     type OnchainNetwork,
     type WatchedOnchainHtlc,
 } from "./onchainHtlc";
+import { UNIFIED_HTLC_V1, UNIFIED_HTLC_V2, type UnifiedHtlcVersion } from "./rfq-contract";
 
 /** Upper bound for a sats-only claim, including the covenant packet at maximum amount widths. */
 export const UNIFIED_ONCHAIN_CLAIM_VSIZE = 369;
+export const UNIFIED_V2_CLAIM_VSIZE = 365;
 
 export interface OnchainHtlcTerms {
     serverKey: string;
@@ -99,6 +101,7 @@ export function covenantOnchainHtlc(
     terms: OnchainHtlcTerms,
     expectedAmount: bigint,
     network: OnchainNetwork,
+    contractVersion: UnifiedHtlcVersion = UNIFIED_HTLC_V1,
 ): CovenantOnchainHtlc {
     if (
         !Number.isInteger(params.refundLocktime) ||
@@ -110,7 +113,9 @@ export function covenantOnchainHtlc(
     if (!Object.hasOwn(L1_NETWORKS, network)) throw new Error("unknown L1 network " + network);
     const claimFeeCapSat = decodeRfqAmount(terms.maxNetworkFee, "max_network_fee");
     const minClaimSat = expectedAmount - claimFeeCapSat;
-    if (claimFeeCapSat <= 0n || minClaimSat < ONCHAIN_DUST_SATS) {
+    const payoutPkScript = hex.decode(terms.payoutPkScript);
+    const payout = bitcoinPayout(payoutPkScript, contractVersion);
+    if (claimFeeCapSat <= 0n || minClaimSat < payout.dust) {
         throw new Error("unified HTLC fee must be positive and leave a relayable payout");
     }
     const paymentHash = hex.decode(params.paymentHash);
@@ -126,7 +131,8 @@ export function covenantOnchainHtlc(
         jointRefundDelay: refundDelay,
         soloRefundDelay: refundDelay,
         claimDelay: seconds(terms.claimDelay, "htlc_claim_delay"),
-        receiverScript: taprootProgram(hex.decode(terms.payoutPkScript), "payout_pk_script"),
+        receiverScript: payout.program,
+        ...(contractVersion === UNIFIED_HTLC_V2 ? { payoutPkScript } : {}),
         senderScript: taprootProgram(hex.decode(terms.refundPkScript), "htlc_refund_pk_script"),
         minClaimSat,
         claimFeeCapSat,
@@ -152,6 +158,7 @@ export function deriveCovenantOnchainSend(input: {
     paymentHash: string;
     l1Network: OnchainNetwork;
     takeAmount: bigint;
+    contractVersion?: UnifiedHtlcVersion;
 }) {
     const { profile } = input;
     const { htlc_pubkey, htlc_locktime, min_confirmations } = profile;
@@ -170,7 +177,13 @@ export function deriveCovenantOnchainSend(input: {
         refundLocktime: htlc_locktime,
     };
     return {
-        htlc: covenantOnchainHtlc(htlcParams, onchainHtlc, input.takeAmount, input.l1Network),
+        htlc: covenantOnchainHtlc(
+            htlcParams,
+            onchainHtlc,
+            input.takeAmount,
+            input.l1Network,
+            input.contractVersion,
+        ),
         htlcParams,
         onchainHtlc,
         htlcLocktime: htlc_locktime,
@@ -234,14 +247,17 @@ async function buildCovenantOnchainClaim(
     });
     const contract = new arkade.ArkadeContract(
         runtime,
-        UnifiedHTLC.program,
+        UnifiedHTLC.programFor(covenant),
         UnifiedHTLC.args(covenant),
         { operatorKey: covenant.operatorKey },
     );
     const tx = await contract.functions
         .nonInteractiveClaim({ tapscript: [preimage] })
         .from({ txid: utxo.txid, vout: utxo.vout, value: toSafeNumber(utxo.amount, "L1 funding") })
-        .to(hex.decode("5120" + hex.encode(covenant.receiverScript)), payout)
+        .to(
+            covenant.payoutPkScript ?? hex.decode("5120" + hex.encode(covenant.receiverScript)),
+            payout,
+        )
         .onchainFee(covenant.claimFeeCapSat)
         .buildOnchain();
 
@@ -315,6 +331,9 @@ export async function claimCovenantOnchainFill(input: {
     const { covenant } = htlc;
     const payout = utxo.amount - covenant.claimFeeCapSat;
     if (payout < covenant.minClaimSat) throw new Error("HTLC funding is below the quoted amount");
+    if (covenant.payoutPkScript !== undefined && payout > covenant.minClaimSat) {
+        throw new Error("HTLC funding exceeds the quoted amount");
+    }
     const [info, funding] = await Promise.all([
         wallet.getOperatorInfo(),
         getRawTransaction(utxo.txid),

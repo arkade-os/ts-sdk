@@ -8,6 +8,7 @@
  * amount may be pinned; two is `AmountMismatch`, thrown here so nothing is disclosed.
  */
 import type { NetworkName } from "@arkade-os/sdk";
+import { payoutDustForAddress } from "../onchainHtlc";
 import {
     canonicalAssetId,
     toDiscoveryLeg,
@@ -126,6 +127,15 @@ export const resolveRoute = async (
     if (input.to !== undefined && claimed === undefined) {
         // e.g. an LNURL: core classified it but no corridor serves it.
         throw new UnsupportedRoute(`no corridor serves ${JSON.stringify(input.to)}`);
+    }
+    const version = deps.policy?.rfq?.onchainHtlcVersion;
+    if (
+        version !== undefined &&
+        claimed?.corridor === "onchain" &&
+        claimed.instrument.kind === "address" &&
+        payoutDustForAddress(claimed.instrument.address, version) === undefined
+    ) {
+        throw new UnsupportedRoute("Bitcoin payout script does not match the HTLC version");
     }
     if (claimed?.corridor === "arkade") {
         // A plain Arkade payment belongs to core's `ark` rail, not a covenant (spec §5).

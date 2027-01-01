@@ -17,7 +17,7 @@ import type { BatchFinalizationEvent } from "../src/providers/ark";
 const NETWORK = networks.regtest;
 
 const PAST = new Date("2026-01-01T00:00:00.000Z");
-const FUTURE = new Date("2027-01-01T00:00:00.000Z");
+const FUTURE = new Date(Date.now() + 86_400_000);
 const DELEGATE_AT = new Date("2026-06-01T00:00:00.000Z");
 
 const key = (seed: number) => schnorr.getPublicKey(new Uint8Array(32).fill(seed));

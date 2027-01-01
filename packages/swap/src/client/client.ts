@@ -13,7 +13,7 @@ import {
     type IWallet,
 } from "@arkade-os/sdk";
 import { collectSwapRecords, type AssetSwapRepository } from "../repository";
-import { l1ScriptForAddress, ONCHAIN_DUST_SATS, taprootProgram } from "../onchainHtlc";
+import { bitcoinPayout, l1ScriptForAddress, ONCHAIN_DUST_SATS } from "../onchainHtlc";
 import { resolveReceivePkScript } from "../offer";
 import { l1NetworkFromArk } from "../rfq";
 import type { SwapOperator } from "../refund";
@@ -585,12 +585,14 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
             }
             const routed = await withSnapshot(captured, snapshot);
             const payout = routed.take.instrument;
-            if (routed.pair === "arkade->onchain" && payout?.kind === "address") {
-                taprootProgram(
-                    l1ScriptForAddress(payout.address, l1NetworkFromArk(base.networkName)),
-                    "payout_pk_script (payout_not_taproot)",
-                );
-            }
+            const destination =
+                routed.pair === "arkade->onchain" && payout?.kind === "address"
+                    ? bitcoinPayout(
+                          l1ScriptForAddress(payout.address, l1NetworkFromArk(base.networkName)),
+                          config.policy?.rfq?.onchainHtlcVersion,
+                          corridors.get("onchain").deps.executor !== undefined,
+                      )
+                    : undefined;
             if (
                 routed.pair !== "arkade->arkade" &&
                 (!isBtcAsset(routed.give.asset) || !isBtcAsset(routed.take.asset))
@@ -632,6 +634,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                 routed.amount,
                 corridors,
                 config.policy,
+                destination?.contractVersions,
             );
             const windowMs = options.windowMs ?? config.policy?.rfq?.windowMs ?? 3_000;
             if (!Number.isSafeInteger(windowMs) || windowMs < 1 || windowMs > 30_000)
@@ -676,7 +679,10 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
                     )
                         continue;
                     // The directed quote refuses a payout under dust once the claim budget is out.
-                    if (claimFee !== undefined && bid.toAmount - claimFee < ONCHAIN_DUST_SATS)
+                    if (
+                        claimFee !== undefined &&
+                        bid.toAmount - claimFee < (destination?.dust ?? ONCHAIN_DUST_SATS)
+                    )
                         continue;
                     let checked: ReturnType<typeof openBidCandidates>;
                     try {

@@ -1,13 +1,16 @@
+import { OutScript } from "@scure/btc-signer";
+import { equalBytes, sha256 } from "@scure/btc-signer/utils.js";
 import { type CompilerArtifact, programFromArtifact } from "../../arkade/artifact";
 import { ArkadeProgramScript, type ArkadeParamValue, type Program } from "../../arkade/program";
 import { timelockToSequence } from "../../utils/timelock";
 import type { RelativeTimelock } from "../tapscript";
 import artifact from "./unified-htlc.json";
+import bitcoinV2 from "./unified-htlc-v2.json";
 
 const LOCKTIME_THRESHOLD = 500_000_000n;
 const MAX_SATOSHIS = 2_100_000_000_000_000n;
 
-/** A nine-leaf HTLC with rail-specific timing validation and a shared Taproot tree. */
+/** A nine-leaf HTLC with rail-specific timing validation. */
 export namespace UnifiedHTLC {
     interface Terms {
         sender: Uint8Array;
@@ -18,23 +21,63 @@ export namespace UnifiedHTLC {
         claimDelay: RelativeTimelock;
         jointRefundDelay: RelativeTimelock;
         soloRefundDelay: RelativeTimelock;
-        /** The pinned 32-byte Taproot output programs. */
         senderScript: Uint8Array;
+        /** The Taproot program on v1, or payoutProgram(payoutPkScript) on Bitcoin v2. */
         receiverScript: Uint8Array;
         minClaimSat: bigint;
         claimFeeCapSat: bigint;
-        /** Refused by {@link args} until the contract restricts a held asset group's other outputs
-         * (arkade-os/compiler#322). That rule changes the `codeHash`, and so the address of every
-         * lockup, Bitcoin-only ones included. */
+        /** Reserved for a contract that enforces asset conservation across the group. */
         asset?: { txid: Uint8Array; groupIndex: number; amount: bigint };
     }
 
     export type Options = Terms &
-        ({ rail: "arkade" } | { rail: "bitcoin"; minExitDelay: RelativeTimelock });
+        (
+            | { rail: "arkade" }
+            | {
+                  rail: "bitcoin";
+                  minExitDelay: RelativeTimelock;
+                  /** Raw v2 scriptPubKey. Set `receiverScript` to `payoutProgram(payoutPkScript)`. Omit for v1. */
+                  payoutPkScript?: Uint8Array;
+              }
+        );
 
     export const program: Program = programFromArtifact(artifact as CompilerArtifact, {
         singleOperatorKey: true,
     });
+
+    const bitcoinProgram = programFromArtifact(bitcoinV2 as CompilerArtifact, {
+        singleOperatorKey: true,
+    });
+
+    /** V2 non-interactive claims spend exactly `minClaimSat + claimFeeCapSat` and pay exactly `minClaimSat`. */
+    export function programFor(options: Options): Program {
+        return options.rail === "bitcoin" && options.payoutPkScript !== undefined
+            ? bitcoinProgram
+            : program;
+    }
+
+    function inspectPayout(script: Uint8Array) {
+        const output = OutScript.decode(script);
+        if (!equalBytes(script, OutScript.encode(output)))
+            throw new Error("Noncanonical Bitcoin payout");
+        switch (output.type) {
+            case "tr":
+                return { version: 1, program: output.pubkey };
+            case "wpkh":
+            case "wsh":
+                return { version: 0, program: output.hash };
+            case "sh":
+            case "pkh":
+                // OP_INSPECTOUTPUTSCRIPTPUBKEY hashes the entire legacy script, including its type.
+                return { version: -1, program: sha256(script) };
+            default:
+                throw new Error("Unsupported Bitcoin payout");
+        }
+    }
+
+    export function payoutProgram(pkScript: Uint8Array): Uint8Array {
+        return inspectPayout(pkScript).program;
+    }
 
     export function args(options: Options): Record<string, ArkadeParamValue> {
         const { refundLocktime, claimDelay, jointRefundDelay, soloRefundDelay } = options;
@@ -48,9 +91,7 @@ export namespace UnifiedHTLC {
             throw new Error("UnifiedHTLC: claimFeeCapSat must be a nonnegative Bitcoin amount");
         }
         if (options.asset) {
-            throw new Error(
-                "UnifiedHTLC: asset lockups wait on the asset-group rule (arkade-os/compiler#322)",
-            );
+            throw new Error("UnifiedHTLC: v1 and v2 do not support asset lockups");
         }
         if (claimDelay.type !== jointRefundDelay.type || claimDelay.type !== soloRefundDelay.type) {
             throw new Error("UnifiedHTLC: all relative delays must use the same unit");
@@ -87,6 +128,13 @@ export namespace UnifiedHTLC {
             }
         }
 
+        const payout =
+            options.rail === "bitcoin" && options.payoutPkScript !== undefined
+                ? inspectPayout(options.payoutPkScript)
+                : undefined;
+        if (payout && !equalBytes(payout.program, options.receiverScript)) {
+            throw new Error("UnifiedHTLC: receiver program does not match payout script");
+        }
         return {
             sender: options.sender,
             receiver: options.receiver,
@@ -97,7 +145,12 @@ export namespace UnifiedHTLC {
             jointRefundDelay: jointRefundSequence,
             soloRefundDelay: soloRefundSequence,
             senderScript: options.senderScript,
-            receiverScript: options.receiverScript,
+            ...(payout
+                ? {
+                      "receiverScript.version": payout.version,
+                      "receiverScript.program": payout.program,
+                  }
+                : { receiverScript: options.receiverScript }),
             minClaimSat: options.minClaimSat,
             claimFeeCapSat: options.claimFeeCapSat,
             // A bound asset passes its txid byte-reversed, the order the asset lookup reads.
@@ -108,7 +161,7 @@ export namespace UnifiedHTLC {
     }
 
     export function script(options: Options): ArkadeProgramScript {
-        return new ArkadeProgramScript(program, args(options), {
+        return new ArkadeProgramScript(programFor(options), args(options), {
             operatorKey: options.operatorKey,
         });
     }

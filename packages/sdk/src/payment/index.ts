@@ -3,7 +3,7 @@ export * from "./predicates";
 export * from "./targets";
 export * from "./amount";
 export * from "./handle";
-export { PaymentRouter, AmbiguousRouteError } from "./router";
+export { PaymentRouter, AmbiguousRouteError, RailUnavailableError } from "./router";
 export { arkRail } from "./rails/ark";
 export { arkAssetRail, ASSET_CARRIER_SATS } from "./rails/arkAsset";
 export { onchainRail, walletFeeSource } from "./rails/onchain";

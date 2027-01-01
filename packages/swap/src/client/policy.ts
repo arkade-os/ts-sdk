@@ -4,6 +4,7 @@
  * Every active member runs BEFORE the RFQ round trip that discloses an invoice or an amount; a
  * policy that could only reject a quote after it arrived would be a preference.
  */
+import type { UnifiedHtlcVersion } from "../rfq-contract";
 import type { MarketCandidate } from "./market";
 import type { FeeCeiling } from "./verbs";
 import type { SolverRoutingPolicy } from "./solverRouting";
@@ -21,6 +22,9 @@ export interface RfqAuctionPolicy {
     /** Override the Bitcoin claim fee budget in sats. Default: priced from the configured L1 claim
      * rate, or from the live estimate plus 50% headroom where that is higher. */
     readonly onchainHtlcMaxNetworkFeeSat?: bigint;
+    /** Pin a single version. Non-Taproot requires v2. Taproot defaults to v1 without an Executor
+     * and offers v2 then v1 with one. Pin v2 for an exact delegated payout. */
+    readonly onchainHtlcVersion?: UnifiedHtlcVersion;
 }
 
 /**

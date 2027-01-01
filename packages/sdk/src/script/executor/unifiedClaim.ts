@@ -9,14 +9,17 @@ import {
     type Template,
     UNIFIED_CLAIM_TEMPLATE_ID,
     UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID,
+    UNIFIED_ONCHAIN_CLAIM_V2_TEMPLATE_ID,
     type Value,
 } from "./executorTemplate";
 import unifiedClaim from "./unified_claim.json";
 import unifiedOnchainClaim from "./unified_onchain_claim.json";
+import unifiedOnchainClaimV2 from "./unified_onchain_claim_v2.json";
 
 const CLAIM_TEMPLATES = {
     arkade: { id: UNIFIED_CLAIM_TEMPLATE_ID, doc: unifiedClaim as Template },
     bitcoin: { id: UNIFIED_ONCHAIN_CLAIM_TEMPLATE_ID, doc: unifiedOnchainClaim as Template },
+    bitcoinV2: { id: UNIFIED_ONCHAIN_CLAIM_V2_TEMPLATE_ID, doc: unifiedOnchainClaimV2 as Template },
 } as const;
 
 /** This Executor is not claiming the lockup, which leaves it to the receiver to claim. */
@@ -63,7 +66,11 @@ export function unifiedClaimDelegation(
     if (lockup.rail === "bitcoin" && lockup.asset !== undefined) {
         return refuse("the Executor claims no asset on the Bitcoin rail");
     }
-    const template = CLAIM_TEMPLATES[lockup.rail];
+    const payout = lockup.rail === "bitcoin" ? lockup.payoutPkScript : undefined;
+    if (payout !== undefined && lockup.claimFeeCapSat <= 0n) {
+        return refuse("a Bitcoin v2 claim needs a positive fee");
+    }
+    const template = CLAIM_TEMPLATES[payout === undefined ? lockup.rail : "bitcoinV2"];
     try {
         const args = UnifiedHTLC.args(lockup);
         const compressed = (key: Uint8Array) => concatBytes(Uint8Array.of(2), key);
@@ -76,6 +83,12 @@ export function unifiedClaimDelegation(
             joint_refund_delay: Number(args.jointRefundDelay),
             solo_refund_delay: Number(args.soloRefundDelay),
             receiver_program: lockup.receiverScript,
+            ...(payout === undefined
+                ? {}
+                : {
+                      receiver_version: Number(args["receiverScript.version"]),
+                      receiver_script: payout,
+                  }),
             sender_program: lockup.senderScript,
             min_claim_sat: Number(args.minClaimSat),
             claim_fee_cap_sat: Number(args.claimFeeCapSat),

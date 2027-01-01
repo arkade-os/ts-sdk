@@ -13,7 +13,7 @@ import {
     type IContractManager,
     type ArkTxInput,
 } from "@arkade-os/sdk";
-import { UNIFIED_HTLC_V1 } from "./rfq-contract";
+import { UNIFIED_HTLC_V1, UNIFIED_HTLC_V2 } from "./rfq-contract";
 
 export type SwapLockupScript = InstanceType<typeof arkade.ArkadeProgramScript>;
 
@@ -197,6 +197,8 @@ export async function lockupContractParams(
     lockupAddress: string,
     contractVersion?: string,
 ): Promise<Record<string, string>> {
+    // Only the Bitcoin leg changes in v2. Both versions register the same Arkade contract.
+    if (contractVersion === UNIFIED_HTLC_V2) contractVersion = UNIFIED_HTLC_V1;
     if (contractVersion !== undefined && contractVersion !== UNIFIED_HTLC_V1) {
         throw new Error(`unsupported HTLC contract version ${contractVersion}`);
     }

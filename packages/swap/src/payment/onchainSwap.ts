@@ -10,14 +10,20 @@
  */
 import type { PaymentRail, RouteQuote } from "@arkade-os/sdk";
 import {
+    RailUnavailableError,
     assertNoAssets,
+    assertNoSelection,
     assetsOf,
     btcTarget,
     resolveSendAmount,
+    selectionOf,
     tryResolveSendAmount,
 } from "@arkade-os/sdk";
-import { ONCHAIN_CLAIM_VSIZE, ONCHAIN_DUST_SATS, isTaprootAddress } from "../onchainHtlc";
+import { ONCHAIN_CLAIM_VSIZE, payoutDustForAddress } from "../onchainHtlc";
+import { SwapRefusal } from "../rfq";
+import { RFQ_CONTRACT_VERSION_UNSUPPORTED } from "../rfq-contract";
 import type { QuoteInput } from "../client/quote";
+import { SolverRoutesUnavailable } from "../client/solverRouting";
 import {
     quoteMeta,
     railAvailable,
@@ -27,6 +33,11 @@ import {
 } from "./swapRail";
 
 export const ONCHAIN_SWAP_RAIL = "onchain-swap";
+
+const refusedVersion = (error: unknown): boolean =>
+    error instanceof SwapRefusal &&
+    error.reason === "unsupported_payload" &&
+    error.errorCode === RFQ_CONTRACT_VERSION_UNSUPPORTED;
 
 /** Inputs of {@link claimFeeSats}. `onchainSwapRail` only validates the rate: the client's
  * `corridors.onchain` sets the fee it pays. */
@@ -46,6 +57,7 @@ export const claimFeeSats = (deps: OnchainSwapRailDeps): bigint =>
  * `["ark", "lightning", "onchain-swap", "collab-exit", "onchain"]`. See
  * {@link createSwapPaymentRouter}.
  * Without `onchainClaimFee`, quotes omit `meta.claimFeeSats` and `meta.htlcAmountSats`.
+ * If every attempted solver refuses the contract version, the router can quote another rail.
  */
 export function onchainSwapRail(client: SwapRailClient, deps: OnchainSwapRailDeps): PaymentRail {
     if (!Number.isFinite(deps.claimFeeRateSatVb) || deps.claimFeeRateSatVb <= 0) {
@@ -65,16 +77,12 @@ export function onchainSwapRail(client: SwapRailClient, deps: OnchainSwapRailDep
 
         available: async (req) => {
             // BTC only: an Arkade asset has no L1 form, and paying the carrier sats delivers none.
-            if (assetsOf(req).length > 0) return false;
+            if (assetsOf(req).length > 0 || selectionOf(req) !== undefined) return false;
             const address = btcTarget(req.raw);
             if (address === undefined) return false;
-            // The covenant pays a v1 program, so any other destination would refuse at quote.
-            if (!isTaprootAddress(address)) return false;
-            // Amountless defers to `quote()`, where "an amount is required" belongs.
+            const dust = payoutDustForAddress(address);
             const amount = tryResolveSendAmount(req.raw, req.amount);
-            if (amount === undefined) return false;
-            // The payout IS the requested amount, so sub-dust is out of range here.
-            if (BigInt(amount) < ONCHAIN_DUST_SATS) return false;
+            if (dust === undefined || amount === undefined || BigInt(amount) < dust) return false;
             // The corridor validates the address's network, so a `tb1…` on mainnet drops here.
             return railAvailable(client, inputFor(address, amount));
         },
@@ -85,15 +93,32 @@ export function onchainSwapRail(client: SwapRailClient, deps: OnchainSwapRailDep
                 throw new Error(`${ONCHAIN_SWAP_RAIL}: the request carries no bitcoin address`);
             }
             assertNoAssets(ONCHAIN_SWAP_RAIL, req);
+            assertNoSelection(ONCHAIN_SWAP_RAIL, req);
             const amount = resolveSendAmount(ONCHAIN_SWAP_RAIL, req.raw, req.amount);
-            // Refused before the client is asked, so nothing is disclosed.
-            if (BigInt(amount) < ONCHAIN_DUST_SATS) {
+            const dust = payoutDustForAddress(address);
+            if (dust === undefined) {
+                throw new Error(`${ONCHAIN_SWAP_RAIL}: unsupported Bitcoin destination`);
+            }
+            if (BigInt(amount) < dust) {
                 throw new Error(
                     `${ONCHAIN_SWAP_RAIL}: a payout of ${amount} sat is under the ` +
-                        `${ONCHAIN_DUST_SATS} sat dust limit`,
+                        `${dust} sat dust limit`,
                 );
             }
-            const quote = await client.quote(inputFor(address, amount));
+            let quote;
+            try {
+                quote = await client.quote(inputFor(address, amount));
+            } catch (error) {
+                const declined =
+                    error instanceof SolverRoutesUnavailable
+                        ? error.attempts.length > 0 &&
+                          error.attempts.every((attempt) => refusedVersion(attempt.error))
+                        : refusedVersion(error);
+                if (!declined) throw error;
+                throw new RailUnavailableError("No solver accepted the Bitcoin HTLC version", {
+                    cause: error,
+                });
+            }
             // The built-in client guarantees this; a custom `SwapRailClient` may not.
             if (quote.take.amount !== BigInt(amount)) {
                 throw new Error(

@@ -13,7 +13,7 @@ import { hex } from "@scure/base";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { ArkadeContractHandler, UnifiedHTLC, arkade } from "@arkade-os/sdk";
 import { ripemd160 } from "@noble/hashes/legacy.js";
-import { UNIFIED_HTLC_V1 } from "../src/rfq-contract";
+import { UNIFIED_HTLC_V1, UNIFIED_HTLC_V2 } from "../src/rfq-contract";
 import { covenantOnchainHtlc } from "../src/unifiedOnchainHtlc";
 import { onchainSendProfile } from "../src/rfqCorridors";
 import {
@@ -367,6 +367,13 @@ describe("an onchain-send record carries its L1 half", () => {
         // the contract the request derived, not merely a well-formed one
         expect(onchain.htlc.address).toBe(L1_HTLC.address);
         expect(onchain.minConfirmations).toBe(2);
+    });
+
+    it("refuses a restored contract version that derives a different Taproot HTLC", () => {
+        const record = createRfqSwapRecord(onchainOrigin, onchainSwap());
+        expect(() =>
+            rebuildRfqSwap({ ...record, contractVersion: UNIFIED_HTLC_V2 }, SEND_LOCKUP.params),
+        ).toThrow(/not this swap's/);
     });
 
     it("restores the claim attempts it saved", () => {

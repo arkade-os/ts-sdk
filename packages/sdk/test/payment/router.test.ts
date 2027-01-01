@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { PaymentRouter, AmbiguousRouteError } from "../../src/payment/router";
+import { PaymentRouter, AmbiguousRouteError, RailUnavailableError } from "../../src/payment/router";
 import type { PaymentRail, PaymentRequest, RouterContext } from "../../src/payment/types";
 
 /** A fake rail with no Wallet dependency — exercises the registry/ranking only. */
@@ -53,6 +53,42 @@ describe("PaymentRouter", () => {
         const r = new PaymentRouter(ctx).use(rail("onchain", true)).use(rail("ark", true));
         const quote = await r.route({ raw: "x" }, { priority: ["ark", "onchain"] });
         expect(quote.railId).toBe("ark");
+    });
+
+    it("tries the next ranked quote only when a rail declines", async () => {
+        const first = rail("first", true);
+        const declined = new RailUnavailableError("unsupported route");
+        first.quote = vi.fn().mockRejectedValue(declined);
+        const last = rail("last", true);
+        const unused = vi.spyOn(last, "quote");
+        const r = new PaymentRouter(ctx).use(last).use(rail("second", true)).use(first);
+        const prefs = { priority: ["first", "second"] };
+        const req = { raw: "x" };
+        expect((await r.route(req, prefs)).railId).toBe("second");
+        expect(first.quote).toHaveBeenCalledOnce();
+        await expect((await r.options(req, prefs))[0].quote()).rejects.toBe(declined);
+        expect(unused).not.toHaveBeenCalled();
+    });
+
+    it("propagates ordinary quote errors without trying another rail", async () => {
+        const first = rail("first", true);
+        const failure = new Error("invalid quote");
+        first.quote = vi.fn().mockRejectedValue(failure);
+        const next = rail("next", true);
+        const unused = vi.spyOn(next, "quote");
+        const r = new PaymentRouter(ctx).use(first).use(next);
+        await expect(r.route({ raw: "x" })).rejects.toBe(failure);
+        expect(unused).not.toHaveBeenCalled();
+    });
+
+    it("returns the last refusal when every eligible rail declines", async () => {
+        const first = rail("first", true);
+        const last = rail("last", true);
+        const failure = new RailUnavailableError("last");
+        first.quote = vi.fn().mockRejectedValue(new RailUnavailableError("first"));
+        last.quote = vi.fn().mockRejectedValue(failure);
+        const r = new PaymentRouter(ctx).use(first).use(last);
+        await expect(r.route({ raw: "x" })).rejects.toBe(failure);
     });
 
     it("route() throws when no rail matches", async () => {

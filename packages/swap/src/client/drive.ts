@@ -33,7 +33,6 @@ import { claimCovenantOnchainFill } from "../unifiedOnchainHtlc";
 import { RETIRABLE, retireSettledOfferContracts } from "../coverage";
 import { restoreOfferCoverage } from "../offer";
 import { LockupContractMissing, lockupContractParams, lockupTerms } from "../lockupContract";
-import { UNIFIED_HTLC_V1 } from "../rfq-contract";
 import { arkadeRefunder } from "../arkadeRefunder";
 import {
     LockupNeedsRecoveryError,
@@ -1055,7 +1054,7 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
                     const refundLocktime =
                         params === undefined
                             ? 0
-                            : v1.contractVersion === UNIFIED_HTLC_V1
+                            : isCurrentContractVersion(v1)
                               ? Number(
                                     lockupTerms(ArkadeContractHandler.createScript(params))
                                         .refundLocktime,
