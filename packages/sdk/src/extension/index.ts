@@ -241,6 +241,8 @@ function parsePacket(packetType: number, data: Uint8Array): ExtensionPacket {
             return Packet.fromBytes(data);
         case EmulatorPacket.PACKET_TYPE:
             return EmulatorPacket.fromBytes(data);
+        case EmulatorPacket.COMPRESSED_PACKET_TYPE:
+            return EmulatorPacket.fromBytes(data, true);
         default:
             return new UnknownPacket(packetType, data);
     }
