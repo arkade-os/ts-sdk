@@ -1393,6 +1393,31 @@ describe("RfqSwapManager — an onchain-send payout that has not confirmed", () 
         },
     );
 
+    it("requires fresh proof of a v2 payout after a failed chain read", async () => {
+        const claim = l1Spend(FILL, [new Uint8Array(64), PREIMAGE], PAYOUT, 1_000n);
+        const state: Parameters<typeof fakeChain>[0] = { spend: claim };
+        const m = manager({ chain: fakeChain(state), now: SAFE_NOW, spies: spies() });
+        await m.addSwap(claimedSwap({ htlc: htlcOf(UNIFIED_HTLC_V2), claimTxid: claim.txid }));
+        await m.poll();
+        const receipt = { state: "claimed", txid: claim.txid };
+        await expect(m.waitForSwapCompletion(RFQ_ID)).resolves.toEqual(receipt);
+
+        state.spend = null;
+        state.failUtxos = true;
+        await m.poll();
+        const completed = vi.fn();
+        const waiting = m.waitForSwapCompletion(RFQ_ID).then(completed);
+
+        state.failUtxos = false;
+        await m.poll();
+        expect(completed).not.toHaveBeenCalled();
+
+        state.spend = claim;
+        await m.poll();
+        await waiting;
+        expect(completed).toHaveBeenCalledWith(receipt);
+    });
+
     it("keeps watching a manual v2 claim until a replacement pays the quoted amount", async () => {
         const witness = [new Uint8Array(64), PREIMAGE];
         const manual = l1Spend(FILL, witness, PAYOUT, 400n);
