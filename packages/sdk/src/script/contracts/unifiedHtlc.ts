@@ -68,6 +68,7 @@ export namespace UnifiedHTLC {
                 return { version: 0, program: output.hash };
             case "sh":
             case "pkh":
+                // OP_INSPECTOUTPUTSCRIPTPUBKEY hashes the entire legacy script, including its type.
                 return { version: -1, program: sha256(script) };
             default:
                 throw new Error("Unsupported Bitcoin payout");

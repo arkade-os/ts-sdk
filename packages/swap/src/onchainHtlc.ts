@@ -328,6 +328,7 @@ export async function readOnchainHtlcSpend(
                 (item) => item.length === 32 && paymentHashOf(item) === htlc.paymentHash,
             ) ?? null;
         if (preimage) {
+            // A manual claim can pay elsewhere. Reporting a sweep would falsely signal a refund.
             if (index >= tx.outputsLength) return null;
             // Only a registration proof offsets the index. This is a Bitcoin spend.
             const output = tx.getOutput(index);

@@ -179,13 +179,15 @@ describe("classifyOnchainHtlc", () => {
         ["claimed", 98_999n, 99_000n, 1],
         ["unfunded", 99_000n, 98_999n, 1],
     ] as const)(
-        "classifies a batched v2 spend as %s using the matched input and output",
+        "classifies a batched v2 spend as %s even with the reversed txid at another input",
         async (expected, first, second, revealedAt) => {
+            const funding = { txid: "0123456789abcdef".repeat(4), vout: 3 };
+            const reversedTxid = hex.encode(hex.decode(funding.txid).reverse());
             const tx = new Transaction({ allowUnknownInputs: true });
             tx.addOutput({ script: PAYOUT, amount: first });
             tx.addOutput({ script: PAYOUT, amount: second });
-            tx.addInput({ txid: "22".repeat(32), index: 0 });
-            tx.addInput({ txid: UTXO.txid, index: UTXO.vout });
+            tx.addInput({ txid: reversedTxid, index: funding.vout });
+            tx.addInput({ txid: funding.txid, index: funding.vout });
             for (const i of [0, 1]) {
                 tx.updateInput(i, {
                     finalScriptWitness: [i === revealedAt ? PREIMAGE : new Uint8Array(64)],
@@ -194,7 +196,7 @@ describe("classifyOnchainHtlc", () => {
             const phase = await classifyOnchainHtlc(fakeChain({ spend: { txHex: tx.hex } }), {
                 htlc: htlc(LOCKTIME, "unified-htlc-v2"),
                 minConfirmations: 2,
-                funding: { txid: UTXO.txid, vout: UTXO.vout },
+                funding,
             });
             expect(phase.phase).toBe(expected);
             if (phase.phase === "claimed") expect(phase.preimage).toEqual(PREIMAGE);

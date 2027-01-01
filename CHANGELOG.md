@@ -251,6 +251,8 @@ style and have not been backfilled.
 
 ### Internal
 
+- **`@arkade-os/swap` tests Bitcoin recovery across replacement spends.** The tests check transaction ID byte order and verify that a manual v2 claim with a different payout leaves the manager watching for a matching replacement.
+
 - **Update `ws` and `js-yaml` within their current major versions.** The workspace audit flagged both dependency trees. The SDK test tools and `@arkade-os/solver-discovery` now pin `ws` 8.23.4, and the overrides keep React Native on the patched 7.x line.
 
 - **Solver discovery moves into the SDK workspace.** Maintain and release `@arkade-os/solver-discovery` here alongside the SDK and Swap. The registry continues to validate and publish solver cards and network indexes. CI type-checks its tests and verifies its publish shape.
