@@ -171,6 +171,12 @@ that trusts it with, and for the claim template it must have registered.
 `corridors.onchain.executor` does the same for a withdrawal's Bitcoin HTLC, after the lockup is
 funded. The Executor claims after one confirmation, so only a quote asking for one is delegated.
 
+The client needs a Bitcoin chain source to verify a v2 payout even when the Executor claims.
+`createSwapClient` uses the network's default provider. Setting `corridors.onchain.chain` to
+`null` disables the route and stops the client from monitoring restored withdrawals.
+If the swap manager reports a missing `ChainSource`, check the Bitcoin transaction before
+sending again. The recipient may already have been paid.
+
 Bitcoin withdrawals support P2WPKH, P2WSH, P2TR, P2SH and P2PKH. See
 [`RfqAuctionPolicy.onchainHtlcVersion`](https://github.com/arkade-os/ts-sdk/blob/1202a0d01181912885a9fc1953ffed367799b2be/packages/swap/src/client/policy.ts#L25-L27)
 for the version defaults. V1 delegation may pay more than the minimum when the Executor
@@ -201,6 +207,11 @@ configured and live rates is refused before funding, and the claim itself refuse
 preimage while the budget is below it. `policy.rfq.onchainHtlcMaxNetworkFeeSat` sets the budget
 directly. For manual claim mode, set the rate to `null` and supply an explicit budget.
 A custom `corridors.onchain.claim` builder takes precedence over the built-in claim.
+
+For a manual v2 claim, including a unilateral claim after `claimDelay`, pay exactly
+`minClaimSat` to `payoutPkScript` at the same output index as the input spending the HTLC.
+If the amount, script or index differs, the SDK cannot mark the withdrawal settled even
+after confirmation. Inspect the transaction spending the HTLC and reconcile the payment manually.
 
 ### One call instead of two
 

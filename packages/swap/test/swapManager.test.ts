@@ -1223,7 +1223,8 @@ describe("RfqSwapManager — the onchain-send L1 half", () => {
 
             expect(swap.state).toBe("failed");
             expect(failures).toHaveLength(1);
-            expect(failures[0]).toMatch(/ChainSource/);
+            expect(failures[0]).toMatch(/ChainSource.*verify.*payout.*Executor/);
+            expect(swap.failure).toBe(failures[0]);
             if (lockup === "claimed") expect(indexer.txLookups).toEqual([[CLAIM_SPEND.txid]]);
             expect(await m.hasSwap(RFQ_ID)).toBe(false);
             // and NOT through onSwapCompleted: a listener by that name firing on a
@@ -1365,6 +1366,32 @@ describe("RfqSwapManager — an onchain-send payout that has not confirmed", () 
         expect(swap.state).toBe("settled");
         expect(swap.claimTxid).toBe(claim.txid);
     });
+
+    it.each([
+        ["the quoted payout", PAYOUT, 1_000n, true],
+        ["a different recipient", p2tr(key(6)), 1_000n, false],
+        ["a different amount", PAYOUT, 1_001n, false],
+    ] as const)(
+        "checks a confirmed v2 recovery spend with %s before settling",
+        async (_, script, fee, matches) => {
+            const spend = l1Spend(FILL, [new Uint8Array(64), PREIMAGE], script, fee);
+            const chain = fakeChain({
+                utxos: [],
+                fundings: [FILL],
+                spend,
+                status: { [spend.txid]: true },
+            });
+            const swap = onchainSwap({ htlc: htlcOf(UNIFIED_HTLC_V2) });
+            const m = manager({ indexer: lockupTaken(), chain, now: SAFE_NOW, spies: spies() });
+            await m.addSwap(swap);
+            await m.poll();
+
+            expect(chain.spendLookups).toContainEqual({ txid: FILL.txid, vout: FILL.vout });
+            expect(swap.claimTxid).toBe(matches ? spend.txid : undefined);
+            expect(swap.state === "settled").toBe(matches);
+            expect(await m.hasSwap(RFQ_ID)).toBe(!matches);
+        },
+    );
 
     it("holds a claim found in the history as claimed until it confirms", async () => {
         const claim = ourClaim();

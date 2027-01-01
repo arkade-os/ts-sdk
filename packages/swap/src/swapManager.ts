@@ -1615,7 +1615,7 @@ export class RfqSwapManager {
             this.fail(
                 swap,
                 new Error(
-                    "onchain-send swap monitored without a ChainSource — the L1 fill cannot be seen or claimed",
+                    "onchain-send requires a ChainSource to verify the Bitcoin payout, even with an Executor",
                 ),
             );
             return "handled";

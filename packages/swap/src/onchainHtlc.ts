@@ -223,9 +223,8 @@ export interface ChainSource {
     /** Current median-time-past, unix seconds — gates refund broadcasting. */
     getMtp(): Promise<number>;
     /** Where `txid` stands; throws when the chain cannot answer.
-     * **Optional, and an `arkade -> onchain` payout turns on it**: without it a mempool
-     * claim reads as a mined one, so such a swap still settles on the solver's Arkade
-     * claim alone — which its refund, replacing the claim, turns into a loss of both. */
+     * Without this method, a replaceable mempool claim can count as paid.
+     * V2 still requires a matching Bitcoin spend. V1 can settle on the Arkade claim alone. */
     getTxStatus?(txid: string): Promise<TxStatus>;
     /** Current fee estimate, sat/vB. Optional. */
     getFeeRate?(): Promise<number | undefined>;

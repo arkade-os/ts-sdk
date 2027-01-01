@@ -184,6 +184,8 @@ style and have not been backfilled.
 
 ### Bug Fixes
 
+- **Bitcoin withdrawals explain missing chain access.** The swap manager now reports that it needs a chain source to verify the payout even when an Executor claims. Check the Bitcoin transaction before retrying a payment.
+
 - **Bitcoin payments can still use an exit with a v1-only solver.** When every attempted solver refuses the contract version, the payment router quotes the next eligible rail. Check the returned rail and minimum payout before sending. Selecting the swap directly keeps the payment on that rail.
 
 - **`@arkade-os/swap`: `onchain-swap` adds the Bitcoin claim fee once.** The rail added its own estimate to a payout the client already budgets for, so the recipient was overpaid by that estimate: a 90,000 sat request paid 90,152 at 1 sat/vB. It now asks for the exact payout. `meta.claimFeeSats` is now the claim budget the quote commits to and `meta.htlcAmountSats` the amount locked on Bitcoin; both are absent when a custom client's quote has no `onchainClaimFee`. The rail's own `claimFeeRateSatVb` no longer affects the amount: set `corridors.onchain.claimFeeRateSatVb` on the client.
