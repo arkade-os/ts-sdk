@@ -6,7 +6,13 @@
  * The rail is only an adapter; persistence, settlement and solver selection live in the client.
  */
 import type { PaymentRail, RouteQuote } from "@arkade-os/sdk";
-import { assertNoAssets, assetsOf, invoiceTarget } from "@arkade-os/sdk";
+import {
+    assertNoAssets,
+    assertNoSelection,
+    assetsOf,
+    invoiceTarget,
+    selectionOf,
+} from "@arkade-os/sdk";
 import type { QuoteInput } from "../client/quote";
 import {
     quoteMeta,
@@ -37,7 +43,7 @@ export function lightningRail(client: SwapRailClient): PaymentRail {
 
         available: async (req) => {
             // A bolt11 invoice is denominated in sats; an asset cannot ride it.
-            if (assetsOf(req).length > 0) return false;
+            if (assetsOf(req).length > 0 || selectionOf(req) !== undefined) return false;
             const invoice = invoiceTarget(req.raw);
             if (invoice === undefined) return false;
             // resolution, never a quote: quoting would disclose the invoice just to rank a route
@@ -50,6 +56,7 @@ export function lightningRail(client: SwapRailClient): PaymentRail {
                 throw new Error(`${LIGHTNING_RAIL}: the request carries no BOLT11 invoice`);
             }
             assertNoAssets(LIGHTNING_RAIL, req);
+            assertNoSelection(LIGHTNING_RAIL, req);
             const quote = await client.quote(inputFor(invoice, req.amount));
             // the fee is on the give leg for corridor routes, so give IS the receiver-exact total
             const amounts = receiverExact(LIGHTNING_RAIL, {

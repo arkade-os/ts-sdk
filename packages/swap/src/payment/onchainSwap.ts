@@ -12,9 +12,11 @@ import type { PaymentRail, RouteQuote } from "@arkade-os/sdk";
 import {
     RailUnavailableError,
     assertNoAssets,
+    assertNoSelection,
     assetsOf,
     btcTarget,
     resolveSendAmount,
+    selectionOf,
     tryResolveSendAmount,
 } from "@arkade-os/sdk";
 import { ONCHAIN_CLAIM_VSIZE, payoutDustForAddress } from "../onchainHtlc";
@@ -75,7 +77,7 @@ export function onchainSwapRail(client: SwapRailClient, deps: OnchainSwapRailDep
 
         available: async (req) => {
             // BTC only: an Arkade asset has no L1 form, and paying the carrier sats delivers none.
-            if (assetsOf(req).length > 0) return false;
+            if (assetsOf(req).length > 0 || selectionOf(req) !== undefined) return false;
             const address = btcTarget(req.raw);
             if (address === undefined) return false;
             const dust = payoutDustForAddress(address);
@@ -91,6 +93,7 @@ export function onchainSwapRail(client: SwapRailClient, deps: OnchainSwapRailDep
                 throw new Error(`${ONCHAIN_SWAP_RAIL}: the request carries no bitcoin address`);
             }
             assertNoAssets(ONCHAIN_SWAP_RAIL, req);
+            assertNoSelection(ONCHAIN_SWAP_RAIL, req);
             const amount = resolveSendAmount(ONCHAIN_SWAP_RAIL, req.raw, req.amount);
             const dust = payoutDustForAddress(address);
             if (dust === undefined) {

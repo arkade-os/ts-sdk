@@ -184,6 +184,8 @@ style and have not been backfilled.
 
 ### Bug Fixes
 
+- **Swap payment rails respect coin selection.** When a payment request specifies `selectedVtxos`, the router excludes Bitcoin and Lightning swaps. Quoting either rail directly rejects the selection, including an empty array, before contacting a solver.
+
 - **Bitcoin withdrawals explain missing chain access.** The swap manager now reports that it needs a chain source to verify the payout even when an Executor claims. Check the Bitcoin transaction before retrying a payment.
 
 - **Bitcoin payments can still use an exit with a v1-only solver.** When every attempted solver refuses the contract version, the payment router quotes the next eligible rail. Check the returned rail and minimum payout before sending. Selecting the swap directly keeps the payment on that rail.

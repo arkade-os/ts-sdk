@@ -14,6 +14,7 @@ import {
     arkRail,
     collabExitRail,
     onchainRail,
+    type NormalizedExtendedVirtualCoin,
     type PaymentHandle,
 } from "@arkade-os/sdk";
 import { ArkAddress } from "@arkade-os/sdk";
@@ -42,6 +43,12 @@ const BCRT1 = "bcrt1pmfr3p9j00pfxjh0zmgp99y8zftmd3s5pmedqhyptwy6lm87hf5ssm803es"
 const BCRT1_P2WPKH = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
 const INVOICE = invoiceFor(PAYMENT_HASH, CLOCK);
 const ARK_ADDRESS = new ArkAddress(OPERATOR_PUBKEY, key(21), NETWORK.hrp).encode();
+const selectedCoin = {
+    txid: "cc".repeat(32),
+    vout: 0,
+    value: 150_000,
+    expiresAt: new Date(Date.now() + 2 * 3_600_000),
+} as NormalizedExtendedVirtualCoin;
 
 const CLAIM_RATE = 1;
 
@@ -155,6 +162,28 @@ describe("rail conformance", () => {
         expect(await rail.available?.({ raw: BCRT1_P2WPKH, amount: 10_000 }, ctx)).toBe(true);
         expect(client.inputs()).toEqual([{ to: BCRT1_P2WPKH, amount: 10_000n, amountOn: "take" }]);
     });
+
+    it.each([
+        ["Taproot", BCRT1],
+        ["SegWit", BCRT1_P2WPKH],
+        ["Lightning", INVOICE],
+    ])(
+        "refuses direct %s quotes with selected inputs before contacting the client",
+        async (_, raw) => {
+            const client = double();
+            const rail =
+                raw === INVOICE
+                    ? lightningRail(client)
+                    : onchainSwapRail(client, { claimFeeRateSatVb: CLAIM_RATE });
+            const ctx = { wallet: ctxWallet, prefs: {} };
+            for (const selectedVtxos of [[], [selectedCoin]]) {
+                const req = { raw, amount: 5_000, selectedVtxos };
+                await expect(rail.quote(req, ctx)).rejects.toThrow(/selectedVtxos/);
+                expect(await rail.available?.(req, ctx)).toBe(false);
+            }
+            expect(client.inputs()).toEqual([]);
+        },
+    );
 
     it("drops itself when no market serves the route, and reports the fault otherwise", async () => {
         const ctx = { wallet: ctxWallet, prefs: {} };
@@ -286,6 +315,7 @@ const executor = {
     collabExitStatus: vi.fn(),
 };
 const funded = {
+    getAddress: async () => ARK_ADDRESS,
     getSpendableVtxos: async () => [
         { value: 200_000_000_000, expiresAt: new Date(Date.now() + 2 * 3_600_000) },
     ],
@@ -322,6 +352,29 @@ describe("ranking against core's rails", () => {
             { solverId: "two", error: last },
         ]);
     const withdrawal = { raw: BCRT1_P2WPKH, amount: 100_000 };
+
+    it.each([
+        { raw: BCRT1_P2WPKH, selectedVtxos: [selectedCoin], railId: COLLAB_EXIT_RAIL },
+        { raw: BCRT1_P2WPKH, selectedVtxos: [], railId: "onchain" },
+        {
+            raw: `bitcoin:${BCRT1_P2WPKH}?lightning=${INVOICE}`,
+            selectedVtxos: [selectedCoin],
+            railId: COLLAB_EXIT_RAIL,
+        },
+    ])(
+        "keeps explicit coin selection on $railId for $raw",
+        async ({ raw, selectedVtxos, railId }) => {
+            const client = double({ quoted: quoteFor(100_050n, 100_000n, BITCOIN_BTC) });
+            const quote = await router(client).route({
+                raw,
+                amount: withdrawal.amount,
+                selectedVtxos,
+            });
+            expect(quote.railId).toBe(railId);
+            expect(client.inputs()).toEqual([]);
+            expect(executor.registerCollabExit).not.toHaveBeenCalled();
+        },
+    );
 
     it.each([
         [COLLAB_EXIT_RAIL, true, unsupported],
