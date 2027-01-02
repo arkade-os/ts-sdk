@@ -13,11 +13,6 @@
  */
 
 import { execFileSync } from "child_process";
-import { EventSource } from "eventsource";
-
-// EventSource is used internally by the SDK for settlement events (SSE).
-// It is not available in Node.js by default, so we need to polyfill it.
-(globalThis as any).EventSource = EventSource;
 
 const {
     EsploraProvider,

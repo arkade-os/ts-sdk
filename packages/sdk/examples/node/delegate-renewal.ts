@@ -20,7 +20,6 @@
  */
 
 import { execFileSync } from "child_process";
-import { EventSource } from "eventsource";
 
 import {
     InMemoryContractRepository,
@@ -31,11 +30,6 @@ import {
     SingleKey,
     Wallet,
 } from "../../src";
-
-// EventSource is used internally by the SDK to receive settlement events (SSE),
-// which is what drives auto-delegation. It is not available in Node.js by
-// default, so we polyfill it.
-(globalThis as any).EventSource = EventSource;
 
 const OPERATOR_URL = "http://localhost:7070";
 const ESPLORA_URL = "http://localhost:3000/api";

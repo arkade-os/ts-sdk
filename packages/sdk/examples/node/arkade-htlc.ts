@@ -15,20 +15,15 @@
 import { execFileSync } from "child_process";
 import { randomBytes } from "crypto";
 import { hash160 } from "@scure/btc-signer/utils.js";
-import { EventSource } from "eventsource";
 import {
     Arkade,
     ArkAddress,
-    configureEventSource,
     InMemoryContractRepository,
     InMemoryWalletRepository,
     SingleKey,
     Wallet,
     type arkade,
 } from "../../src";
-
-// The SDK watches contracts over SSE; Node.js has no built-in EventSource.
-configureEventSource((url) => new EventSource(url));
 
 const OPERATOR_URL = "http://localhost:7070";
 const EMULATOR_URL = "http://localhost:7073";
