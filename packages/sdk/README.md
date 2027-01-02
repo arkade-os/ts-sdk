@@ -999,7 +999,7 @@ await Unroll.completeUnroll(
 
 ### Exit data available offline
 
-A `virtualTxRepository` with `exitDataCapture: { mode: 'full' }` stores each received output's pre-signed exit transactions, so an exit still works if the indexer later goes down. The default `lite` mode stores only the chain structure, and its exits still fetch PSBTs from the indexer. See [Exit data available offline](https://github.com/arkade-os/ts-sdk/blob/master/packages/sdk/ADVANCED.md#exit-data-available-offline).
+A `virtualTxRepository` with `exitDataCapture: { mode: 'full' }` stores the pre-signed exit transactions of each received output worth at least `minExitWorthSats` (1,000 sats by default), so its exit still works if the indexer later goes down. The default `lite` mode stores only the chain structure, and its exits still fetch PSBTs from the indexer. See [Exit data available offline](https://github.com/arkade-os/ts-sdk/blob/master/packages/sdk/ADVANCED.md#exit-data-available-offline).
 
 ### Running the wallet in a service worker
 
@@ -1176,7 +1176,8 @@ package. To use another implementation, set it for every provider with
 then `configureEventSource`, then `fetch`, then a global `EventSource`. Where none of them can
 open a stream, settlement fails with a typed `EventSourceUnavailableError`. Contract watching
 warns once and stops listening: the wallet's own contracts update only when the wallet syncs,
-on a read or a `refreshVtxos()` call, and watch-only scripts are still polled.
+on a read or the contract manager's `refreshVtxos()`, and scripts added with `watchScript()`
+are still polled.
 
 Call `await wallet.dispose()` when the script is done. It stops the wallet's background tasks,
 so the process can exit.
@@ -1257,7 +1258,7 @@ This is required for MuSig2 settlements and cryptographic operations.
 
 ### Contract Management
 
-`Wallet` and `ServiceWorkerWallet` watch the wallet's address, and every contract you register, through a `ContractManager`, which `notifyIncomingFunds()` and `waitForIncomingFunds()` use. It reconnects on its own. Its failsafe poll replays what the wallet's syncs stored, and asks the indexer only about watch-only scripts. [Contract Management](https://github.com/arkade-os/ts-sdk/blob/master/packages/sdk/ADVANCED.md#contract-management) also covers compiler artifacts, compiling source, the HD look-ahead window and restoring plugin state.
+`Wallet` and `ServiceWorkerWallet` watch the wallet's address, and every contract you register, through a `ContractManager`, which `notifyIncomingFunds()` and `waitForIncomingFunds()` use. It reconnects on its own. Its failsafe poll replays what the wallet's syncs stored, and asks the indexer only about scripts added with the contract manager's `watchScript()`. [Contract Management](https://github.com/arkade-os/ts-sdk/blob/master/packages/sdk/ADVANCED.md#contract-management) also covers compiler artifacts, compiling source, the HD look-ahead window and restoring plugin state.
 
 ### Repository Pattern
 

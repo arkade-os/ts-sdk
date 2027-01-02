@@ -21,9 +21,6 @@ import {
     Wallet,
 } from "../../src";
 
-import { EventSource } from "eventsource";
-(globalThis as any).EventSource = EventSource;
-
 const ARK_URL = "http://localhost:7070";
 const ESPLORA_URL = "http://localhost:3000/api";
 const REPO_ROOT = new URL("../../../..", import.meta.url).pathname;

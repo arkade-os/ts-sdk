@@ -32,11 +32,6 @@ import { DatabaseSync } from "node:sqlite";
 import { execFileSync } from "child_process";
 import { rmSync } from "node:fs";
 
-// EventSource is used internally by the SDK for settlement events (SSE).
-// It is not available in Node.js by default, so we need to polyfill it.
-import { EventSource } from "eventsource";
-(globalThis as any).EventSource = EventSource;
-
 function createSQLExecutor(dbPath: string): SQLExecutor {
     const db = new DatabaseSync(dbPath);
     db.exec("PRAGMA journal_mode = WAL");
